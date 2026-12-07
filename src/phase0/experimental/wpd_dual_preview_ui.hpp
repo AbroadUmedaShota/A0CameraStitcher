@@ -57,7 +57,18 @@ struct CaptureUiOutcome {StillCaptureOutcome capture;std::optional<a0::m2::exper
     std::vector<MatTiltSource> mat_tilt_sources;
     // Both camera files passed canonical publication and reread. The camera transaction itself may still have failed or ended late.
     bool pair_originals_published{},camera_deadline_passed{};
+    // The composite was made while the calibration in force was unchecked (unchecked, line not met, or no record found): the shared sentence
+    // (recalibration_text.hpp, UTF-8), which the status row shows under the composite. Empty: the calibration was checked, had no mark, or
+    // the build does not read the mark.
+    std::string composed_on_unchecked;
+    // The row of the calibration's flow under a composite that the flow made without calibrating (a drawing pair that only the deadline or a hold
+    // stopped): the shared sentence (recalibration_text.hpp, UTF-8), as the camera program's row `calibration`. Empty for every other capture.
+    std::string calibration_note;
     std::wstring hold_status;};
+// The state of the mark of the calibration in force, fixed on the UI thread when a composite is about to be made and handed to the worker that
+// makes it. `row` is the shared sentence for a composite on an unchecked calibration, or none; `state_code` is the spelling of the state that the
+// camera program's answers use. A call that is given none (every smoke before the mark, and a build that does not read it) adds nothing.
+struct ComposeMark {std::string state_code;std::optional<std::string> row;};
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
@@ -101,10 +112,10 @@ bool FixedConditionPresent(){return fixed_source.Present();}
 // The recalibration button (#434, wpd_recalibration_ui.hpp, included below). Only --recalibration-ui-smoke replaces the settings folder
 // (a temporary one); every other run reads the folder beside the identity map.
 std::optional<std::filesystem::path> recalibration_settings_override;
-inline constexpr const wchar_t* kRecalUncheckedMark=L"未確認の校正"; // what the screen calls a calibration that was used without its seam checked
 bool RecalibrationHoldsLive();                 // a calibration holds the place of Live: CanFocus, CanRestartPreview, CanReadSettings
-void RecalibrationRefreshUncheckedMark();        // looked up where the condition is read
-std::wstring RecalibrationTitleNote();
+void RecalibrationRefreshUncheckedMark();        // the mark of the calibration in force, read where the condition is read (recalibration_mark_reader.hpp)
+std::wstring RecalibrationTitleNote();           // the words of the mark for the title (the shared chip), or none
+std::wstring RecalibrationMarkStatusPrefix();    // the words of the mark for the state row (the shared chip and row), or none
 bool RecalibrationUncheckedInForce();
 bool DrawRecalibrationScreen(HDC dc,const RECT& client);
 void LayoutRecalibrationButtons(const RECT& rect);
@@ -1699,8 +1710,9 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
         title=FixedPreviewTitle(mount_orientation,merged.fixed_plan);
         status=merged.position_refusal.empty()?FixedPreviewNote(merged.fixed_plan):merged.position_refusal;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
-        // A calibration that was used although its seam could not be checked says so for as long as it is in force (#434).
-        if(RecalibrationUncheckedInForce())status=std::wstring(kRecalUncheckedMark)+L"。継ぎ目のずれを確かめられないまま使っています / "+status;
+        // A calibration that was used although its seam could not be checked, or that was not recorded, says so for as long as it is in force
+        // (#434). The words are the shared ones of recalibration_text.hpp, the camera program's as well.
+        status=RecalibrationMarkStatusPrefix()+status;
 #endif
         live_rows=merged.fixed_plan.live!=nullptr;
     }else if(FixedConditionPresent()){
@@ -1917,11 +1929,20 @@ void RecordLiveFrames(const std::optional<LiveFramePairSnapshot>& frames,const s
 // drawn (or dropped and said). The agreement of the live table and the next capture for such a position is m2_live_capture_agreement_contracts.
 // A constant of the code: never read from a file, an environment variable or the screen. No other caller declares it (the calibration does not).
 inline constexpr bool window_live_takes_photo_correction=true;
+// The composite of a pair of this window, from the selected condition and a request: the one call that gives the window's declaration of the
+// photo correction (above). The pair capture (SavePairReview) and the decided pair of a calibration (wpd_recalibration_ui.hpp) both make their
+// composite here, so that both are made the same way.
+PairCompositeOutcome ComposeWindowPair(const a0::m2::experimental::FixedCompositeSelection& selection,const a0::m2::experimental::StillReviewRequest& request,
+    std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position,bool composite_survives_deadline){
+    auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
+    return composed;
+}
 CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeometry geometry,Clock::time_point deadline,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
     ,const std::optional<LiveFramePairSnapshot>& live_frames=std::nullopt
 #endif
+    ,const std::optional<ComposeMark>& compose_mark=std::nullopt
     ){
     CaptureUiOutcome result;
     const auto root=pair_review_root_override?*pair_review_root_override:WpdAppDataFolder()/"wpd-pair-reviews";
@@ -1970,7 +1991,7 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         // v1, v2 or v3 by the selected record (pair_review_registration.hpp). The v3 composite takes the deadline of this capture as
         // the time left for its stages: the 180-second window is the one RequestCapture set and is not extended here.
         namespace m2e=a0::m2::experimental;
-        auto composed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction);
+        auto composed=ComposeWindowPair(selection,request,std::move(confirmed_position),composite_survives_deadline);
         result.review=std::move(composed.review);result.composite_detail=composed.detail;
         const auto skip=composed.skip;
         if(!result.review){
@@ -2008,6 +2029,13 @@ CaptureUiOutcome SavePairReview(const std::array<std::wstring,2>& ids,ReviewGeom
         result.capture.sha256=result.review->sha256;
         evidence.RecordState("pair","UncalibratedReviewReady");
         Log("pair_review_saved=1 width="+std::to_string(result.review->width)+" height="+std::to_string(result.review->height)+" mount_orientation="+a0::m2::experimental::MountOrientationName(geometry.orientation)+" originals_rotated=0 calibrated=0");
+        // A composite made on an unchecked calibration says so: on the row of its result (SavedCaptureStatus), in the capture's record and in the log.
+        // The state was fixed when the capture began; only the registered composite (a condition v3) has one.
+        if(composite_survives_deadline && compose_mark && compose_mark->row){
+            result.composed_on_unchecked=*compose_mark->row;
+            try{evidence.RecordState("pair","ComposedOnUncheckedCalibration",{},compose_mark->state_code);}catch(const std::exception&){}
+            Log("pair_composed_on_unchecked=1 mark_state="+compose_mark->state_code);
+        }
         if(const auto& fixed=result.review->fixed_composite){std::ostringstream line;line.imbue(std::locale::classic());
             line<<"pair_review_fixed_composite seam_column="<<fixed->seam_column<<" seam_origin="<<fixed->seam_origin<<" scale_status="<<a0::m2::experimental::FixedScaleStatusCode(fixed->scale.status)
                 <<" scale_reason="<<a0::m2::experimental::FixedScaleReasonCode(fixed->scale.reason)<<" applied_scale="<<fixed->scale.applied_scale<<" limit_percent="<<fixed->scale.limit_percent
@@ -2074,6 +2102,8 @@ std::wstring SavedCaptureStatus(const CaptureUiOutcome& result){
     if(result.review && result.review->fixed_composite_registration)
         for(const auto& line:DescribeRegistrationReview(*result.review).status)status+=std::wstring(L"\n")+WidenUtf8(line);
     if(result.review && result.review->automatic)status+=L" / "+StillAlignmentLine(*result.review->automatic);
+    if(!result.calibration_note.empty())status+=L"\n"+WidenUtf8(result.calibration_note);
+    if(result.review && !result.composed_on_unchecked.empty())status+=L"\n"+WidenUtf8(result.composed_on_unchecked);
     if(result.camera_deadline_passed)status+=L"\n"+WidenUtf8(std::string(capture_stage_text::kDeadlineWarning.text));
     else if((result.pair_originals_published || result.capture.published) && !result.capture.success && result.capture.closed)
         status+=L"\nカメラ側の処理は完了しませんでした。ライブは自動で再開しません。";
@@ -2102,6 +2132,12 @@ void StartCaptureWorker(int index){
     // Only a pair capture is given the position that C was drawn with (a calibration's pair is not: it is a sample for the condition).
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed=index==2?pending_confirmed:std::nullopt;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
+    if(calibration_record){
+        // The pair of a calibration is given no position, but the pair of its drawing is composed after the decision as any pair capture is, with
+        // the geometry and the position that C was drawn with when this shot was asked for: both are kept with the pair (ComposeDecidedRecalibrationPair).
+        calibration_record->geometry=pending_geometry;
+        calibration_record->position=confirmed;
+    }
     if(calibration_record)confirmed.reset();
     if(calibration_record || index!=2)EndLiveCaptureHold();
 #else
@@ -2116,6 +2152,11 @@ void StartCaptureWorker(int index){
     if(calibration_record)live_frames.reset();
 #endif
 #endif
+    // The mark of the calibration in force, fixed here on the UI thread for the composite of a pair capture (a calibration's own pair makes none).
+    std::optional<ComposeMark> compose_mark;
+#if defined(A0_ENABLE_WPD_RECALIBRATION)
+    if(index==2 && !calibration_record)compose_mark=RecalibrationComposeMarkOfWindow();
+#endif
     capture_future=std::async(std::launch::async,[ids=registered_ids,index,geometry=pending_geometry,deadline=capture_deadline,confirmed
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
         ,calibration_record
@@ -2123,6 +2164,7 @@ void StartCaptureWorker(int index){
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
         ,live_frames=std::move(live_frames)
 #endif
+        ,compose_mark
         ]{
         try{ComScope com;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
@@ -2132,6 +2174,7 @@ void StartCaptureWorker(int index){
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
                 ,live_frames
 #endif
+                ,compose_mark
                 );return CaptureWindowSingle(ids[index],static_cast<std::size_t>(index),deadline);}
         catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
     });
@@ -2424,6 +2467,57 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             log_after_first.find("pair_review_blend method=fixed-seam")!=std::string::npos,"v3: the log names the level, the pose, the gate and the time of each stage");
         check(log_after_first.find("quality_accepted=0")!=std::string::npos && log_after_first.find(work.string())==std::string::npos &&
             log_after_first.find("synthetic-a")==std::string::npos && log_after_first.find("CAM-A")==std::string::npos,"v3: the log has no path and no camera identifier");
+#if defined(A0_ENABLE_WPD_RECALIBRATION)
+        // 1b. The mark of the calibration in force (ADR-0048, using it in the camera app, 4), through the real SavePairReview: a composite made while the
+        //     calibration is unchecked (unchecked, line not met, no record found) says so on the status row, in the capture's record and in the log, with
+        //     the shared sentence; a checked calibration, one with no mark, and a capture that was given no mark say nothing.
+        {
+            namespace rtext=a0::phase0::experimental;
+            using MarkState=rtext::RecalibrationMarkState;
+            const auto sentence=[](MarkState state){const auto row=rtext::RecalibrationComposedOnUncheckedRow(state);return row?WidenUtf8(*row):std::wstring{};};
+            const auto marked=[&](const std::optional<ComposeMark>& mark){
+                pair_settings_folder_override=v3.folder;
+                const ReviewGeometry geometry{460,307,229,3,11,m2e::MountOrientation::normal};
+                const auto deadline=Clock::now()+std::chrono::seconds(900);
+#if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
+                return SavePairReview(ids,geometry,deadline,std::nullopt,std::nullopt,mark);
+#else
+                return SavePairReview(ids,geometry,deadline,std::nullopt,mark);
+#endif
+            };
+            const auto events_of=[&](const CaptureUiOutcome& r){return r.review?ps::ReadText(r.review->report.parent_path().parent_path()/"events.jsonl"):std::string{};};
+            for(const auto state:{MarkState::checked,MarkState::not_calibrated,MarkState::unchecked,MarkState::line_not_met,MarkState::unknown}){
+                const auto made=RecalibrationComposeMarkOf(state);
+                check(made.row.has_value()==rtext::RecalibrationMarkIsUnchecked(state) && made.state_code==std::string(rtext::RecalibrationMarkStateCode(state)),
+                    "mark: the sentence is there for the three unchecked states, with the camera program's spelling of the state");
+            }
+            check(first.composed_on_unchecked.empty() && SavedCaptureStatus(first).find(sentence(MarkState::unchecked))==std::wstring::npos,"mark: a capture given no mark says nothing");
+            for(const auto state:{MarkState::unchecked,MarkState::line_not_met,MarkState::unknown}){
+                const std::string code(rtext::RecalibrationMarkStateCode(state));
+                const auto log_size=captured.str().size();
+                const auto r=marked(RecalibrationComposeMarkOf(state));
+                const auto added=captured.str().substr(log_size);
+                const auto status=SavedCaptureStatus(r);
+                const auto words=sentence(state);
+                check(r.review && !words.empty() && WidenUtf8(r.composed_on_unchecked)==words,"mark: the outcome carries the shared sentence of an unchecked calibration");
+                check(!words.empty() && status.rfind(std::wstring(L"\n")+words)==status.size()-words.size()-1,"mark: the status row ends with the shared sentence on a line of its own");
+                const auto events=events_of(r);
+                check(events.find("\"state\":\"ComposedOnUncheckedCalibration\"")!=std::string::npos && events.find("\"errorDetail\":\""+code+"\"")!=std::string::npos,
+                    "mark: the capture's record says it was composed on an unchecked calibration, with the state");
+                check(added.find("pair_composed_on_unchecked=1 mark_state="+code)!=std::string::npos,"mark: the log says it");
+            }
+            const auto unchecked_words=sentence(MarkState::unchecked);
+            const auto quiet=[&](const std::optional<ComposeMark>& mark){
+                const auto log_size=captured.str().size();
+                const auto r=marked(mark);
+                return r.review && r.composed_on_unchecked.empty() && SavedCaptureStatus(r).find(unchecked_words)==std::wstring::npos &&
+                    events_of(r).find("ComposedOnUncheckedCalibration")==std::string::npos && captured.str().substr(log_size).find("pair_composed_on_unchecked")==std::string::npos;
+            };
+            check(quiet(RecalibrationComposeMarkOf(MarkState::checked)),"mark: a checked calibration says nothing");
+            check(quiet(RecalibrationComposeMarkOf(MarkState::not_calibrated)),"mark: a calibration with no mark says nothing");
+            check(quiet(std::nullopt),"mark: a capture that was given no mark says nothing");
+        }
+#endif
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
         // 1a. The Live View frame record (#309 stage 1a), through the real SavePairReview: the frames taken at the press are written into the run
         //     folder after both originals are saved, with no condition (the composite is skipped, and the record does not wait for it); a pair

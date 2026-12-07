@@ -235,6 +235,77 @@ inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& bounda
     };
 }
 
+// The freezing of a pair capture: the frozen view of the session, the request of `purpose` and the job that the session runs and finishes.
+// The same for every purpose (the capture path does not change for a calibration shot); a calibration shot gives no verified review, so
+// the frozen runtime ends its capture at the finish.
+template<class Stage2Session, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCapture(Stage2Session& stage, const record_store::RunId& id,
+    const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial,
+    WpdAgentCapturePurpose purpose, const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
+    const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return std::nullopt;
+    const auto registered = read_registration();
+    if (!registered || registered->map_sha256 != digest) return std::nullopt;
+    auto view = stage.FreezeStillView(seen_serial);
+    if (!view) return std::nullopt;
+    const auto frozen_runtime = view->runtime;
+    try {
+        auto setup = CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+        // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
+        setup.estimate_button = stage.EstimateConnected();
+        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose};
+        using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
+        auto verified_review = std::make_shared<std::optional<Review>>();
+        WpdAgentStillCaptureJob job;
+        job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
+            unentered=view->unentered_presses, root, host, map_digest,
+            verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+            WpdAgentStillCaptureBoundaries io;
+            io.current_registration_digest = map_digest;
+            io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
+            io.log = host.log;
+            bool result_transfer_failed = false;
+            io.verified_review = [&](const Review& report) {
+                try { verified_review->emplace(report); }
+                catch (...) { result_transfer_failed = true; }
+            };
+            io.open = [&](std::string_view alias, ProductCaptureSession) {
+                if (control.close_unconfirmed.load() || map_digest() != request.registration_digest ||
+                    control.stop_requested.load())
+                    throw std::runtime_error("camera binding or capture admission changed");
+                const auto index = alias == "CAM-A" ? 0U : alias == "CAM-B" ? 1U : 2U;
+                if (index >= ids.size()) throw std::runtime_error("unknown camera alias");
+                auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
+                port->Open(ids[index], hashes[index]);
+                return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
+                    [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
+            };
+            auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
+            if (result_transfer_failed) completion.may_restart = false;
+            if (unentered != 0 && completion.result.rows.size() < kWpdAgentV3MaxRows) {
+                try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
+                catch (...) {}
+            }
+            return completion;
+        };
+        job.finish = [&stage, frozen_runtime, verified_review](const WpdAgentStillCaptureCompletion&) {
+            stage.EndStillClose();
+            if (!frozen_runtime) return;
+            try {
+                if (*verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
+                else frozen_runtime->EndCapture();
+            } catch (...) {
+                frozen_runtime->EndCapture();
+                throw;
+            }
+        };
+        return job;
+    } catch (...) {
+        if (frozen_runtime) frozen_runtime->EndCapture();
+        throw;
+    }
+}
+
 } // namespace wpd_agent_product_still_detail
 
 // Registration reads return the same pinned byte snapshot used by the hold
@@ -271,67 +342,14 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     boundaries.freeze_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
         const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
         std::uint32_t seen_serial) -> std::optional<WpdAgentStillCaptureJob> {
-        if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return std::nullopt;
-        const auto registered = read_registration();
-        if (!registered || registered->map_sha256 != digest) return std::nullopt;
-        auto view = stage.FreezeStillView(seen_serial);
-        if (!view) return std::nullopt;
-        const auto frozen_runtime = view->runtime;
-        try {
-            auto setup = CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
-            // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
-            setup.estimate_button = stage.EstimateConnected();
-            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup)};
-            using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
-            auto verified_review = std::make_shared<std::optional<Review>>();
-            WpdAgentStillCaptureJob job;
-            job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
-                unentered=view->unentered_presses, root, host, map_digest,
-                verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
-                WpdAgentStillCaptureBoundaries io;
-                io.current_registration_digest = map_digest;
-                io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
-                io.log = host.log;
-                bool result_transfer_failed = false;
-                io.verified_review = [&](const Review& report) {
-                    try { verified_review->emplace(report); }
-                    catch (...) { result_transfer_failed = true; }
-                };
-                io.open = [&](std::string_view alias, ProductCaptureSession) {
-                    if (control.close_unconfirmed.load() || map_digest() != request.registration_digest ||
-                        control.stop_requested.load())
-                        throw std::runtime_error("camera binding or capture admission changed");
-                    const auto index = alias == "CAM-A" ? 0U : alias == "CAM-B" ? 1U : 2U;
-                    if (index >= ids.size()) throw std::runtime_error("unknown camera alias");
-                    auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
-                    port->Open(ids[index], hashes[index]);
-                    return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
-                        [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
-                };
-                auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
-                if (result_transfer_failed) completion.may_restart = false;
-                if (unentered != 0 && completion.result.rows.size() < kWpdAgentV3MaxRows) {
-                    try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
-                    catch (...) {}
-                }
-                return completion;
-            };
-            job.finish = [&stage, frozen_runtime, verified_review](const WpdAgentStillCaptureCompletion&) {
-                stage.EndStillClose();
-                if (!frozen_runtime) return;
-                try {
-                    if (*verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
-                    else frozen_runtime->EndCapture();
-                } catch (...) {
-                    frozen_runtime->EndCapture();
-                    throw;
-                }
-            };
-            return job;
-        } catch (...) {
-            if (frozen_runtime) frozen_runtime->EndCapture();
-            throw;
-        }
+        return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, WpdAgentCapturePurpose::pair, root, host,
+            read_registration, map_digest);
+    };
+    boundaries.freeze_calibration_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+        const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+        std::uint32_t seen_serial, WpdAgentCapturePurpose purpose) -> std::optional<WpdAgentStillCaptureJob> {
+        if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing) return std::nullopt;
+        return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, purpose, root, host, read_registration, map_digest);
     };
     boundaries.before_capture_restart = [host] {
         if (!host.parent_alive || !host.parent_alive() || WpdAgentStillClock::now() >= host.expires || !host.log)

@@ -42,6 +42,8 @@
 #include "a0/phase0/experimental/preview_window_title.hpp"
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 #include "a0/phase0/experimental/recalibration_job.hpp" // #434, only with A0_BUILD_WPD_RECALIBRATION: the button that makes the calibration again
+#include "a0/phase0/experimental/recalibration_flow.hpp" // the stages of the calibration and what each offers (no window, no camera)
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp" // #434: the one reader of the mark of the calibration in force (the camera program reads with it too)
 #include "a0/m2/experimental/recalibration_grid_reading.hpp" // #434: the grid reading that the job's mat grid measurement is given
 #include "a0/common/protocol_json.hpp"
 #include <ctime>

@@ -296,6 +296,18 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 }
 } // namespace wpd_agent_v3_session_detail
 
+// What the stage 4 session reads to fill the facts of the calibration flow. Every field is computed in CalibrationFacts() alone.
+struct WpdAgentStage3CalibrationFacts {
+    bool capture_running{};          // a capture runs, or the close of the last one was not confirmed
+    bool live_running{};             // every camera live (allLive) and the close of the last capture was confirmed
+    bool composite_ready{};          // CaptureRefusal's `ready` (the drawn view can be frozen; true when no condition is drawn)
+    bool hold_record_unreadable{};
+    bool camera_hold{};
+    bool settings_write_hold{};
+    bool sessions_closed{};          // allStopped (SessionsClosed): the job's live_view_stopped and the commit's check 4
+    std::string registration_sha256; // MapDigest()
+};
+
 template<class Stage2Session>
 struct WpdAgentStage3Boundaries {
     record_store::TrustedRecordRoot root;
@@ -339,6 +351,10 @@ struct WpdAgentStage3Boundaries {
     // Empty in the standard Agent (no cameraSettings operation, no CameraSettings press). In the dedicated build the settings screen of the
     // development preview, behind the functions of its boundary. Called under the host lock only, by one thread at a time.
     WpdAgentSettingsWriteBoundary settings_write;
+    // The freezing of a calibration shot (stage 4): the same frozen view and job as freeze_capture, with the purpose of the shot. Empty: a
+    // calibration shot is refused (compositeNotReady) and nothing is begun.
+    std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&, const std::vector<std::string>&,
+        std::string_view, WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose)> freeze_calibration_capture;
 };
 
 template<class Stage2Session>
@@ -708,6 +724,100 @@ public:
         throw std::logic_error("unknown stage 3 press");
     }
 
+    // The facts of the calibration flow, every field from this one function. When the stage 2 state cannot be read every fact is on the
+    // side that refuses (a capture runs, Live does not, the holds cannot be read).
+    [[nodiscard]] WpdAgentStage3CalibrationFacts CalibrationFacts() {
+        WpdAgentStage3CalibrationFacts facts;
+        facts.registration_sha256 = MapDigest();
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) {
+            facts.capture_running = true;
+            facts.hold_record_unreadable = true;
+            facts.settings_write_hold = true;
+            return facts;
+        }
+        const auto placement = CurrentPlacement(*live);
+        CameraHolds holds{.holds_readable = true};
+        if (!capture_) {
+            try { holds = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), facts.registration_sha256); }
+            catch (...) { holds = CameraHolds{.holds_readable = false}; }
+        }
+        facts.capture_running = capture_.has_value() || capture_close_unconfirmed_;
+        facts.live_running = !capture_close_unconfirmed_ && Live(*live);
+        facts.composite_ready = CaptureReady(*live, placement, facts.live_running);
+        facts.hold_record_unreadable = !holds.holds_readable;
+        facts.camera_hold = !holds.holds.empty();
+        facts.settings_write_hold = SettingsWriteBlocked();
+        facts.sessions_closed = SessionsClosed(*live);
+        return facts;
+    }
+
+    // A calibration shot. Admitted by the same refusal function as CapturePair (WpdAgentV3CapturePairRefusal: capture running, holds, Live,
+    // the composite, the settings write hold, the lifetime of a capture) with the seen serial taken as P's own; begins the capture of `purpose`
+    // through freeze_calibration_capture and the same BeginCapture. A refusal is a code of the CapturePair table and changes nothing.
+    [[nodiscard]] std::optional<WpdAgentV3PressCode> BeginCalibrationCapture(WpdAgentCapturePurpose purpose) {
+        if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing)
+            throw std::logic_error("a calibration shot has the purpose of one of the two shots");
+        if (capture_) return Code::CaptureRunning;
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) throw std::runtime_error("camera state cannot be read");
+        const auto placement = CurrentPlacement(*live);
+        const auto digest = MapDigest();
+        const auto aliases = RegisteredAliases();
+        const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
+        if (const auto refusal = CaptureRefusal(*live, holds, placement.serial, placement)) return refusal;
+        if (!boundaries_.freeze_calibration_capture) return Code::CompositeNotReady;
+        // The result before this shot is cleared when the shot is accepted; a refusal leaves it as it was.
+        auto previous_result = std::move(capture_result_);
+        const auto previous_purpose = result_purpose_;
+        ClearCaptureResult();
+        calibration_shot_.reset();
+        const auto refused = BeginCapture(aliases, digest, placement.serial, purpose);
+        if (refused) {
+            capture_result_ = std::move(previous_result);
+            result_purpose_ = previous_purpose;
+        }
+        return refused;
+    }
+
+    // The end of the last calibration shot, once (FinishCapture keeps it).
+    [[nodiscard]] std::optional<WpdAgentCalibrationShot> TakeCalibrationShot() {
+        auto shot = std::move(calibration_shot_);
+        calibration_shot_.reset();
+        return shot;
+    }
+
+    // The purpose of the capture that runs, or of the result that is shown; empty when there is neither.
+    [[nodiscard]] std::optional<WpdAgentCapturePurpose> CapturePurpose() const {
+        if (capture_) return capture_->purpose;
+        if (capture_result_) return result_purpose_.value_or(WpdAgentCapturePurpose::pair);
+        return std::nullopt;
+    }
+
+    // Starts Live once, as FinishCapture does after a complete pair capture (holds readable and none, before_capture_restart, one StartLive).
+    // The stage 4 session calls it for the flow's resume_live. False: not started.
+    bool ResumeLiveOnce() {
+        if (capture_ || capture_close_unconfirmed_ || !boundaries_.before_capture_restart) return false;
+        return RestartLiveAfterCapture();
+    }
+
+    // The composite the desk made (purpose calibration_decided, or calibration_drawing for a shot that only a deadline or a hold stopped),
+    // shown as the capture's result (status Ended). The calibration shot that is accepted clears the result before it (ClearCaptureResult).
+    void ShowCalibrationResult(WpdAgentV3Result result, WpdAgentCapturePurpose purpose) {
+        capture_result_ = std::move(result);
+        result_purpose_ = purpose;
+    }
+    void ClearCaptureResult() {
+        capture_result_.reset();
+        result_purpose_.reset();
+    }
+
+    // The stage 2 session, for the stage 4 session that composes this one (the condition in force, the position runtime). Not a way around
+    // the capture path: nothing here begins a capture.
+    [[nodiscard]] Stage2Session& Stage2() noexcept { return stage2_; }
+
 private:
     using Code = WpdAgentV3PressCode;
     struct ActiveCapture {
@@ -717,6 +827,7 @@ private:
         WpdAgentStillCaptureJob job;
         std::shared_ptr<WpdAgentStillCaptureControl> control{std::make_shared<WpdAgentStillCaptureControl>()};
         std::future<WpdAgentStillCaptureCompletion> worker;
+        WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::pair};
     };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
@@ -946,17 +1057,26 @@ private:
         return std::nullopt;
     }
 
+    bool CaptureConnected() const {
+        return boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
+    }
+
+    // The drawn view can be frozen now (true when no condition is drawn, and for a session whose capture is not connected).
+    bool CaptureReady(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement, bool live) {
+        const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
+            state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
+        return composite_ready && (!CaptureConnected() || (live && boundaries_.capture_lifetime_permits() &&
+            boundaries_.capture_ready(stage2_)));
+    }
+
     std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
         const WpdAgentV3Placement& placement) {
         if (capture_) return Code::CaptureRunning;
         if (SettingsBusy()) return Code::SettingsWriteHold;
-        const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
-            state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
         const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
-        const bool connected = boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
+        const bool connected = CaptureConnected();
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
-        const bool ready = !focus_busy && composite_ready && (!connected || (live && boundaries_.capture_lifetime_permits() &&
-            boundaries_.capture_ready(stage2_)));
+        const bool ready = !focus_busy && CaptureReady(state, placement, live);
         const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),
             live, ready, checked_settings && SettingsWriteBlocked(), placement.serial == serial});
@@ -1042,19 +1162,24 @@ private:
         return completion;
     }
 
-    std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial) {
+    // `purpose` pair freezes through freeze_capture, a calibration shot through freeze_calibration_capture; every other line is the same.
+    std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial,
+        WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::pair) {
         const auto id = record_store::RunId::Check(record_store::NewRunId());
         if (!id || digest.empty()) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "transaction_context"}});
             return Code::CompositeNotReady;
         }
         const auto deadline = WpdAgentStillClock::now() + std::chrono::seconds{180};
-        auto job = boundaries_.freeze_capture(stage2_, *id, aliases, digest, deadline, serial);
+        auto job = purpose == WpdAgentCapturePurpose::pair
+            ? boundaries_.freeze_capture(stage2_, *id, aliases, digest, deadline, serial)
+            : boundaries_.freeze_calibration_capture(stage2_, *id, aliases, digest, deadline, serial, purpose);
         if (!job || !job->run || !job->finish) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "freeze_failed"}});
             return Code::CompositeNotReady;
         }
         capture_.emplace(ActiveCapture{*id, deadline, WpdAgentStillClock::now() + kWpdAgentStillCloseBudget, std::move(*job)});
+        capture_->purpose = purpose;
         // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
         seam_view_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
@@ -1158,23 +1283,53 @@ private:
             try { mat_tilt_.Queue(std::move(completion.mat_tilt_sources)); }
             catch (...) {}
         }
+        const auto purpose = capture_->purpose;
+        if (purpose != WpdAgentCapturePurpose::pair) {
+            // A calibration shot: its end goes to the flow (TakeCalibrationShot), every end gives one, and a capture that ended without
+            // saying how is a failed shot. Only a failed shot shows a result. Live is never started here: the flow says when.
+            auto shot = std::move(completion.calibration);
+            if (!shot || shot->purpose != purpose) {
+                shot.emplace();
+                shot->purpose = purpose;
+                shot->end = WpdAgentCalibrationShotEnd::failed;
+            }
+            if (shot->end == WpdAgentCalibrationShotEnd::failed) {
+                MakeCalibrationShotFailure(completion.result);
+                capture_result_ = std::move(completion.result);
+                result_purpose_ = purpose;
+            } else {
+                ClearCaptureResult();
+            }
+            calibration_shot_ = std::move(shot);
+            capture_.reset();
+            return;
+        }
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
+        result_purpose_ = WpdAgentCapturePurpose::pair;
         capture_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "finish"},
             {"camera_side", WpdAgentV3CameraSideName(capture_result_->camera_side)},
             {"result", WpdAgentV3ResultKindName(capture_result_->kind)},
             {"close_unconfirmed", capture_close_unconfirmed_ ? "1" : "0"}});
         if (!permit_restart || stopped || capture_close_unconfirmed_ || !completion.may_restart || !boundaries_.before_capture_restart) return;
+        (void)RestartLiveAfterCapture();
+    }
+
+    // The one restart of Live after a capture: the holds are read again and must be readable and none, the host is told, one StartLive.
+    // False when Live was not started. Never throws.
+    bool RestartLiveAfterCapture() {
         try {
             const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
-            if (!current.holds_readable || !current.holds.empty()) return;
+            if (!current.holds_readable || !current.holds.empty()) return false;
             boundaries_.before_capture_restart();
             WpdAgentV2Request request;
             request.operation = WpdAgentV2Operation::Press;
             request.press = WpdAgentV2Press::StartLive;
-            (void)stage2_.Press(request);
-        } catch (...) {}
+            return stage2_.Press(request);
+        } catch (...) {
+            return false;
+        }
     }
 
     static std::optional<Code> ApprovalAvailability(WpdAgentV3SettingsStatus status) {
@@ -1283,6 +1438,8 @@ private:
     std::random_device random_;
     std::unordered_set<std::uint32_t> settings_serials_;
     MatTiltBoard mat_tilt_;
+    std::optional<WpdAgentCalibrationShot> calibration_shot_;
+    std::optional<WpdAgentCapturePurpose> result_purpose_;
 };
 
 } // namespace a0::phase0::experimental

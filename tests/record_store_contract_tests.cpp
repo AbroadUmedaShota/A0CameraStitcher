@@ -7,6 +7,7 @@
 
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/agent_settings.hpp"
 #include "a0/phase0/record_store/caller_paths.hpp"
 #include "a0/phase0/sha256_hex.hpp"
 #include "a0/phase0/transport_error.hpp"
@@ -471,6 +472,97 @@ void TestPartsAndFiles() {
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The original image
+
+// The two parts of a calibration job's record (recalibration and recalibration\review) and the .png suffix.
+void TestRecalibrationParts() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    const fs::path folder = run.Path() / "recalibration";
+    const fs::path review = folder / "review";
+    const std::optional<SafeName> none;
+
+    // The review folder needs its parent: nothing is made for it and nothing above it.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::recalibration_review); }),
+        "recalibration_review is refused while recalibration is not there");
+    Check(!Exists(folder) && !Exists(review), "a refused part makes nothing");
+
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made");
+    Check(fs::is_directory(folder), "the folder is recalibration under the run");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration), "a folder that is there is not made again (false)");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made");
+    Check(fs::is_directory(review), "the folder is review under recalibration");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration_review), "the review folder is not made again (false)");
+
+    // A part that needs an alias, or a part given an alias it does not take, is refused.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::capture); }), "capture needs an alias: refused");
+    Check(!Exists(run.Path() / "capture"), "a refused part makes nothing (capture)");
+
+    // Files: .json and .png, exclusive, and the first one stays.
+    const std::vector<unsigned char> report = Bytes("{\"report\":1}\n");
+    const std::vector<unsigned char> png{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, report);
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+    Check(ReadAll(folder / "recalibration-report.json") == report, "a record is written under recalibration with .json");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the seam crops are written under recalibration with .png");
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, Bytes("other"));
+    }), "the second write of a name is refused");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the first file stays");
+
+    // .png is for the recalibration part only: every other part of a run, with its folder there, refuses it and makes no file.
+    {
+        const RecordRun other = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
+        const SafeName cam_a = Name("CAM-A");
+        CreateRunPart(other, RunPart::transport);
+        CreateRunPart(other, RunPart::state);
+        CreateRunPart(other, RunPart::review);
+        CreateRunPart(other, RunPart::review_fallback);
+        CreateRunPart(other, RunPart::capture, cam_a);
+        CreateRunPart(other, RunPart::quarantine_capture, cam_a);
+        Check(CreateRunPartExclusive(other, RunPart::recalibration), "recalibration is made in the other run");
+        Check(CreateRunPartExclusive(other, RunPart::recalibration_review), "and so is its review folder");
+        const auto png_before = Snapshot(other.Path());
+        for (const RunPart part : {RunPart::transport, RunPart::state, RunPart::review, RunPart::review_fallback, RunPart::recalibration_review}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, none, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a part other than recalibration is refused");
+            Check(Throws([&] { (void)OpenExclusiveStream(other, part, none, Name("seam-crops"), FileSuffix::png); }),
+                "a .png stream in a part other than recalibration is refused");
+        }
+        for (const RunPart part : {RunPart::capture, RunPart::quarantine_capture}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, cam_a, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a capture part is refused");
+        }
+        Check(Snapshot(other.Path()) == png_before, "and no file or folder is made by those refusals");
+        WriteRunFileExclusive(other, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        Check(ReadAll(other.Path() / "recalibration" / "seam-crops.png") == png, "while the recalibration part still takes a .png");
+    }
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, Name("CAM-A"), Name("x"), FileSuffix::json, report);
+    }), "a file in recalibration given an alias is refused");
+
+    // Nothing else was made.
+    const auto tree = Snapshot(run.Path());
+    Check(tree.size() == 4 && tree.count("recalibration") == 1 && tree.count("recalibration/review") == 1 &&
+        tree.count("recalibration/recalibration-report.json") == 1 && tree.count("recalibration/seam-crops.png") == 1,
+        "the run holds the two folders and the two files and nothing else");
+
+    // A junction in place of recalibration is not followed: the folder counts as there (false) and nothing is written through it.
+    {
+        const RecordRun linked = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
+        const fs::path outside = fixture.Box().Child("outside");
+        fs::create_directory(outside);
+        ScopedDirectoryJunction junction(linked.Path() / "recalibration", outside);
+        Check(!CreateRunPartExclusive(linked, RunPart::recalibration), "a junction under the name counts as there");
+        Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(linked, RunPart::recalibration_review); }),
+            "recalibration_review under a junction is refused");
+        Check(Throws([&] {
+            WriteRunFileExclusive(linked, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        }), "a file under a junction is refused");
+        Check(fs::is_empty(outside), "nothing is written through the junction");
+    }
+}
 
 void TestPersistOutcomes() {
     RecordFixture fixture;
@@ -1030,6 +1122,24 @@ fs::path BaseForRootLength(const TempSandbox& box, std::size_t wanted) {
     return box.Root() / std::string(padding, 'p') / "A0CameraStitcher";
 }
 
+// The places of a calibration job fit under a root at the limit.
+void TestRecalibrationLengths() {
+    constexpr std::size_t kLimit = 166;
+    TempSandbox box;
+    seam::SetDriveType(3);
+    seam::SetKnownFolderBase(BaseForRootLength(box, kLimit));
+    const TrustedRecordRoot root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1234567890"));
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made under a root at the limit");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made under a root at the limit");
+    const std::optional<SafeName> none;
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, Bytes("{}"));
+    const fs::path longest_review_file = run.Path() / "recalibration" / "review" / "uncalibrated-review.json.partial";
+    Check(longest_review_file.native().size() == kLimit + 89, "the longest path of the review folder is 89 under the root");
+    Check(longest_review_file.native().size() <= 259, "the review folder's longest path fits");
+}
+
 void TestLengths() {
     constexpr std::size_t kLimit = 166; // 259, the longest path that fits, minus the longest relative path of the store (93)
     TempSandbox box;
@@ -1078,6 +1188,309 @@ void TestLengths() {
         seam::SetKnownFolderBase(base);
         Check(ThrowsAs<RecordStoreError>([] { (void)TrustedRecordRoot::ForKnownFolder(); }), "a root of 201 characters is refused");
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The settings entrance (agent_settings.hpp)
+
+constexpr std::string_view kRevisions = "wpd-fixed-composite-revisions";
+constexpr std::string_view kMarks = "wpd-recalibration-marks";
+
+// <known folder>\phase0 with the revisions folder and the first revision, as a technician's first set-up leaves them.
+fs::path MakeSettingsFolder(const RecordFixture& fixture, bool with_revisions = true) {
+    const fs::path phase0 = fixture.Base() / "phase0";
+    fs::create_directories(phase0);
+    if (with_revisions) {
+        fs::create_directories(phase0 / std::string(kRevisions));
+        PlaceFile(phase0 / std::string(kRevisions) / "r000001.json", "first");
+    }
+    return phase0;
+}
+
+TrustedSettingsRoot SettingsRootOf(const RecordFixture& fixture) {
+    const TrustedRecordRoot records = fixture.Root();
+    return TrustedSettingsRoot::ForSameKnownFolder(records);
+}
+
+// The text of the RecordStoreError that an action throws; empty when it throws nothing (or something else).
+std::string RefusalText(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (const RecordStoreError& error) {
+        return error.what();
+    } catch (...) {
+    }
+    return {};
+}
+
+std::string Sixteen(const std::vector<unsigned char>& bytes) {
+    return a0::phase0::Sha256Hex(bytes).substr(0, 16);
+}
+
+void TestSettingsTypes() {
+    static_assert(!std::is_constructible_v<TrustedSettingsRoot, fs::path>);
+    static_assert(!std::is_default_constructible_v<TrustedSettingsRoot>);
+    static_assert(!std::is_convertible_v<TrustedSettingsRoot, TrustedRecordRoot>);
+    static_assert(!std::is_convertible_v<TrustedRecordRoot, TrustedSettingsRoot>);
+    static_assert(!std::is_constructible_v<RevisionNumber, std::uint32_t>);
+    static_assert(!std::is_constructible_v<ProfileSha256, std::string>);
+    Check(!RevisionNumber::Check(0), "revision number 0 is refused");
+    Check(RevisionNumber::Check(1) && RevisionNumber::Check(1)->Value() == 1, "revision number 1 is accepted");
+    Check(RevisionNumber::Check(999999) && RevisionNumber::Check(999999)->Value() == 999999, "revision number 999999 is accepted");
+    Check(!RevisionNumber::Check(1000000), "revision number 1000000 is refused");
+    const std::string good(64, 'a');
+    Check(ProfileSha256::Check(good) && ProfileSha256::Check(good)->Str() == good, "a lower-case 64 digit hash is accepted");
+    Check(!ProfileSha256::Check(std::string(63, 'a')), "63 digits are refused");
+    Check(!ProfileSha256::Check(std::string(65, 'a')), "65 digits are refused");
+    Check(!ProfileSha256::Check(std::string(64, 'A')), "upper-case digits are refused");
+    Check(!ProfileSha256::Check(std::string(63, 'a') + "g"), "a non-hex digit is refused");
+    Check(!ProfileSha256::Check(""), "an empty hash is refused");
+}
+
+void TestSettingsRoot() {
+    {
+        RecordFixture fixture;
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "the settings root is refused when phase0 is not there");
+        Check(!Exists(fixture.Base() / "phase0"), "a refused settings root makes nothing");
+    }
+    {
+        RecordFixture fixture;
+        const fs::path phase0 = MakeSettingsFolder(fixture);
+        const auto before = Snapshot(fixture.Base());
+        const TrustedSettingsRoot root = SettingsRootOf(fixture);
+        Check(root.Path() == phase0, "the settings root is phase0 beside the capture records root");
+        Check(Snapshot(fixture.Base()) == before, "making the settings root makes and writes nothing");
+        const TrustedRecordRoot records = fixture.Root();
+        Check(!IsUnder(records.Path(), root.Path()) && !IsUnder(root.Path(), records.Path()), "the two roots do not overlap");
+    }
+    {
+        RecordFixture fixture;
+        fs::create_directories(fixture.Base());
+        PlaceFile(fixture.Base() / "phase0", "a file");
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "phase0 that is a file is refused");
+    }
+    {
+        RecordFixture fixture;
+        fs::create_directories(fixture.Base());
+        const fs::path outside = fixture.Box().Child("elsewhere");
+        fs::create_directories(outside);
+        ScopedDirectoryJunction junction(fixture.Base() / "phase0", outside);
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "phase0 that is a junction is refused");
+    }
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "a settings root on a drive that is not fixed is refused");
+        seam::SetDriveType(3);
+        Check(!Throws([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }), "and accepted again on a fixed drive");
+    }
+    // The refusal of the settings root says it is the settings root that cannot be used, and that of the capture records root is as it was.
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(RefusalText([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }) ==
+                "settings root cannot be used: it is not on a fixed local drive",
+            "the settings root's refusal starts with the settings root");
+        Check(RefusalText([] { (void)TrustedRecordRoot::ForKnownFolder(); }) ==
+                "capture record root cannot be used: it is not on a fixed local drive",
+            "and the capture records root's refusal is unchanged");
+        seam::SetDriveType(3);
+    }
+}
+
+void TestSettingsRevision() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const fs::path revisions = phase0 / std::string(kRevisions);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const auto number = [](std::uint32_t value) { return *RevisionNumber::Check(value); };
+    const std::vector<unsigned char> second = Bytes("{\"second\":true}\n");
+
+    Check(PublishRevisionExclusive(root, number(2), second) == SettingsPublished::placed, "revision 2 is placed");
+    Check(ReadAll(revisions / "r000002.json") == second, "revision 2 is r000002.json with the bytes");
+    const auto after_second = Snapshot(phase0);
+    Check(after_second.size() == 3, "a placed revision leaves no partial file: revisions, r000001 and r000002");
+
+    Check(PublishRevisionExclusive(root, number(2), second) == SettingsPublished::same_bytes, "the same bytes under the name are done");
+    Check(Snapshot(phase0) == after_second, "and nothing is written");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(2), Bytes("other")); }), "other bytes under the name are refused");
+    Check(ReadAll(revisions / "r000002.json") == second, "and the first file stays");
+    Check(Snapshot(phase0) == after_second, "and nothing else is written");
+
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), second); }), "a number is never skipped");
+    Check(!Exists(revisions / "r000004.json"), "a skipped number makes no file");
+
+    // The first revision is not made here, whether or not a file is under that name.
+    {
+        const auto before_first = Snapshot(phase0);
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), second); }), "revision 1 with other bytes under the name is refused");
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), Bytes("first")); }), "revision 1 with the same bytes is refused too");
+        Check(Snapshot(phase0) == before_first, "and nothing is written for revision 1");
+        Check(ReadAll(revisions / "r000001.json") == Bytes("first"), "and the first revision stays as it was");
+    }
+
+    // A partial file that an earlier failure left does not stand in the way, and stays.
+    PlaceFile(revisions / "r000003.json.0000000000000000.partial", "left over");
+    Check(PublishRevisionExclusive(root, number(3), second) == SettingsPublished::placed, "a left-over partial file does not stop a revision");
+    Check(ReadAll(revisions / "r000003.json.0000000000000000.partial") == Bytes("left over"), "and it is left as it was");
+
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), {}); }), "an empty revision is refused");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), std::vector<unsigned char>(16 * 1024 + 1, 'x')); }),
+        "a revision over 16 KiB is refused");
+    Check(PublishRevisionExclusive(root, number(4), std::vector<unsigned char>(16 * 1024, 'x')) == SettingsPublished::placed,
+        "a revision of 16 KiB is accepted");
+
+    // Something that is not a plain file under the name.
+    fs::create_directory(revisions / "r000005.json");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(5), second); }), "a folder under the name is refused");
+    Check(fs::is_directory(revisions / "r000005.json"), "and stays");
+
+    // No revisions folder: nothing is made.
+    {
+        RecordFixture bare;
+        (void)MakeSettingsFolder(bare, false);
+        const TrustedSettingsRoot bare_root = SettingsRootOf(bare);
+        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(2), second); }), "the revisions folder is not made");
+        Check(!Exists(bare.Base() / "phase0" / std::string(kRevisions)), "and it is not there");
+    }
+    // The revisions folder is a junction: nothing is written through it.
+    {
+        RecordFixture linked;
+        const fs::path linked_phase0 = linked.Base() / "phase0";
+        fs::create_directories(linked_phase0);
+        const fs::path outside = linked.Box().Child("outside-revisions");
+        fs::create_directories(outside);
+        PlaceFile(outside / "r000001.json", "first");
+        ScopedDirectoryJunction junction(linked_phase0 / std::string(kRevisions), outside);
+        const TrustedSettingsRoot linked_root = SettingsRootOf(linked);
+        Check(Throws([&] { (void)PublishRevisionExclusive(linked_root, number(2), second); }), "a junction as the revisions folder is refused");
+        Check(Snapshot(outside).size() == 1, "nothing is written through the junction");
+    }
+}
+
+void TestSettingsProfile() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::vector<unsigned char> profile = Bytes("{\"profile\":\"bytes\"}\n");
+    const std::string expected = "wpd-fixed-composite-profile-" + Sixteen(profile) + ".json";
+
+    Check(PublishProfileCopyExclusive(root, profile) == expected, "the profile copy is named by the first 16 digits of its SHA-256");
+    Check(ReadAll(phase0 / expected) == profile, "and holds the bytes");
+    const auto after = Snapshot(phase0);
+    Check(PublishProfileCopyExclusive(root, profile) == expected, "the same bytes again are done and give the same name");
+    Check(Snapshot(phase0) == after, "and nothing is written");
+
+    // Other bytes under that name are not ours to replace.
+    const std::vector<unsigned char> other = Bytes("{\"profile\":\"other\"}\n");
+    PlaceFile(phase0 / ("wpd-fixed-composite-profile-" + Sixteen(other) + ".json"), "not the profile");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, other); }), "other bytes under the name are refused");
+    Check(ReadAll(phase0 / ("wpd-fixed-composite-profile-" + Sixteen(other) + ".json")) == Bytes("not the profile"), "and the file stays");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, {}); }), "an empty profile is refused");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, std::vector<unsigned char>(256 * 1024 + 1, 'p')); }),
+        "a profile over 256 KiB is refused");
+}
+
+void TestSettingsMark() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const fs::path marks = phase0 / std::string(kMarks);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::string profile_text = "0123456789abcdef" + std::string(48, 'b');
+    const ProfileSha256 profile = *ProfileSha256::Check(profile_text);
+    const std::vector<unsigned char> mark = Bytes("{\"mark\":1}\n");
+
+    Check(!Exists(marks), "there is no marks folder yet");
+    Check(PublishRecalibrationMarkExclusive(root, profile, mark) == SettingsPublished::placed, "the mark is placed");
+    Check(fs::is_directory(marks), "the marks folder is made by the first mark");
+    Check(ReadAll(marks / "0123456789abcdef.json") == mark, "the mark is named by the first 16 digits of the profile");
+    const auto after = Snapshot(phase0);
+    Check(PublishRecalibrationMarkExclusive(root, profile, mark) == SettingsPublished::same_bytes, "the same bytes are done");
+    Check(Snapshot(phase0) == after, "and nothing is written");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, Bytes("{\"mark\":2}\n")); }), "other bytes are refused");
+    Check(ReadAll(marks / "0123456789abcdef.json") == mark, "and the mark stays");
+    // A profile that shares the first 16 digits with another and not the rest names the same file: the bytes decide.
+    const ProfileSha256 same_head = *ProfileSha256::Check("0123456789abcdef" + std::string(48, 'c'));
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, same_head, Bytes("{\"mark\":3}\n")); }),
+        "a profile with the same first 16 digits and other bytes is refused");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, {}); }), "an empty mark is refused");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, std::vector<unsigned char>(1025, 'm')); }),
+        "a mark over 1 KiB is refused");
+
+    // The marks folder is a file, or a junction.
+    {
+        RecordFixture file_case;
+        const fs::path file_phase0 = MakeSettingsFolder(file_case);
+        PlaceFile(file_phase0 / std::string(kMarks), "a file");
+        const TrustedSettingsRoot file_root = SettingsRootOf(file_case);
+        Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(file_root, profile, mark); }), "a file as the marks folder is refused");
+        Check(ReadAll(file_phase0 / std::string(kMarks)) == Bytes("a file"), "and stays");
+    }
+    {
+        RecordFixture link_case;
+        const fs::path link_phase0 = MakeSettingsFolder(link_case);
+        const fs::path outside = link_case.Box().Child("outside-marks");
+        fs::create_directories(outside);
+        ScopedDirectoryJunction junction(link_phase0 / std::string(kMarks), outside);
+        const TrustedSettingsRoot link_root = SettingsRootOf(link_case);
+        Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(link_root, profile, mark); }), "a junction as the marks folder is refused");
+        Check(Snapshot(outside).empty(), "nothing is written through the junction");
+    }
+}
+
+// What the entrance can make under the settings folder: the three places and nothing else, whatever is asked in what order.
+void TestSettingsOnlyThreePlaces() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::vector<unsigned char> profile = Bytes("{\"profile\":1}\n");
+    const ProfileSha256 hash = *ProfileSha256::Check(a0::phase0::Sha256Hex(profile));
+    (void)PublishRecalibrationMarkExclusive(root, hash, Bytes("{\"mark\":1}\n"));
+    const std::string profile_name = PublishProfileCopyExclusive(root, profile);
+    (void)PublishRevisionExclusive(root, *RevisionNumber::Check(2), Bytes("{\"revision\":2}\n"));
+
+    std::set<std::string> names;
+    for (const auto& [name, kind] : Snapshot(phase0)) {
+        (void)kind;
+        names.insert(name);
+    }
+    const std::set<std::string> expected{
+        std::string(kRevisions), std::string(kRevisions) + "/r000001.json", std::string(kRevisions) + "/r000002.json",
+        profile_name, std::string(kMarks), std::string(kMarks) + "/" + hash.Str().substr(0, 16) + ".json"};
+    Check(names == expected, "phase0 holds the revisions, the profile copy and the mark and nothing else");
+    for (const char* technician_file : {"camera-map-wpd.json", "wpd-merge-policy.json", "wpd-mount-orientation.json",
+             "wpd-registration-policy.json", "wpd-fixed-composite-condition.json"}) {
+        Check(!Exists(phase0 / technician_file), std::string("the entrance does not make ") + technician_file);
+    }
+    Check(!Exists(fixture.Base() / "operator-wpd"), "the entrance does not make the capture records root");
+}
+
+// A root at the limit of the capture records root leaves room for the longest settings path.
+void TestSettingsLengths() {
+    TempSandbox box;
+    seam::SetDriveType(3);
+    seam::SetKnownFolderBase(BaseForRootLength(box, 166));
+    const TrustedRecordRoot records = TrustedRecordRoot::ForKnownFolder();
+    fs::create_directories(records.Path().parent_path() / "phase0" / std::string(kRevisions));
+    PlaceFile(records.Path().parent_path() / "phase0" / std::string(kRevisions) / "r000001.json", "first");
+    const TrustedSettingsRoot root = TrustedSettingsRoot::ForSameKnownFolder(records);
+    const fs::path longest = root.Path() / "wpd-fixed-composite-profile-0123456789abcdef.json.0123456789abcdef.partial";
+    Check(longest.native().size() == root.Path().native().size() + 75, "the longest settings path is 75 under the root");
+    Check(longest.native().size() <= 259, "and fits");
+    Check(!Throws([&] { (void)PublishProfileCopyExclusive(root, Bytes("{\"p\":1}\n")); }), "a profile is placed under the longest root");
+    Check(!Throws([&] { (void)PublishRevisionExclusive(root, *RevisionNumber::Check(2), Bytes("{\"r\":2}\n")); }),
+        "a revision is placed under the longest root");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1507,6 +1920,8 @@ int main() {
     RunTest("TestFailureTextHasNoPath", TestFailureTextHasNoPath);
     RunTest("TestStreamAndCallbackFailures", TestStreamAndCallbackFailures);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
+    RunTest("TestRecalibrationParts", TestRecalibrationParts);
+    RunTest("TestRecalibrationLengths", TestRecalibrationLengths);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);
@@ -1515,6 +1930,13 @@ int main() {
     RunTest("TestHoldStoreJunctions", TestHoldStoreJunctions);
     RunTest("TestRootChecks", TestRootChecks);
     RunTest("TestLengths", TestLengths);
+    RunTest("TestSettingsTypes", TestSettingsTypes);
+    RunTest("TestSettingsRoot", TestSettingsRoot);
+    RunTest("TestSettingsRevision", TestSettingsRevision);
+    RunTest("TestSettingsProfile", TestSettingsProfile);
+    RunTest("TestSettingsMark", TestSettingsMark);
+    RunTest("TestSettingsOnlyThreePlaces", TestSettingsOnlyThreePlaces);
+    RunTest("TestSettingsLengths", TestSettingsLengths);
     RunTest("TestDeadlineAtEveryCheck", TestDeadlineAtEveryCheck);
     RunTest("TestPublishWithoutReplace", TestPublishWithoutReplace);
     RunTest("TestJpegChecks", TestJpegChecks);

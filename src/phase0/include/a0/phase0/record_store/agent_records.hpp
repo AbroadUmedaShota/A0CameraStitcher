@@ -191,6 +191,8 @@ private:
 //   state               the folder state under the run
 //   review              the folder review under the run
 //   review_fallback     the folder review-fallback under the run
+//   recalibration       the folder recalibration under the run (the record of one calibration job)
+//   recalibration_review  the folder review under recalibration (the sample composite of that job)
 // capture and quarantine_capture need an alias; the others take none.
 enum class RunPart {
     transport,
@@ -199,12 +201,15 @@ enum class RunPart {
     state,
     review,
     review_fallback,
+    recalibration,
+    recalibration_review,
 };
 
 enum class FileSuffix {
     json,        // .json
     bin,         // .bin
     jpg_partial, // .jpg.partial
+    png,         // .png (only in the recalibration part; any other part refuses it)
 };
 
 // Makes the folder of a part (and its parents). Checks the chain from the volume down again before and after.
@@ -212,6 +217,12 @@ void CreateRunPart(
     const RecordRun& run,
     RunPart part,
     const std::optional<SafeName>& alias = std::nullopt);
+
+// Makes the folder of a part that takes no alias, and only that folder: its parent must be there already (the folder of the run for
+// recalibration, recalibration for recalibration_review). Returns false, and makes nothing, when the folder is there already (a
+// folder that appeared since the caller looked is not the caller's). Checks the chain from the volume down before and after, as
+// CreateRunPart does.
+[[nodiscard]] bool CreateRunPartExclusive(const RecordRun& run, RunPart part);
 
 // Writes one new file in a part, exclusively: fails when anything exists under the name, and never follows a link.
 void WriteRunFileExclusive(

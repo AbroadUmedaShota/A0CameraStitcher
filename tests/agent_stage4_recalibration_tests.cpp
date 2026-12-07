@@ -1,0 +1,2231 @@
+// The one-button recalibration of the camera agent, without a camera: what the agent's job, confirmation and composite do on files in a
+// temporary folder, and what the agent's words and tables say against the flow, the mark, the text and the samples of the pipe (v4).
+// Nothing outside the temporary folder is read or written; the known folder of the application data is the store's test answer.
+//
+//  - Tables: every table that the pipe's codec holds a second time (the stages, the actions, the refusal codes and their order, the
+//    verdicts, the kinds of an unchecked calibration, the five marks, the kinds of a row, the purposes of a capture, the limits, the 26
+//    sentences of a refusal) against the header that makes it (the flow, the mark, the text, the capture), and against the samples.
+//  - The agent's words against the samples: the entry rows, the rows, the choices and the calibration in force that the desk makes in
+//    each stage that it can reach without a job, against the sample of that stage.
+//  - The job through the development window's sink and through the agent's sink, with the same request: the verdict, the findings, the
+//    screen lines, the candidate, the log, the five records and the sample composite are the same bytes (real computation on rendered
+//    pictures for one scene, stand-in computations for the others).
+//  - The confirmation through the window's sink and the agent's sink, from the same settings folder: the same tree after it (the
+//    revision, the copy of the profile, the mark) and the same record of the confirmation.
+//  - The mark that the shared reader answers for the scenes of the design (a chain with and without a record, an earlier record of the
+//    window, a record that cannot be read), and the fields that the new revision carries over from the one it was made from.
+//  - The desk through its whole way, on the agent's sinks, with stand-in pictures: nothing is written before a person decides; only the
+//    decision to use writes, once; the composite after the decision is the composite that the development window's assembly makes of the
+//    same originals, with the geometry of the shot, the condition then in force and the position that C was drawn with at the shot (given
+//    only while that condition is the one it belongs to: a calibration that was used drops it, a position set by hand with it); a flow
+//    that ends without a decision to use leaves the settings as they were. The window's assembly is a copy in this file
+//    (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake holds that copy against the window's own text.
+//    A drawing shot that only a deadline stopped is composed by both screens through the same assembly, and compared the same way.
+//  - What the two screens judge alike: how a shot ended (the shared RecalibrationCaptureEndOf against the agent's EndCalibrationShot, every
+//    combination), and the row, the record and the log line of a composite made while the calibration in force is unchecked (the agent's pair
+//    capture and its decided composite against what the window's pair capture and decided pair say).
+// Arguments: 1 the repository root, 2 the shared rig profile v2 fixture folder, 3 (optional) a folder to write the summary of the scenes
+// to, for the comparison of two builds.
+#include "a0/common/protocol_json.hpp"
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/rig_profile_v2.hpp"
+#include "a0/m2/experimental/fixed_composite_profile_common.hpp"
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "a0/phase0/experimental/recalibration_job.hpp"
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v4_press_judge.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v4_session.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v4_text.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/agent_settings.hpp"
+#include "a0/phase0/sha256_hex.hpp"
+#include "record_root_test_seam.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace rs = a0::phase0::record_store;
+namespace seam = a0::phase0::record_store::test_seam;
+namespace m2e = a0::m2::experimental;
+namespace rc = a0::m2::experimental::recalibration;
+namespace cr = a0::m2::experimental::content_registration;
+namespace render = a0::m2::render;
+namespace ps = a0::phase0::experimental::pair_synthetic;
+namespace json = a0::common::protocol_json;
+using namespace a0::phase0::experimental;
+namespace names = a0::phase0::experimental::wpd_agent_v4_session_detail;
+
+int checks = 0;
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    ++checks;
+    if (!condition) {
+        ++failures;
+        std::cerr << "FAIL: " << message << '\n';
+    }
+}
+
+struct JsonFailure {
+    [[noreturn]] static void Fail(std::string_view code, std::string_view) { throw std::invalid_argument("test json " + std::string(code)); }
+};
+json::JsonValue Tree(const std::string& text) { return json::BasicJsonParser<JsonFailure>(text).Parse(); }
+const json::JsonValue& At(const json::JsonValue& value, const char* key) { return value.object.at(key); }
+
+std::string ReadAll(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+void PlaceFile(const fs::path& path, std::string_view text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+bool Exists(const fs::path& path) {
+    std::error_code ignored;
+    return fs::exists(fs::symlink_status(path, ignored));
+}
+std::string HashOf(const std::string& text) { return ps::Hash()(std::vector<unsigned char>(text.begin(), text.end())); }
+
+// Every path under a folder with the bytes of every file: two snapshots are equal when nothing was added, removed or changed.
+std::map<std::string, std::string> Snapshot(const fs::path& folder) {
+    std::map<std::string, std::string> result;
+    std::error_code error;
+    for (fs::recursive_directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        const std::string relative = it->path().lexically_relative(folder).generic_string();
+        std::error_code type_error;
+        result[relative] = it->is_directory(type_error) ? std::string("dir") : "file:" + ReadAll(it->path());
+    }
+    return result;
+}
+// The files only (no folder names), under a folder, with their bytes.
+std::map<std::string, std::string> Files(const fs::path& folder) {
+    std::map<std::string, std::string> result;
+    for (const auto& [name, bytes] : Snapshot(folder))
+        if (bytes != "dir") result[name] = bytes;
+    return result;
+}
+bool HasKeyWithSameBytes(const std::map<std::string, std::string>& after, const std::map<std::string, std::string>& before) {
+    for (const auto& [name, bytes] : before) {
+        const auto found = after.find(name);
+        if (found == after.end() || found->second != bytes) return false;
+    }
+    return true;
+}
+bool Throws(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (...) {
+        return true;
+    }
+    return false;
+}
+
+fs::path repository_root;
+fs::path summary_folder;
+std::string rig_fixture;
+
+// A temporary folder that stands for the application data folder: the store's known folder is <root>\A0CameraStitcher.
+class Sandbox final {
+public:
+    Sandbox() {
+        static std::atomic<unsigned long long> sequence{};
+        parent_ = fs::absolute(fs::temp_directory_path()).lexically_normal();
+        if (parent_.filename().empty()) parent_ = parent_.parent_path();
+        root_ = parent_ / ("a0-agent-recal-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+            std::to_string(++sequence));
+        fs::create_directory(root_);
+        base_ = root_ / "A0CameraStitcher";
+        fs::create_directories(base_ / "phase0");
+        seam::SetKnownFolderBase(base_);
+        seam::SetDriveType(3);
+    }
+    ~Sandbox() {
+        std::error_code ignored;
+        const fs::path normalized = fs::absolute(root_).lexically_normal();
+        if (normalized.parent_path() == parent_ && normalized.filename().native().starts_with(L"a0-agent-recal-")) fs::remove_all(normalized, ignored);
+    }
+    Sandbox(const Sandbox&) = delete;
+    Sandbox& operator=(const Sandbox&) = delete;
+    [[nodiscard]] const fs::path& Root() const noexcept { return root_; }
+    [[nodiscard]] const fs::path& Base() const noexcept { return base_; }
+    [[nodiscard]] fs::path Settings() const { return base_ / "phase0"; }
+    [[nodiscard]] fs::path Folder(const std::string& name) const {
+        const auto path = root_ / name;
+        fs::create_directories(path);
+        return path;
+    }
+
+private:
+    fs::path parent_, root_, base_;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The rig, the settings and the pictures (the scenes of the job's own tests: a rig whose camera B can be moved 30 mm along the sheet)
+// ---------------------------------------------------------------------------------------------------------------------------------
+std::string RigText() {
+    using ps::detail::WithMatrix;
+    return WithMatrix(WithMatrix(rig_fixture, 0, {10, 0, 100, 0, 10, 100}), 1, {10, 0, -5660, 0, 10, 100});
+}
+render::OutputRaster Raster() { return ps::Raster(560000, 100000, 740000, 260000, 254); }
+
+// A settings folder with the profile and the revision r000001. `lower_limit`: the revision carries the lower limit of the correction from the photos.
+fs::path MakeSettingsIn(const fs::path& folder, bool lower_limit) {
+    auto condition = ps::SampleCondition(folder, RigText(), m2e::MountOrientation::normal, Raster());
+    condition.registration.envelope = {5, 1, 0.5, 2};
+    condition.registration.surface_envelope = m2e::SurfaceEnvelope{10, 2};
+    condition.registration.limits.convergence_px = 0.05;
+    condition.registration.limits.minimum_unique_blocks = 2;
+    if (lower_limit) condition.registration.photo_correction = m2e::FixedCompositeConditionV3::Registration::PhotoCorrection{0.5};
+    m2e::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = folder / std::string(m2e::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2e::WriteFixedCompositeConditionV3(revisions, condition);
+    return folder;
+}
+std::optional<m2e::LoadedFixedCompositeConditionV3> Active(const fs::path& settings) {
+    return m2e::LoadActiveFixedCompositeRevisionV3(settings / std::string(m2e::kFixedCompositeRevisionFolderName), ps::Hash());
+}
+void CopyFolder(const fs::path& from, const fs::path& to) { fs::copy(from, to, fs::copy_options::recursive); }
+
+render::Matrix3 MatrixOf(const render::CameraProjection& c) { return c.document_to_image; }
+render::Point Project(const render::Matrix3& h, render::Point x) {
+    render::Point p{};
+    if (!render::TryTransform(h, x, p)) throw std::runtime_error("projection failed");
+    return p;
+}
+// The pose of B for a camera moved by `shift_mm` along the sheet's x, found on the model.
+cr::PoseParameters PoseForShift(const render::CameraProjection& camera_b, double shift_mm) {
+    const cr::PoseModel model(camera_b);
+    const render::Point x0{934, 236};
+    const auto target = Project(MatrixOf(camera_b), {x0.x - shift_mm, x0.y});
+    const auto at = [&](double tx) { return Project(model.CameraHomography(cr::PoseParameters{0, 0, 0, tx, 0, 0}), x0).x - target.x; };
+    double a = 0, b = 1;
+    for (int i = 0; i < 6; ++i) {
+        const double fa = at(a), fb = at(b);
+        if (fa == fb) break;
+        const double c = b - fb * (b - a) / (fb - fa);
+        a = b;
+        b = c;
+    }
+    return cr::PoseParameters{0, 0, 0, b, 0, 0};
+}
+
+// The stand-in for the computation: the real pieces after the estimate (the candidate and its creation check) on a proposal that says
+// "verified". `unusable`: the creation check could not be made, which the job turns into an unchecked calibration; `displacement`,
+// `no_overlap` and `tilt` are refusals.
+enum class Fake { ready, unchecked_profile, displacement, no_overlap, tilt };
+constexpr const char* kRecord = "{\"schema\":\"test-record\"}";
+rc::Proposal FakeProposal(Fake mode, const rc::Inputs& in) {
+    if (in.progress)
+        for (const auto stage : {rc::Stage::wide_search, rc::Stage::fine_fit}) in.progress(stage);
+    rc::Proposal p;
+    if (mode == Fake::no_overlap) {
+        p.refusals = {rc::Refusal::no_overlap};
+        p.refusal_reason[rc::Refusal::no_overlap] = "insufficient-tiles";
+        p.wide_performed = true;
+        p.wide.determined = false;
+        p.wide.reason = "insufficient-tiles";
+        p.detail = "wide search: insufficient-tiles";
+        return p;
+    }
+    const auto parent = a0::m2::RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
+    const auto pose = PoseForShift(parent.camera_b, 30.0);
+    const rc::ProfileFit fit{0.1, 0.3, 50};
+    p = rc::ProposeFromPose(in, pose, fit, kRecord);
+    p.wide_performed = true;
+    p.wide.determined = true;
+    p.wide.tiles_agreed = 21;
+    p.wide.correspondences = 14;
+    p.wide.pose = cr::PoseParameters{0, 0, 0.8, 30.0, -1.7, 0};
+    p.wide.residual_rms_mm = 1.25;
+    p.wide.residual_max_mm = 3.5;
+    p.fine_raster = in.active.raster;
+    if (in.progress) in.progress(rc::Stage::verify);
+    p.estimate.state = cr::RegistrationState::verified;
+    p.estimate.has_estimate = true;
+    p.verification.performed = true;
+    p.verification.limit_px = in.active.registration.limits.convergence_px;
+    p.verification.state = cr::RegistrationState::verified;
+    p.verification.passed = true;
+    switch (mode) {
+    case Fake::ready:
+        p.ready = p.candidate.has_value() && p.refusals.empty();
+        break;
+    case Fake::unchecked_profile:
+        p.candidate.reset();
+        p.ready = false;
+        p.refusals = {rc::Refusal::reestimate_not_verified};
+        p.verification.state = cr::RegistrationState::undetermined;
+        p.verification.passed = false;
+        p.verification.reasons = {"too-few-points"};
+        p.verification.evidence.rival_anchor_support = 0;
+        p.verification.evidence.outer_iterations = 1;
+        break;
+    case Fake::displacement:
+        p.candidate.reset();
+        p.ready = false;
+        p.refusals = {rc::Refusal::reestimate_displacement};
+        p.verification.passed = false;
+        p.verification.seam_displacement_px = 3.0;
+        break;
+    case Fake::tilt:
+        p.candidate.reset();
+        p.ready = false;
+        p.refusals = {rc::Refusal::estimate_not_verified, rc::Refusal::tilt_exceeded};
+        p.estimate.state = cr::RegistrationState::out_of_envelope;
+        p.estimate.reasons = {"residual-shape"};
+        break;
+    case Fake::no_overlap:
+        break;
+    }
+    return p;
+}
+rc::MatGridReading FakeReading(std::size_t camera) {
+    const double d = static_cast<double>(camera) + 1.0;
+    rc::MatGridReading r;
+    r.measured = true;
+    r.lattice_to_plane = {0.0101 * d, 0.00031 * d, -0.2127 * d, -0.00027 * d, 0.0099 * d, -0.1043 * d, 0.000001 * d, -0.0000007 * d, 1.0};
+    r.tilt_deg_by_method = {1.25 * d, 1.3 * d, 1.21 * d};
+    r.tilt_deg = 1.25 * d;
+    r.method_spread_deg = 0.0937 * d;
+    r.fit = rc::ProfileFit{0.41 * d, 1.73 * d, static_cast<unsigned>(2000 + camera)};
+    r.visible_fraction = 0.35 * d;
+    r.lines = {static_cast<unsigned>(21 + camera), static_cast<unsigned>(17 + camera)};
+    r.settle_step_px = 0.0123 * d;
+    for (int k = 0; k < 5 + static_cast<int>(camera); ++k)
+        r.nodes.push_back(rc::mat::IntersectionNode{k - 2, 3 * k - 1, rc::mat::Point{0.01 * k * d - 0.07, -0.02 * k * d + 0.031}});
+    return r;
+}
+RecalibrationComputation FakeComputation(Fake mode) {
+    RecalibrationComputation c;
+    c.propose = [mode](const rc::Inputs& in) { return FakeProposal(mode, in); };
+    c.measure_grid = [](const render::BgrImage&, std::string_view alias, const render::CameraProjection&) {
+        return FakeReading(alias == "CAM-A" ? 0 : 1);
+    };
+    c.propose_from_mat = [mode](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>&, const std::array<std::string, 2>&, std::int64_t) {
+        return FakeProposal(mode, in);
+    };
+    return c;
+}
+
+// The pictures of the real computation: a paper with a texture that both cameras see (camera A moved 20 mm and camera B 50 mm).
+struct Texture {
+    static constexpr double kLeft = -30, kTop = -30;
+    struct Octave {
+        double spacing, amplitude;
+        int columns, rows;
+        std::vector<float> nodes;
+    };
+    std::vector<Octave> octaves;
+    explicit Texture(std::uint64_t seed) {
+        const double widths[]{10.0, 4.0, 1.6};
+        const double amplitudes[]{70.0, 55.0, 45.0};
+        std::uint64_t state = seed;
+        const auto next = [&] {
+            state += 0x9e3779b97f4a7c15ull;
+            std::uint64_t z = state;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+            z ^= z >> 31;
+            return z;
+        };
+        for (int k = 0; k < 3; ++k) {
+            Octave o{widths[k], amplitudes[k], static_cast<int>(1400 / widths[k]) + 3, static_cast<int>(560 / widths[k]) + 3, {}};
+            o.nodes.resize(static_cast<std::size_t>(o.columns) * static_cast<std::size_t>(o.rows));
+            for (auto& v : o.nodes) v = static_cast<float>(static_cast<double>(next() >> 11) / 9007199254740992.0 * 2.0 - 1.0);
+            octaves.push_back(std::move(o));
+        }
+    }
+    [[nodiscard]] double operator()(double x, double y) const {
+        double value = 128;
+        for (const auto& o : octaves) {
+            const double gx = (x - kLeft) / o.spacing, gy = (y - kTop) / o.spacing;
+            const int ix = std::clamp(static_cast<int>(std::floor(gx)), 0, o.columns - 2), iy = std::clamp(static_cast<int>(std::floor(gy)), 0, o.rows - 2);
+            const double tx = std::clamp(gx - ix, 0.0, 1.0), ty = std::clamp(gy - iy, 0.0, 1.0);
+            const double sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+            const auto node = [&](int cx, int cy) {
+                return static_cast<double>(o.nodes[static_cast<std::size_t>(cy) * static_cast<std::size_t>(o.columns) + static_cast<std::size_t>(cx)]);
+            };
+            const double top = node(ix, iy) * (1 - sx) + node(ix + 1, iy) * sx, bottom = node(ix, iy + 1) * (1 - sx) + node(ix + 1, iy + 1) * sx;
+            value += o.amplitude * (top * (1 - sy) + bottom * sy);
+        }
+        return value;
+    }
+};
+render::BgrImage RenderFrame(const render::Matrix3& h, const Texture& paper) {
+    render::BgrImage image{ps::kWidth, ps::kHeight, std::vector<std::uint8_t>(static_cast<std::size_t>(ps::kWidth) * ps::kHeight * 3)};
+    const auto inverse = render::Invert(h);
+    std::vector<std::thread> threads;
+    for (unsigned w = 0; w < 2; ++w)
+        threads.emplace_back([&, w] {
+            for (unsigned v = w; v < ps::kHeight; v += 2)
+                for (unsigned u = 0; u < ps::kWidth; ++u) {
+                    render::Point sheet{};
+                    const auto value = render::TryTransform(inverse, {static_cast<double>(u), static_cast<double>(v)}, sheet) ? paper(sheet.x, sheet.y) : 128.0;
+                    auto* at = &image.bgr[(static_cast<std::size_t>(v) * ps::kWidth + u) * 3];
+                    at[0] = at[1] = at[2] = static_cast<std::uint8_t>(std::clamp(std::lround(value), 0L, 255L));
+                }
+        });
+    for (auto& t : threads) t.join();
+    return image;
+}
+render::Matrix3 Multiply(const render::Matrix3& a, const render::Matrix3& b) {
+    render::Matrix3 r{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) r[static_cast<std::size_t>(3 * i + j)] += a[static_cast<std::size_t>(3 * i + k)] * b[static_cast<std::size_t>(3 * k + j)];
+    return r;
+}
+ps::Frames RenderedPair(const fs::path& folder) {
+    const Texture paper(7919317);
+    const render::Matrix3 a0{10, 0, 100, 0, 10, 100, 0, 0, 1}, b0{10, 0, -5660, 0, 10, 100, 0, 0, 1};
+    const auto moved = [](double mm) { return render::Matrix3{1, 0, -mm, 0, 1, 0, 0, 0, 1}; };
+    return ps::WriteFrames(folder, RenderFrame(Multiply(a0, moved(20)), paper), RenderFrame(Multiply(b0, moved(50)), paper));
+}
+
+constexpr const char* kMeasuredAt = "2000-01-01T00:00:00Z";
+const auto kNow = std::chrono::system_clock::time_point{std::chrono::sys_days{std::chrono::year{2000} / 1 / 1} + std::chrono::hours(12)};
+
+RecalibrationJobRequest JobRequest(const fs::path& settings, const ps::Frames& frames, const std::string& pair_id, const fs::path& staging,
+    RecalibrationComputation computation) {
+    RecalibrationJobRequest request;
+    request.original_a = frames.a;
+    request.original_b = frames.b;
+    request.pair_id = pair_id;
+    request.measured_at_utc = kMeasuredAt;
+    request.settings_folder = settings;
+    request.staging_folder = staging;
+    request.hash = ps::Hash();
+    request.live_view_stopped = true;
+    request.thread_count = 2;
+    request.now = kNow;
+    request.computation = std::move(computation);
+    return request;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 1. Tables
+// ---------------------------------------------------------------------------------------------------------------------------------
+json::JsonValue Fixture(const std::string& name) {
+    const fs::path path = repository_root / "tests" / "fixtures" / "wpd-camera-agent-v4" / name;
+    const auto text = ReadAll(path);
+    Check(!text.empty(), "the sample is there: " + name);
+    return text.empty() ? json::JsonValue{} : Tree(text);
+}
+std::vector<std::string> StringsOf(const json::JsonValue& array) {
+    std::vector<std::string> result;
+    for (const auto& item : array.array) result.push_back(item.string);
+    return result;
+}
+
+// ---- The order in which the flow looks for a refusal, against the order of the pipe's table of each press ----
+struct FlowCase {
+    RecalibrationFlowState state;
+    RecalibrationHostFacts facts;
+    RecalibrationFlowEvent event;
+};
+using Obstacle = std::function<void(FlowCase&)>;
+
+RecalibrationHostFacts GoodHostFacts() {
+    RecalibrationHostFacts facts;
+    facts.live_running = true;
+    facts.composite_ready = true;
+    facts.condition_available = true;
+    facts.condition_sha256 = "c";
+    facts.registration_sha256 = "r";
+    return facts;
+}
+
+// For one press: the base case (nothing is in the way), and what puts each of the press's codes in the way alone.
+void CheckRefusalOrder(const std::string& label, WpdAgentV4Press press, const FlowCase& base, const std::map<WpdAgentV4PressCode, Obstacle>& obstacles) {
+    const auto table = WpdAgentV4PressCodesOf(press);
+    Check(RecalibrationFlowApply(base.state, base.event, base.facts).accepted, label + ": nothing in the way is accepted");
+    Check(table.size() == obstacles.size(), label + ": every code of the table has an obstacle here, and no other");
+    for (const auto code : table) {
+        const auto found = obstacles.find(code);
+        Check(found != obstacles.end(), label + ": an obstacle for " + std::string(WpdAgentV4PressCodeName(code)));
+        if (found == obstacles.end()) continue;
+        FlowCase one = base;
+        found->second(one);
+        const auto step = RecalibrationFlowApply(one.state, one.event, one.facts);
+        Check(!step.accepted && names::PressCodeOf(step.refusal) == code, label + ": alone, the obstacle gives its own code: " + std::string(WpdAgentV4PressCodeName(code)));
+    }
+    // Two at once: the one that stands first in the table.
+    for (std::size_t first = 0; first < table.size(); ++first) {
+        for (std::size_t second = first + 1; second < table.size(); ++second) {
+            const auto a = obstacles.find(table[first]);
+            const auto b = obstacles.find(table[second]);
+            if (a == obstacles.end() || b == obstacles.end()) continue;
+            FlowCase both = base;
+            b->second(both);
+            a->second(both);
+            const auto step = RecalibrationFlowApply(both.state, both.event, both.facts);
+            Check(names::PressCodeOf(step.refusal) == table[first], label + ": with both " + std::string(WpdAgentV4PressCodeName(table[first])) + " and " +
+                std::string(WpdAgentV4PressCodeName(table[second])) + " the first of the table is said");
+        }
+    }
+}
+
+void TestRefusalOrder() {
+    using C = WpdAgentV4PressCode;
+    const auto at = [](RecalibrationPhase phase) {
+        RecalibrationFlowState state;
+        state.phase = phase;
+        state.flow_serial = 7;
+        state.outcome_id = 9;
+        return state;
+    };
+    {   // RecalibrationOpen
+        FlowCase base{at(RecalibrationPhase::idle), GoodHostFacts(), RecalibrationFlowEvent::Open()};
+        CheckRefusalOrder("open", WpdAgentV4Press::RecalibrationOpen, base, {
+            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {C::Busy, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
+            {C::LiveNotRunning, [](FlowCase& c) { c.facts.live_running = false; }},
+            {C::CompositeNotReady, [](FlowCase& c) { c.facts.composite_ready = false; }},
+            {C::LifetimeShort, [](FlowCase& c) { c.facts.lifetime_short = true; }}});
+    }
+    {   // RecalibrationShoot: the shot of the drawing, which has every code (the shot of the mat has the same but the last two)
+        auto state = at(RecalibrationPhase::awaiting_drawing);
+        state.mat_held = true;
+        state.mat_condition_sha256 = "c";
+        state.mat_registration_sha256 = "r";
+        FlowCase base{state, GoodHostFacts(), RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, 7)};
+        CheckRefusalOrder("shoot", WpdAgentV4Press::RecalibrationShoot, base, {
+            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {C::ShotNotOffered, [](FlowCase& c) { c.state.phase = RecalibrationPhase::guide; }},
+            {C::HoldRecordUnreadable, [](FlowCase& c) { c.facts.hold_record_unreadable = true; }},
+            {C::CameraHold, [](FlowCase& c) { c.facts.camera_hold = true; }},
+            {C::LiveNotRunning, [](FlowCase& c) { c.facts.live_running = false; }},
+            {C::NoCondition, [](FlowCase& c) { c.facts.condition_available = false; }},
+            {C::CompositeNotReady, [](FlowCase& c) { c.facts.composite_ready = false; }},
+            {C::SettingsWriteHold, [](FlowCase& c) { c.facts.settings_write_hold = true; }},
+            {C::LifetimeShort, [](FlowCase& c) { c.facts.lifetime_short = true; }},
+            {C::ConditionChanged, [](FlowCase& c) { c.facts.condition_sha256 = "x"; }},
+            {C::RegistrationChanged, [](FlowCase& c) { c.facts.registration_sha256 = "y"; }}});
+    }
+    {   // RecalibrationAbort
+        FlowCase base{at(RecalibrationPhase::computing), GoodHostFacts(), RecalibrationFlowEvent::Abort(7)};
+        CheckRefusalOrder("abort", WpdAgentV4Press::RecalibrationAbort, base, {
+            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {C::NotComputing, [](FlowCase& c) { c.state.phase = RecalibrationPhase::result; }}});
+    }
+    {   // RecalibrationDecide
+        auto state = at(RecalibrationPhase::result);
+        state.has_outcome = true;
+        state.verdict = RecalibrationVerdict::usable;
+        FlowCase base{state, GoodHostFacts(), RecalibrationFlowEvent::Decide(RecalibrationDecision::use, 7, 9)};
+        CheckRefusalOrder("decide", WpdAgentV4Press::RecalibrationDecide, base, {
+            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }},
+            {C::OutcomeChanged, [](FlowCase& c) { c.event.seen_outcome_id = 10; }},
+            {C::DecisionNotOffered, [](FlowCase& c) { c.event.decision = RecalibrationDecision::use_unchecked; }}});
+    }
+    {   // RecalibrationLeave
+        FlowCase base{at(RecalibrationPhase::guide), GoodHostFacts(), RecalibrationFlowEvent::Leave(7)};
+        CheckRefusalOrder("leave", WpdAgentV4Press::RecalibrationLeave, base, {
+            {C::CaptureRunning, [](FlowCase& c) { c.facts.capture_running = true; }},
+            {C::FlowChanged, [](FlowCase& c) { c.event.seen_flow_serial = 8; }}});
+    }
+    // The seven presses of the rest of the program, during a calibration: what the flow says is a code of that press's own table.
+    for (std::size_t phase_index = 0; phase_index < kRecalibrationPhaseCount; ++phase_index) {
+        for (std::size_t press_index = 0; press_index < 7; ++press_index) {
+            const auto press = static_cast<WpdAgentV4Press>(press_index);
+            Check(static_cast<std::size_t>(names::OtherPressOf(press)) == press_index, "the seven presses keep their place in the flow's list: " + std::string(WpdAgentV4PressName(press)));
+            const auto refusal = RecalibrationJudgeOtherPress(static_cast<RecalibrationPhase>(phase_index), names::OtherPressOf(press));
+            if (refusal == RecalibrationRefusal::none) continue;
+            const auto code = names::PressCodeOf(refusal);
+            Check(code && IsWpdAgentV4PressCodeOf(press, *code), "a refusal of the flow is in the table of the press: " + std::string(WpdAgentV4PressName(press)) + " in " +
+                std::string(RecalibrationPhaseCode(static_cast<RecalibrationPhase>(phase_index))));
+        }
+    }
+}
+
+void TestTables() {
+    const auto index = Fixture("index.json");
+
+    // The stages: the flow's nine, in the order and the spelling of the pipe and of the samples.
+    const auto sample_phases = StringsOf(At(index, "calibrationPhases"));
+    Check(kRecalibrationPhaseCount == kWpdAgentV4CalibrationPhaseNames.size() && sample_phases.size() == kRecalibrationPhaseCount, "nine stages in the flow, the codec and the samples");
+    for (std::size_t i = 0; i < kRecalibrationPhaseCount; ++i) {
+        const auto phase = static_cast<RecalibrationPhase>(i);
+        const auto pipe = names::PipePhaseOf(phase);
+        Check(static_cast<std::size_t>(pipe) == i, "the stage keeps its place: " + std::string(RecalibrationPhaseCode(phase)));
+        Check(RecalibrationPhaseCode(phase) == WpdAgentV4CalibrationPhaseName(pipe), "the flow's name of a stage is the pipe's: " + std::string(RecalibrationPhaseCode(phase)));
+        Check(i < sample_phases.size() && sample_phases[i] == RecalibrationPhaseCode(phase), "the sample's name of a stage is the flow's: " + std::string(RecalibrationPhaseCode(phase)));
+    }
+
+    // The choices (actions): the flow's ten without the one-pair shot, the pipe's nine.
+    const auto sample_actions = StringsOf(At(index, "calibrationChoiceActions"));
+    Check(sample_actions.size() == kWpdAgentV4CalibrationActionNames.size(), "nine actions in the codec and the samples");
+    std::size_t action_seen = 0;
+    for (std::size_t i = 0; i < 10; ++i) {
+        const auto action = static_cast<RecalibrationAction>(i);
+        const auto pipe = names::PipeActionOf(action);
+        if (action == RecalibrationAction::shoot_single) {
+            Check(!pipe.has_value(), "the one-pair shot is not an action of the pipe");
+            continue;
+        }
+        Check(pipe.has_value() && WpdAgentV4CalibrationActionName(*pipe) == RecalibrationActionCode(action), "the flow's name of an action is the pipe's: " + std::string(RecalibrationActionCode(action)));
+        Check(pipe && static_cast<std::size_t>(*pipe) == action_seen, "the action keeps its place among the pipe's: " + std::string(RecalibrationActionCode(action)));
+        Check(action_seen < sample_actions.size() && sample_actions[action_seen] == RecalibrationActionCode(action), "the sample's action is the flow's: " + std::string(RecalibrationActionCode(action)));
+        Check(RecalibrationActionLabel(action).has_value(), "an action has its label: " + std::string(RecalibrationActionCode(action)));
+        ++action_seen;
+    }
+
+    // The decisions and the shots.
+    const std::array<RecalibrationDecision, 4> decisions{RecalibrationDecision::use, RecalibrationDecision::use_unchecked, RecalibrationDecision::retake, RecalibrationDecision::quit};
+    const auto sample_decisions = StringsOf(At(index, "calibrationDecisions"));
+    for (std::size_t i = 0; i < decisions.size(); ++i) {
+        Check(RecalibrationDecisionCode(decisions[i]) == WpdAgentV4DecisionName(static_cast<WpdAgentV4Decision>(i)), "the decision keeps its name and place: " + std::string(RecalibrationDecisionCode(decisions[i])));
+        Check(i < sample_decisions.size() && sample_decisions[i] == RecalibrationDecisionCode(decisions[i]), "the sample's decision is the flow's: " + std::string(RecalibrationDecisionCode(decisions[i])));
+    }
+    Check(RecalibrationShotCode(RecalibrationShot::mat) == WpdAgentV4ShotName(WpdAgentV4Shot::Mat) && RecalibrationShotCode(RecalibrationShot::drawing) == WpdAgentV4ShotName(WpdAgentV4Shot::Drawing), "the shots of the flow are the pipe's");
+
+    // The refusals of the flow (17) and the codes of the pipe (26): the same word, and the table of each press in the order in which the flow looks.
+    for (std::size_t i = 1; i < 18; ++i) {
+        const auto refusal = static_cast<RecalibrationRefusal>(i);
+        const auto code = names::PressCodeOf(refusal);
+        Check(code.has_value() && WpdAgentV4PressCodeName(*code) == RecalibrationRefusalCode(refusal), "the refusal of the flow is the code of the pipe of the same name: " + std::string(RecalibrationRefusalCode(refusal)));
+        Check(code && WpdAgentV4PressCodeFromName(RecalibrationRefusalCode(refusal)) == code, "and the name finds it again: " + std::string(RecalibrationRefusalCode(refusal)));
+    }
+    Check(!names::PressCodeOf(RecalibrationRefusal::none).has_value(), "no refusal is no code");
+    for (const auto& words : kRecalibrationPressRefusals) {
+        const auto code = WpdAgentV4PressCodeFromName(words.code);
+        Check(code.has_value() && static_cast<std::size_t>(*code) >= 15, "a sentence of the flow's eleven is for a code from the sixteenth on: " + std::string(words.code));
+    }
+    Check(kRecalibrationPressRefusals.size() + capture_stage_text::kPressRefusals.size() == kWpdAgentV4PressCodeNames.size(), "15 sentences of the capture and 11 of the flow are the 26 codes");
+
+    TestRefusalOrder();
+
+    // The verdicts and the kinds of an unchecked calibration: the part spells with hyphens, the pipe in camel case.
+    const auto camel = [](std::string_view kebab) {
+        std::string out;
+        bool up = false;
+        for (const char ch : kebab) {
+            if (ch == '-') {
+                up = true;
+                continue;
+            }
+            out += up ? static_cast<char>(std::toupper(static_cast<unsigned char>(ch))) : ch;
+            up = false;
+        }
+        return out;
+    };
+    const auto sample_verdicts = StringsOf(At(index, "outcomeVerdicts"));
+    const std::array<RecalibrationVerdict, 3> verdicts{RecalibrationVerdict::usable, RecalibrationVerdict::usable_unverified, RecalibrationVerdict::unusable};
+    for (std::size_t i = 0; i < verdicts.size(); ++i) {
+        const auto pipe = names::PipeVerdictOf(verdicts[i]);
+        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationVerdictCode(verdicts[i])) == WpdAgentV4VerdictName(pipe), "the verdict keeps its place and its word: " + std::string(RecalibrationVerdictCode(verdicts[i])));
+        Check(i < sample_verdicts.size() && sample_verdicts[i] == WpdAgentV4VerdictName(pipe), "the sample's verdict is the pipe's: " + std::string(WpdAgentV4VerdictName(pipe)));
+    }
+    const auto sample_kinds = StringsOf(At(index, "unverifiedKinds"));
+    const std::array<RecalibrationUnverifiedKind, 3> kinds{RecalibrationUnverifiedKind::none, RecalibrationUnverifiedKind::unchecked, RecalibrationUnverifiedKind::line_not_met};
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        const auto pipe = names::PipeUnverifiedKindOf(kinds[i]);
+        Check(static_cast<std::size_t>(pipe) == i && camel(RecalibrationUnverifiedKindCode(kinds[i])) == WpdAgentV4UnverifiedKindName(pipe), "the kind keeps its place and its word: " + std::string(RecalibrationUnverifiedKindCode(kinds[i])));
+        Check(i < sample_kinds.size() && sample_kinds[i] == WpdAgentV4UnverifiedKindName(pipe), "the sample's kind is the pipe's");
+    }
+
+    // The five states of the mark, their words, and which of them say something (a chip, a row).
+    const auto sample_marks = StringsOf(At(index, "inForceMarks"));
+    const std::array<RecalibrationMarkState, 5> marks{RecalibrationMarkState::checked, RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met,
+        RecalibrationMarkState::unknown, RecalibrationMarkState::not_calibrated};
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        const auto pipe = names::PipeMarkOf(marks[i]);
+        Check(static_cast<std::size_t>(pipe) == i && RecalibrationMarkStateCode(marks[i]) == WpdAgentV4MarkName(pipe), "the mark keeps its place and its word: " + std::string(RecalibrationMarkStateCode(marks[i])));
+        Check(i < sample_marks.size() && sample_marks[i] == RecalibrationMarkStateCode(marks[i]), "the sample's mark is the part's");
+        const bool says = pipe != WpdAgentV4Mark::Checked && pipe != WpdAgentV4Mark::NotCalibrated;
+        Check(RecalibrationMarkChip(marks[i]).has_value() == says, "the chip is there for the three unchecked states only: " + std::string(RecalibrationMarkStateCode(marks[i])));
+        Check(RecalibrationMarkRow(marks[i]).has_value() == says, "the row of the mark is there for the three unchecked states only: " + std::string(RecalibrationMarkStateCode(marks[i])));
+        Check(RecalibrationMarkIsUnchecked(marks[i]) == says, "the three unchecked states are those that say something: " + std::string(RecalibrationMarkStateCode(marks[i])));
+    }
+
+    // The kinds of a row.
+    const auto sample_row_kinds = StringsOf(At(index, "calibrationRowKinds"));
+    Check(kRecalibrationRowKindCount == sample_row_kinds.size(), "nine kinds of a row in the part and the samples");
+    for (std::size_t i = 0; i < kRecalibrationRowKindCount && i < sample_row_kinds.size(); ++i)
+        Check(RecalibrationRowKindCode(static_cast<RecalibrationRowKind>(i)) == sample_row_kinds[i], "the kind of a row is the sample's: " + sample_row_kinds[i]);
+
+    // The purposes of a capture.
+    const auto sample_purposes = StringsOf(At(index, "capturePurposes"));
+    Check(sample_purposes.size() == kWpdAgentV4CapturePurposeNames.size() && sample_purposes.size() == 5, "five purposes in the codec and the samples");
+    if (sample_purposes.size() == 5) {
+        Check(WpdAgentV4CapturePurposeName(names::PipePurposeOf(std::nullopt)) == sample_purposes[0], "no purpose is the sample's none");
+        const std::array<WpdAgentCapturePurpose, 4> purposes{WpdAgentCapturePurpose::pair, WpdAgentCapturePurpose::calibration_mat,
+            WpdAgentCapturePurpose::calibration_drawing, WpdAgentCapturePurpose::calibration_decided};
+        for (std::size_t i = 0; i < purposes.size(); ++i) {
+            const auto pipe = names::PipePurposeOf(purposes[i]);
+            Check(static_cast<std::size_t>(pipe) == i + 1 && WpdAgentV4CapturePurposeName(pipe) == sample_purposes[i + 1], "the purpose keeps its place and the sample's word: " + sample_purposes[i + 1]);
+        }
+    }
+    Check(ShouldComposeAtCapture(WpdAgentCapturePurpose::pair) && !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_mat) &&
+        !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_drawing) && !ShouldComposeAtCapture(WpdAgentCapturePurpose::calibration_decided), "only a pair capture is composed at the capture");
+    Check(ShouldMeasureTilt(WpdAgentCapturePurpose::pair) && !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_mat) &&
+        !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_drawing) && !ShouldMeasureTilt(WpdAgentCapturePurpose::calibration_decided), "only a pair capture is measured for the level");
+
+    // The limits that the part and the pipe hold twice.
+    const auto sample_parts = StringsOf(At(index, "outcomeImageParts"));
+    Check(sample_parts.size() == kWpdAgentV4MaxOutcomeImages && sample_parts[0] == WpdAgentV4ImagePartName(WpdAgentV4ImagePart::Sample) &&
+        sample_parts[1] == WpdAgentV4ImagePartName(WpdAgentV4ImagePart::SeamCrops), "two parts of an outcome's pictures");
+    Check(kWpdAgentV4MaxCounter == kRecalibrationSerialMax, "the largest flow serial is the largest counter of the pipe");
+    Check(kWpdAgentV4MaxSequence == 999999 && rs::RevisionNumber::Check(kWpdAgentV4MaxSequence).has_value() && !rs::RevisionNumber::Check(kWpdAgentV4MaxSequence + 1).has_value() &&
+        !rs::RevisionNumber::Check(0).has_value(), "the largest revision of the pipe is the largest that the settings entrance writes");
+    Check(kRecalibrationSeamCropsName == "seam-crops.png", "the picture of the seam crops has the name that the pipe's document gives");
+    std::size_t most_choices = 0;
+    for (std::size_t phase = 0; phase < kRecalibrationPhaseCount; ++phase)
+        for (const auto verdict : verdicts)
+            for (const bool aborted : {false, true}) {
+                RecalibrationFlowState state;
+                state.phase = static_cast<RecalibrationPhase>(phase);
+                state.has_outcome = true;
+                state.verdict = verdict;
+                state.abort_requested = aborted;
+                const auto facts = GoodHostFacts();
+                std::size_t pipe_choices = 0;
+                for (const auto& choice : RecalibrationChoicesOf(state, facts))
+                    if (names::PipeActionOf(choice.action)) ++pipe_choices;
+                most_choices = std::max(most_choices, pipe_choices);
+            }
+    Check(most_choices <= kWpdAgentV4MaxCalibrationChoices && most_choices >= 3, "no stage of the flow offers more choices than the pipe allows (" + std::to_string(most_choices) + ")");
+
+    // The 26 sentences of a refusal: the 15 of the capture's table, the 11 of the flow, and the sample's hello.
+    const auto refusals = names::PressRefusalsV4();
+    const auto hello = Fixture("hello.response.json");
+    const auto& sample_refusals = At(At(hello, "payload"), "pressRefusals").array;
+    Check(refusals.size() == 26 && sample_refusals.size() == 26, "26 sentences of a refusal, in the agent and in the sample");
+    for (std::size_t i = 0; i < refusals.size() && i < sample_refusals.size(); ++i) {
+        const auto& entry = refusals[i];
+        const std::string name(WpdAgentV4PressCodeName(entry.code));
+        Check(static_cast<std::size_t>(entry.code) == i && IsWpdAgentV4DisplayText(entry.text), "a sentence of a refusal is in the order of the codes and is one that may be sent: " + name);
+        Check(At(sample_refusals[i], "code").string == name && At(sample_refusals[i], "text").string == entry.text, "the sentence of the refusal is the sample's, byte for byte: " + name);
+        if (i < capture_stage_text::kPressRefusals.size()) {
+            Check(capture_stage_text::kPressRefusals[i].code == name && capture_stage_text::kPressRefusals[i].text == entry.text, "the first 15 are the capture's own: " + name);
+        } else {
+            const auto text = RecalibrationPressRefusalText(name);
+            Check(text.has_value() && *text == entry.text, "the last 11 are the flow's own: " + name);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 2. The agent's words against the samples (every stage that the desk reaches without a job)
+// ---------------------------------------------------------------------------------------------------------------------------------
+WpdAgentRecalibrationFacts GoodFacts() {
+    WpdAgentRecalibrationFacts facts;
+    facts.flow = GoodHostFacts();
+    facts.sessions_closed = true;
+    facts.sequence_in_force = 1;
+    return facts;
+}
+
+WpdAgentCalibrationShot FakeShot(WpdAgentCapturePurpose purpose, const WpdAgentRecalibrationFacts& facts) {
+    WpdAgentCalibrationShot shot;
+    shot.purpose = purpose;
+    shot.end = WpdAgentCalibrationShotEnd::complete;
+    shot.registration_digest = facts.flow.registration_sha256;
+    shot.condition_sha256 = facts.flow.condition_sha256;
+    return shot;
+}
+
+// A desk with nothing but the reader of the mark: enough for every stage up to the job.
+struct DeskRig {
+    std::shared_ptr<RecalibrationMarkState> mark = std::make_shared<RecalibrationMarkState>(RecalibrationMarkState::checked);
+    WpdAgentRecalibrationFacts facts = GoodFacts();
+    std::unique_ptr<WpdAgentRecalibrationDesk> desk;
+    DeskRig() {
+        WpdAgentRecalibrationBoundaries boundaries;
+        auto shared = mark;
+        boundaries.read_mark = [shared] { return *shared; };
+        desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(boundaries));
+    }
+    [[nodiscard]] std::uint32_t Serial() const { return desk->StateOf(facts).flow_serial; }
+    bool Press(const RecalibrationFlowEvent& event) {
+        const auto step = desk->Judge(event, facts);
+        if (!step.accepted) return false;
+        (void)desk->Adopt(step, facts);
+        return true;
+    }
+    bool Open() { return Press(RecalibrationFlowEvent::Open()); }
+    bool Shoot(RecalibrationShot shot) { return Press(RecalibrationFlowEvent::Shoot(shot, Serial())); }
+    bool EndMatShot() { return desk->ShotEnded(FakeShot(WpdAgentCapturePurpose::calibration_mat, facts), facts); }
+};
+
+void RowsEqual(const json::JsonValue& sample, const std::vector<WpdAgentV3Row>& rows, const std::string& label) {
+    Check(sample.array.size() == rows.size(), label + ": " + std::to_string(sample.array.size()) + " rows in the sample, " + std::to_string(rows.size()) + " made");
+    for (std::size_t i = 0; i < sample.array.size() && i < rows.size(); ++i) {
+        Check(At(sample.array[i], "kind").string == rows[i].kind, label + ": row " + std::to_string(i) + " has the sample's kind (" + At(sample.array[i], "kind").string + ")");
+        Check(At(sample.array[i], "text").string == rows[i].text, label + ": row " + std::to_string(i) + " has the sample's sentence, byte for byte");
+    }
+}
+
+// `entry_rows_only`: only the rows of the way in; otherwise the rows, the choices and the calibration in force.
+void ExpectCalibrationLike(const std::string& sample_name, const WpdAgentV4Calibration& calibration, bool entry_rows_only) {
+    const auto document = Fixture(sample_name + ".response.json");
+    if (document.object.empty()) return;
+    const auto& sample = At(At(document, "payload"), "calibration");
+    const std::string label = sample_name + (entry_rows_only ? " (entry rows)" : "");
+    if (entry_rows_only) {
+        RowsEqual(At(sample, "entryRows"), calibration.entry_rows, label);
+        return;
+    }
+    Check(At(sample, "phase").string == WpdAgentV4CalibrationPhaseName(calibration.phase), label + ": the stage");
+    Check(At(sample, "busy").boolean == calibration.busy, label + ": busy");
+    RowsEqual(At(sample, "rows"), calibration.rows, label + " rows");
+    const auto& choices = At(sample, "choices").array;
+    Check(choices.size() == calibration.choices.size(), label + ": the number of choices");
+    for (std::size_t i = 0; i < choices.size() && i < calibration.choices.size(); ++i) {
+        const auto& made = calibration.choices[i];
+        Check(At(choices[i], "action").string == WpdAgentV4CalibrationActionName(made.action), label + ": choice " + std::to_string(i) + " is the sample's action");
+        Check(At(choices[i], "label").string == made.label, label + ": the label of choice " + std::to_string(i));
+        Check(At(choices[i], "enabled").boolean == made.enabled, label + ": choice " + std::to_string(i) + " is enabled as in the sample");
+        Check(At(choices[i], "reason").string == made.reason, label + ": the reason of choice " + std::to_string(i) + ", byte for byte");
+        Check(At(choices[i], "safe").boolean == made.safe, label + ": choice " + std::to_string(i) + " is safe as in the sample");
+    }
+    const auto& in_force = At(sample, "inForce");
+    Check((At(in_force, "sequence").kind == json::JsonKind::null_value) == !calibration.in_force.sequence.has_value(), label + ": the revision in force is there as in the sample");
+    if (calibration.in_force.sequence && At(in_force, "sequence").kind != json::JsonKind::null_value)
+        Check(At(in_force, "sequence").string == std::to_string(*calibration.in_force.sequence), label + ": the revision in force");
+    Check(At(in_force, "mark").string == WpdAgentV4MarkName(calibration.in_force.mark), label + ": the mark in force");
+    Check(At(in_force, "chip").string == calibration.in_force.chip, label + ": the chip");
+    RowsEqual(At(in_force, "rows"), calibration.in_force.rows, label + " in force rows");
+}
+
+RecalibrationMarkState MarkOfWord(const std::string& word) {
+    for (const auto state : {RecalibrationMarkState::checked, RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met,
+             RecalibrationMarkState::unknown, RecalibrationMarkState::not_calibrated})
+        if (RecalibrationMarkStateCode(state) == word) return state;
+    return RecalibrationMarkState::unknown;
+}
+
+// What the sample says about the revision and the mark in force, given to the desk as the host gives them.
+void ApplyInForceOf(const std::string& sample_name, DeskRig& rig) {
+    const auto document = Fixture(sample_name + ".response.json");
+    if (document.object.empty()) return;
+    const auto& in_force = At(At(At(document, "payload"), "calibration"), "inForce");
+    if (At(in_force, "sequence").kind == json::JsonKind::null_value) {
+        rig.facts.sequence_in_force.reset();
+        rig.facts.flow.condition_available = false;
+    } else {
+        rig.facts.sequence_in_force = static_cast<std::uint32_t>(std::stoul(At(in_force, "sequence").string));
+    }
+    *rig.mark = MarkOfWord(At(in_force, "mark").string);
+    rig.desk->RefreshMark();
+}
+
+void TestDeskSentencesAgainstSamples() {
+    for (const char* name : {"state-cal-idle-in-force-unknown", "state-cal-idle-in-force-line-not-met", "state-cal-idle-in-force-not-calibrated"}) {
+        DeskRig rig;   // idle: the revision and the mark in force
+        ApplyInForceOf(name, rig);
+        ExpectCalibrationLike(name, rig.desk->StateOf(rig.facts), false);
+    }
+    {   // the guide
+        DeskRig rig;
+        ApplyInForceOf("state-cal-guide", rig);
+        Check(rig.Open(), "the guide: the way in is open");
+        ExpectCalibrationLike("state-cal-guide", rig.desk->StateOf(rig.facts), false);
+    }
+    {   // the guide with a stop standing
+        DeskRig rig;
+        ApplyInForceOf("state-cal-guide-hold", rig);
+        Check(rig.Open(), "the guide with a hold: the way in is open");
+        rig.facts.flow.camera_hold = true;
+        ExpectCalibrationLike("state-cal-guide-hold", rig.desk->StateOf(rig.facts), false);
+    }
+    {   // the guide with no condition read: the way in is open (the refusal comes with the shot)
+        DeskRig rig;
+        Check(rig.Open(), "the way in is open before the condition is looked for");
+        ApplyInForceOf("state-cal-guide-no-condition", rig);
+        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), false);
+    }
+    {   // the first shot, the wait for the drawing, the second shot
+        DeskRig rig;
+        ApplyInForceOf("state-cal-capturing-mat", rig);
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "the mat shot is taken from the guide");
+        ExpectCalibrationLike("state-cal-capturing-mat", rig.desk->StateOf(rig.facts), false);
+        Check(rig.EndMatShot() && rig.desk->Phase() == RecalibrationPhase::awaiting_drawing, "a mat shot that ends whole asks for Live and waits for the drawing");
+        ExpectCalibrationLike("state-cal-awaiting-drawing", rig.desk->StateOf(rig.facts), false);
+        Check(rig.Shoot(RecalibrationShot::drawing), "the drawing's shot is taken from the wait");
+        ExpectCalibrationLike("state-cal-capturing-drawing", rig.desk->StateOf(rig.facts), false);
+    }
+    {   // the wait for the drawing with Live stopped by the body's limit
+        DeskRig rig;
+        ApplyInForceOf("state-cal-awaiting-drawing-live-stopped", rig);
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat) && rig.EndMatShot(), "the wait for the drawing is reached");
+        rig.facts.flow.live_running = false;
+        ExpectCalibrationLike("state-cal-awaiting-drawing-live-stopped", rig.desk->StateOf(rig.facts), false);
+    }
+}
+
+// The rows of the way in against the samples: a fixed-condition position and a condition that is there have three rows; a hand-moved
+// position has a fourth, `handReset`; no condition has the first row and one warning. The host says whether the position was set by hand
+// (position_set_by_hand, which the session takes from the source of the position); a desk that is not told has no hand position.
+void TestEntryRowsAgainstSamples() {
+    {
+        DeskRig rig;
+        ExpectCalibrationLike("state-cal-guide", rig.desk->StateOf(rig.facts), true);
+    }
+    {   // a position set by hand: the fourth row, and nothing else changes
+        DeskRig rig;
+        rig.facts.position_set_by_hand = true;
+        ExpectCalibrationLike("state-cal-guide-manual", rig.desk->StateOf(rig.facts), true);
+        const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
+        Check(!rows.empty() && rows.back().kind == RecalibrationRowKindCode(RecalibrationRowKind::hand_reset) && rows.back().text == RecalibrationHandResetText(),
+            "the hand position's row is the last of the rows of the way in, in the shared sentence");
+        rig.facts.position_set_by_hand = false;
+        Check(rig.desk->StateOf(rig.facts).entry_rows.size() + 1 == rows.size(), "the same desk without the hand position has one row less");
+    }
+    {
+        DeskRig rig;
+        rig.facts.flow.condition_available = false;
+        rig.facts.sequence_in_force.reset();
+        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+    }
+    {   // without a condition there is nothing to reset: a hand position does not add its row to the first row and the warning
+        DeskRig rig;
+        rig.facts.flow.condition_available = false;
+        rig.facts.sequence_in_force.reset();
+        rig.facts.position_set_by_hand = true;
+        ExpectCalibrationLike("state-cal-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+    }
+}
+
+// The sentence under a composite made on an unchecked calibration is one function for the development window and the agent: the same
+// words for the three unchecked states (`unknown` included), and none for a checked calibration or one that no one made.
+void TestComposedOnUncheckedRowIsShared() {
+    const auto unchecked = RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
+    Check(unchecked.has_value() && !unchecked->empty(), "a composite made on an unchecked calibration has its sentence");
+    for (const auto state : {RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met, RecalibrationMarkState::unknown})
+        Check(RecalibrationMarkIsUnchecked(state) && RecalibrationComposedOnUncheckedRow(state) == unchecked,
+            std::string("the same sentence for the state ") + std::string(RecalibrationMarkStateCode(state)));
+    for (const auto state : {RecalibrationMarkState::checked, RecalibrationMarkState::not_calibrated})
+        Check(!RecalibrationMarkIsUnchecked(state) && !RecalibrationComposedOnUncheckedRow(state).has_value(),
+            std::string("no sentence for the state ") + std::string(RecalibrationMarkStateCode(state)));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 3. The job through the window's sink and through the agent's sink
+// ---------------------------------------------------------------------------------------------------------------------------------
+namespace gate = a0::m2::experimental::registration_gate;
+
+rs::RecordRun MakeRun(const Sandbox& sandbox, unsigned number) {
+    static std::set<std::string> ensured;
+    const auto root = rs::TrustedRecordRoot::ForKnownFolder();
+    if (ensured.insert(sandbox.Base().string()).second) (void)rs::EnsureRootFolders(root);
+    const auto id = rs::RunId::Check("run-1700000000000-" + std::to_string(number));
+    if (!id) throw std::runtime_error("test run id");
+    return rs::RecordRun::CreateExclusive(root, *id);
+}
+
+struct JobScene {
+    std::string name;
+    Fake mode;
+    bool rendered;     // the real computation on rendered pictures
+    bool stop;         // the stop is asked for when the first stage ends
+    bool lower_limit;  // the revision in force carries the lower limit of the correction from the photos
+};
+
+struct JobRun {
+    RecalibrationJobOutcome outcome;
+    std::vector<std::string> log;
+    fs::path staging;
+};
+
+RecalibrationJobRequest SceneRequest(const JobScene& scene, const fs::path& settings, const ps::Frames& frames, const std::string& pair_id,
+    const fs::path& staging, std::stop_source& source) {
+    auto request = JobRequest(settings, frames, pair_id, staging, scene.rendered ? RecalibrationComputation{} : FakeComputation(scene.mode));
+    if (scene.rendered) request.thread_count = 4;
+    if (scene.stop) {
+        request.stop = source.get_token();
+        request.on_stage = [&source](RecalibrationStage stage, double) {
+            if (stage == RecalibrationStage::decode) source.request_stop();
+        };
+    }
+    return request;
+}
+
+bool SameFindings(const std::vector<RecalibrationFinding>& a, const std::vector<RecalibrationFinding>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i].klass != b[i].klass || a[i].code != b[i].code || a[i].reason != b[i].reason) return false;
+    return true;
+}
+
+void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun& agent) {
+    const auto& w = window.outcome;
+    const auto& a = agent.outcome;
+    Check(w.verdict == a.verdict && w.ready == a.ready, label + ": the same verdict (" + std::string(RecalibrationVerdictCode(w.verdict)) + " / " + std::string(RecalibrationVerdictCode(a.verdict)) + ")");
+    Check(SameFindings(w.findings, a.findings), label + ": the same findings, with the same codes and reasons");
+    Check(w.screen_lines == a.screen_lines, label + ": the same lines of the screen, byte for byte");
+    Check(w.pair_id == a.pair_id && w.parent_sha256 == a.parent_sha256 && w.sequence == a.sequence, label + ": the same pair, parent and sequence");
+    Check(w.candidate.has_value() == a.candidate.has_value(), label + ": a candidate in both or in neither");
+    if (w.candidate && a.candidate) {
+        Check(w.candidate->text == a.candidate->text && w.candidate->sha256 == a.candidate->sha256, label + ": the same candidate text and SHA-256");
+        Check(w.candidate->profile_bytes == a.candidate->profile_bytes && w.candidate->profile_name == a.candidate->profile_name, label + ": the same profile bytes and name");
+    }
+    Check(w.thumbnail.width == a.thumbnail.width && w.thumbnail.height == a.thumbnail.height && w.thumbnail.bgr == a.thumbnail.bgr, label + ": the same thumbnail, pixel for pixel");
+    // The log: the agent's sink cuts a SHA-256 to its first 8 digits (the window's sink does not), so the window's lines are cut by the same function.
+    std::vector<std::string> window_log;
+    for (const auto& line : window.log) window_log.push_back(wpd_agent_recalibration_desk_detail::TagHashes(line));
+    Check(window_log == agent.log, label + ": the same log lines, with a hash given as 8 digits in the agent's");
+    for (const auto& line : agent.log) Check(line.find(agent.staging.string()) == std::string::npos, label + ": a log line names no path");
+    // The record on disk: the same names, and the same bytes of every file that holds no place; the sample composite as the review writer made it.
+    const auto window_files = Files(window.staging);
+    const auto agent_files = Files(agent.staging);
+    std::set<std::string> window_names, agent_names;
+    for (const auto& [name, bytes] : window_files) window_names.insert(name);
+    for (const auto& [name, bytes] : agent_files) agent_names.insert(name);
+    Check(window_names == agent_names, label + ": the same files are written, and no other");
+    for (const auto& [name, bytes] : window_files) {
+        const auto found = agent_files.find(name);
+        if (found == agent_files.end()) continue;
+        if (name.ends_with("uncalibrated-review.json")) continue;   // names the folder it is in; compared by what it says below
+        Check(found->second == bytes, label + ": the same bytes in " + name);
+    }
+    const auto review_name = fs::path("review") / "uncalibrated-review.json";
+    if (Exists(window.staging / review_name) && Exists(agent.staging / review_name)) {
+        const auto saved_window = m2e::LoadSavedStillReview(window.staging / review_name);
+        const auto saved_agent = m2e::LoadSavedStillReview(agent.staging / review_name);
+        Check(saved_window.jpeg_sha256 == saved_agent.jpeg_sha256 && saved_window.jpeg_bytes == saved_agent.jpeg_bytes &&
+            saved_window.width == saved_agent.width && saved_window.height == saved_agent.height && saved_window.pair_id == saved_agent.pair_id,
+            label + ": the sample composite is the same JPEG");
+    }
+}
+
+// Runs one scene through both sinks. Returns the agent's outcome (for the confirmation scenes) when a candidate was made.
+std::optional<RecalibrationJobOutcome> RunJobScene(const Sandbox& sandbox, const JobScene& scene, const fs::path& settings, const ps::Frames& frames, unsigned run_number,
+    std::vector<std::string>& summary) {
+    const auto before = Snapshot(settings);
+    const std::string pair_id = "run-1700000000000-" + std::to_string(run_number);
+    JobRun window;
+    {
+        window.staging = sandbox.Root() / ("window-" + std::to_string(run_number));
+        std::stop_source source;
+        auto request = SceneRequest(scene, settings, frames, pair_id, window.staging, source);
+        window.outcome = RunRecalibrationJob(request);
+        window.log = window.outcome.log_lines;
+    }
+    Check(Snapshot(settings) == before, scene.name + ": the window's job leaves the settings folder as it was");
+    JobRun agent;
+    {
+        const auto run = MakeRun(sandbox, run_number);
+        agent.staging = run.Path() / "recalibration";
+        std::stop_source source;
+        auto request = SceneRequest(scene, settings, frames, pair_id, agent.staging, source);
+        WpdAgentRecalibrationRecordSink sink(run, [&agent](std::string_view line) { agent.log.emplace_back(line); });
+        agent.outcome = RunRecalibrationJobCore(request, sink);
+        Check(agent.outcome.staging_folder == agent.staging, scene.name + ": the record is in recalibration under the run of the pair");
+        Check(Exists(agent.staging / "review" / "uncalibrated-review.jpg") == Exists(window.staging / "review" / "uncalibrated-review.jpg"), scene.name + ": the sample composite is made where the window makes it, or in neither");
+    }
+    Check(Snapshot(settings) == before, scene.name + ": the agent's job leaves the settings folder as it was");
+    CompareJobRuns(scene.name, window, agent);
+
+    std::ostringstream line;
+    line << scene.name << " verdict=" << RecalibrationVerdictCode(agent.outcome.verdict) << " findings=" << agent.outcome.findings.size()
+         << " candidate=" << (agent.outcome.candidate ? agent.outcome.candidate->sha256 : std::string("none"));
+    summary.push_back(line.str());
+    if (agent.outcome.candidate) return agent.outcome;
+    return std::nullopt;
+}
+
+// What the new revision carries over from the one it was made from.
+void CheckCarriedFields(const std::string& label, const fs::path& settings, const RecalibrationJobOutcome& outcome) {
+    const auto parent = Active(settings);
+    Check(parent.has_value() && outcome.candidate.has_value(), label + ": a parent and a candidate");
+    if (!parent || !outcome.candidate) return;
+    const auto& from = parent->condition;
+    const auto& to = outcome.candidate->condition;
+    Check(from.registration.photo_correction.has_value() == to.registration.photo_correction.has_value(), label + ": the lower limit of the correction is carried when there, and not made when not");
+    if (from.registration.photo_correction && to.registration.photo_correction)
+        Check(std::memcmp(&from.registration.photo_correction->minimum_seam_difference_px, &to.registration.photo_correction->minimum_seam_difference_px, sizeof(double)) == 0,
+            label + ": the lower limit is the same bit for bit");
+    Check(std::memcmp(&from.seam_gate.limit_px, &to.seam_gate.limit_px, sizeof(double)) == 0 && std::memcmp(&from.seam_gate.guard_band_px, &to.seam_gate.guard_band_px, sizeof(double)) == 0,
+        label + ": the seam gate's line and guard are the same bit for bit");
+    Check(from.revision_rules.manual_adjustment_max_seam_px.has_value() == to.revision_rules.manual_adjustment_max_seam_px.has_value(), label + ": the rules of the revision are carried");
+    Check(to.revision.sequence == from.revision.sequence + 1 && to.revision.change.kind == m2e::FixedCompositeRevisionKind::recalibrated, label + ": the next revision, of the kind recalibrated");
+    Check(from.registration.apply_beyond_envelope == to.registration.apply_beyond_envelope && from.registration.limits.convergence_px == to.registration.limits.convergence_px, label + ": the ranges and limits are carried");
+}
+
+void TestJobThroughBothSinks(std::vector<std::string>& summary, std::vector<RecalibrationJobOutcome>& outcomes_for_confirmation) {
+    const std::vector<JobScene> scenes{
+        {"rendered pair, real computation", Fake::ready, true, false, true},
+        {"stand-in, ready on a flat pair (unchecked)", Fake::ready, false, false, false},
+        {"stand-in, ready, with the lower limit", Fake::ready, false, false, true},
+        {"stand-in, the check of the new profile cannot be made", Fake::unchecked_profile, false, false, false},
+        {"stand-in, seam displacement", Fake::displacement, false, false, false},
+        {"stand-in, no overlap", Fake::no_overlap, false, false, false},
+        {"stand-in, tilt beyond the range", Fake::tilt, false, false, false},
+        {"stopped after the first stage", Fake::ready, false, true, false},
+    };
+    unsigned number = 100;
+    bool seen_usable = false, seen_unverified = false, seen_unusable = false, seen_stopped = false;
+    for (const auto& scene : scenes) {
+        Sandbox sandbox;
+        const auto settings = MakeSettingsIn(sandbox.Folder("settings"), scene.lower_limit);
+        const auto frames = scene.rendered ? RenderedPair(sandbox.Folder("pair")) : ps::WriteFrames(sandbox.Folder("pair"), ps::Flat(128), ps::Flat(131));
+        const auto outcome = RunJobScene(sandbox, scene, settings, frames, ++number, summary);
+        if (!outcome && scene.mode == Fake::ready && !scene.stop) Check(false, scene.name + ": a candidate was made");
+        if (outcome) {
+            CheckCarriedFields(scene.name, settings, *outcome);
+            outcomes_for_confirmation.push_back(*outcome);
+        }
+    }
+    // The scenes that were asked for: a usable, an unchecked and an unusable result, and a stop.
+    for (const auto& line : summary) {
+        seen_usable = seen_usable || line.find("verdict=usable ") != std::string::npos;
+        seen_unverified = seen_unverified || line.find("verdict=usable-unverified") != std::string::npos;
+        seen_unusable = seen_unusable || line.find("verdict=unusable") != std::string::npos;
+        seen_stopped = seen_stopped || line.find("stopped after") != std::string::npos;
+    }
+    Check(seen_usable, "a scene gave a usable calibration (the real computation on the rendered pair)");
+    Check(seen_unverified, "a scene gave an unchecked calibration");
+    Check(seen_unusable, "a scene gave an unusable calibration");
+    Check(seen_stopped, "a scene was stopped");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 4. The confirmation through the window's sink and the agent's sink
+// ---------------------------------------------------------------------------------------------------------------------------------
+struct ConfirmVariant {
+    std::string name;
+    std::function<void(RecalibrationJobOutcome&)> change;
+    bool acknowledge;
+    bool twice;   // the same confirmation is asked a second time: the revision in force is not the parent any more
+};
+
+void CompareConfirmations(const std::string& label, const RecalibrationConfirmResult& w, const RecalibrationConfirmResult& a) {
+    Check(w.written == a.written && w.unverified == a.unverified && w.reason == a.reason && w.message == a.message &&
+        w.revision_sha256 == a.revision_sha256 && w.sequence == a.sequence, label + ": the same result (" + (w.reason.empty() ? std::string("written") : w.reason) + " / " + (a.reason.empty() ? std::string("written") : a.reason) + ")");
+    Check(w.log_lines == a.log_lines, label + ": the same log lines");
+}
+
+// The SHA-256 of revision 1 of the settings folder that the scenes make without the lower limit (the bytes are the same every time).
+std::string ParentOfPlainSettings() {
+    Sandbox sandbox;
+    const auto settings = MakeSettingsIn(sandbox.Folder("expected"), false);
+    return Active(settings)->file_sha256;
+}
+// The first unchecked outcome with a candidate that was made from those settings.
+const RecalibrationJobOutcome* PickUnchecked(const std::vector<RecalibrationJobOutcome>& outcomes) {
+    const auto parent = ParentOfPlainSettings();
+    for (const auto& outcome : outcomes)
+        if (outcome.verdict == RecalibrationVerdict::usable_unverified && outcome.candidate && outcome.parent_sha256 == parent) return &outcome;
+    return nullptr;
+}
+
+void TestConfirmThroughBothSinks(const std::vector<RecalibrationJobOutcome>& outcomes, std::vector<std::string>& summary) {
+    const RecalibrationJobOutcome* base = PickUnchecked(outcomes);
+    Check(base != nullptr, "an unchecked outcome with a candidate to confirm");
+    if (!base) return;
+    const std::vector<ConfirmVariant> variants{
+        {"unchecked, acknowledged", [](RecalibrationJobOutcome&) {}, true, false},
+        {"unchecked, not acknowledged", [](RecalibrationJobOutcome&) {}, false, false},
+        {"usable", [](RecalibrationJobOutcome& o) {
+             o.findings.clear();
+             o.verdict = DecideVerdict(o.findings, kRecalibrationUnverifiedPolicy, true);
+             o.ready = o.verdict != RecalibrationVerdict::unusable;
+             o.screen_lines = RecalibrationScreenLines(o.verdict, o.findings, o.facts);
+         }, false, false},
+        {"seam line not met", [](RecalibrationJobOutcome& o) {
+             o.findings = {RecalibrationFinding{FindingClass::unverified, "gate-line-not-met", {}}};
+             o.facts.gate.known = true;
+             o.facts.gate.state = gate::GateState::fail;
+             o.facts.gate.cause = gate::GateCause::lift;
+             o.facts.gate.maximum_px = 2.5;
+             o.facts.gate.limit_px = 1.1;
+             o.facts.gate.pitch_mm = 0.1;
+             o.facts.gate.measured_share = 0.9;
+             o.verdict = DecideVerdict(o.findings, kRecalibrationUnverifiedPolicy, true);
+             o.ready = o.verdict != RecalibrationVerdict::unusable;
+             o.screen_lines = RecalibrationScreenLines(o.verdict, o.findings, o.facts);
+         }, true, false},
+        {"unusable", [](RecalibrationJobOutcome& o) {
+             o.verdict = RecalibrationVerdict::unusable;
+             o.ready = false;
+         }, true, false},
+        {"the same confirmation twice", [](RecalibrationJobOutcome&) {}, true, true},
+    };
+    unsigned number = 200;
+    for (const auto& variant : variants) {
+        Sandbox sandbox;
+        const auto initial = MakeSettingsIn(sandbox.Folder("initial"), false);
+        // The outcome is the one of a settings folder like this one: the parent is revision 1 of the folder that the job read. The job of the
+        // scene ran on its own folder, whose revision 1 is made with the same bytes, so its SHA-256 is the same; this is checked first.
+        Check(Active(initial).has_value() && Active(initial)->file_sha256 == base->parent_sha256, variant.name + ": the settings made here are the ones the outcome was made from");
+        const auto window_settings = sandbox.Folder("settings-window");
+        fs::remove_all(window_settings);
+        CopyFolder(initial, window_settings);
+        const auto agent_settings = sandbox.Settings();
+        fs::remove_all(agent_settings);
+        CopyFolder(initial, agent_settings);
+
+        auto outcome = *base;
+        variant.change(outcome);
+        RecalibrationConfirmOptions options;
+        options.acknowledge_unverified = variant.acknowledge;
+
+        const auto window_record = sandbox.Folder("window-record");
+        auto window_outcome = outcome;
+        window_outcome.staging_folder = window_record;
+        const auto run = MakeRun(sandbox, ++number);
+        {
+            WpdAgentRecalibrationRecordSink record(run, nullptr);
+            Check(record.CreateStaging(), variant.name + ": the record of the job is made before the confirmation");
+        }
+        const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+        const auto settings_root = rs::TrustedSettingsRoot::ForSameKnownFolder(records);
+        const auto profile = rs::ProfileSha256::Check(outcome.candidate->condition.source.profile_file_sha256);
+        Check(profile.has_value(), variant.name + ": the candidate's profile has a SHA-256");
+        if (!profile) continue;
+
+        const auto confirm_both = [&](RecalibrationConfirmResult& w, RecalibrationConfirmResult& a) {
+            w = ConfirmRecalibration(window_outcome, window_settings, ps::Hash(), options);
+            WpdAgentRecalibrationConfirmSink sink(settings_root, run, *profile, ps::Hash());
+            a = RunRecalibrationConfirmCore(outcome, ps::Hash(), options, RecalibrationMarkWrite::keep, sink);
+        };
+        RecalibrationConfirmResult w, a;
+        confirm_both(w, a);
+        CompareConfirmations(variant.name, w, a);
+        Check(Snapshot(window_settings) == Snapshot(agent_settings), variant.name + ": the settings folder is the same tree after it, byte for byte");
+        if (w.written) {
+            Check(Exists(agent_settings / std::string(kRecalibrationMarkFolderName) / *RecalibrationMarkFileName(profile->Str())) &&
+                Exists(window_settings / std::string(kRecalibrationMarkFolderName) / *RecalibrationMarkFileName(profile->Str())), variant.name + ": both leave the mark of the profile");
+            const auto kind = RecalibrationUnverifiedKindOf(outcome.verdict, outcome.findings);
+            Check(ReadAll(agent_settings / std::string(kRecalibrationMarkFolderName) / *RecalibrationMarkFileName(profile->Str())) == FormatRecalibrationMark(profile->Str(), kind),
+                variant.name + ": the mark says how the calibration was checked");
+            Check(Exists(window_record / "confirmation.json") && Exists(run.Path() / "recalibration" / "confirmation.json") &&
+                ReadAll(window_record / "confirmation.json") == ReadAll(run.Path() / "recalibration" / "confirmation.json"), variant.name + ": the same record of the confirmation, whichever the place");
+            Check(Active(agent_settings).has_value() && Active(agent_settings)->condition.revision.sequence == 2, variant.name + ": revision 2 is in force");
+        } else {
+            Check(Snapshot(agent_settings) == Snapshot(initial) && !Exists(run.Path() / "recalibration" / "confirmation.json"), variant.name + ": a confirmation that is refused writes nothing");
+        }
+        if (variant.twice) {
+            const auto after_first = Snapshot(agent_settings);
+            RecalibrationConfirmResult w2, a2;
+            confirm_both(w2, a2);
+            CompareConfirmations(variant.name + " (second)", w2, a2);
+            Check(!a2.written && a2.reason == "condition-changed" && Snapshot(agent_settings) == after_first, variant.name + ": the second confirmation is refused, and writes nothing");
+            Check(Snapshot(window_settings) == Snapshot(agent_settings), variant.name + ": still the same tree after the second");
+        }
+        summary.push_back("confirm " + variant.name + " written=" + (w.written ? "1" : "0") + " reason=" + w.reason);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 5. The mark that the shared reader answers (the scenes of the design)
+// ---------------------------------------------------------------------------------------------------------------------------------
+struct World {
+    std::unique_ptr<Sandbox> sandbox = std::make_unique<Sandbox>();
+    fs::path settings, earlier;
+    std::string profile_sha, mark_name, record;   // `record`: the bytes of the confirmation record that the agent kept
+    std::optional<RecalibrationJobOutcome> outcome;
+};
+
+// A settings folder (the agent's place in the temporary folder) in which `outcome` was confirmed through the agent's sinks, or not confirmed at all.
+World MakeWorld(const RecalibrationJobOutcome* outcome, bool acknowledge, unsigned run_number, const std::function<void(RecalibrationJobOutcome&)>& change = {}) {
+    World world;
+    world.settings = MakeSettingsIn(world.sandbox->Settings(), false);
+    world.earlier = world.sandbox->Root() / "earlier-records";
+    if (!outcome) return world;
+    auto changed = *outcome;
+    if (change) change(changed);
+    world.outcome = changed;
+    world.profile_sha = changed.candidate->condition.source.profile_file_sha256;
+    world.mark_name = *RecalibrationMarkFileName(world.profile_sha);
+    const auto run = MakeRun(*world.sandbox, run_number);
+    {
+        WpdAgentRecalibrationRecordSink record(run, nullptr);
+        (void)record.CreateStaging();
+    }
+    const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+    WpdAgentRecalibrationConfirmSink sink(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run, *rs::ProfileSha256::Check(world.profile_sha), ps::Hash());
+    RecalibrationConfirmOptions options;
+    options.acknowledge_unverified = acknowledge;
+    const auto result = RunRecalibrationConfirmCore(changed, ps::Hash(), options, RecalibrationMarkWrite::keep, sink);
+    Check(result.written, "the world of a confirmed calibration is made (" + result.reason + ")");
+    world.record = ReadAll(run.Path() / "recalibration" / "confirmation.json");
+    return world;
+}
+
+RecalibrationMarkState ReadMarkOf(const World& world) { return ReadRecalibrationMarkFromFolders(world.settings, world.earlier, ps::Hash()); }
+
+void ExpectMark(const std::string& label, RecalibrationMarkState expected, const World& world) {
+    const auto got = ReadMarkOf(world);
+    Check(got == expected, label + ": the reader answers " + std::string(RecalibrationMarkStateCode(expected)) + " (got " + std::string(RecalibrationMarkStateCode(got)) + ")");
+}
+
+void TestMarkReader(const RecalibrationJobOutcome& base) {
+    const auto usable = [](RecalibrationJobOutcome& o) {
+        o.findings.clear();
+        o.verdict = DecideVerdict(o.findings, kRecalibrationUnverifiedPolicy, true);
+        o.ready = true;
+        o.screen_lines = RecalibrationScreenLines(o.verdict, o.findings, o.facts);
+    };
+    const auto line_not_met = [](RecalibrationJobOutcome& o) {
+        o.findings = {RecalibrationFinding{FindingClass::unverified, "gate-line-not-met", {}}};
+        o.facts.gate.known = true;
+        o.facts.gate.state = gate::GateState::fail;
+        o.facts.gate.cause = gate::GateCause::lift;
+        o.facts.gate.maximum_px = 2.5;
+        o.facts.gate.limit_px = 1.1;
+        o.facts.gate.pitch_mm = 0.1;
+        o.facts.gate.measured_share = 0.9;
+        o.verdict = DecideVerdict(o.findings, kRecalibrationUnverifiedPolicy, true);
+        o.ready = true;
+        o.screen_lines = RecalibrationScreenLines(o.verdict, o.findings, o.facts);
+    };
+    {   // 10: a calibration of a technician (created): no calibration of this lane, and nothing is said
+        const auto world = MakeWorld(nullptr, false, 300);
+        ExpectMark("created", RecalibrationMarkState::not_calibrated, world);
+    }
+    unsigned number = 310;
+    auto unchecked = MakeWorld(&base, true, ++number);
+    ExpectMark("confirmed unchecked", RecalibrationMarkState::unchecked, unchecked);
+    {
+        auto world = MakeWorld(&base, true, ++number, usable);
+        ExpectMark("11: confirmed checked", RecalibrationMarkState::checked, world);
+        // 8: the window's earlier record says it was checked, and there is no mark
+        fs::remove_all(world.settings / std::string(kRecalibrationMarkFolderName));
+        ExpectMark("4: no mark and no earlier record", RecalibrationMarkState::unknown, world);
+        PlaceFile(world.earlier / "run-1700000000000-1" / "recalibration" / "confirmation.json", world.record);
+        ExpectMark("8: the earlier record says checked", RecalibrationMarkState::checked, world);
+    }
+    {
+        auto world = MakeWorld(&base, true, ++number, line_not_met);
+        ExpectMark("confirmed with the seam line not met", RecalibrationMarkState::line_not_met, world);
+    }
+    {   // 1: a hand adjustment on top of an unchecked calibration keeps the answer; 3: and on top of one that did not reach the line
+        for (const bool line : {false, true}) {
+            auto world = MakeWorld(&base, true, ++number, line ? std::function<void(RecalibrationJobOutcome&)>(line_not_met) : std::function<void(RecalibrationJobOutcome&)>{});
+            try {
+                auto adjusted = world.outcome->candidate->condition;
+                adjusted.revision.sequence = 3;
+                adjusted.revision.parent_sha256 = world.outcome->candidate->sha256;
+                adjusted.revision.change.kind = m2e::FixedCompositeRevisionKind::manual_adjustment;
+                m2e::WriteFixedCompositeConditionV3(world.settings / std::string(m2e::kFixedCompositeRevisionFolderName), adjusted);
+                Check(Active(world.settings) && Active(world.settings)->condition.revision.sequence == 3, "the hand adjustment is the revision in force");
+                ExpectMark(line ? "3: a hand adjustment after a line not met" : "1: a hand adjustment after an unchecked calibration",
+                    line ? RecalibrationMarkState::line_not_met : RecalibrationMarkState::unchecked, world);
+            } catch (const std::exception& error) {
+                Check(false, std::string("the scene of a hand adjustment could not be made: ") + error.what());
+            }
+        }
+    }
+    {   // 4, 5, 6, 12, 7, 9: the mark that cannot be read, and the earlier records
+        const std::string good_mark = FormatRecalibrationMark(unchecked.profile_sha, RecalibrationUnverifiedKind::unchecked);
+        const auto marks = unchecked.settings / std::string(kRecalibrationMarkFolderName);
+        const auto file = marks / unchecked.mark_name;
+        Check(ReadAll(file) == good_mark, "the mark that the confirmation placed is the format's bytes");
+        const auto variant = [&](const std::string& label, RecalibrationMarkState expected, const std::function<void(const fs::path& settings, const fs::path& earlier)>& change) {
+            const auto copy_root = unchecked.sandbox->Root() / ("variant-" + std::to_string(++number));
+            World copy;
+            copy.settings = copy_root / "phase0";
+            copy.earlier = copy_root / "earlier";
+            CopyFolder(unchecked.settings, copy.settings);
+            change(copy.settings, copy.earlier);
+            ExpectMark(label, expected, copy);
+        };
+        const std::string name = unchecked.mark_name;
+        const std::string folder(kRecalibrationMarkFolderName);
+        variant("4: the folder of the marks is gone", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) { fs::remove_all(s / folder); });
+        variant("5: a mark of 0 bytes", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) { PlaceFile(s / folder / name, ""); });
+        variant("5: a mark that stops half way", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) { PlaceFile(s / folder / name, good_mark.substr(0, good_mark.size() / 2)); });
+        variant("5: a mark of another schema", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            auto text = good_mark;
+            text.replace(text.find("recalibration-mark.v1"), 21, "recalibration-mark.v2");
+            PlaceFile(s / folder / name, text);
+        });
+        variant("5: a mark of another profile", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            PlaceFile(s / folder / name, FormatRecalibrationMark(std::string(64, 'e'), RecalibrationUnverifiedKind::none));
+        });
+        variant("6: a mark whose profile has the same first 16 digits only", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            auto other = unchecked.profile_sha;
+            other[63] = other[63] == 'a' ? 'b' : 'a';
+            PlaceFile(s / folder / name, FormatRecalibrationMark(other, RecalibrationUnverifiedKind::none));
+        });
+        variant("5: a mark larger than a record may be", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            PlaceFile(s / folder / name, good_mark + std::string(kMaximumRecalibrationMarkBytes, ' '));
+        });
+        variant("5: the folder of the marks is a file", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            fs::remove_all(s / folder);
+            PlaceFile(s / folder, "not a folder");
+        });
+        variant("5: the mark is a folder", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            fs::remove(s / folder / name);
+            fs::create_directories(s / folder / name);
+        });
+        variant("12: only a .partial of the mark", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path&) {
+            fs::remove(s / folder / name);
+            PlaceFile(s / folder / (name + ".0123456789abcdef.partial"), good_mark);
+        });
+        variant("7: no mark, the earlier record says unchecked", RecalibrationMarkState::unchecked, [&](const fs::path& s, const fs::path& earlier) {
+            fs::remove_all(s / folder);
+            PlaceFile(earlier / "run-1700000000000-1" / "recalibration" / "confirmation.json", unchecked.record);
+        });
+        variant("9: the earlier record is more than 4 KiB", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path& earlier) {
+            fs::remove_all(s / folder);
+            PlaceFile(earlier / "run-1700000000000-1" / "recalibration" / "confirmation.json", unchecked.record + std::string(4096, ' '));
+        });
+        variant("9: the earlier record is outside the newest 200 runs", RecalibrationMarkState::unknown, [&](const fs::path& s, const fs::path& earlier) {
+            fs::remove_all(s / folder);
+            PlaceFile(earlier / "run-1700000000000-1" / "recalibration" / "confirmation.json", unchecked.record);
+            for (int i = 0; i < 200; ++i) {
+                char text[32];
+                std::snprintf(text, sizeof text, "z-%04d", i);
+                fs::create_directories(earlier / text);
+            }
+        });
+        variant("13: stopped half way: the mark and the copy of the profile are there and the revision is not", RecalibrationMarkState::not_calibrated,
+            [&](const fs::path& s, const fs::path&) {
+                fs::remove(s / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(2));
+            });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 6. The desk through its whole way, on the agent's sinks (what is written, when, and what the composite after the decision is)
+// ---------------------------------------------------------------------------------------------------------------------------------
+struct Ticks {
+    int resume_live = 0;
+    std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;
+    bool verified_review = false;
+    bool condition_written = false;
+};
+
+// A position that a person moved by hand, as the live view holds it when a shot is asked for: the base pose of the condition moved 0.5 mm
+// along x (inside the condition's range), no paper surface, the source `manual` with the amounts that were entered, and the hash of the
+// condition file it was made under.
+m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3& loaded) {
+    m2e::ConfirmedPosition position;
+    position.mapping = m2e::RegisteredMapping{loaded.condition.base_pose, m2e::SurfacePlane{}, std::nullopt};
+    position.mapping.pose.tx_mm += 0.5;
+    position.source = m2e::ConfirmedPositionSource::manual;
+    position.serial = 7;
+    position.condition_sha256 = loaded.file_sha256;
+    position.base_source = m2e::ConfirmedPositionSource::fixed_condition;
+    position.manual_entered = m2e::HandCounts{1, 0, 0};
+    return position;
+}
+
+class DriveWorld {
+public:
+    // `hand_position`: C was drawn at a position set by hand when the two shots were asked for (the frozen view of each shot carries it).
+    explicit DriveWorld(unsigned first_run_number, bool hand_position = false) {
+        settings_ = MakeSettingsIn(sandbox_.Settings(), false);
+        initial_ = Snapshot(settings_);
+        condition_sha_ = Active(settings_)->file_sha256;
+        mat_frames_ = ps::WriteFrames(sandbox_.Folder("mat-pair"), ps::Flat(60), ps::Flat(200));
+        drawing_frames_ = ps::WriteFrames(sandbox_.Folder("drawing-pair"), ps::Flat(128), ps::Flat(131));
+        mat_run_ = MakeRun(sandbox_, first_run_number);
+        drawing_run_ = MakeRun(sandbox_, first_run_number + 1);
+        setup_.selection = m2e::SelectFixedComposite(settings_ / m2e::kFixedCompositeConditionName, ps::Hash());
+        setup_.geometry = m2e::PreviewReviewGeometry{460, 307, 229, 3, 11, m2e::MountOrientation::normal};
+        if (hand_position) {
+            const auto* loaded = setup_.selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*setup_.selection.loaded) : nullptr;
+            if (!loaded) throw std::runtime_error("the settings hold a condition v3");
+            setup_.position = HandPositionOf(*loaded);
+        }
+        facts.flow = GoodHostFacts();
+        facts.flow.condition_sha256 = condition_sha_;
+        facts.flow.registration_sha256 = std::string(64, '7');
+        facts.sessions_closed = true;
+        facts.sequence_in_force = 1;
+
+        WpdAgentRecalibrationBoundaries b;
+        b.job_sink = [this](const rs::RecordRun& run) -> std::unique_ptr<RecalibrationRecordSink> {
+            return std::make_unique<WpdAgentRecalibrationRecordSink>(run, [this](std::string_view line) { AddLog(line); });
+        };
+        b.confirm_sink = [this](const rs::RecordRun& run, const std::string& profile) -> std::unique_ptr<RecalibrationConfirmSink> {
+            const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+            return std::make_unique<WpdAgentRecalibrationConfirmSink>(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run,
+                *rs::ProfileSha256::Check(profile), ps::Hash());
+        };
+        b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
+        b.read_condition = [this] { return Active(settings_); };
+        b.settings_read_folder = settings_;
+        b.hash = ps::Hash();
+        b.computation = FakeComputation(Fake::ready);
+        const auto inner = b.computation.propose_from_mat;
+        b.computation.propose_from_mat = [this, inner](const rc::Inputs& in, const std::array<rc::MatGridReading, 2>& readings,
+                                                       const std::array<std::string, 2>& shas, std::int64_t bottom) {
+            while (hold_job_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return inner(in, readings, shas, bottom);
+        };
+        b.lifetime_permits = [] { return true; };
+        b.utc_now = [] { return std::string(kMeasuredAt); };
+        b.seed = [n = std::uint64_t{41}]() mutable { return n += 2; };
+        b.thread_count = 2;
+        b.log = [this](std::string_view line) { AddLog(line); };
+        desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(b));
+    }
+    ~DriveWorld() {
+        hold_job_ = false;
+        desk.reset();
+    }
+
+    [[nodiscard]] WpdAgentCalibrationShot Shot(WpdAgentCapturePurpose purpose) const {
+        const bool mat = purpose == WpdAgentCapturePurpose::calibration_mat;
+        const auto& frames = mat ? mat_frames_ : drawing_frames_;
+        auto shot = FakeShot(purpose, facts);
+        shot.run = mat ? mat_run_ : drawing_run_;
+        shot.setup = setup_;
+        shot.originals[0] = WpdAgentVerifiedOriginal{"CAM-A", frames.a, ps::Sha(frames.a), fs::file_size(frames.a)};
+        shot.originals[1] = WpdAgentVerifiedOriginal{"CAM-B", frames.b, ps::Sha(frames.b), fs::file_size(frames.b)};
+        return shot;
+    }
+    [[nodiscard]] std::uint32_t Serial() const { return desk->StateOf(facts).flow_serial; }
+    [[nodiscard]] std::uint32_t OutcomeId() const {
+        const auto state = desk->StateOf(facts);
+        return state.outcome ? state.outcome->outcome_id : 0;
+    }
+    bool Press(const RecalibrationFlowEvent& event) {
+        const auto step = desk->Judge(event, facts);
+        if (!step.accepted) return false;
+        if (desk->Adopt(step, facts)) ++ticks.resume_live;
+        return true;
+    }
+    bool PressOpen() { return Press(RecalibrationFlowEvent::Open()); }
+    bool PressShoot(RecalibrationShot shot) { return Press(RecalibrationFlowEvent::Shoot(shot, Serial())); }
+    bool PressDecide(RecalibrationDecision decision) { return Press(RecalibrationFlowEvent::Decide(decision, Serial(), OutcomeId())); }
+    void EndShot(WpdAgentCapturePurpose purpose) {
+        if (desk->ShotEnded(Shot(purpose), facts)) ++ticks.resume_live;
+    }
+    // Runs the desk's ticks until `done`; false when the time ran out.
+    template<class Done>
+    bool Pump(Done done, std::chrono::seconds limit) {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > end) return false;
+            auto tick = desk->Advance(facts);
+            if (tick.resume_live) ++ticks.resume_live;
+            if (tick.composed) ticks.composed = std::move(tick.composed);
+            if (tick.verified_review) ticks.verified_review = true;
+            if (tick.condition_written) ticks.condition_written = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return true;
+    }
+    // The way to the result: the first shot, the second shot, the job.
+    bool ToResult() {
+        if (!PressOpen() || !PressShoot(RecalibrationShot::mat)) return false;
+        EndShot(WpdAgentCapturePurpose::calibration_mat);
+        if (!PressShoot(RecalibrationShot::drawing)) return false;
+        EndShot(WpdAgentCapturePurpose::calibration_drawing);
+        return Pump([this] { return desk->Phase() == RecalibrationPhase::result; }, std::chrono::seconds(600));
+    }
+    void HoldJob(bool hold) { hold_job_ = hold; }
+
+    std::vector<std::string> LogCopy() {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        return log_;
+    }
+    [[nodiscard]] const fs::path& Settings() const { return settings_; }
+    [[nodiscard]] const std::map<std::string, std::string>& Initial() const { return initial_; }
+    [[nodiscard]] const rs::RecordRun& DrawingRun() const { return *drawing_run_; }
+    [[nodiscard]] const rs::RecordRun& MatRun() const { return *mat_run_; }
+    [[nodiscard]] const ps::Frames& DrawingFrames() const { return drawing_frames_; }
+    // What the shots were asked for with: the geometry of the shot and the position that C was drawn with (none when no position is drawn).
+    [[nodiscard]] const m2e::PreviewReviewGeometry& ShotGeometry() const { return setup_.geometry; }
+    [[nodiscard]] const std::optional<m2e::ConfirmedPosition>& PositionAtShot() const { return setup_.position; }
+    [[nodiscard]] const std::string& ConditionSha() const { return condition_sha_; }
+    [[nodiscard]] const Sandbox& Box() const { return sandbox_; }
+
+    WpdAgentRecalibrationFacts facts;
+    std::unique_ptr<WpdAgentRecalibrationDesk> desk;
+    Ticks ticks;
+
+private:
+    void AddLog(std::string_view line) {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        log_.emplace_back(line);
+    }
+    Sandbox sandbox_;
+    fs::path settings_;
+    std::map<std::string, std::string> initial_;
+    std::string condition_sha_;
+    ps::Frames mat_frames_, drawing_frames_;
+    std::optional<rs::RecordRun> mat_run_, drawing_run_;
+    WpdAgentStillCaptureSetup setup_;
+    std::atomic<bool> hold_job_{false};
+    std::mutex log_mutex_;
+    std::vector<std::string> log_;
+};
+
+// ---- The development window's decided pair (a copy of what the window does; settings_root_source_tests.cmake holds the copy to the window's text) ----
+// What the window keeps of the pair of the drawing for the composite that a decision makes of it (RecalibrationCaptureRecord, wpd_recalibration_ui.hpp):
+// the two originals with their SHA-256, the id of the pair, and what the shot was asked for with: the geometry that every pair capture is given and
+// the position that C was drawn with at that moment (none when no position is drawn).
+struct WindowRecord {
+    std::array<fs::path, 2> originals;
+    std::array<std::string, 2> sha;
+    std::string pair_id;
+    std::optional<m2e::PreviewReviewGeometry> geometry;
+    std::optional<m2e::ConfirmedPosition> position;
+};
+
+// The position that the window gives its decided pair: the position of the shot, as long as the condition in force is the one that position belongs
+// to. A condition that was replaced meanwhile (a calibration that was used) drops it, a position set by hand with it; "quit", a result that cannot
+// be used and a confirmation that wrote nothing leave the condition as it was, so the position is given as it was.
+std::optional<m2e::ConfirmedPosition> RecalibrationDecidedPosition(const WindowRecord& record, const m2e::FixedCompositeSelection& selection) {
+    const auto* condition = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
+    if (!record.position || !condition || record.position->condition_sha256 != condition->file_sha256) return std::nullopt;
+    return record.position;
+}
+
+struct DecidedMade {
+    std::string jpeg_sha256;
+    std::optional<m2e::SavedStillReview> saved;
+};
+
+// The composite of the window's assembly of the drawing's pair, with the condition that the settings folder holds now (ComposeDecidedRecalibrationPair):
+// the window's one composing call (ComposeWindowPair) with the geometry of the shot, the position above, its declaration that its live view takes a
+// corrected position, and its merge policy. A condition v3 does not read the merge policy (the source check holds that, in the branch of
+// ComposePairWithSelection), so none is given here.
+DecidedMade WindowDecidedComposite(DriveWorld& world, const std::string& name) {
+    WindowRecord record;
+    record.originals = {world.DrawingFrames().a, world.DrawingFrames().b};
+    record.sha = {ps::Sha(world.DrawingFrames().a), ps::Sha(world.DrawingFrames().b)};
+    record.pair_id = "window-" + name;
+    record.geometry = world.ShotGeometry();
+    record.position = world.PositionAtShot();
+    const auto review_directory = world.Box().Folder("window-composite-" + name) / "review";
+    fs::create_directories(review_directory);
+    const auto selection = m2e::SelectFixedComposite(world.Settings() / m2e::kFixedCompositeConditionName, ps::Hash());
+    const bool survives_deadline = selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) != nullptr;
+    m2e::StillReviewRequest request;
+    request.camera_a_original = record.originals[0];
+    request.camera_b_original = record.originals[1];
+    request.camera_a_sha256 = record.sha[0];
+    request.camera_b_sha256 = record.sha[1];
+    request.output_directory = review_directory;
+    request.pair_id = record.pair_id;
+    request.geometry = *record.geometry;
+    request.deadline = std::chrono::steady_clock::now() + kRecalibrationSampleWindow;
+    const auto composed = ComposePairWithSelection(selection, request, std::nullopt, RecalibrationDecidedPosition(record, selection), survives_deadline, true);
+    Check(composed.review.has_value(), "the window's assembly made the composite of the drawing's pair: " + name + " " + composed.detail);
+    DecidedMade made;
+    if (!composed.review) return made;
+    made.jpeg_sha256 = composed.review->sha256;
+    made.saved = m2e::LoadSavedStillReview(composed.review->report);
+    return made;
+}
+
+std::optional<m2e::SavedStillReview> AgentCompositeReview(DriveWorld& world) {
+    const auto report = world.DrawingRun().Path() / "review" / "uncalibrated-review.json";
+    if (!Exists(report)) return std::nullopt;
+    return m2e::LoadSavedStillReview(report);
+}
+
+// What a composite's report says of the position it was given: the position as recorded, and whether the report names a position at all (a
+// position that was used, or one that the writer refused).
+std::optional<m2e::ConfirmedPosition> RecordedPosition(const m2e::SavedStillReview& saved) {
+    if (!saved.fixed_composite_registration) return std::nullopt;
+    return saved.fixed_composite_registration->registration.confirmed_position;
+}
+bool NamesAPosition(const m2e::SavedStillReview& saved) {
+    if (!saved.fixed_composite_registration) return false;
+    const auto& registration = saved.fixed_composite_registration->registration;
+    return registration.confirmed_position.has_value() || registration.refused_position.has_value();
+}
+bool SameRecordedPosition(const std::optional<m2e::ConfirmedPosition>& a, const std::optional<m2e::ConfirmedPosition>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a) return true;
+    const auto& x = a->mapping.pose;
+    const auto& y = b->mapping.pose;
+    return x.rx_deg == y.rx_deg && x.ry_deg == y.ry_deg && x.rz_deg == y.rz_deg && x.tx_mm == y.tx_mm && x.ty_mm == y.ty_mm && x.tz_percent == y.tz_percent &&
+        a->mapping.surface.h0_mm == b->mapping.surface.h0_mm && a->mapping.surface.slope_x == b->mapping.surface.slope_x &&
+        a->mapping.surface.slope_y == b->mapping.surface.slope_y && a->source == b->source && a->serial == b->serial &&
+        a->condition_sha256 == b->condition_sha256 && a->base_source == b->base_source && a->manual_entered == b->manual_entered;
+}
+
+// The composite after a decision, as the agent made it (the desk's own composing) and as the window's assembly makes it of the same pair: the same
+// JPEG, and the same position in the report. `position_expected`: the position of the shot reaches both composites (a calibration that was not
+// used and a shot that was taken at a hand position); otherwise neither report names a position (none was drawn, or the condition was replaced).
+void CheckDecidedAgainstWindow(DriveWorld& world, const std::string& name, bool position_expected, std::string* agent_sha_out = nullptr) {
+    const auto agent = AgentCompositeReview(world);
+    const auto window = WindowDecidedComposite(world, name);
+    Check(agent.has_value() && window.saved.has_value(), name + ": both the agent and the window made a composite of the drawing's pair, with a report");
+    if (agent_sha_out) *agent_sha_out = agent ? agent->jpeg_sha256 : std::string{};
+    if (!agent || !window.saved) return;
+    Check(!agent->jpeg_sha256.empty() && agent->jpeg_sha256 == window.jpeg_sha256,
+        name + ": the JPEG of the composite after the decision is the JPEG of the window's assembly of the same pair (" + agent->jpeg_sha256.substr(0, 8) + " / " +
+            window.jpeg_sha256.substr(0, 8) + ")");
+    Check(SameRecordedPosition(RecordedPosition(*agent), RecordedPosition(*window.saved)), name + ": both reports record the same position (or none)");
+    Check(NamesAPosition(*agent) == position_expected && NamesAPosition(*window.saved) == position_expected,
+        name + (position_expected ? ": the position of the shot reached both composites" : ": no position reached either composite"));
+}
+
+// Presses that have to be refused in the stage that the desk is in: an old serial, another outcome id, a press that does not fit the stage.
+// Nothing changes: not the stage, not the settings folder, not the records.
+void CheckNoPressWritesAnything(DriveWorld& world, const std::string& label, bool records_stand_still = true) {
+    const auto phase = world.desk->Phase();
+    const auto settings_before = Snapshot(world.Settings());
+    const auto records_before = Snapshot(world.Box().Base() / "operator-wpd");
+    const auto serial = world.Serial();
+    const auto outcome = world.OutcomeId();
+    std::vector<std::pair<std::string, RecalibrationFlowEvent>> presses{
+        {"shoot the mat on an old serial", RecalibrationFlowEvent::Shoot(RecalibrationShot::mat, serial + 1)},
+        {"shoot the drawing on an old serial", RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, serial + 1)},
+        {"abort on an old serial", RecalibrationFlowEvent::Abort(serial + 1)},
+        {"use on an old serial", RecalibrationFlowEvent::Decide(RecalibrationDecision::use, serial + 1, outcome)},
+        {"use unchecked on an old serial", RecalibrationFlowEvent::Decide(RecalibrationDecision::use_unchecked, serial + 1, outcome)},
+        {"retake on an old serial", RecalibrationFlowEvent::Decide(RecalibrationDecision::retake, serial + 1, outcome)},
+        {"leave on an old serial", RecalibrationFlowEvent::Leave(serial + 1)},
+        {"use unchecked on another outcome", RecalibrationFlowEvent::Decide(RecalibrationDecision::use_unchecked, serial, outcome + 1)},
+        {"quit on another outcome", RecalibrationFlowEvent::Decide(RecalibrationDecision::quit, serial, outcome + 1)},
+    };
+    if (phase != RecalibrationPhase::guide) presses.emplace_back("shoot the mat out of the guide", RecalibrationFlowEvent::Shoot(RecalibrationShot::mat, serial));
+    if (phase != RecalibrationPhase::awaiting_drawing) presses.emplace_back("shoot the drawing out of the wait", RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, serial));
+    if (phase != RecalibrationPhase::computing) presses.emplace_back("abort out of the computation", RecalibrationFlowEvent::Abort(serial));
+    if (phase != RecalibrationPhase::guide && phase != RecalibrationPhase::awaiting_drawing)
+        presses.emplace_back("leave out of the guide and the wait", RecalibrationFlowEvent::Leave(serial));
+    if (phase != RecalibrationPhase::idle) presses.emplace_back("open a second time", RecalibrationFlowEvent::Open());
+    if (phase != RecalibrationPhase::result) {
+        presses.emplace_back("use out of the result", RecalibrationFlowEvent::Decide(RecalibrationDecision::use, serial, outcome));
+        presses.emplace_back("use unchecked out of the result", RecalibrationFlowEvent::Decide(RecalibrationDecision::use_unchecked, serial, outcome));
+        presses.emplace_back("quit out of the result", RecalibrationFlowEvent::Decide(RecalibrationDecision::quit, serial, outcome));
+    } else {
+        presses.emplace_back("use for an unchecked result", RecalibrationFlowEvent::Decide(RecalibrationDecision::use, serial, outcome));
+    }
+    for (const auto& [name, event] : presses) {
+        const auto step = world.desk->Judge(event, world.facts);
+        Check(!step.accepted, label + ": refused: " + name);
+    }
+    Check(world.desk->Phase() == phase && world.Serial() == serial, label + ": the stage and its serial are as they were after the refused presses");
+    Check(Snapshot(world.Settings()) == settings_before, label + ": the settings folder is as it was after the refused presses");
+    if (records_stand_still) Check(Snapshot(world.Box().Base() / "operator-wpd") == records_before, label + ": the records are as they were after the refused presses");
+}
+
+// Everything that the agent's words say, in every stage, holds none of the needles: the folder of the test, the registration's digest, the
+// condition's SHA-256, and the names of the cameras (a stand-in of the live S and of the identifiers that must not leave the agent).
+void CheckNoNeedles(DriveWorld& world, const std::string& label) {
+    const auto state = world.desk->StateOf(world.facts);
+    std::vector<std::string> texts;
+    for (const auto& row : state.entry_rows) texts.push_back(row.text);
+    for (const auto& row : state.rows) texts.push_back(row.text);
+    for (const auto& row : state.in_force.rows) texts.push_back(row.text);
+    texts.push_back(state.in_force.chip);
+    for (const auto& choice : state.choices) {
+        texts.push_back(choice.label);
+        texts.push_back(choice.reason);
+    }
+    for (const auto& line : world.LogCopy()) texts.push_back(line);
+    const std::vector<std::string> needles{world.Box().Root().string(), world.Box().Root().generic_string(), world.facts.flow.registration_sha256,
+        world.ConditionSha(), "CAM-A", "CAM-B", "original.jpg"};
+    for (const auto& text : texts)
+        for (const auto& needle : needles)
+            Check(text.find(needle) == std::string::npos, label + ": a sentence or a log line holds no " + (needle.size() > 20 ? needle.substr(0, 8) + "..." : needle));
+}
+
+void TestDeskUse(std::vector<std::string>& summary) {
+    DriveWorld world(400);
+    Check(world.desk->Phase() == RecalibrationPhase::idle, "use: the desk starts idle");
+    CheckNoPressWritesAnything(world, "use, idle");
+    Check(world.PressOpen() && world.desk->Phase() == RecalibrationPhase::guide, "use: the guide is opened");
+    CheckNoPressWritesAnything(world, "use, guide");
+    Check(world.PressShoot(RecalibrationShot::mat) && world.desk->Phase() == RecalibrationPhase::capturing_mat, "use: the first shot is asked for");
+    world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+    Check(world.ticks.resume_live == 1 && world.desk->Phase() == RecalibrationPhase::awaiting_drawing, "use: Live is asked for once after the first shot");
+    CheckNoPressWritesAnything(world, "use, awaiting the drawing");
+    Check(world.PressShoot(RecalibrationShot::drawing), "use: the second shot is asked for");
+    world.HoldJob(true);
+    world.EndShot(WpdAgentCapturePurpose::calibration_drawing);
+    Check(world.desk->Phase() == RecalibrationPhase::computing && world.ticks.resume_live == 1, "use: the job runs and Live is not asked for after the second shot");
+    CheckNoPressWritesAnything(world, "use, computing", false);
+    world.HoldJob(false);
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::result; }, std::chrono::seconds(600)), "use: the job ends in a result");
+    Check(world.ticks.resume_live == 1, "use: Live is not asked for when the job ends");
+    CheckNoPressWritesAnything(world, "use, result");
+    Check(world.ticks.composed == std::nullopt, "use: nothing was composed before the decision");
+    Check(Snapshot(world.Settings()) == world.Initial(), "use: nothing is written to the settings folder before the person decides");
+
+    // What the result says: the choices of an unchecked result, the two pictures with the size and SHA-256 of the files in the run.
+    const auto state = world.desk->StateOf(world.facts);
+    Check(state.outcome.has_value() && state.outcome->verdict == WpdAgentV4Verdict::UsableUnverified && state.outcome->unverified_kind == WpdAgentV4UnverifiedKind::Unchecked,
+        "use: the stand-in result is an unchecked calibration");
+    std::vector<WpdAgentV4CalibrationAction> actions;
+    for (const auto& choice : state.choices) actions.push_back(choice.action);
+    Check(actions == std::vector<WpdAgentV4CalibrationAction>({WpdAgentV4CalibrationAction::UseUnchecked, WpdAgentV4CalibrationAction::Retake, WpdAgentV4CalibrationAction::Quit}),
+        "use: an unchecked result offers use unchecked, retake and quit (and not use)");
+    if (state.outcome) {
+        Check(state.outcome->run_id == world.DrawingRun().Path().filename().string(), "use: the result names the run of the drawing's pair");
+        Check(state.outcome->images.size() == 2, "use: two pictures are named");
+        const auto review = world.DrawingRun().Path() / "recalibration" / "review" / "uncalibrated-review.jpg";
+        const auto crops = world.DrawingRun().Path() / "recalibration" / "seam-crops.png";
+        for (const auto& image : state.outcome->images) {
+            const auto& path = image.part == WpdAgentV4ImagePart::Sample ? review : crops;
+            Check(Exists(path) && image.bytes == fs::file_size(path) && image.sha256 == ps::Sha(path), "use: the picture " + std::string(WpdAgentV4ImagePartName(image.part)) + " is the file in the run, by size and SHA-256");
+        }
+    }
+    CheckNoNeedles(world, "use, result");
+
+    // The decision: only the one that the result offers writes, and it writes once.
+    Check(!world.PressDecide(RecalibrationDecision::use), "use: use is not offered for an unchecked result");
+    Check(Snapshot(world.Settings()) == world.Initial(), "use: the refused decision wrote nothing");
+    const auto serial_at_result = world.Serial();
+    const auto outcome_at_result = world.OutcomeId();
+    Check(world.PressDecide(RecalibrationDecision::use_unchecked), "use: use unchecked is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "use: the flow ends after the writing and the composite");
+    Check(world.ticks.resume_live == 2, "use: Live is asked for once more, after the composite (twice in all)");
+    Check(world.ticks.condition_written && world.ticks.verified_review, "use: the desk says that a revision was written and gives the verified review to the live view");
+    const auto after = Snapshot(world.Settings());
+    const auto added = [&] {
+        std::set<std::string> names_added;
+        for (const auto& [name, bytes] : Files(world.Settings()))
+            if (!world.Initial().contains(name)) names_added.insert(name);
+        return names_added;
+    }();
+    const auto profile_sha = Active(world.Settings())->condition.source.profile_file_sha256;
+    const std::set<std::string> expected_added{
+        std::string(m2e::kFixedCompositeRevisionFolderName) + "/" + m2e::FixedCompositeRevisionFileName(2),
+        m2e::FixedCompositeProfileFileName(profile_sha),
+        std::string(kRecalibrationMarkFolderName) + "/" + *RecalibrationMarkFileName(profile_sha)};
+    Check(added == expected_added, "use: the settings folder gained the revision 2, the copy of the profile and the mark, and nothing else");
+    {
+        std::map<std::string, std::string> initial_files;
+        for (const auto& [name, bytes] : world.Initial())
+            if (bytes != "dir") initial_files[name] = bytes;
+        Check(HasKeyWithSameBytes(Files(world.Settings()), initial_files), "use: every file that was there is there with the same bytes");
+    }
+    Check(ReadAll(world.Settings() / std::string(kRecalibrationMarkFolderName) / *RecalibrationMarkFileName(profile_sha)) ==
+        FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked), "use: the mark says that the calibration was not checked");
+    Check(world.desk->MarkInForce() == RecalibrationMarkState::unchecked, "use: the desk reads the mark again after the writing");
+    Check(Exists(world.DrawingRun().Path() / "recalibration" / "confirmation.json"), "use: the record of the confirmation is kept beside the job's record");
+
+    // A second decision on the same screen is refused and writes nothing.
+    {
+        const auto event = RecalibrationFlowEvent::Decide(RecalibrationDecision::use_unchecked, serial_at_result, outcome_at_result);
+        Check(!world.desk->Judge(event, world.facts).accepted, "use: the same decision a second time is refused");
+        Check(Snapshot(world.Settings()) == after, "use: and writes nothing");
+    }
+    // The composite after the decision: the agent's, with the condition that was just written, is the window's assembly of the same originals.
+    Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided, "use: the composite is made for the purpose calibration_decided");
+    if (world.ticks.composed) {
+        const auto& result = world.ticks.composed->first;
+        Check(result.run_id == world.DrawingRun().Path().filename().string(), "use: the result of the composite names the run of the drawing's pair");
+        Check(result.kind == WpdAgentV3ResultKind::Composite, "use: the result is a composite");
+        bool mark_row = false;
+        for (const auto& row : result.rows)
+            if (row.kind == "calibrationMark") mark_row = row.text == *RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
+        Check(mark_row, "use: a composite made on an unchecked calibration says so, in the sentence of the part");
+    }
+    // ... and in the record of the drawing's run and in the log, as the window's decided pair says it (the state and its code; the window's line).
+    {
+        const auto record = world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json";
+        Check(Exists(record) && ReadAll(record).find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos &&
+            ReadAll(record).find("\"errorDetail\":\"unchecked\"") != std::string::npos, "use: the record of the drawing's run says that the composite was made on an unchecked calibration");
+        const auto log = world.LogCopy();
+        Check(std::count(log.begin(), log.end(), std::string("recalibration_decided_composite composed_on_unchecked=1 mark_state=unchecked camera_operations=0")) == 1,
+            "use: the log says it once, in the window's line");
+    }
+    // No position was drawn when the shots were asked for, so none reaches either composite.
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "use", false, &agent_sha);
+    const auto state_after = world.desk->StateOf(world.facts);
+    Check(state_after.phase == WpdAgentV4CalibrationPhase::Idle && state_after.in_force.mark == WpdAgentV4Mark::Unchecked &&
+        state_after.in_force.chip == RecalibrationUncheckedChipText(), "use: back to idle, with the chip of an unchecked calibration");
+    CheckNoNeedles(world, "use, after");
+    summary.push_back("desk use composite=" + agent_sha + " revision=" + Active(world.Settings())->file_sha256);
+}
+
+void TestDeskQuit(std::vector<std::string>& summary) {
+    DriveWorld world(500);
+    Check(world.ToResult(), "quit: the result is reached");
+    Check(world.PressDecide(RecalibrationDecision::quit), "quit: quit is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit: the flow ends after the composite");
+    Check(world.ticks.resume_live == 2 && !world.ticks.condition_written, "quit: Live is asked for after the composite, and no revision was written");
+    Check(Snapshot(world.Settings()) == world.Initial(), "quit: the settings folder is as it was");
+    Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided, "quit: the composite is made, for the purpose calibration_decided");
+    if (world.ticks.composed) {
+        bool mark_row = false;
+        for (const auto& row : world.ticks.composed->first.rows) mark_row = mark_row || row.kind == "calibrationMark";
+        Check(!mark_row, "quit: a calibration that no one marked says nothing of a check");
+    }
+    Check(!Exists(world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json"), "quit: and keeps no record of one");
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "quit", false, &agent_sha);
+    summary.push_back("desk quit composite=" + agent_sha);
+}
+
+// The same two decisions with C drawn at a position set by hand when the shots were asked for. "Quit" leaves the condition as it was, so the
+// position of the shot reaches the composite of both screens; "use unchecked" writes a new revision, so the condition that the position belongs to is
+// replaced and neither screen gives it (the hand position is dropped with it). A drawing shot that only a deadline stopped is
+// TestDeskStoppedDrawing (no hand position) and, at a hand position, agent_stage4_live_agreement_calibrated_tests.cpp.
+void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
+    {
+        DriveWorld world(800, true);
+        Check(world.PositionAtShot().has_value() && world.PositionAtShot()->source == m2e::ConfirmedPositionSource::manual, "quit at a hand position: the shots were asked for at a hand position");
+        Check(world.ToResult(), "quit at a hand position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::quit), "quit at a hand position: quit is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit at a hand position: the flow ends after the composite");
+        Check(Snapshot(world.Settings()) == world.Initial() && !world.ticks.condition_written, "quit at a hand position: the settings folder is as it was");
+        Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided, "quit at a hand position: the composite is made for the purpose calibration_decided");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "quit-at-a-hand-position", true, &agent_sha);
+        if (const auto review = AgentCompositeReview(world)) {
+            const auto recorded = RecordedPosition(*review);
+            Check(!recorded.has_value() || recorded->source == m2e::ConfirmedPositionSource::manual,
+                "quit at a hand position: a position that the report records is the hand position of the shot");
+        }
+        summary.push_back("desk quit at a hand position composite=" + agent_sha);
+    }
+    {
+        DriveWorld world(900, true);
+        Check(world.ToResult(), "use at a hand position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::use_unchecked), "use at a hand position: use unchecked is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "use at a hand position: the flow ends after the writing and the composite");
+        Check(world.ticks.condition_written, "use at a hand position: a revision was written");
+        Check(Active(world.Settings()).has_value() && Active(world.Settings())->file_sha256 != world.ConditionSha(), "use at a hand position: the condition in force is not the one that the position belongs to");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "use-at-a-hand-position", false, &agent_sha);
+        summary.push_back("desk use at a hand position composite=" + agent_sha);
+    }
+}
+
+void TestDeskRetake() {
+    DriveWorld world(600);
+    Check(world.ToResult(), "retake: the result is reached");
+    const auto resumed = world.ticks.resume_live;
+    Check(world.PressDecide(RecalibrationDecision::retake) && world.desk->Phase() == RecalibrationPhase::guide, "retake: back to the guide");
+    Check(world.ticks.resume_live == resumed + 1, "retake: Live is asked for once");
+    Check(Snapshot(world.Settings()) == world.Initial(), "retake: the settings folder is as it was");
+    Check(!Exists(world.DrawingRun().Path() / "review"), "retake: no composite is made of the drawing's pair");
+    Check(!world.ticks.composed.has_value(), "retake: no composite is given");
+}
+
+void TestDeskAbort() {
+    DriveWorld world(700);
+    Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), "abort: the first shot");
+    world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+    Check(world.PressShoot(RecalibrationShot::drawing), "abort: the second shot");
+    world.HoldJob(true);
+    world.EndShot(WpdAgentCapturePurpose::calibration_drawing);
+    Check(world.desk->Phase() == RecalibrationPhase::computing, "abort: the job runs");
+    Check(world.Press(RecalibrationFlowEvent::Abort(world.Serial())), "abort: the stop is taken");
+    Check(!world.desk->Judge(RecalibrationFlowEvent::Abort(world.Serial()), world.facts).accepted, "abort: a second stop is refused");
+    world.HoldJob(false);
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "abort: the flow ends without a result");
+    Check(world.ticks.resume_live == 2, "abort: Live is asked for once more, after the job was stopped");
+    Check(Snapshot(world.Settings()) == world.Initial(), "abort: the settings folder is as it was");
+    Check(!world.ticks.composed.has_value() && !Exists(world.DrawingRun().Path() / "review"), "abort: nothing is composed");
+}
+
+// A drawing shot that only the deadline stopped (ADR-0050 (d)): the desk composes the pair with the frozen view of the shot, calculates nothing and
+// writes nothing to the settings; its result says that nothing was calibrated. The development window judges such a shot the same way
+// (RecalibrationCaptureEndOf) and composes it through its decided pair, so the two composites are the same JPEG.
+void TestDeskStoppedDrawing(std::vector<std::string>& summary) {
+    DriveWorld world(1000);
+    Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), "stopped drawing: the first shot is asked for");
+    world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+    Check(world.PressShoot(RecalibrationShot::drawing), "stopped drawing: the second shot is asked for");
+    auto shot = world.Shot(WpdAgentCapturePurpose::calibration_drawing);
+    shot.end = WpdAgentCalibrationShotEnd::stopped_after_originals;
+    shot.past_deadline = true;
+    if (world.desk->ShotEnded(shot, world.facts)) ++world.ticks.resume_live;
+    Check(world.desk->Phase() == RecalibrationPhase::composing, "stopped drawing: the pair is composed, not calculated");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "stopped drawing: the flow ends after the composite");
+    Check(world.ticks.resume_live == 1, "stopped drawing: Live is asked for after the first shot only");
+    Check(Snapshot(world.Settings()) == world.Initial() && !world.ticks.condition_written, "stopped drawing: the settings folder is as it was");
+    Check(!Exists(world.DrawingRun().Path() / "recalibration"), "stopped drawing: no job ran on the pair");
+    Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_drawing &&
+        world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite, "stopped drawing: a composite is made, for the purpose calibration_drawing");
+    if (world.ticks.composed) {
+        bool not_calibrated = false;
+        for (const auto& row : world.ticks.composed->first.rows)
+            not_calibrated = not_calibrated || (row.kind == "calibration" && row.text == RecalibrationNotCalibratedText(false));
+        Check(not_calibrated, "stopped drawing: the result says that nothing was calibrated, in the sentence that the window shows under its composite");
+    }
+    std::string agent_sha;
+    CheckDecidedAgainstWindow(world, "stopped-drawing", false, &agent_sha);
+    summary.push_back("desk stopped drawing composite=" + agent_sha);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 8. What the two screens judge alike
+// ---------------------------------------------------------------------------------------------------------------------------------
+// How a calibration shot ended is one judgement: the shared RecalibrationCaptureEndOf, which the development window calls on the facts that it reads
+// from its pair (SaveRecalibrationPair), gives what the camera program's own end of a shot (EndCalibrationShot) gives for the same facts, in every
+// combination of the shot (mat or drawing), the originals (verified or not), a stop, a hold and the camera side.
+void TestShotEndIsJudgedAlike() {
+    namespace capture = a0::phase0::experimental::wpd_agent_still_capture_detail;
+    Sandbox sandbox;
+    const auto run = MakeRun(sandbox, 1100);
+    const auto id = rs::RunId::Check(run.Path().filename().string());
+    Check(id.has_value(), "shot end: the run has an id");
+    if (!id) return;
+    using Side = WpdAgentV3CameraSide;
+    unsigned compared = 0;
+    for (const bool drawing : {false, true})
+        for (const bool verified : {false, true})
+            for (const bool stopped : {false, true})
+                for (const bool hold : {false, true})
+                    for (const auto side : {Side::NotSent, Side::Complete, Side::Deadline, Side::Failed, Side::Uncertain}) {
+                        WpdAgentStillCaptureRequest request{*id, {"CAM-A", "CAM-B"}, std::string(64, '7'), WpdAgentStillClock::now(),
+                            WpdAgentStillCaptureSetup{}, drawing ? WpdAgentCapturePurpose::calibration_drawing : WpdAgentCapturePurpose::calibration_mat};
+                        VerifiedStillPair pair;
+                        pair.published = verified;
+                        pair.complete = side == Side::Complete;
+                        for (auto& original : pair.originals) {
+                            original.success = verified;
+                            original.published = verified;
+                            original.sha256 = verified ? std::string(64, 'c') : std::string{};
+                            original.bytes = verified ? 100U : 0U;
+                        }
+                        WpdAgentStillCaptureControl control;
+                        control.stop_requested.store(stopped);
+                        WpdAgentStillCaptureCompletion completion;
+                        completion.result.camera_side = side;
+                        completion.result.record.past_deadline = side == Side::Deadline;
+                        capture::EndCalibrationShot(request, run, pair, hold, control, completion);
+
+                        RecalibrationShotEndFacts facts;
+                        facts.drawing = drawing;
+                        facts.originals_verified = verified;
+                        facts.stopped = stopped;
+                        facts.hold_up = hold;
+                        facts.past_deadline = side == Side::Deadline;
+                        facts.camera_complete = side == Side::Complete;
+                        const auto shared = RecalibrationCaptureEndOf(facts);
+                        const auto agent = completion.calibration ? wpd_agent_recalibration_desk_detail::FlowEndOf(completion.calibration->end) :
+                            RecalibrationCaptureEnd::failed;
+                        Check(completion.calibration.has_value() && shared == agent,
+                            std::string("shot end: the same end for drawing=") + (drawing ? "1" : "0") + " verified=" + (verified ? "1" : "0") +
+                                " stopped=" + (stopped ? "1" : "0") + " hold=" + (hold ? "1" : "0") + " side=" + std::to_string(static_cast<int>(side)));
+                        ++compared;
+                    }
+    Check(compared == 160, "shot end: every combination was compared");
+    // The three ends that the design names, by their facts.
+    Check(RecalibrationCaptureEndOf({true, true, false, false, false, true}) == RecalibrationCaptureEnd::complete, "shot end: a whole drawing pair is calibrated from");
+    Check(RecalibrationCaptureEndOf({true, true, false, false, true, false}) == RecalibrationCaptureEnd::stopped_after_originals,
+        "shot end: a drawing pair that the deadline stopped is composed");
+    Check(RecalibrationCaptureEndOf({true, true, false, true, false, true}) == RecalibrationCaptureEnd::stopped_after_originals,
+        "shot end: a drawing pair that a hold stopped is composed");
+    Check(RecalibrationCaptureEndOf({false, true, false, false, true, false}) == RecalibrationCaptureEnd::failed,
+        "shot end: a pair on the mat that the deadline stopped is not composed");
+}
+
+// The composite of an ordinary pair capture made while the calibration in force is unchecked: the camera program's job (WithComposedOnUncheckedMark,
+// what the stage 4 session wraps the pair capture's job with) gives the row, the record and the log line that the development window's pair capture
+// gives (SavePairReview: the shared sentence of RecalibrationComposedOnUncheckedRow, the state ComposedOnUncheckedCalibration with the state's code in
+// the capture's record, and the line "pair_composed_on_unchecked=1 mark_state=<code>"), with the same judgement: a composite was made and the mark is
+// on the side of "unchecked". Every other result, and every other mark, is left as it was.
+void TestPairCaptureMarkIsTheWindows() {
+    Sandbox sandbox;
+    unsigned number = 1200;
+    for (const auto state : {RecalibrationMarkState::checked, RecalibrationMarkState::unchecked, RecalibrationMarkState::line_not_met,
+             RecalibrationMarkState::unknown, RecalibrationMarkState::not_calibrated})
+        for (const bool composite : {true, false}) {
+            const auto run = MakeRun(sandbox, number++);
+            const std::string code(RecalibrationMarkStateCode(state));
+            const std::string label = std::string("pair capture mark ") + code + (composite ? " composite" : " originals only");
+            std::vector<std::string> log;
+            unsigned finished = 0;
+            WpdAgentStillCaptureJob job;
+            job.run = [&run, composite](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion completion;
+                completion.run = run;
+                completion.result.run_id = run.Path().filename().string();
+                completion.result.kind = composite ? WpdAgentV3ResultKind::Composite : WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.rows.push_back({"result", "made"});
+                return completion;
+            };
+            job.finish = [&finished](const WpdAgentStillCaptureCompletion&) { ++finished; };
+            const auto marked = names::WithComposedOnUncheckedMark(std::move(job), state, [&log](std::string_view line) { log.emplace_back(line); });
+            CameraHoldSession holds;
+            WpdAgentStillCaptureControl control;
+            const auto completion = marked.run(holds, control);
+            marked.finish(completion);
+
+            const bool expected = composite && RecalibrationMarkIsUnchecked(state);
+            const auto sentence = RecalibrationComposedOnUncheckedRow(state);
+            std::size_t mark_rows = 0;
+            bool same_words = true;
+            for (const auto& row : completion.result.rows) {
+                if (row.kind != "calibrationMark") continue;
+                ++mark_rows;
+                same_words = same_words && sentence && row.text == *sentence;
+            }
+            Check(finished == 1, label + ": the capture's own finish runs once");
+            Check(mark_rows == (expected ? 1U : 0U) && same_words, label + ": the row of the mark, in the window's sentence, only for a composite on an unchecked calibration");
+            Check(completion.result.rows.front().kind == "result", label + ": the rows of the composite stay first");
+            const auto record = run.Path() / "state" / "composed-on-unchecked-calibration.json";
+            Check(Exists(record) == expected, label + ": the record is in the capture's run only for a composite on an unchecked calibration");
+            if (expected) {
+                const auto text = ReadAll(record);
+                Check(text.find("\"state\":\"ComposedOnUncheckedCalibration\"") != std::string::npos && text.find("\"errorDetail\":\"" + code + "\"") != std::string::npos,
+                    label + ": the record holds the window's state and the state's code");
+            }
+            const auto lines = std::count(log.begin(), log.end(), "pair_composed_on_unchecked=1 mark_state=" + code);
+            Check(lines == (expected ? 1 : 0) && log.size() == static_cast<std::size_t>(lines), label + ": the window's log line, once, and nothing else");
+        }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 7. The place of the settings: the agent writes where the two screens read (paths only; no real folder is looked at)
+// ---------------------------------------------------------------------------------------------------------------------------------
+// WpdAppDataFolder, WpdPhase0Folder and AgentSettingsFolder work a path out from the known folder and touch no file. The store's root
+// check (the stat of a folder) runs on the temporary folder of the sandbox only. The source check (settings_root_source_tests.cmake) holds that
+// the store's known folder is WpdAppDataFolder() and that the folders of both screens are WpdPhase0Folder(); this test holds the paths.
+void TestSettingsPlaceAgrees() {
+    const fs::path app_data = WpdAppDataFolder();
+    const fs::path phase0 = WpdPhase0Folder();
+    Check(phase0.parent_path() == app_data && phase0.filename() == L"phase0", "the folder of the settings is phase0 under the application data folder");
+    Check(AgentSettingsFolder() == phase0, "the folder that the agent's live session reads is that folder");
+    Check(AgentIdentityMapPath().parent_path() == phase0, "the identity map is in that folder as well");
+
+    Sandbox sandbox;
+    const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+    const auto settings = rs::TrustedSettingsRoot::ForSameKnownFolder(records);
+    // The same formula on the real application data folder, in text: the records root is <app data>\operator-wpd, the settings root is the
+    // sibling phase0. With the store's known folder being the sandbox (the test's answer), the formula gives the sandbox's phase0; with the
+    // real one it gives WpdPhase0Folder(), which is what the two screens read.
+    Check(records.Path() == sandbox.Base() / "operator-wpd", "the records root is operator-wpd under the known folder");
+    Check(settings.Path() == sandbox.Base() / "phase0", "the settings root the agent writes is phase0 beside it");
+    Check(settings.Path().filename() == phase0.filename() && records.Path().filename() == L"operator-wpd", "the two names are the ones that the real places are made with");
+    Check((app_data / records.Path().filename()).parent_path() / settings.Path().filename() == phase0, "the same formula on the real known folder is the folder that both screens read");
+    Check(settings.Path() != records.Path() && !Throws([&] { (void)rs::TrustedSettingsRoot::ForSameKnownFolder(records); }), "the roots are two places");
+}
+
+// The two SHA-256 functions of the program (the one of the records, the one of the condition writer) give the same text for the same bytes.
+void TestShaImplementationsAgree() {
+    std::vector<std::vector<unsigned char>> inputs{{}, {0}, {'a', 'b', 'c'}};
+    std::vector<unsigned char> longer(1000);
+    for (std::size_t i = 0; i < longer.size(); ++i) longer[i] = static_cast<unsigned char>((i * 131 + 17) & 0xff);
+    inputs.push_back(longer);
+    inputs.emplace_back(55, 'x');
+    inputs.emplace_back(56, 'x');
+    inputs.emplace_back(64, 'x');
+    for (const auto& bytes : inputs)
+        Check(a0::phase0::Sha256Hex(bytes) == m2e::FixedCompositeBytesSha256(bytes), "the two SHA-256 functions agree on " + std::to_string(bytes.size()) + " bytes");
+    Check(a0::phase0::Sha256Hex({'a', 'b', 'c'}) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "and both are SHA-256");
+}
+
+// What the entrance takes and what the readers take are one limit.
+void TestEntranceLimitsAgreeWithReaders() {
+    Sandbox sandbox;
+    const auto records = rs::TrustedRecordRoot::ForKnownFolder();
+    (void)rs::EnsureRootFolders(records);
+    fs::create_directories(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName));
+    const auto settings = rs::TrustedSettingsRoot::ForSameKnownFolder(records);
+    const auto fill = [](std::size_t size) { return std::vector<unsigned char>(size, ' '); };
+    const auto number = [](std::uint32_t n) { return *rs::RevisionNumber::Check(n); };
+    // The entrance writes a revision only after the one before it, and never the first (it is there before the agent writes anything): the revision
+    // before the one that is placed here is put by hand, as the first revision is in a settings folder.
+    PlaceFile(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(10), "{}");
+    Check(Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(1), fill(m2e::kMaximumFixedCompositeConditionV3Bytes)); }), "the first revision is not placed by the entrance, whatever its size");
+    Check(!Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(11), fill(m2e::kMaximumFixedCompositeConditionV3Bytes)); }), "a revision as large as the reader takes is placed");
+    Check(Throws([&] { (void)rs::PublishRevisionExclusive(settings, number(12), fill(m2e::kMaximumFixedCompositeConditionV3Bytes + 1)); }), "one byte more is refused: the reader would not read it");
+    Check(!Exists(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(1)) &&
+        !Exists(sandbox.Settings() / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(12)), "neither refused revision left a file");
+    Check(!Throws([&] { (void)rs::PublishProfileCopyExclusive(settings, std::vector<unsigned char>(m2e::kMaximumFixedCompositeProfileBytes, 'p')); }), "a profile as large as the reader takes is placed");
+    Check(Throws([&] { (void)rs::PublishProfileCopyExclusive(settings, std::vector<unsigned char>(m2e::kMaximumFixedCompositeProfileBytes + 1, 'q')); }), "one byte more is refused");
+    const auto profile = *rs::ProfileSha256::Check(std::string(64, 'a'));
+    Check(!Throws([&] { (void)rs::PublishRecalibrationMarkExclusive(settings, profile, fill(kMaximumRecalibrationMarkBytes)); }), "a mark as large as the reader takes is placed");
+    const auto other = *rs::ProfileSha256::Check(std::string(64, 'b'));
+    Check(Throws([&] { (void)rs::PublishRecalibrationMarkExclusive(settings, other, fill(kMaximumRecalibrationMarkBytes + 1)); }), "one byte more is refused");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+int Run(const std::string& name, void (*test)()) {
+    try {
+        test();
+    } catch (const std::exception& error) {
+        ++failures;
+        std::cerr << "FAIL: " << name << " stopped with an exception: " << error.what() << '\n';
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    if (argc < 3) {
+        std::cerr << "usage: a0_agent_stage4_recalibration_tests <repository root> <rig profile v2 fixture folder> [summary folder]\n";
+        return 2;
+    }
+    repository_root = argv[1];
+    rig_fixture = ReadAll(fs::path(argv[2]) / "calibrated-draft.json");
+    if (rig_fixture.empty()) {
+        std::cerr << "the rig profile fixture is missing\n";
+        return 2;
+    }
+    if (argc >= 4) summary_folder = argv[3];
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com)) {
+        std::cerr << "COM could not be started\n";
+        return 2;
+    }
+
+    Run("TestTables", TestTables);
+    Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
+    Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
+    Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
+    Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);
+    Run("TestPairCaptureMarkIsTheWindows", TestPairCaptureMarkIsTheWindows);
+    Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
+    Run("TestShaImplementationsAgree", TestShaImplementationsAgree);
+    Run("TestEntranceLimitsAgreeWithReaders", TestEntranceLimitsAgreeWithReaders);
+    std::vector<std::string> summary;
+    std::vector<RecalibrationJobOutcome> outcomes;
+    try {
+        TestJobThroughBothSinks(summary, outcomes);
+        TestConfirmThroughBothSinks(outcomes, summary);
+        const RecalibrationJobOutcome* unchecked = PickUnchecked(outcomes);
+        Check(unchecked != nullptr, "an unchecked outcome for the scenes of the mark");
+        if (unchecked) TestMarkReader(*unchecked);
+        TestDeskUse(summary);
+        TestDeskQuit(summary);
+        TestDeskDecidedAtAHandPosition(summary);
+        TestDeskRetake();
+        TestDeskAbort();
+        TestDeskStoppedDrawing(summary);
+    } catch (const std::exception& error) {
+        ++failures;
+        std::cerr << "FAIL: a scene stopped with an exception: " << error.what() << '\n';
+    }
+    if (!summary_folder.empty()) {
+        std::error_code ignored;
+        fs::create_directories(summary_folder, ignored);
+        std::ofstream out(summary_folder / "agent-recalibration-summary.txt", std::ios::binary | std::ios::trunc);
+        for (const auto& line : summary) out << line << '\n';
+    }
+    std::cout << "agent stage 4 recalibration: " << checks << " checks, " << failures << " failed, 0 skipped\n";
+    CoUninitialize();
+    return failures == 0 ? 0 : 1;
+}

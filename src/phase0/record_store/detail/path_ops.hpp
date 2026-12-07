@@ -31,8 +31,8 @@ inline constexpr std::size_t kMaxAliasChars = 5;
 // camera-original_jpg: the name the camera agent gives the image it receives, after SanitizeFileName
 inline constexpr std::size_t kMaxSourceNameChars = 19;
 
-// \pairs\<run>\quarantine\capture\<alias>\watchdog_<source name>.bin, the longest path under the root.
-inline constexpr std::size_t kLongestRelativeChars =
+// \pairs\<run>\quarantine\capture\<alias>\watchdog_<source name>.bin, the longest path of the places that hold a capture.
+inline constexpr std::size_t kLongestCaptureRelativeChars =
     (1 + sizeof("pairs") - 1) +
     (1 + kMaxRunIdChars) +
     (1 + sizeof("quarantine") - 1) +
@@ -40,9 +40,69 @@ inline constexpr std::size_t kLongestRelativeChars =
     (1 + kMaxAliasChars) +
     (1 + sizeof("watchdog_") - 1 + kMaxSourceNameChars + sizeof(".bin") - 1);
 
+// The longest name in the folder recalibration of a run (recalibration-report.json; the others are shorter) and in its folder review
+// (the sample composite's report written as a partial file: uncalibrated-review.json.partial).
+inline constexpr std::size_t kMaxRecalibrationRecordNameChars = sizeof("recalibration-report.json") - 1;
+inline constexpr std::size_t kMaxRecalibrationReviewNameChars = sizeof("uncalibrated-review.json.partial") - 1;
+
+// \pairs\<run>\recalibration\<name> and \pairs\<run>\recalibration\review\<name>.
+inline constexpr std::size_t kLongestRecalibrationRecordRelativeChars =
+    (1 + sizeof("pairs") - 1) +
+    (1 + kMaxRunIdChars) +
+    (1 + sizeof("recalibration") - 1) +
+    (1 + kMaxRecalibrationRecordNameChars);
+inline constexpr std::size_t kLongestRecalibrationReviewRelativeChars =
+    (1 + sizeof("pairs") - 1) +
+    (1 + kMaxRunIdChars) +
+    (1 + sizeof("recalibration") - 1) +
+    (1 + sizeof("review") - 1) +
+    (1 + kMaxRecalibrationReviewNameChars);
+
+// The longest path under the root, of every place that the store makes.
+inline constexpr std::size_t kLongestRelativeChars =
+    (kLongestCaptureRelativeChars > kLongestRecalibrationRecordRelativeChars
+        ? (kLongestCaptureRelativeChars > kLongestRecalibrationReviewRelativeChars
+            ? kLongestCaptureRelativeChars : kLongestRecalibrationReviewRelativeChars)
+        : (kLongestRecalibrationRecordRelativeChars > kLongestRecalibrationReviewRelativeChars
+            ? kLongestRecalibrationRecordRelativeChars : kLongestRecalibrationReviewRelativeChars));
+
 inline constexpr std::size_t kMaxRootChars = kMaxPathChars - kLongestRelativeChars;
+static_assert(kLongestCaptureRelativeChars == 93);
+static_assert(kLongestRecalibrationRecordRelativeChars == 75);
+static_assert(kLongestRecalibrationReviewRelativeChars == 89);
+// The places of a calibration job are shorter than the longest place of a capture, so the root's limit stays as it was.
 static_assert(kLongestRelativeChars == 93);
 static_assert(kMaxRootChars == 166);
+
+// The places of the settings folder (<local application data>\A0CameraStitcher\phase0) that the settings entrance writes into. A partial
+// file is <name>.<tag>.partial with a tag of kSettingsTagChars random hex digits. The longest path of each place, relative to the
+// settings root:
+//   \wpd-fixed-composite-revisions\r<6 digits>.json.<tag>.partial
+//   \wpd-fixed-composite-profile-<16 digits>.json.<tag>.partial
+//   \wpd-recalibration-marks\<16 digits>.json.<tag>.partial
+inline constexpr std::size_t kSettingsTagChars = 16;
+inline constexpr std::size_t kSettingsDigestChars = 16;
+inline constexpr std::size_t kLongestSettingsRevisionRelativeChars =
+    (1 + sizeof("wpd-fixed-composite-revisions") - 1) +
+    (1 + sizeof("r000000.json") - 1 + 1 + kSettingsTagChars + sizeof(".partial") - 1);
+inline constexpr std::size_t kLongestSettingsProfileRelativeChars =
+    1 + sizeof("wpd-fixed-composite-profile-") - 1 + kSettingsDigestChars + sizeof(".json") - 1 +
+    1 + kSettingsTagChars + sizeof(".partial") - 1;
+inline constexpr std::size_t kLongestSettingsMarkRelativeChars =
+    (1 + sizeof("wpd-recalibration-marks") - 1) +
+    (1 + kSettingsDigestChars + sizeof(".json") - 1 + 1 + kSettingsTagChars + sizeof(".partial") - 1);
+inline constexpr std::size_t kLongestSettingsRelativeChars =
+    (kLongestSettingsRevisionRelativeChars > kLongestSettingsProfileRelativeChars
+        ? (kLongestSettingsRevisionRelativeChars > kLongestSettingsMarkRelativeChars
+            ? kLongestSettingsRevisionRelativeChars : kLongestSettingsMarkRelativeChars)
+        : (kLongestSettingsProfileRelativeChars > kLongestSettingsMarkRelativeChars
+            ? kLongestSettingsProfileRelativeChars : kLongestSettingsMarkRelativeChars));
+inline constexpr std::size_t kMaxSettingsRootChars = kMaxPathChars - kLongestSettingsRelativeChars;
+static_assert(kLongestSettingsRevisionRelativeChars == 68);
+static_assert(kLongestSettingsProfileRelativeChars == 75);
+static_assert(kLongestSettingsMarkRelativeChars == 71);
+static_assert(kLongestSettingsRelativeChars == 75);
+static_assert(kMaxSettingsRootChars == 184);
 
 // Runs `action` and reports a failure of it as a RecordStoreError with a fixed text. A runtime error of any kind (the guards of the
 // store, the file system, the operating system) becomes one; the text never holds a path, because the text of a file system error
@@ -119,6 +179,24 @@ void PublishWithoutReplace(
     std::string_view transaction_id,
     std::string_view camera_alias,
     const std::vector<Candidate>& candidates);
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The checks of a root (record_root_known_folder.cpp), used for the root of the capture records and the root of the settings.
+
+// Text only, no file system: an absolute drive-qualified local path in normalized form with no device or stream syntax, no folder name
+// that ends in a dot or a space or is a device name, and at most `max_chars` characters. Throws RecordStoreError.
+void CheckRootText(const std::filesystem::path& root, std::size_t max_chars);
+// The same, with the start of the text of a refusal given (the refusal of the capture records root starts "capture record root cannot be
+// used: "; the root of another kind of place gives its own).
+void CheckRootText(const std::filesystem::path& root, std::size_t max_chars, const char* head);
+// The place: a fixed drive, and no reparse point from the volume down. Makes nothing. Throws RecordStoreError.
+void CheckRootPlace(const std::filesystem::path& root);
+void CheckRootPlace(const std::filesystem::path& root, const char* head);
+
+// Reads a file that is there, is a plain file (not a link, not a folder) on a disk, and holds between 1 and `max_bytes` bytes; the
+// link itself is opened, never what it points to. nullopt for anything else (missing, empty, too large, a link, a folder, unreadable).
+// The caller has checked the length of the path and the folder chain.
+[[nodiscard]] std::optional<std::vector<unsigned char>> ReadBytesNoFollow(const std::filesystem::path& path, std::size_t max_bytes);
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Two questions that the root check asks of the system. They are only declared here. The definitions are in one of two small

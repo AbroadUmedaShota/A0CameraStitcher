@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0011",
+  "operation": "press",
+  "payload": {
+    "press": "ReturnToAutomatic",
+    "pressId": "afafafafafafafafafafafafafafafaf",
+    "seenSerial": 2
+  }
+}

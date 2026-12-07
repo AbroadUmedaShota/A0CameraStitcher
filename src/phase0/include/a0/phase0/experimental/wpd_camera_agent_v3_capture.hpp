@@ -28,21 +28,14 @@ struct WpdAgentStillPort {
     std::function<bool()> may_continue;
 };
 
-struct WpdAgentStillCaptureSetup {
-    a0::m2::experimental::FixedCompositeSelection selection;
-    a0::m2::experimental::PreviewReviewGeometry geometry;
-    std::optional<a0::m2::experimental::ConfirmedPosition> position;
-    // The Agent has the button "自動調整" (the stage 2 session was given the entrance of the estimate, #437): the registration rows of the
-    // result say the development preview's sentences, which name the button. False: the sentences that do not name it.
-    bool estimate_button{false};
-};
-
+// WpdAgentStillCaptureSetup is in wpd_camera_agent_v3_capture_job.hpp (a calibration shot keeps it).
 struct WpdAgentStillCaptureRequest {
     record_store::RunId id;
     std::array<std::string, 2> aliases;
     std::string registration_digest;
     WpdAgentStillClock::time_point deadline;
     WpdAgentStillCaptureSetup setup;
+    WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::pair};
 };
 
 struct WpdAgentStillCaptureBoundaries {
@@ -590,6 +583,57 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     }
 }
 
+// A calibration shot's end (stage 4): what the flow is told and what the desk keeps. complete: both originals verified and published,
+// camera side complete, no hold, no stop (the same test as may_restart). stopped_after_originals: the drawing's shot only, both originals verified,
+// and only the deadline or a hold stands. Anything else: failed, and the result is a calibration failure (kind none, choices empty, the
+// stage 3 rows of the failure). The capture never restarts Live for a calibration purpose (may_restart false): the flow says when.
+// Called after the rows of the capture's end are in the result, for a calibration purpose only.
+inline void EndCalibrationShot(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run, const VerifiedStillPair& pair,
+    bool hold_up, WpdAgentStillCaptureControl& control, WpdAgentStillCaptureCompletion& completion) {
+    auto& result = completion.result;
+    WpdAgentCalibrationShot shot;
+    shot.purpose = request.purpose;
+    shot.registration_digest = request.registration_digest;
+    shot.setup = request.setup;
+    const auto& loaded = request.setup.selection.loaded;
+    if (loaded && std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*loaded))
+        shot.condition_sha256 = std::get<m2::LoadedFixedCompositeConditionV3>(*loaded).file_sha256;
+    shot.past_deadline = result.record.past_deadline;
+    shot.hold_up = hold_up;
+    const bool stopped = control.stop_requested.load() || control.ending.load();
+    const auto verified = [&](std::size_t i) {
+        const auto& original = pair.originals[i];
+        return original.success && original.published && !original.sha256.empty() && original.bytes > 0;
+    };
+    const bool both = pair.published && verified(0) && verified(1);
+    if (both && !stopped && !hold_up && pair.complete && result.camera_side == CameraSide::Complete) {
+        shot.end = WpdAgentCalibrationShotEnd::complete;
+    } else if (both && !stopped && request.purpose == WpdAgentCapturePurpose::calibration_drawing &&
+        (result.camera_side == CameraSide::Deadline || (hold_up && result.camera_side == CameraSide::Complete))) {
+        shot.end = WpdAgentCalibrationShotEnd::stopped_after_originals;
+    } else {
+        shot.end = WpdAgentCalibrationShotEnd::failed;
+    }
+    if (shot.end == WpdAgentCalibrationShotEnd::failed) {
+        MakeCalibrationShotFailure(result);
+        if (pair.published) {
+            // The originals were saved, so no sentence of a failure before the shutter applies: only the deadline and the hold are said.
+            result.rows.clear();
+            if (result.record.past_deadline) AppendRows(result, ResultReason::Deadline);
+            if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+        }
+    } else {
+        shot.run = run;
+        for (std::size_t i = 0; i < shot.originals.size(); ++i) {
+            const auto& original = pair.originals[i];
+            shot.originals[i] = {request.aliases[i], original.path, original.sha256, original.bytes};
+        }
+    }
+    completion.may_restart = false;
+    completion.mat_tilt_sources.clear();
+    completion.calibration = std::move(shot);
+}
+
 } // namespace wpd_agent_still_capture_detail
 
 inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
@@ -608,6 +652,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     try {
         CaptureApartment apartment;
         const auto run = records::RecordRun::CreateExclusive(root, request.id);
+        completion.run = run;
         const auto location = records::HoldsLocation::From(root);
         const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
         VerifiedStillPair pair;
@@ -656,7 +701,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                     static_cast<std::uint32_t>(original.bytes)});
         }
         if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
-        if (pair.complete && pair.published) {
+        if (ShouldMeasureTilt(request.purpose) && pair.complete && pair.published) {
             // For the tilt against the mat, which is shown and never decides: a failure here changes nothing of the capture.
             try {
                 completion.mat_tilt_sources = MatTiltSourcesOf(request.setup.selection,
@@ -669,7 +714,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                 completion.mat_tilt_sources.clear();
             }
         }
-        if (pair.published) {
+        if (pair.published && ShouldComposeAtCapture(request.purpose)) {
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
             Compose(request, run, pair, result, completion.seam_view, io);
         } else {
@@ -684,11 +729,67 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load();
+        // A calibration shot is not composed, photo-corrected or measured for the level here; the flow of the calibration takes its end.
+        if (request.purpose != WpdAgentCapturePurpose::pair) EndCalibrationShot(request, run, pair, hold_up, control, completion);
     } catch (...) {
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
         if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
     }
     return completion;
+}
+
+// The setup of the composite of a calibration's drawing pair. `used_condition`: the person used the calibration and the new revision was written
+// and read again; the composite is then made with that condition and the condition's own position (no position given: the hand position is
+// dropped, AGENTS.md 43 and the stage 4 design 2.3). Otherwise the frozen view of the shot as it is (the condition and P of that moment).
+[[nodiscard]] inline WpdAgentStillCaptureSetup DecidedComposeSetup(const WpdAgentStillCaptureSetup& at_shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition) {
+    if (!used_condition) return at_shot;
+    auto setup = at_shot;
+    setup.selection.loaded = *used_condition;
+    setup.position.reset();
+    return setup;
+}
+
+// The composite of a calibration's drawing pair, after the decision or after a shot that only a deadline or a hold stopped: the same
+// wpd_agent_still_capture_detail::Compose as a pair capture (so the same photo correction and the same result rows), on the two verified
+// originals of `shot`, into the review folder of its run. No camera. `io.verified_review` gets the record (the desk hands it to the live view
+// on the host thread). The result's run id is the shot's.
+[[nodiscard]] inline WpdAgentV3Result ComposeCalibrationPair(const WpdAgentCalibrationShot& shot, const WpdAgentStillCaptureSetup& setup,
+    WpdAgentStillClock::time_point deadline, const WpdAgentStillCaptureBoundaries& io) {
+    using namespace wpd_agent_still_capture_detail;
+    if (!shot.run || shot.end == WpdAgentCalibrationShotEnd::failed)
+        throw std::logic_error("a calibration pair without its verified originals cannot be composed");
+    const auto id = records::RunId::Check(shot.run->Path().filename().string());
+    if (!id) throw std::logic_error("the run folder of a calibration pair has no run id");
+    WpdAgentV3Result result;
+    result.run_id = id->Str();
+    result.choices = {WpdAgentV3Choice::Retake};
+    result.camera_side = shot.past_deadline ? CameraSide::Deadline : CameraSide::Complete;
+    result.record.past_deadline = shot.past_deadline;
+    VerifiedStillPair pair;
+    pair.complete = true;
+    pair.published = true;
+    for (std::size_t i = 0; i < shot.originals.size(); ++i) {
+        const auto& kept = shot.originals[i];
+        auto& original = pair.originals[i];
+        original.success = true;
+        original.published = true;
+        original.path = kept.path;
+        original.sha256 = kept.sha256;
+        original.bytes = kept.bytes;
+        if (kept.bytes >= 1 && kept.bytes <= kWpdAgentV3MaxCounter)
+            result.images.push_back({WpdAgentV3ImageRole::Original, kept.alias, kept.sha256, static_cast<std::uint32_t>(kept.bytes)});
+    }
+    if (!result.images.empty()) result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+    WpdAgentStillCaptureRequest request{*id, {shot.originals[0].alias, shot.originals[1].alias}, shot.registration_digest, deadline, setup,
+        WpdAgentCapturePurpose::calibration_decided};
+    try {
+        Compose(request, *shot.run, pair, result, io);
+    } catch (...) {
+        AppendRows(result, ResultReason::SaveUnavailable);
+    }
+    if (shot.hold_up) AppendRows(result, ResultReason::HoldNotice);
+    return result;
 }
 
 } // namespace a0::phase0::experimental

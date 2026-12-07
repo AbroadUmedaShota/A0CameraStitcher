@@ -936,7 +936,7 @@ A0CameraStitcher.StillReview --recalibrate-from-pair --camera-a <JPEG> --camera-
 | `--unverified` | 確かめられなかった時に、警告を見たうえで人が確定できる（`confirm`）か、確定させない（`refuse`） | `confirm`（所有者の決定） |
 | `--pair-id` `--measured-at` | 改訂に書く組の識別子と撮影の時刻（UTC）。無ければ画像のハッシュと現在の時刻から作る | |
 
-三つの既定は `recalibration_job.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
+三つの既定は `recalibration_job_core.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
 
 ### 結果の読み方
 
@@ -956,4 +956,4 @@ staging には `estimate-record.json`・`candidate-profile.json`・`candidate-re
 
 ### 確定と前の校正に戻す道
 
-確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → profile の写し → 改訂 → 読み直し。途中で失敗しても前の改訂が有効なまま残る。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。
+確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → 校正の印（`wpd-recalibration-marks/<profile の SHA-256 の先頭 16 桁>.json`。確かめた校正にも書く。同じ名前に同じバイト列があれば済み、違えば確定しない）→ profile の写し → 改訂 → 読み直し → 確定の記録。印は改訂より先に置くので、改訂だけが入って印が無い状態は作らない（印だけが残る失敗はあり、害は無い）。途中で失敗しても前の改訂が有効なまま残る。画面の題と C の欄の札は、この印を共有の読み手（カメラ用プログラムと同じ）で読んで出す。印が無い・読めない時は `unknown` で、未確認として札が出る。決めた後（この校正を使う・未確認のまま使う・やめる）は、撮影した組を有効な条件で合成して撮影の結果として画面に出す。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。

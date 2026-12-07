@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0104",
+  "success": false,
+  "resultCode": "PressNotAllowed",
+  "payload": {
+    "detail": "the press is not allowed in the current state",
+    "code": "settingsWriteHold"
+  }
+}

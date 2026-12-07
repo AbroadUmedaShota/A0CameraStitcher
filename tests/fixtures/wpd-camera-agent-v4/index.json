@@ -1,0 +1,2347 @@
+{
+  "fixtureSet": "wpd-camera-agent-v4",
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "marker": "WpdDual",
+  "limits": {
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 1048576,
+    "maxFrameBytes": 262144,
+    "maxFrameWidth": 1024,
+    "maxFrameHeight": 1024,
+    "maxCompositeFrameBytes": 262144,
+    "maxCompositeFrameWidth": 1024,
+    "maxCompositeFrameHeight": 1024,
+    "maxTextBytes": 512,
+    "maxCompositeRows": 16,
+    "maxCameras": 8,
+    "maxHolds": 17,
+    "maxImages": 9,
+    "maxWarnings": 25,
+    "holdSerialBits": 31,
+    "maxCalibrationRows": 16,
+    "maxCalibrationChoices": 4,
+    "maxOutcomeImages": 2,
+    "maxPressRefusals": 26,
+    "maxPresses": 12,
+    "maxCounter": 2147483647
+  },
+  "registeredAliases": [
+    "CAM-A",
+    "CAM-B"
+  ],
+  "movableAliases": [
+    "CAM-B"
+  ],
+  "directions": [
+    "left",
+    "right",
+    "up",
+    "down",
+    "rotateCcw",
+    "rotateCw"
+  ],
+  "sizes": [
+    "fine",
+    "coarse"
+  ],
+  "presses": [
+    "StartLive",
+    "StopLive",
+    "StepPosition",
+    "CapturePair",
+    "ReturnToAutomatic",
+    "ReleaseCameraHold",
+    "ApproveCaptureSettings",
+    "RecalibrationOpen",
+    "RecalibrationShoot",
+    "RecalibrationAbort",
+    "RecalibrationDecide",
+    "RecalibrationLeave"
+  ],
+  "holdKinds": [
+    "powerCycle",
+    "cardCheck",
+    "recordsMissing",
+    "registrationChanged",
+    "unknownRecord"
+  ],
+  "groupHoldKinds": [
+    "recordsMissing",
+    "registrationChanged",
+    "unknownRecord"
+  ],
+  "holdCauses": [
+    "inFlight",
+    "importIncomplete",
+    "shutterUncertain",
+    "objectAfterFailure",
+    "objectAtPreflight",
+    "cardImage",
+    "recordUnreadable"
+  ],
+  "placementSources": [
+    "none",
+    "fixed-condition",
+    "manual",
+    "after-capture"
+  ],
+  "captureStatuses": [
+    "none",
+    "stoppingLive",
+    "capturing",
+    "composing",
+    "ended"
+  ],
+  "capturePurposes": [
+    "none",
+    "pair",
+    "calibrationMat",
+    "calibrationDrawing",
+    "calibrationDecided"
+  ],
+  "resultKinds": [
+    "composite",
+    "originalsOnly",
+    "none"
+  ],
+  "cameraSides": [
+    "notSent",
+    "complete",
+    "deadline",
+    "failed",
+    "uncertain"
+  ],
+  "choices": [
+    "retake",
+    "output",
+    "calibrate"
+  ],
+  "warningCodes": [
+    "seam-displacement",
+    "seam-dx-unmeasured",
+    "seam-unmeasurable",
+    "placement-unverified",
+    "placement-mismatch",
+    "gate-configuration",
+    "gate-not-run",
+    "geometry-level",
+    "time-budget",
+    "capture-deadline",
+    "camera-position",
+    "camera-rotation",
+    "camera-tilt",
+    "camera-height",
+    "surface-height",
+    "surface-tilt",
+    "output-edge-uncovered",
+    "seam-lift",
+    "seam-lift-limit",
+    "fold-near-seam",
+    "gutter-in-band",
+    "seam-wide-search",
+    "position-by-hand",
+    "position-from-live",
+    "estimate-beyond-envelope"
+  ],
+  "photoCorrectionCodes": [
+    "not-given",
+    "kept-not-enabled",
+    "kept-by-hand",
+    "kept-estimate-not-verified",
+    "kept-beyond-range",
+    "kept-difference-within-band",
+    "kept-gate-unmeasured",
+    "kept-gate-within-line",
+    "kept-time-budget",
+    "kept-remade-unmeasured",
+    "kept-no-improvement",
+    "corrected"
+  ],
+  "settingsStatuses": [
+    "unread",
+    "notApproved",
+    "approved",
+    "mismatch"
+  ],
+  "photoTiltStates": [
+    "parallel",
+    "tilted",
+    "beyond",
+    "none",
+    "refused"
+  ],
+  "photoTiltFigures": [
+    "none",
+    "dot",
+    "arrowUp",
+    "arrowUpRight",
+    "arrowRight",
+    "arrowDownRight",
+    "arrowDown",
+    "arrowDownLeft",
+    "arrowLeft",
+    "arrowUpLeft"
+  ],
+  "calibrationPhases": [
+    "idle",
+    "guide",
+    "capturingMat",
+    "awaitingDrawing",
+    "capturingDrawing",
+    "computing",
+    "result",
+    "committing",
+    "composing"
+  ],
+  "calibrationChoiceActions": [
+    "open",
+    "shootMat",
+    "shootDrawing",
+    "abort",
+    "use",
+    "useUnchecked",
+    "retake",
+    "quit",
+    "leave"
+  ],
+  "calibrationShots": [
+    "mat",
+    "drawing"
+  ],
+  "calibrationDecisions": [
+    "use",
+    "useUnchecked",
+    "retake",
+    "quit"
+  ],
+  "outcomeVerdicts": [
+    "usable",
+    "usableUnverified",
+    "unusable"
+  ],
+  "unverifiedKinds": [
+    "none",
+    "unchecked",
+    "lineNotMet"
+  ],
+  "outcomeImageParts": [
+    "sample",
+    "seamCrops"
+  ],
+  "inForceMarks": [
+    "checked",
+    "unchecked",
+    "lineNotMet",
+    "unknown",
+    "notCalibrated"
+  ],
+  "calibrationRowKinds": [
+    "head",
+    "text",
+    "warning",
+    "refusal",
+    "number",
+    "progress",
+    "handReset",
+    "notice",
+    "mark"
+  ],
+  "readerVerdicts": [
+    "versionMismatch",
+    "invalid"
+  ],
+  "pressNotAllowedCodes": [
+    "liveNotRunning",
+    "liveRunning",
+    "captureRunning",
+    "seenSerialChanged",
+    "compositeNotReady",
+    "cameraHold",
+    "holdRecordUnreadable",
+    "settingsWriteHold",
+    "settingsMismatch",
+    "settingsSerialChanged",
+    "noSettingsToApprove",
+    "holdChanged",
+    "holdNotFound",
+    "holdMoveFailed",
+    "noManualPosition",
+    "calibrating",
+    "busy",
+    "flowChanged",
+    "shotNotOffered",
+    "outcomeChanged",
+    "decisionNotOffered",
+    "notComputing",
+    "noCondition",
+    "conditionChanged",
+    "registrationChanged",
+    "lifetimeShort"
+  ],
+  "pressCodes": {
+    "StartLive": [
+      "captureRunning",
+      "calibrating",
+      "liveRunning"
+    ],
+    "StopLive": [
+      "liveNotRunning"
+    ],
+    "StepPosition": [
+      "captureRunning",
+      "calibrating",
+      "liveNotRunning"
+    ],
+    "CapturePair": [
+      "captureRunning",
+      "calibrating",
+      "holdRecordUnreadable",
+      "cameraHold",
+      "liveNotRunning",
+      "compositeNotReady",
+      "settingsWriteHold",
+      "seenSerialChanged"
+    ],
+    "ReturnToAutomatic": [
+      "captureRunning",
+      "calibrating",
+      "liveNotRunning",
+      "noManualPosition"
+    ],
+    "ReleaseCameraHold": [
+      "captureRunning",
+      "calibrating",
+      "liveRunning",
+      "holdRecordUnreadable",
+      "holdNotFound",
+      "holdChanged",
+      "holdMoveFailed"
+    ],
+    "ApproveCaptureSettings": [
+      "captureRunning",
+      "calibrating",
+      "settingsSerialChanged",
+      "noSettingsToApprove",
+      "settingsMismatch"
+    ],
+    "RecalibrationOpen": [
+      "captureRunning",
+      "busy",
+      "liveNotRunning",
+      "compositeNotReady",
+      "lifetimeShort"
+    ],
+    "RecalibrationShoot": [
+      "captureRunning",
+      "flowChanged",
+      "shotNotOffered",
+      "holdRecordUnreadable",
+      "cameraHold",
+      "liveNotRunning",
+      "noCondition",
+      "compositeNotReady",
+      "settingsWriteHold",
+      "lifetimeShort",
+      "conditionChanged",
+      "registrationChanged"
+    ],
+    "RecalibrationAbort": [
+      "captureRunning",
+      "flowChanged",
+      "notComputing"
+    ],
+    "RecalibrationDecide": [
+      "captureRunning",
+      "flowChanged",
+      "outcomeChanged",
+      "decisionNotOffered"
+    ],
+    "RecalibrationLeave": [
+      "captureRunning",
+      "flowChanged"
+    ]
+  },
+  "preconditions": {
+    "initial": "Agent just started; stage 4; the records of the holds were read and no hold is up; no camera live; settings not read; nothing captured",
+    "idle": "stopped; no hold; StartLive allowed",
+    "live": "both cameras live; composite frame 12 drawn from the condition position (source fixed-condition, serial 0); the settings were not read yet (settingsSerial 0)",
+    "liveSettingsPending": "as live, with the settings read in a preflight and not approved (settingsSerial 73519)",
+    "liveReady": "as live, with the settings approved (settingsSerial 73519); CapturePair allowed",
+    "liveManual": "as liveReady, with a hand-moved position (source manual, serial 2); ReturnToAutomatic allowed",
+    "liveRebaking": "as liveReady, right after a photo correction: the new position is set and the composite is not drawn at it yet; CapturePair is refused with compositeNotReady",
+    "liveSettingsWriteHold": "as liveReady, with a hold of the settings write of the development window in effect; CapturePair is refused with settingsWriteHold",
+    "capturing": "a capture is running (stoppingLive, capturing or composing); every press but StopLive is refused with captureRunning",
+    "ended": "a capture ended and the live stays stopped (cameraSide is not complete, or a hold is up, or the preflight stopped it); the result is in state.capture.result",
+    "endedLiveBack": "a capture ended with cameraSide complete and no hold: the Agent started the live once; the result is in state.capture.result",
+    "endedSettingsMismatch": "as ended, after a preflight that read different settings on the two bodies (settingsSerial 90246)",
+    "held": "stopped after a capture: a hold per body (powerCycle or cardCheck) is up; ReleaseCameraHold allowed",
+    "heldAtStart": "stopped; the Agent found holds when it started (or the place of the holds is missing, was made again for another registration, has a name the app does not know, or cannot be read)",
+    "calGuide": "liveReady, and the flow is open in guide (RecalibrationOpen was accepted); no hold; the mat shot is offered",
+    "calGuideHold": "as calGuide with a hold up (the live runs); the mat shot is not enabled",
+    "calGuideNoCondition": "as calGuide with no condition read (placement source none); the mat shot is not enabled",
+    "calGuideManual": "as calGuide with a hand-moved position (source manual)",
+    "calGuideHoldsUnreadable": "as calGuide with the place of the holds unreadable (holdsReadable false)",
+    "calGuideRebaking": "as calGuide, right after a photo correction: the composite is not drawn at the present position yet",
+    "calGuideSettingsWriteHold": "as calGuide with the hold of the settings write of the development window in effect",
+    "calGuideLifetimeShort": "as calGuide with the Agent's remaining time too short for the two shots, the job and the composition",
+    "calAwaitingDrawingConditionChanged": "as calAwaitingDrawing, after the condition in force changed since the mat shot",
+    "calAwaitingDrawingRegistrationChanged": "as calAwaitingDrawing, after the registration of the cameras changed since the mat shot",
+    "calCapturing": "a calibration shot runs (capturingMat or capturingDrawing); every press but StopLive is refused with captureRunning",
+    "calAwaitingDrawing": "the 1/2 shot succeeded; the Agent started the live once; the mat pair is held",
+    "calAwaitingDrawingStopped": "as calAwaitingDrawing, with the live stopped by the body's limit",
+    "calComputing": "the 2/2 shot succeeded; the job runs; the live is stopped",
+    "calResult": "the job ended; the outcome is shown; the live is stopped",
+    "calCommitting": "the person decided use or useUnchecked; the revision is being written",
+    "calComposing": "the drawing pair is being composed (after a decision, or without a calibration when only the deadline or a hold was met)",
+    "calIdleAfterDecision": "the flow ended after a decision; the drawing pair was composed; the live was started once",
+    "calIdleAfterAbort": "the flow ended after the abort; the live was started once",
+    "calIdleAfterFailure": "the flow ended after a failed shot; the live stays stopped",
+    "calIdleAfterDeadline": "the flow ended without a calibration (only the deadline or a hold); the live stays stopped",
+    "calIdleLifetimeShort": "idle; the Agent's remaining time is too short for a calibration"
+  },
+  "v3Codec": {
+    "note": "what the v3 codec answers to a v4 request: the protocol identity check of the v3 codec refuses it with WpdDualProtocolRequired in the v3 envelope, with the requestId of the request",
+    "cases": [
+      {
+        "id": "v3-codec-refuses-v4-hello",
+        "request": "hello.request.json",
+        "response": "v3-codec-refuses-v4-hello.response.json",
+        "resultCode": "WpdDualProtocolRequired"
+      }
+    ]
+  },
+  "refusalDetails": "refusal-details.json",
+  "cases": [
+    {
+      "id": "hello",
+      "operation": "hello",
+      "kind": "accept",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "hello.response.json",
+      "resultCode": "AgentHello",
+      "note": "stage 4; the press table (12), the table of refusal sentences (pressRefusals, 26 codes), nothing that changes while the process runs"
+    },
+    {
+      "id": "hello-stage-3-in-v4-envelope",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "hello-stage-3-in-v4-envelope.response.json",
+      "resultCode": "AgentHello",
+      "answerReader": true,
+      "readerVerdict": "versionMismatch",
+      "note": "an answer in the v4 envelope whose stage is not 4: the reader of the answers treats it as a version mismatch; the Agent never writes it"
+    },
+    {
+      "id": "v3-envelope-refusal-read-as-version-mismatch",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "v3-codec-refuses-v4-hello.response.json",
+      "resultCode": "WpdDualProtocolRequired",
+      "answerReader": true,
+      "readerVerdict": "versionMismatch",
+      "note": "a refusal in the v3 envelope (what the v3 codec answers to this hello): the reader of the v4 answers treats it as a version mismatch, not as an untrusted Agent"
+    },
+    {
+      "id": "state-initial",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "initial",
+      "request": "state.request.json",
+      "response": "state-initial.response.json",
+      "resultCode": "AgentState",
+      "note": "stage 3, no hold, settings not read, no capture"
+    },
+    {
+      "id": "state-live",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "state.request.json",
+      "response": "state-live.response.json",
+      "resultCode": "AgentState",
+      "note": "settings not read yet (settingsSerial 0); CapturePair allowed (the settings are checked in its preflight, not when it is pressed); CAM-A photo tilt mark is old because the body now says it is near horizontal; CAM-B is beyond the range"
+    },
+    {
+      "id": "state-live-settings-pending",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveSettingsPending",
+      "request": "state.request.json",
+      "response": "state-live-settings-pending.response.json",
+      "resultCode": "AgentState",
+      "note": "the settings were read and not approved; ApproveCaptureSettings and CapturePair allowed"
+    },
+    {
+      "id": "state-live-ready",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-ready.response.json",
+      "resultCode": "AgentState",
+      "note": "settings approved; ApproveCaptureSettings refused with noSettingsToApprove; CAM-A: a photo tilt mark 75 minutes old with one capture after it is not old (only the body marks old); CAM-B: the mark stays old after the body stops giving a value, until the next measurement"
+    },
+    {
+      "id": "state-live-manual",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveManual",
+      "request": "state.request.json",
+      "response": "state-live-manual.response.json",
+      "resultCode": "AgentState",
+      "note": "placement source manual (serial 2); ReturnToAutomatic allowed"
+    },
+    {
+      "id": "state-capture-stopping-live",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "capturing",
+      "request": "state.request.json",
+      "response": "state-capture-stopping-live.response.json",
+      "resultCode": "AgentState",
+      "note": "status stoppingLive; every press but StopLive is refused with captureRunning"
+    },
+    {
+      "id": "state-capture-capturing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "capturing",
+      "request": "state.request.json",
+      "response": "state-capture-capturing.response.json",
+      "resultCode": "AgentState",
+      "note": "status capturing; the live is stopped"
+    },
+    {
+      "id": "state-capture-composing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "capturing",
+      "request": "state.request.json",
+      "response": "state-capture-composing.response.json",
+      "resultCode": "AgentState",
+      "note": "status composing"
+    },
+    {
+      "id": "state-capture-composite",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite.response.json",
+      "resultCode": "AgentState",
+      "note": "ended, kind composite, cameraSide complete, no warning; the Agent started the live once (cameras live, composite drawn)"
+    },
+    {
+      "id": "state-capture-composite-warning",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite-warning.response.json",
+      "resultCode": "AgentState",
+      "note": "seam over the line and a row that could not be measured: two warnings; the picture is made and output stays a choice"
+    },
+    {
+      "id": "state-capture-composite-unmeasured",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite-unmeasured.response.json",
+      "resultCode": "AgentState",
+      "note": "the seam gate could not measure: gate.maxPx is null, a warning and both choices, output is not stopped"
+    },
+    {
+      "id": "state-capture-corrected",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-corrected.response.json",
+      "resultCode": "AgentState",
+      "note": "the photo correction applied: placement source after-capture, serial 1; a warning that the placement could not be confirmed"
+    },
+    {
+      "id": "state-capture-kept-by-hand",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-kept-by-hand.response.json",
+      "resultCode": "AgentState",
+      "note": "the position was set by hand and stays: photoCorrection kept-by-hand, source manual, serial unchanged; ReturnToAutomatic allowed"
+    },
+    {
+      "id": "state-capture-composite-held",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-composite-held.response.json",
+      "resultCode": "AgentState",
+      "note": "the picture is made and a hold is up (the reading of the notifications was cut: cause inFlight): output stays a choice, the next capture is refused with cameraHold, the live stays stopped"
+    },
+    {
+      "id": "state-capture-deadline",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-deadline.response.json",
+      "resultCode": "AgentState",
+      "note": "cameraSide deadline: the picture is made, the camera side is not told as a success; the live stays stopped"
+    },
+    {
+      "id": "state-capture-originals-only",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-originals-only.response.json",
+      "resultCode": "AgentState",
+      "note": "kind originalsOnly: the composite could not be built (the reason is in the result rows, not a warning); gate, tolerance and seamColumn are null"
+    },
+    {
+      "id": "state-capture-no-condition",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-no-condition.response.json",
+      "resultCode": "AgentState",
+      "note": "no composite condition: originals only and the choice calibrate"
+    },
+    {
+      "id": "state-capture-failed",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-failed.response.json",
+      "resultCode": "AgentState",
+      "note": "kind none, cameraSide failed"
+    },
+    {
+      "id": "state-capture-stopped-settings",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-stopped-settings.response.json",
+      "resultCode": "AgentState",
+      "note": "the preflight stopped on settings that are not approved: no shutter sent (cameraSide notSent), the live is stopped; ApproveCaptureSettings allowed"
+    },
+    {
+      "id": "state-capture-stopped-settings-mismatch",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "ended",
+      "request": "state.request.json",
+      "response": "state-capture-stopped-settings-mismatch.response.json",
+      "resultCode": "AgentState",
+      "note": "the preflight read different settings on the two bodies: ApproveCaptureSettings refused with settingsMismatch"
+    },
+    {
+      "id": "state-hold-power-cycle",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "held",
+      "request": "state.request.json",
+      "response": "state-hold-power-cycle.response.json",
+      "resultCode": "AgentState",
+      "note": "a hold of CAM-B (cause shutterUncertain, seen by this Agent) after a capture whose end is not known; rows for the setup screen, resultRows for the result screen"
+    },
+    {
+      "id": "state-hold-card-check",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "held",
+      "request": "state.request.json",
+      "response": "state-hold-card-check.response.json",
+      "resultCode": "AgentState",
+      "note": "a card check hold of CAM-B"
+    },
+    {
+      "id": "state-hold-both",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "held",
+      "request": "state.request.json",
+      "response": "state-hold-both.response.json",
+      "resultCode": "AgentState",
+      "note": "two holds, one per body, each with its own holdSerial"
+    },
+    {
+      "id": "state-hold-same-camera",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-same-camera.response.json",
+      "resultCode": "AgentState",
+      "note": "one body with both kinds (powerCycle and cardCheck): two rows, two buttons, two holdSerials"
+    },
+    {
+      "id": "state-hold-record-unreadable",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-record-unreadable.response.json",
+      "resultCode": "AgentState",
+      "note": "the content of a hold of CAM-B could not be read: cause recordUnreadable, and it can be released"
+    },
+    {
+      "id": "state-hold-records-missing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-records-missing.response.json",
+      "resultCode": "AgentState",
+      "note": "the place of the records is missing: one hold for the group (alias null); no hold per body is listed"
+    },
+    {
+      "id": "state-hold-registration-changed",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-registration-changed.response.json",
+      "resultCode": "AgentState",
+      "note": "the cameras were registered again after a hold: one hold for the group (alias null)"
+    },
+    {
+      "id": "state-hold-unknown-record",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-hold-unknown-record.response.json",
+      "resultCode": "AgentState",
+      "note": "a name the app does not know is in the place of the holds: one hold for the group, and the hold of CAM-B too; releasing the group moves the unknown things aside and keeps the hold of CAM-B"
+    },
+    {
+      "id": "state-holds-unreadable",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "state.request.json",
+      "response": "state-holds-unreadable.response.json",
+      "resultCode": "AgentState",
+      "note": "holdsReadable false: no hold is listed, CapturePair is refused with holdRecordUnreadable and ReleaseCameraHold is not allowed"
+    },
+    {
+      "id": "state-at-limit",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "initial",
+      "requestSynthesis": {
+        "from": "state.request.json",
+        "padWithTrailingSpacesToTotalBytes": 65536
+      },
+      "response": "state-initial.response.json",
+      "resultCode": "AgentState",
+      "note": "request of exactly the limit is accepted"
+    },
+    {
+      "id": "press-start",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "idle",
+      "request": "press-start.request.json",
+      "response": "press-start.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-stop",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-stop.request.json",
+      "response": "press-stop.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-stop-during-capture",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "capturing",
+      "request": "press-stop-during-capture.request.json",
+      "response": "press-stop-during-capture.response.json",
+      "resultCode": "PressAccepted",
+      "note": "StopLive is taken while a capture runs: it asks to stop the shutters that were not sent yet"
+    },
+    {
+      "id": "press-step",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-step.request.json",
+      "response": "press-step.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenSerial is the serial of the composite on the screen"
+    },
+    {
+      "id": "press-capture",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "press-capture.request.json",
+      "response": "press-capture.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenSerial equals the serial of the composite on the screen; an equal serial is the only one accepted"
+    },
+    {
+      "id": "press-return-to-automatic",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveManual",
+      "request": "press-return-to-automatic.request.json",
+      "response": "press-return-to-automatic.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenSerial of the picture on the screen (state-live-manual); the rule is the one of StepPosition"
+    },
+    {
+      "id": "press-release-hold",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "held",
+      "request": "press-release-hold.request.json",
+      "response": "press-release-hold.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenHoldSerial is the one of the hold of CAM-B in state-hold-power-cycle"
+    },
+    {
+      "id": "press-release-records-missing",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "press-release-records-missing.request.json",
+      "response": "press-release-records-missing.response.json",
+      "resultCode": "PressAccepted",
+      "note": "the hold of the group (alias null) of state-hold-records-missing"
+    },
+    {
+      "id": "press-release-unknown-record",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "heldAtStart",
+      "request": "press-release-unknown-record.request.json",
+      "response": "press-release-unknown-record.response.json",
+      "resultCode": "PressAccepted",
+      "note": "the hold of the group of state-hold-unknown-record: the Agent moves the unknown things aside"
+    },
+    {
+      "id": "press-approve-settings",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveSettingsPending",
+      "request": "press-approve-settings.request.json",
+      "response": "press-approve-settings.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenSettingsSerial is settings.settingsSerial of the state"
+    },
+    {
+      "id": "refuse-capture-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-capture-live-not-running.request.json",
+      "response": "refuse-capture-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code liveNotRunning"
+    },
+    {
+      "id": "refuse-capture-composite-not-ready",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveRebaking",
+      "request": "refuse-capture-composite-not-ready.request.json",
+      "response": "refuse-capture-composite-not-ready.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code compositeNotReady; the composite is not drawn at the new position yet"
+    },
+    {
+      "id": "refuse-capture-not-allowed-hold",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-capture-not-allowed-hold.request.json",
+      "response": "refuse-capture-not-allowed-hold.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code cameraHold"
+    },
+    {
+      "id": "refuse-capture-record-unreadable",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "heldAtStart",
+      "request": "refuse-capture-record-unreadable.request.json",
+      "response": "refuse-capture-record-unreadable.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code holdRecordUnreadable"
+    },
+    {
+      "id": "refuse-capture-settings-write-hold",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveSettingsWriteHold",
+      "request": "refuse-capture-settings-write-hold.request.json",
+      "response": "refuse-capture-settings-write-hold.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code settingsWriteHold; a hold of the settings write of the development window is in effect"
+    },
+    {
+      "id": "refuse-capture-seen-serial-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveManual",
+      "request": "refuse-capture-seen-serial-changed.request.json",
+      "response": "refuse-capture-seen-serial-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code seenSerialChanged; the picture on the screen is older than the position"
+    },
+    {
+      "id": "refuse-release-live-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-release-live-running.request.json",
+      "response": "refuse-release-live-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code liveRunning"
+    },
+    {
+      "id": "refuse-release-capture-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "capturing",
+      "request": "refuse-release-capture-running.request.json",
+      "response": "refuse-release-capture-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code captureRunning"
+    },
+    {
+      "id": "refuse-release-hold-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-hold-changed.request.json",
+      "response": "refuse-release-hold-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code holdChanged; seenHoldSerial is not the one of the hold now"
+    },
+    {
+      "id": "refuse-release-hold-not-found",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-release-hold-not-found.request.json",
+      "response": "refuse-release-hold-not-found.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code holdNotFound"
+    },
+    {
+      "id": "refuse-release-move-failed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-move-failed.request.json",
+      "response": "refuse-release-move-failed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code holdMoveFailed; the Agent could not move the record of the hold; the hold stays"
+    },
+    {
+      "id": "refuse-approve-settings-mismatch",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "endedSettingsMismatch",
+      "request": "refuse-approve-settings-mismatch.request.json",
+      "response": "refuse-approve-settings-mismatch.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code settingsMismatch"
+    },
+    {
+      "id": "refuse-approve-serial-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveSettingsPending",
+      "request": "refuse-approve-serial-changed.request.json",
+      "response": "refuse-approve-serial-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code settingsSerialChanged; the settings were read again after the screen showed them"
+    },
+    {
+      "id": "refuse-approve-no-settings",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "request": "refuse-approve-no-settings.request.json",
+      "response": "refuse-approve-no-settings.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code noSettingsToApprove; the settings are approved already"
+    },
+    {
+      "id": "refuse-return-no-manual-position",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "live",
+      "request": "refuse-return-no-manual-position.request.json",
+      "response": "refuse-return-no-manual-position.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code noManualPosition"
+    },
+    {
+      "id": "refuse-capture-missing-seen-serial",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "request": "refuse-capture-missing-seen-serial.request.json",
+      "response": "refuse-capture-missing-seen-serial.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "CapturePair without seenSerial"
+    },
+    {
+      "id": "refuse-capture-unknown-field",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "request": "refuse-capture-unknown-field.request.json",
+      "response": "refuse-capture-unknown-field.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "CapturePair with a camera alias: the pair is not chosen by camera"
+    },
+    {
+      "id": "refuse-release-missing-hold-serial",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-missing-hold-serial.request.json",
+      "response": "refuse-release-missing-hold-serial.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "ReleaseCameraHold without seenHoldSerial"
+    },
+    {
+      "id": "refuse-release-hold-serial-type",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-hold-serial-type.request.json",
+      "response": "refuse-release-hold-serial-type.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenHoldSerial is a string"
+    },
+    {
+      "id": "refuse-release-hold-serial-range",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "held",
+      "request": "refuse-release-hold-serial-range.request.json",
+      "response": "refuse-release-hold-serial-range.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenHoldSerial 0: a serial is a number from 1 to 2 to the power 31 minus 1"
+    },
+    {
+      "id": "refuse-approve-missing-settings-serial",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveSettingsPending",
+      "request": "refuse-approve-missing-settings-serial.request.json",
+      "response": "refuse-approve-missing-settings-serial.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "ApproveCaptureSettings without seenSettingsSerial"
+    },
+    {
+      "id": "refuse-approve-settings-serial-range",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveSettingsPending",
+      "request": "refuse-approve-settings-serial-range.request.json",
+      "response": "refuse-approve-settings-serial-range.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenSettingsSerial 0: 0 is the serial of settings that were not read"
+    },
+    {
+      "id": "refuse-press-reuse",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "after": [
+        "press-capture"
+      ],
+      "request": "refuse-press-reuse.request.json",
+      "response": "refuse-press-reuse.response.json",
+      "resultCode": "PressAlreadySeen",
+      "note": "same pressId as press-capture, new requestId"
+    },
+    {
+      "id": "refuse-unknown-press",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-unknown-press.request.json",
+      "response": "refuse-unknown-press.response.json",
+      "resultCode": "UnknownPress"
+    },
+    {
+      "id": "refuse-wrong-marker",
+      "operation": "state",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-wrong-marker.request.json",
+      "response": "refuse-wrong-marker.response.json",
+      "resultCode": "WpdDualProtocolRequired"
+    },
+    {
+      "id": "refuse-v3-schema-hello",
+      "operation": "hello",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-v3-schema-hello.request.json",
+      "response": "refuse-v3-schema-hello.response.json",
+      "resultCode": "WpdDualProtocolRequired",
+      "note": "a v2 envelope: the v3 Agent answers in its own envelope, with its own sentence"
+    },
+    {
+      "id": "refuse-v3-schema-capture",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-v3-schema-capture.request.json",
+      "response": "refuse-v3-schema-capture.response.json",
+      "resultCode": "WpdDualProtocolRequired",
+      "note": "a v2 envelope carrying a stage 3 press"
+    },
+    {
+      "id": "refuse-too-large",
+      "operation": "state",
+      "kind": "refuse",
+      "precondition": "initial",
+      "requestSynthesis": {
+        "from": "state.request.json",
+        "padWithTrailingSpacesToTotalBytes": 65537
+      },
+      "response": "refuse-too-large.response.json",
+      "resultCode": "RequestTooLarge",
+      "note": "one byte over the limit; the response requestId is rejected"
+    },
+    {
+      "id": "frame",
+      "operation": "frame",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "frame.request.json",
+      "response": "frame.response.json",
+      "resultCode": "LiveFrame"
+    },
+    {
+      "id": "composite-frame",
+      "operation": "compositeFrame",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "composite-frame.request.json",
+      "response": "composite-frame.response.json",
+      "resultCode": "CompositeFrame",
+      "note": "frameNumber and placementSerial match state-live"
+    },
+    {
+      "id": "state-cal-guide",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "state-cal-guide.response.json",
+      "resultCode": "AgentState",
+      "note": "phase guide: the mat shot is offered; every v3 press but StopLive is refused with calibrating"
+    },
+    {
+      "id": "state-cal-guide-hold",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calGuideHold",
+      "request": "state.request.json",
+      "response": "state-cal-guide-hold.response.json",
+      "resultCode": "AgentState",
+      "note": "a hold is up while the live runs: the mat shot is not enabled, the reason names the leave button first"
+    },
+    {
+      "id": "state-cal-guide-no-condition",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calGuideNoCondition",
+      "request": "state.request.json",
+      "response": "state-cal-guide-no-condition.response.json",
+      "resultCode": "AgentState",
+      "note": "no condition: the flow opens, the mat shot is not enabled; inForce has no sequence and mark notCalibrated"
+    },
+    {
+      "id": "state-cal-guide-manual",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calGuideManual",
+      "request": "state.request.json",
+      "response": "state-cal-guide-manual.response.json",
+      "resultCode": "AgentState",
+      "note": "a hand-moved position: entryRows carry the handReset row"
+    },
+    {
+      "id": "state-cal-capturing-mat-stopping-live",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calCapturing",
+      "request": "state.request.json",
+      "response": "state-cal-capturing-mat-stopping-live.response.json",
+      "resultCode": "AgentState",
+      "note": "the mat shot: the live is being stopped"
+    },
+    {
+      "id": "state-cal-capturing-mat",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calCapturing",
+      "request": "state.request.json",
+      "response": "state-cal-capturing-mat.response.json",
+      "resultCode": "AgentState",
+      "note": "the mat shot: the shutter commands are sent"
+    },
+    {
+      "id": "state-cal-awaiting-drawing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calAwaitingDrawing",
+      "request": "state.request.json",
+      "response": "state-cal-awaiting-drawing.response.json",
+      "resultCode": "AgentState",
+      "note": "the mat pair is kept; the Agent started the live once after the 1/2 shot"
+    },
+    {
+      "id": "state-cal-awaiting-drawing-live-stopped",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calAwaitingDrawingStopped",
+      "request": "state.request.json",
+      "response": "state-cal-awaiting-drawing-live-stopped.response.json",
+      "resultCode": "AgentState",
+      "note": "the live stopped by the body's limit: StartLive is allowed in awaitingDrawing, the drawing shot is not enabled"
+    },
+    {
+      "id": "state-cal-capturing-drawing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calCapturing",
+      "request": "state.request.json",
+      "response": "state-cal-capturing-drawing.response.json",
+      "resultCode": "AgentState",
+      "note": "the drawing shot"
+    },
+    {
+      "id": "state-cal-computing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calComputing",
+      "request": "state.request.json",
+      "response": "state-cal-computing.response.json",
+      "resultCode": "AgentState",
+      "note": "the job runs; the live is stopped; the abort button is enabled"
+    },
+    {
+      "id": "state-cal-computing-abort-requested",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calComputing",
+      "request": "state.request.json",
+      "response": "state-cal-computing-abort-requested.response.json",
+      "resultCode": "AgentState",
+      "note": "the abort was asked: the abort choice is not enabled; a second RecalibrationAbort is refused with notComputing"
+    },
+    {
+      "id": "state-cal-result-usable",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "state-cal-result-usable.response.json",
+      "resultCode": "AgentState",
+      "note": "usable: use, retake and quit; quit is the safe choice"
+    },
+    {
+      "id": "state-cal-result-unchecked",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "state-cal-result-unchecked.response.json",
+      "resultCode": "AgentState",
+      "note": "usableUnverified, unverifiedKind unchecked: useUnchecked is offered instead of use"
+    },
+    {
+      "id": "state-cal-result-line-not-met",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "state-cal-result-line-not-met.response.json",
+      "resultCode": "AgentState",
+      "note": "usableUnverified, unverifiedKind lineNotMet; previousPx is null (no earlier column)"
+    },
+    {
+      "id": "state-cal-result-unusable",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "state-cal-result-unusable.response.json",
+      "resultCode": "AgentState",
+      "note": "unusable: no use choice; no sample image, seamColumns is null"
+    },
+    {
+      "id": "state-cal-committing",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calCommitting",
+      "request": "state.request.json",
+      "response": "state-cal-committing.response.json",
+      "resultCode": "AgentState",
+      "note": "the revision is being written; the outcome is still shown"
+    },
+    {
+      "id": "state-cal-composing-decided",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calComposing",
+      "request": "state.request.json",
+      "response": "state-cal-composing-decided.response.json",
+      "resultCode": "AgentState",
+      "note": "after the person decided: the drawing pair is composed with the condition in force; purpose calibrationDecided"
+    },
+    {
+      "id": "state-cal-composing-m3",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calComposing",
+      "request": "state.request.json",
+      "response": "state-cal-composing-m3.response.json",
+      "resultCode": "AgentState",
+      "note": "the 2/2 shot ended with only the deadline or a hold and both originals verified: no calibration, the pair is composed; purpose calibrationDrawing"
+    },
+    {
+      "id": "state-cal-idle-updated",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "state-cal-idle-updated.response.json",
+      "resultCode": "AgentState",
+      "note": "after use: revision 4 written, the pair composed (purpose calibrationDecided), the live started once"
+    },
+    {
+      "id": "state-cal-idle-updated-unchecked",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "state-cal-idle-updated-unchecked.response.json",
+      "resultCode": "AgentState",
+      "note": "after useUnchecked: the mark is unchecked, the chip is shown, the result carries a calibrationMark row"
+    },
+    {
+      "id": "state-cal-idle-quit",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "state-cal-idle-quit.response.json",
+      "resultCode": "AgentState",
+      "note": "after quit: nothing written, the pair composed with the earlier condition, the live started once"
+    },
+    {
+      "id": "state-cal-idle-aborted",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterAbort",
+      "request": "state.request.json",
+      "response": "state-cal-idle-aborted.response.json",
+      "resultCode": "AgentState",
+      "note": "after the abort: nothing written, the live started once"
+    },
+    {
+      "id": "state-cal-idle-not-written",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "state-cal-idle-not-written.response.json",
+      "resultCode": "AgentState",
+      "note": "after use, the revision could not be written (the condition in force changed): the pair is composed with the condition in force"
+    },
+    {
+      "id": "state-cal-idle-mat-failed",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterFailure",
+      "request": "state.request.json",
+      "response": "state-cal-idle-mat-failed.response.json",
+      "resultCode": "AgentState",
+      "note": "the 1/2 shot failed: the result has no choices; the live stays stopped"
+    },
+    {
+      "id": "state-cal-idle-drawing-deadline",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "calIdleAfterDeadline",
+      "request": "state.request.json",
+      "response": "state-cal-idle-drawing-deadline.response.json",
+      "resultCode": "AgentState",
+      "note": "the 2/2 shot ended past the deadline with both originals verified: no calibration, the pair composed with a capture-deadline warning; the live stays stopped"
+    },
+    {
+      "id": "state-cal-idle-in-force-line-not-met",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-cal-idle-in-force-line-not-met.response.json",
+      "resultCode": "AgentState",
+      "note": "mark lineNotMet: the chip and the row are shown"
+    },
+    {
+      "id": "state-cal-idle-in-force-unknown",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-cal-idle-in-force-unknown.response.json",
+      "resultCode": "AgentState",
+      "note": "mark unknown: no record of the check was found; shown as unconfirmed"
+    },
+    {
+      "id": "state-cal-idle-in-force-not-calibrated",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-cal-idle-in-force-not-calibrated.response.json",
+      "resultCode": "AgentState",
+      "note": "mark notCalibrated: a revision made by the technician, no chip"
+    },
+    {
+      "id": "state-cal-idle-suggest",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-cal-idle-suggest.response.json",
+      "resultCode": "AgentState",
+      "note": "a suggestion next to the open button: the photo correction asked for a new calibration"
+    },
+    {
+      "id": "state-cal-idle-lifetime-short",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-cal-idle-lifetime-short.response.json",
+      "resultCode": "AgentState",
+      "note": "the Agent's remaining time is too short: open is not enabled"
+    },
+    {
+      "id": "state-capture-composite-warning-note",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "endedLiveBack",
+      "request": "state.request.json",
+      "response": "state-capture-composite-warning-note.response.json",
+      "resultCode": "AgentState",
+      "note": "the record has a seam-displacement warning while the largest displacement is within the tolerance: the warning is not in warnings (that code is there exactly when the largest displacement is over the tolerance) and a warningNote row says it; the decision is acceptedWithWarnings"
+    },
+    {
+      "id": "state-live-tilt-arrows-1",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-tilt-arrows-1.response.json",
+      "resultCode": "AgentState",
+      "note": "photo tilt figures arrowUp and arrowUpRight (the arrows go round clockwise from up)"
+    },
+    {
+      "id": "state-live-tilt-arrows-2",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-tilt-arrows-2.response.json",
+      "resultCode": "AgentState",
+      "note": "photo tilt figures arrowRight and arrowDownRight (the arrows go round clockwise from up)"
+    },
+    {
+      "id": "state-live-tilt-arrows-3",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-tilt-arrows-3.response.json",
+      "resultCode": "AgentState",
+      "note": "photo tilt figures arrowDown and arrowDownLeft (the arrows go round clockwise from up)"
+    },
+    {
+      "id": "state-live-tilt-arrows-4",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-tilt-arrows-4.response.json",
+      "resultCode": "AgentState",
+      "note": "photo tilt figures arrowLeft and arrowUpLeft (the arrows go round clockwise from up)"
+    },
+    {
+      "id": "state-live-tilt-parallel-refused",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "state-live-tilt-parallel-refused.response.json",
+      "resultCode": "AgentState",
+      "note": "photo tilt states parallel (dot) and refused (no figure, one or two lines of text)"
+    },
+    {
+      "id": "press-recal-open",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "liveReady",
+      "request": "press-recal-open.request.json",
+      "response": "press-recal-open.response.json",
+      "resultCode": "PressAccepted",
+      "note": "idle to guide"
+    },
+    {
+      "id": "press-recal-shoot-mat",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calGuide",
+      "request": "press-recal-shoot-mat.request.json",
+      "response": "press-recal-shoot-mat.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenFlowSerial is calibration.flowSerial of state-cal-guide"
+    },
+    {
+      "id": "press-recal-shoot-drawing",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calAwaitingDrawing",
+      "request": "press-recal-shoot-drawing.request.json",
+      "response": "press-recal-shoot-drawing.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenFlowSerial is calibration.flowSerial of state-cal-awaiting-drawing"
+    },
+    {
+      "id": "press-recal-abort",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calComputing",
+      "request": "press-recal-abort.request.json",
+      "response": "press-recal-abort.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenFlowSerial is calibration.flowSerial of state-cal-computing"
+    },
+    {
+      "id": "press-recal-decide-use",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "press-recal-decide-use.request.json",
+      "response": "press-recal-decide-use.response.json",
+      "resultCode": "PressAccepted",
+      "note": "seenOutcomeId is calibration.outcome.outcomeId of state-cal-result-usable"
+    },
+    {
+      "id": "press-recal-decide-use-unchecked",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "press-recal-decide-use-unchecked.request.json",
+      "response": "press-recal-decide-use-unchecked.response.json",
+      "resultCode": "PressAccepted",
+      "note": "state-cal-result-unchecked"
+    },
+    {
+      "id": "press-recal-decide-retake",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "press-recal-decide-retake.request.json",
+      "response": "press-recal-decide-retake.response.json",
+      "resultCode": "PressAccepted",
+      "note": "retake: back to guide, the live started once, the drawing pair is not composed"
+    },
+    {
+      "id": "press-recal-decide-quit",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calResult",
+      "request": "press-recal-decide-quit.request.json",
+      "response": "press-recal-decide-quit.response.json",
+      "resultCode": "PressAccepted",
+      "note": "quit: nothing written, the drawing pair composed with the earlier condition"
+    },
+    {
+      "id": "press-recal-leave",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "calGuide",
+      "request": "press-recal-leave.request.json",
+      "response": "press-recal-leave.response.json",
+      "resultCode": "PressAccepted",
+      "note": "guide to idle"
+    },
+    {
+      "id": "refuse-recal-open-busy",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-open-busy.request.json",
+      "response": "refuse-recal-open-busy.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the flow is not idle"
+    },
+    {
+      "id": "refuse-recal-open-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "idle",
+      "request": "refuse-recal-open-live-not-running.request.json",
+      "response": "refuse-recal-open-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "not every camera is live"
+    },
+    {
+      "id": "refuse-recal-open-composite-not-ready",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveRebaking",
+      "request": "refuse-recal-open-composite-not-ready.request.json",
+      "response": "refuse-recal-open-composite-not-ready.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the composite is not drawn at the present position"
+    },
+    {
+      "id": "refuse-recal-open-capture-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "capturing",
+      "request": "refuse-recal-open-capture-running.request.json",
+      "response": "refuse-recal-open-capture-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a capture is running"
+    },
+    {
+      "id": "refuse-recal-open-lifetime-short",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calIdleLifetimeShort",
+      "request": "refuse-recal-open-lifetime-short.request.json",
+      "response": "refuse-recal-open-lifetime-short.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the Agent's remaining time is too short"
+    },
+    {
+      "id": "refuse-recal-shoot-flow-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-flow-changed.request.json",
+      "response": "refuse-recal-shoot-flow-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "seenFlowSerial is older than the flow"
+    },
+    {
+      "id": "refuse-recal-shoot-not-offered",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-not-offered.request.json",
+      "response": "refuse-recal-shoot-not-offered.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the drawing shot is not offered in guide"
+    },
+    {
+      "id": "refuse-recal-shoot-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calAwaitingDrawingStopped",
+      "request": "refuse-recal-shoot-live-not-running.request.json",
+      "response": "refuse-recal-shoot-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the live stopped between the two shots"
+    },
+    {
+      "id": "refuse-recal-shoot-hold",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideHold",
+      "request": "refuse-recal-shoot-hold.request.json",
+      "response": "refuse-recal-shoot-hold.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a hold is up"
+    },
+    {
+      "id": "refuse-recal-shoot-hold-unreadable",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideHoldsUnreadable",
+      "request": "refuse-recal-shoot-hold-unreadable.request.json",
+      "response": "refuse-recal-shoot-hold-unreadable.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the place of the holds cannot be read"
+    },
+    {
+      "id": "refuse-recal-shoot-no-condition",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideNoCondition",
+      "request": "refuse-recal-shoot-no-condition.request.json",
+      "response": "refuse-recal-shoot-no-condition.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the condition is missing or cannot be read"
+    },
+    {
+      "id": "refuse-recal-shoot-composite-not-ready",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideRebaking",
+      "request": "refuse-recal-shoot-composite-not-ready.request.json",
+      "response": "refuse-recal-shoot-composite-not-ready.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the composite is not drawn at the present position"
+    },
+    {
+      "id": "refuse-recal-shoot-settings-write-hold",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideSettingsWriteHold",
+      "request": "refuse-recal-shoot-settings-write-hold.request.json",
+      "response": "refuse-recal-shoot-settings-write-hold.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the hold of the settings write of the development window is in effect"
+    },
+    {
+      "id": "refuse-recal-shoot-lifetime-short",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideLifetimeShort",
+      "request": "refuse-recal-shoot-lifetime-short.request.json",
+      "response": "refuse-recal-shoot-lifetime-short.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the Agent's remaining time is too short"
+    },
+    {
+      "id": "refuse-recal-shoot-condition-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calAwaitingDrawingConditionChanged",
+      "request": "refuse-recal-shoot-condition-changed.request.json",
+      "response": "refuse-recal-shoot-condition-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the condition changed since the mat shot; the Agent drops the mat pair and the flow goes back to guide (the one state change a refusal may make)"
+    },
+    {
+      "id": "refuse-recal-shoot-registration-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calAwaitingDrawingRegistrationChanged",
+      "request": "refuse-recal-shoot-registration-changed.request.json",
+      "response": "refuse-recal-shoot-registration-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the registration changed since the mat shot; same as conditionChanged"
+    },
+    {
+      "id": "refuse-recal-shoot-capture-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calCapturing",
+      "request": "refuse-recal-shoot-capture-running.request.json",
+      "response": "refuse-recal-shoot-capture-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a capture is running"
+    },
+    {
+      "id": "refuse-recal-abort-not-computing",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-abort-not-computing.request.json",
+      "response": "refuse-recal-abort-not-computing.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "no computation to stop"
+    },
+    {
+      "id": "refuse-recal-decide-flow-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-flow-changed.request.json",
+      "response": "refuse-recal-decide-flow-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "seenFlowSerial is older than the flow"
+    },
+    {
+      "id": "refuse-recal-decide-outcome-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-outcome-changed.request.json",
+      "response": "refuse-recal-decide-outcome-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "seenOutcomeId is not the outcome now"
+    },
+    {
+      "id": "refuse-recal-decide-not-offered",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-not-offered.request.json",
+      "response": "refuse-recal-decide-not-offered.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "useUnchecked while the verdict is usable"
+    },
+    {
+      "id": "refuse-recal-leave-flow-changed",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-leave-flow-changed.request.json",
+      "response": "refuse-recal-leave-flow-changed.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "seenFlowSerial is older than the flow"
+    },
+    {
+      "id": "refuse-capture-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-capture-calibrating.request.json",
+      "response": "refuse-capture-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a pair capture while the flow is open"
+    },
+    {
+      "id": "refuse-start-live-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calComputing",
+      "request": "refuse-start-live-calibrating.request.json",
+      "response": "refuse-start-live-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "StartLive while the job runs"
+    },
+    {
+      "id": "refuse-step-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-step-calibrating.request.json",
+      "response": "refuse-step-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a hand step while the flow is open"
+    },
+    {
+      "id": "refuse-return-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideManual",
+      "request": "refuse-return-calibrating.request.json",
+      "response": "refuse-return-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the return to the automatic position while the flow is open"
+    },
+    {
+      "id": "refuse-release-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuideHold",
+      "request": "refuse-release-calibrating.request.json",
+      "response": "refuse-release-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a hold is released on the preparation screen after the flow is left"
+    },
+    {
+      "id": "refuse-approve-calibrating",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-approve-calibrating.request.json",
+      "response": "refuse-approve-calibrating.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "the settings are approved outside the flow"
+    },
+    {
+      "id": "refuse-capture-running-recal-leave",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calCapturing",
+      "request": "refuse-capture-running-recal-leave.request.json",
+      "response": "refuse-capture-running-recal-leave.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "a stale leave while the mat shot runs"
+    },
+    {
+      "id": "refuse-recal-open-unknown-field",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveReady",
+      "request": "refuse-recal-open-unknown-field.request.json",
+      "response": "refuse-recal-open-unknown-field.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "Open has no seenFlowSerial"
+    },
+    {
+      "id": "refuse-recal-shoot-unknown-shot",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-unknown-shot.request.json",
+      "response": "refuse-recal-shoot-unknown-shot.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "a shot that is not in the table"
+    },
+    {
+      "id": "refuse-recal-shoot-missing-seen-flow",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-missing-seen-flow.request.json",
+      "response": "refuse-recal-shoot-missing-seen-flow.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "seenFlowSerial is missing"
+    },
+    {
+      "id": "refuse-recal-shoot-seen-flow-zero",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-seen-flow-zero.request.json",
+      "response": "refuse-recal-shoot-seen-flow-zero.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenFlowSerial 0 is out of range"
+    },
+    {
+      "id": "refuse-recal-leave-seen-flow-type",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-leave-seen-flow-type.request.json",
+      "response": "refuse-recal-leave-seen-flow-type.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenFlowSerial is a string"
+    },
+    {
+      "id": "refuse-recal-decide-unknown-decision",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-unknown-decision.request.json",
+      "response": "refuse-recal-decide-unknown-decision.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "a decision that is not in the table (there is no rollback)"
+    },
+    {
+      "id": "refuse-recal-decide-missing-outcome",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-missing-outcome.request.json",
+      "response": "refuse-recal-decide-missing-outcome.response.json",
+      "resultCode": "UnexpectedField",
+      "note": "seenOutcomeId is missing"
+    },
+    {
+      "id": "refuse-recal-decide-outcome-zero",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calResult",
+      "request": "refuse-recal-decide-outcome-zero.request.json",
+      "response": "refuse-recal-decide-outcome-zero.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "seenOutcomeId 0 is out of range"
+    },
+    {
+      "id": "refuse-recal-shoot-unknown-shot-bad-press-id",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "calGuide",
+      "request": "refuse-recal-shoot-unknown-shot-bad-press-id.request.json",
+      "response": "refuse-recal-shoot-unknown-shot-bad-press-id.response.json",
+      "resultCode": "InvalidFieldType",
+      "note": "a shot that is not in the table and a pressId of the wrong form: the table check comes first (step 9 before step 10)"
+    },
+    {
+      "id": "v2-envelope-refusal-read-as-invalid",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "v2-envelope-refusal-in-v4-reader.response.json",
+      "resultCode": "WpdDualProtocolRequired",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "note": "a refusal in the v2 envelope: not an adjacent version, so the v4 reader does not call it a mismatch"
+    },
+    {
+      "id": "invalid-hello-refusal-order",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "invalid-hello-refusal-order.response.json",
+      "resultCode": "AgentHello",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 15,
+      "note": "two refusal codes are swapped"
+    },
+    {
+      "id": "invalid-hello-press-count",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "invalid-hello-press-count.response.json",
+      "resultCode": "AgentHello",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 15,
+      "note": "the press table has 11 entries"
+    },
+    {
+      "id": "invalid-hello-refusal-alias",
+      "operation": "hello",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "hello.request.json",
+      "response": "invalid-hello-refusal-alias.response.json",
+      "resultCode": "AgentHello",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 24,
+      "note": "an alias in a refusal sentence"
+    },
+    {
+      "id": "invalid-cal-guide-choice-order",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-guide-choice-order.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 16,
+      "note": "guide with leave before shootMat"
+    },
+    {
+      "id": "invalid-cal-computing-not-busy",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calComputing",
+      "request": "state.request.json",
+      "response": "invalid-cal-computing-not-busy.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 16,
+      "note": "computing with busy false"
+    },
+    {
+      "id": "invalid-cal-idle-with-outcome",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "invalid-cal-idle-with-outcome.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 19,
+      "note": "an outcome in idle"
+    },
+    {
+      "id": "invalid-cal-result-choices",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "invalid-cal-result-choices.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 16,
+      "note": "a usable verdict that offers useUnchecked too"
+    },
+    {
+      "id": "invalid-cal-choice-press-mismatch",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "liveReady",
+      "request": "state.request.json",
+      "response": "invalid-cal-choice-press-mismatch.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 17,
+      "note": "open is enabled while the press row is not allowed"
+    },
+    {
+      "id": "invalid-cal-disabled-without-reason",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuideHold",
+      "request": "state.request.json",
+      "response": "invalid-cal-disabled-without-reason.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 17,
+      "note": "a disabled choice without a reason"
+    },
+    {
+      "id": "invalid-cal-capture-allowed-in-guide",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-capture-allowed-in-guide.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 18,
+      "note": "CapturePair allowed while the flow is open"
+    },
+    {
+      "id": "invalid-cal-capture-allowed-code",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-capture-allowed-code.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 4,
+      "note": "the code is cameraHold while the flow is open (calibrating comes first)"
+    },
+    {
+      "id": "invalid-cal-outcome-kind",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "invalid-cal-outcome-kind.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 19,
+      "note": "usable with an unverifiedKind"
+    },
+    {
+      "id": "invalid-cal-outcome-seam-columns",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "invalid-cal-outcome-seam-columns.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 19,
+      "note": "seamColumns has a value but images has no sample"
+    },
+    {
+      "id": "invalid-cal-outcome-duplicate-part",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calResult",
+      "request": "state.request.json",
+      "response": "invalid-cal-outcome-duplicate-part.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 19,
+      "note": "two images with the same part"
+    },
+    {
+      "id": "invalid-cal-purpose-none-while-running",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calCapturing",
+      "request": "state.request.json",
+      "response": "invalid-cal-purpose-none-while-running.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 20,
+      "note": "a running capture with purpose none"
+    },
+    {
+      "id": "invalid-cal-capturing-mat-wrong-purpose",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calCapturing",
+      "request": "state.request.json",
+      "response": "invalid-cal-capturing-mat-wrong-purpose.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 20,
+      "note": "phase capturingMat with purpose calibrationDrawing"
+    },
+    {
+      "id": "invalid-cal-inforce-chip-empty",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "invalid-cal-inforce-chip-empty.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 21,
+      "note": "mark unchecked without a chip"
+    },
+    {
+      "id": "invalid-cal-inforce-null-sequence",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calIdleAfterDecision",
+      "request": "state.request.json",
+      "response": "invalid-cal-inforce-null-sequence.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 21,
+      "note": "a null sequence with mark checked"
+    },
+    {
+      "id": "invalid-cal-suggest-in-guide",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-suggest-in-guide.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 22,
+      "note": "a suggestion outside idle"
+    },
+    {
+      "id": "invalid-cal-flow-serial-zero",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-flow-serial-zero.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 23,
+      "note": "flowSerial 0"
+    },
+    {
+      "id": "invalid-cal-alias-in-text",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-alias-in-text.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 24,
+      "note": "an alias in a calibration sentence"
+    },
+    {
+      "id": "invalid-cal-time-in-text",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-time-in-text.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 24,
+      "note": "a time in a calibration sentence"
+    },
+    {
+      "id": "invalid-cal-failed-shot-choices",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calIdleAfterFailure",
+      "request": "state.request.json",
+      "response": "invalid-cal-failed-shot-choices.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 26,
+      "note": "a failed calibration shot with a retake choice"
+    },
+    {
+      "id": "invalid-cal-row-kind",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-row-kind.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 26,
+      "note": "a row kind that is not 1 to 32 letters"
+    },
+    {
+      "id": "invalid-capture-allowed-code-of-another-press",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "initial",
+      "request": "state.request.json",
+      "response": "invalid-capture-allowed-code-of-another-press.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 3,
+      "note": "capture.allowed carries a code that belongs to ApproveCaptureSettings"
+    },
+    {
+      "id": "invalid-cal-holds-listed-unreadable",
+      "operation": "state",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "state.request.json",
+      "response": "invalid-cal-holds-listed-unreadable.response.json",
+      "resultCode": "AgentState",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 4,
+      "note": "holds are listed while holdsReadable is false (the flow is open, so the capture code is calibrating)"
+    },
+    {
+      "id": "invalid-press-code-not-of-the-press",
+      "operation": "press",
+      "kind": "reader",
+      "precondition": "calGuide",
+      "request": "invalid-press-code-not-of-the-press.request.json",
+      "response": "invalid-press-code-not-of-the-press.response.json",
+      "resultCode": "PressNotAllowed",
+      "answerReader": true,
+      "readerVerdict": "invalid",
+      "violates": 25,
+      "note": "RecalibrationLeave refused with busy, which is a code of RecalibrationOpen: a code outside the table of the press that was sent"
+    }
+  ]
+}

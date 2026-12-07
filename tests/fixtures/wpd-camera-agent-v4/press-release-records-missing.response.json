@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v4",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0013",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "ReleaseCameraHold",
+    "pressId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "seenHoldSerial": 55126
+  }
+}

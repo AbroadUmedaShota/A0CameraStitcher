@@ -345,6 +345,8 @@ public:
         });
         return samples;
     }
+    // The condition this session read when Live last started (empty before the first start). The stage 4 session reads its SHA-256 and revision.
+    [[nodiscard]] std::optional<AgentCondition> ConditionInForce() const {return condition_;}
 
 private:
     bool RequestLiveStop(){return !base_.Press(WpdAgentPress::StopLive);}

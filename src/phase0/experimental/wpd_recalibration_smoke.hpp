@@ -78,6 +78,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         const auto frames_mat=ps::WriteFrames(work/"pair-mat",ps::Flat(90),ps::Flat(95));   // the pair on the mat alone (another file, so that the two pairs can be told apart)
         pair_review_root_override=work/"reviews";
         unsigned backend_calls{};bool backend_fails=false,backend_preflight_stop=false,backend_late_image=false;
+        bool backend_published_incomplete=false;   // on: both originals are published and verified, and the camera side did not complete (a late cleanup)
         unsigned mat_alternation{};bool backend_alternates=false;   // on: the first pair taken is the mat's, the second the drawing's, and so on
         pair_capture_backend=[&](const std::array<std::wstring,2>&,Clock::time_point)->VerifiedStillPair{
             ++backend_calls;
@@ -89,10 +90,11 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 return pair;
             }
             if(backend_late_image){pair.complete=false;pair.shutter_dispatched={true,true};pair.error="synthetic late image";pair.originals[1].late_object_event=true;return pair;}
-            pair.complete=true;pair.preflight_complete=true;pair.shutter_dispatched={true,true};
+            pair.complete=!backend_published_incomplete;pair.preflight_complete=true;pair.shutter_dispatched={true,true};pair.published=true;
             const bool on_mat=backend_alternates && (mat_alternation++%2)==0;
             const std::array<fs::path,2> paths=on_mat?std::array<fs::path,2>{frames_mat.a,frames_mat.b}:std::array<fs::path,2>{frames.a,frames.b};
-            for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.path=paths[i];o.bytes=fs::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
+            for(size_t i=0;i<2;++i){auto& o=pair.originals[i];o.success=true;o.closed=true;o.published=true;o.path=paths[i];o.bytes=fs::file_size(paths[i]);o.sha256=ps::Sha(paths[i]);}
+            if(backend_published_incomplete)pair.error="synthetic camera cleanup deadline";
             return pair;
         };
         // A settings read that must never be asked for (it would open the cameras): a stand-in that counts.
@@ -125,6 +127,28 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             return copy;
         };
         const auto seen_count=[&]{std::lock_guard lock(seen_mutex);return seen.size();};
+        // The decided pair (the flow's compose_pair): a stand-in for the composite that returns at once and counts how many were asked for.
+        std::atomic<unsigned> composer_calls{0};
+        // What the last decided pair was given in its record: the geometry and the position that its shot was asked for with.
+        std::mutex composer_mutex;
+        std::optional<ReviewGeometry> composer_geometry;
+        std::optional<m2e::ConfirmedPosition> composer_position;
+        bool composer_stopped{},composer_past_deadline{};   // the last decided pair was a drawing pair that only the deadline or a hold stopped
+        recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
+            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;
+                composer_stopped=record.stopped_after_originals;composer_past_deadline=record.shot_end.past_deadline;}
+            ++composer_calls;
+            CaptureUiOutcome outcome;
+            outcome.originals=record.originals;
+            outcome.capture={true,true,record.run_root/"review"/"decided-pair.jpg",0,std::string{},{}};
+            return outcome;
+        };
+
+        {   // Before the mark is read the window's answer is `unknown` (the side of "unchecked"), as the camera program's own is.
+            RecalibrationUi initial;
+            check(initial.mark_state==RecalibrationMarkState::unknown,"mark: before any read the window's answer is unknown");
+            check(!initial.decided_mark,"mark: no decided pair has been begun, so no mark was fixed for one");
+        }
 
         // ---- The window: 1000 pixels of client width ----
         auto instance=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=WindowProc;wc.hInstance=instance;wc.lpszClassName=L"A0RecalibrationUiSmoke";
@@ -199,15 +223,16 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         };
         // A fresh scenario: a copy of the base settings, Live "running" with fresh frames, every state of the button at rest.
         const auto scenario=[&](const std::string& name){
+            wait_until([&]{return !recal_ui.composing.valid();},5000);   // the decided pair of the scenario before is shown first
             const auto folder=work/name;
             fs::copy(base_settings,folder,fs::copy_options::recursive);
             recalibration_settings_override=folder;
             recal_ui.phase=RecalPhase::idle;recal_ui.action=RecalAction::none;recal_ui.capture.reset();recal_ui.outcome.reset();recal_ui.note.clear();
             recal_ui.mat.reset();recal_ui.capturing_mat=false;
-            recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.confirmed_unchecked_sha.clear();recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
+            recal_ui.abort_requested=false;recal_ui.shown_signature.clear();recal_ui.mark_sha.clear();recal_ui.mark_state=RecalibrationMarkState::not_calibrated;recal_ui.drawing.reset();
             recal_ui.thumbnail={};recal_ui.crops={};
             closing=false;stopping=false;preview_joined=false;capture_pending.reset();capture_restart_blocked=false;settings_close_failed=false;
-            backend_fails=false;set_gate(true);
+            backend_fails=false;backend_published_incomplete=false;set_gate(true);
             make_cameras();ClearMerge();LoadFixedSource();fresh();tick();
             return folder;
         };
@@ -340,6 +365,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             set_gate(false);                                   // the job waits, so that the screen of the computation can be looked at
             fresh();press(kRecalStart);
             check(phase()==RecalPhase::capturing && capture_pending.has_value() && *capture_pending==2 && stopping,"shot: the same request as the pair capture, Live is asked to stop");
+            const auto shot_geometry=pending_geometry;   // what the pair capture of this shot is given as its geometry
             check(backend_calls==0 && !CanFocus(*cameras[0]) && !CanFocus(*cameras[1]),"shot: nothing is taken until Live has stopped");
             tick();check(!IsWindowEnabled(recal_enter_button) && !shown(kRecalStart),"shot: no button while the pair is taken");
             check(lit_pixels(12,mid()+120,988,mid()+300)>300,"shot: the screen says that the pair is being taken");
@@ -408,7 +434,55 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(fixed_source.loaded_v3 && fixed_source.loaded_v3->condition.revision.sequence==2,"confirm: the new session read the new revision");
             check(has(caption(),L"改訂 2") && has(caption(),L"未確認の校正"),"confirm: the caption names the revision and the unchecked mark");
             check(RecalibrationUncheckedInForce(),"confirm: the unchecked mark is on");
+            {   // A pair capture now would be given the unchecked mark; a revision whose mark was not read yet counts as unknown. Both say the shared sentence.
+                const auto given=RecalibrationComposeMarkOfWindow();
+                check(given && given->state_code=="unchecked" && given->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked),
+                    "confirm: a pair capture would be given the unchecked mark and the shared sentence");
+                const auto kept_sha=recal_ui.mark_sha;recal_ui.mark_sha.clear();
+                const auto unread=RecalibrationComposeMarkOfWindow();
+                recal_ui.mark_sha=kept_sha;
+                check(unread && unread->state_code=="unknown" && unread->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unknown),
+                    "confirm: a mark that is not read yet counts as unknown");
+            }
             check(has(capture_status,L"未確認の校正として更新しました"),"confirm: the status line says it");
+            check(wait_until([&]{return composer_calls==1 && !recal_ui.composing.valid();},5000),"confirm: the pair of the drawing is composed once, after the decision");
+            check(recal_ui.decided_mark && recal_ui.decided_mark->state_code=="unchecked" &&
+                recal_ui.decided_mark->row==a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked),
+                "confirm: the decided pair was begun with the mark that the confirmation wrote (unchecked) and the shared sentence");
+            check(has(capture_status,L"decided-pair.jpg") && has(capture_status,L"未確認の校正として更新しました"),"confirm: the decided pair is shown under the status of the decision");
+            {   // The pair of the drawing keeps what its shot was asked for with, and the composite of the decision is given it (the same geometry as a pair capture's).
+                const auto same_geometry=[](const ReviewGeometry& a,const ReviewGeometry& b){
+                    return a.width==b.width && a.height==b.height && a.overlap==b.overlap && a.vertical==b.vertical && a.revision==b.revision && a.orientation==b.orientation;
+                };
+                std::lock_guard lock(composer_mutex);
+                check(composer_geometry && same_geometry(*composer_geometry,shot_geometry),"confirm: the decided pair is given the geometry that its shot was asked for with");
+                check(!composer_position,"confirm: no position was drawn at the shot, so the record holds none");
+            }
+            {   // The position of the decided pair: kept while the condition in force is the one it belongs to, dropped when the condition was replaced.
+                const auto& in_force=selection;   // the selection of the condition in force that the capture's reader made above
+                const auto* loaded=now_in_force;
+                check(loaded!=nullptr,"decided position: the condition in force is a v3");
+                if(loaded){
+                    RecalibrationCaptureRecord held;
+                    m2e::ConfirmedPosition given;given.source=m2e::ConfirmedPositionSource::fixed_condition;given.serial=7;given.condition_sha256=loaded->file_sha256;
+                    held.position=given;
+                    const auto kept=RecalibrationDecidedPosition(held,in_force);
+                    check(kept && kept->serial==7 && kept->source==m2e::ConfirmedPositionSource::fixed_condition && kept->condition_sha256==loaded->file_sha256,
+                        "decided position: a position of the condition in force is given as it was");
+                    held.position->source=m2e::ConfirmedPositionSource::manual;
+                    held.position->base_source=m2e::ConfirmedPositionSource::fixed_condition;
+                    held.position->manual_entered=m2e::HandCounts{1,0,0};
+                    const auto by_hand=RecalibrationDecidedPosition(held,in_force);
+                    check(by_hand && by_hand->source==m2e::ConfirmedPositionSource::manual && by_hand->manual_entered && *by_hand->manual_entered==m2e::HandCounts{1,0,0},
+                        "decided position: a position set by hand is given as it was while the condition is the same");
+                    held.position->condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
+                    check(!RecalibrationDecidedPosition(held,in_force),"decided position: a position of another condition (the condition was replaced) is dropped, a hand position with it");
+                    held.position.reset();
+                    check(!RecalibrationDecidedPosition(held,in_force),"decided position: no position at the shot, none is given");
+                    held.position=given;
+                    check(!RecalibrationDecidedPosition(held,m2e::FixedCompositeSelection{}),"decided position: no condition in force, no position");
+                }
+            }
             const auto staging=canned?canned->staging_folder:fs::path{};
             check(fs::exists(staging/"confirmation.json") && ps::ReadText(staging/"confirmation.json").find("\"unverified\":true")!=std::string::npos,"confirm: the record says it is unchecked");
             shot("5-after-unchecked-use-1000",true);
@@ -429,28 +503,33 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 const auto sample_jpeg=staging/"review"/"uncalibrated-review.jpg";
                 check(composed.review && fs::exists(sample_jpeg) && ps::Sha(composed.review->jpeg)==ps::Sha(sample_jpeg),"same: that composite is the sample, byte for byte");
             }
-            // After a restart of the program: the mark is read back from the record.
-            recal_ui.confirmed_unchecked_sha.clear();recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
-            LoadFixedSource();
-            check(RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: the mark comes back from the record");
-            // No record to read (or one for another revision): nothing is shown.
-            std::error_code ec;fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
-            recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;
-            LoadFixedSource();
-            check(!RecalibrationUncheckedInForce() && !has(caption(),L"未確認の校正"),"restart: without the record no mark is shown");
+            // After a restart of the program: the mark is read back from the mark's own record (the camera program's reader).
+            const std::string profile_sha=canned && canned->candidate?canned->candidate->condition.source.profile_file_sha256:std::string{};
+            const auto mark_file=settings/std::string(kRecalibrationMarkFolderName)/RecalibrationMarkFileName(profile_sha).value_or(std::string{});
+            const auto reread=[&]{recal_ui.mark_sha.clear();LoadFixedSource();return recal_ui.mark_state;};
+            check(fs::exists(mark_file) && ps::ReadText(mark_file)==FormatRecalibrationMark(profile_sha,RecalibrationUnverifiedKind::unchecked),"restart: the confirmation kept the mark of the calibration");
+            check(reread()==RecalibrationMarkState::unchecked && RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: the mark comes back from the mark's record");
+            // No mark and no earlier record: unknown, which is shown as an unchecked calibration and never as a checked one.
+            std::error_code ec;
+            fs::rename(mark_file,fs::path(mark_file).concat(".moved"),ec);
+            fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
+            check(reread()==RecalibrationMarkState::unknown && RecalibrationUncheckedInForce() && has(caption(),L"未確認の校正"),"restart: without the mark and the earlier record the answer is unknown and the mark is shown");
+            check(has(RecalibrationMarkStatusPrefix(),WidenUtf8(a0::phase0::experimental::RecalibrationUncheckedChipText()).c_str()),"restart: the state row's words come from the shared chip");
+            // Only the earlier record of the window (a calibration that was confirmed before marks were kept) is read as it says.
             fs::rename(staging/"confirmation.json.moved",staging/"confirmation.json",ec);
-            {   // A record that cannot be trusted is not shown either: not JSON, the wrong schema, a larger file.
-                const auto text=ps::ReadText(staging/"confirmation.json");
-                const auto bad=[&](const std::string& content){
-                    ps::WriteText(staging/"confirmation.json",content);recal_ui.scanned_sha.clear();recal_ui.scanned_unchecked=false;LoadFixedSource();return RecalibrationUncheckedInForce();};
-                check(!bad("not json"),"restart: a record that is not JSON shows nothing");
-                std::string wrong=text;wrong.replace(wrong.find("a0.pair-recalibration-confirmation.v1"),std::string("a0.pair-recalibration-confirmation.v1").size(),"a0.other.v1");
-                check(!bad(wrong),"restart: a record of another schema shows nothing");
-                check(!bad(text+std::string(5000,' ')),"restart: a record that is too large shows nothing");
-                check(bad(text),"restart: the record, put back, shows the mark again");
+            check(reread()==RecalibrationMarkState::unchecked,"restart: the earlier record of the window is read when there is no mark");
+            fs::rename(staging/"confirmation.json",staging/"confirmation.json.moved",ec);
+            {   // A mark that cannot be trusted is not taken: not JSON, another schema, a larger file. Each is unknown, and is shown.
+                const auto text=FormatRecalibrationMark(profile_sha,RecalibrationUnverifiedKind::unchecked);
+                const auto answer=[&](const std::string& content){ps::WriteText(mark_file,content);return reread();};
+                check(answer("not json")==RecalibrationMarkState::unknown && RecalibrationUncheckedInForce(),"restart: a mark that is not JSON is unknown and shown");
+                std::string wrong=text;wrong.replace(wrong.find("a0.pair-recalibration-mark.v1"),std::string("a0.pair-recalibration-mark.v1").size(),"a0.other.v1");
+                check(answer(wrong)==RecalibrationMarkState::unknown,"restart: a mark of another schema is unknown");
+                check(answer(text+std::string(2000,' '))==RecalibrationMarkState::unknown,"restart: a mark that is too large is unknown");
+                check(answer(text)==RecalibrationMarkState::unchecked,"restart: the mark, put back, is read again");
             }
-            // The earlier revision, if it came back, would not carry the mark (the mark follows the SHA-256 of the revision in force).
-            check(recal_ui.scanned_sha==fixed_source.loaded_v3->file_sha256,"restart: the mark is kept for the revision it was looked up for");
+            fs::rename(staging/"confirmation.json.moved",staging/"confirmation.json",ec);
+            check(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256,"restart: the mark is kept for the revision it was looked up for");
         }
 
         // ================= 4. A checked result: the plain button; quit changes nothing =================
@@ -461,7 +540,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             checked.verdict=RecalibrationVerdict::usable;checked.ready=true;checked.findings.clear();
             checked.screen_lines=RecalibrationScreenLines(checked.verdict,checked.findings,checked.facts);
             canned=checked;
-            const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written;
+            const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written,composed_before=composer_calls;
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked: the result arrives");
             tick();tick();
@@ -473,6 +552,9 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             press(kRecalQuit);tick();
             check(phase()==RecalPhase::idle && restarts==restarts_before+1 && snapshot(settings)==before && recal_ui.confirmations_written==confirmed_before,"quit: nothing is written and Live is started again");
             check(has(capture_status,L"前の校正のまま"),"quit: the status line says the earlier calibration stays");
+            check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid();},5000),"quit: the pair of the drawing is composed with the earlier calibration, once");
+            check(recal_ui.decided_mark && !recal_ui.decided_mark->row,"quit: the earlier calibration carries no unchecked mark, so the decided pair says nothing of one");
+            {std::lock_guard lock(composer_mutex);check(composer_geometry.has_value(),"quit: the decided pair is given the geometry of its shot");}
             // The same result, used: a checked calibration carries no mark.
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"checked 2: the result arrives");
@@ -527,12 +609,14 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         {
             settings=scenario("s6");
             canned=*base_unchecked;
+            const unsigned composed_before_retake=composer_calls;
             const unsigned calls_before=backend_calls,restarts_before=restarts,confirmed_before=recal_ui.confirmations_written;
             const auto before=snapshot(settings);
             click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);finish_workers();
             check(wait_until([&]{return phase()==RecalPhase::result;},60000),"retake: the first result arrives");
             tick();press(kRecalRetake);tick();
             check(phase()==RecalPhase::guide && restarts==restarts_before+1 && snapshot(settings)==before,"retake: Live again and the guide is back, nothing written");
+            check(composer_calls==composed_before_retake && !recal_ui.composing.valid() && !recal_ui.drawing,"retake: no pair is composed, and the pair of the result is let go");
             check(has(capture_status,L"もう一度「撮影して校正する」を押してください") && !has(capture_status,L"置き直") && !has(capture_status,L"マットで校正"),"retake: the one-shot path's line asks for the shot again, and says nothing of the paper or the mat");
             tick();check(shown(kRecalStart) && enabled(kRecalStart),"retake: the shot is offered again");
             fresh();press(kRecalStart);finish_workers();
@@ -548,7 +632,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             const auto after_other=snapshot(settings);
             const std::string pressed_candidate=recal_ui.outcome && recal_ui.outcome->candidate?recal_ui.outcome->candidate->sha256:std::string{};
             press(kRecalUseUnchecked);tick();
-            check(!pressed_candidate.empty() && recal_ui.confirmed_unchecked_sha==pressed_candidate && !RecalibrationUncheckedInForce(),"changed: the unchecked mark is remembered from the press, and is not shown for a revision that is not that candidate");
+            check(!pressed_candidate.empty() && recal_ui.mark_state==RecalibrationMarkState::not_calibrated && !RecalibrationUncheckedInForce(),"changed: nothing is remembered from the press, and the revision in force carries no mark");
             check(recal_ui.confirmations_written==confirmed_before && snapshot(settings)==after_other,"changed: nothing is written over a revision that appeared meanwhile");
             check(phase()==RecalPhase::idle && has(capture_status,L"条件が変わっています") && has(capture_status,L"いま有効な校正は改訂 2 です"),"changed: the status says so and names the revision in force");
             check(fixed_source.loaded_v3 && fixed_source.loaded_v3->condition.revision.sequence==2,"changed: Live read the revision that is in force");
@@ -628,6 +712,40 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             check(wait_until([&]{return phase()==RecalPhase::idle && !capture_future.valid() && capture_restart_blocked;},20000),"mat failing: the second shot fails and the calibration ends");
             check(!recal_ui.mat && recal_ui.jobs_started==jobs_failing && has(capture_status,L"再撮影せず停止中"),"mat failing: the first pair is dropped, no job, the capture's own words");
             backend_fails=false;backend_alternates=false;
+        }
+
+        // ================= 6c. A drawing pair that only the deadline stopped: composed, not calculated (ADR-0050 (d)) =================
+        // How the shot ended is the camera program's judgement (RecalibrationCaptureEndOf). The shot's deadline is made to have passed when the pair
+        // comes in; the pair is complete, or its camera side did not complete (a late cleanup), with both originals published and verified.
+        for(const bool incomplete:{false,true}){
+            settings=scenario(incomplete?"s6e":"s6d");
+            canned=*base_unchecked;
+            const auto before=snapshot(settings);
+            const unsigned calls_before=backend_calls,restarts_before=restarts,jobs_before=recal_ui.jobs_started,composed_before=composer_calls;
+            backend_published_incomplete=incomplete;
+            click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalStart);
+            check(phase()==RecalPhase::capturing && capture_pending.has_value(),"deadline: the one-pair shot is asked for");
+            capture_deadline=Clock::now()-std::chrono::seconds(1);   // the shot's 180 seconds have passed when the pair comes in
+            finish_workers();
+            check(wait_until([&]{return composer_calls==composed_before+1 && !recal_ui.composing.valid() && !capture_future.valid();},20000),
+                "deadline: the drawing pair is composed, once");
+            check(backend_calls==calls_before+1 && recal_ui.jobs_started==jobs_before && !recal_ui.job.valid(),"deadline: one pair taken, nothing calculated");
+            check(phase()==RecalPhase::idle && !recal_ui.drawing && snapshot(settings)==before,"deadline: back at rest, nothing written");
+            check(restarts==restarts_before,"deadline: Live is not started again by itself");
+            {std::lock_guard lock(composer_mutex);check(composer_stopped && composer_past_deadline,"deadline: the composite is the one of a pair that only the deadline stopped");}
+            check(has(capture_status,WidenUtf8(a0::phase0::experimental::RecalibrationNotCalibratedText(true)).c_str()),"deadline: the status says that nothing was calibrated");
+            backend_published_incomplete=false;
+        }
+        {   // The same on the mat's first shot: a pair without the drawing is not composed, and the calibration ends (the camera program's failed shot).
+            settings=scenario("s6f");
+            backend_alternates=true;mat_alternation=0;
+            const unsigned composed_before=composer_calls,jobs_before=recal_ui.jobs_started;
+            click(kRecalEnterId,recal_enter_button);tick();fresh();press(kRecalMatFirst);
+            capture_deadline=Clock::now()-std::chrono::seconds(1);
+            finish_workers();
+            check(wait_until([&]{return phase()==RecalPhase::idle && !capture_future.valid();},20000),"deadline on the mat: the calibration ends");
+            check(!recal_ui.mat && composer_calls==composed_before && recal_ui.jobs_started==jobs_before,"deadline on the mat: no pair kept, nothing composed, nothing calculated");
+            backend_alternates=false;
         }
 
         // ================= 7. Stop during the computation; a shot that fails; a shot that does not start; closing the window =================

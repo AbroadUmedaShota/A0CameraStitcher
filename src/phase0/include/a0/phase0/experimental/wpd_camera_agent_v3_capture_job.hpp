@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/experimental/mat_tilt_board.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
@@ -8,6 +9,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -117,6 +120,56 @@ struct WpdAgentStillSettingsObservation {
     std::array<WpdAgentCaptureSettingsValues, 2> bodies;
 };
 
+// The frozen view a capture is made with: the condition, the geometry of the drawn view and the position of that moment.
+struct WpdAgentStillCaptureSetup {
+    a0::m2::experimental::FixedCompositeSelection selection;
+    a0::m2::experimental::PreviewReviewGeometry geometry;
+    std::optional<a0::m2::experimental::ConfirmedPosition> position;
+    // The Agent has the button "自動調整" (the stage 2 session was given the entrance of the estimate, #437): the registration rows of the
+    // result say the development preview's sentences, which name the button. False: the sentences that do not name it.
+    bool estimate_button{false};
+};
+
+// What a pair capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,
+// ADR-0050 item (d)); the two calibration shots are ordinary pair captures otherwise. `calibration_decided` is never a shot: it labels the
+// composite that the stage 4 desk makes after the person decides.
+enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, calibration_decided };
+[[nodiscard]] constexpr bool ShouldComposeAtCapture(WpdAgentCapturePurpose purpose) { return purpose == WpdAgentCapturePurpose::pair; }
+[[nodiscard]] constexpr bool ShouldMeasureTilt(WpdAgentCapturePurpose purpose) { return purpose == WpdAgentCapturePurpose::pair; }
+
+// How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.
+enum class WpdAgentCalibrationShotEnd { complete, stopped_after_originals, failed };
+struct WpdAgentVerifiedOriginal {
+    std::string alias;
+    std::filesystem::path path;
+    std::string sha256;
+    std::uintmax_t bytes{};
+};
+// The end of a calibration shot, for the stage 4 desk. `run` and `originals` are set for complete and stopped_after_originals.
+struct WpdAgentCalibrationShot {
+    WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::calibration_mat};
+    WpdAgentCalibrationShotEnd end{WpdAgentCalibrationShotEnd::failed};
+    std::optional<record_store::RecordRun> run;
+    std::array<WpdAgentVerifiedOriginal, 2> originals;     // CAM-A, CAM-B
+    std::string registration_digest;                       // the map the shot was admitted with
+    std::string condition_sha256;                          // the condition of the frozen view (empty: none)
+    WpdAgentStillCaptureSetup setup;                       // the frozen view of the shot (the decided composite starts from it)
+    // What stood at the end of a shot that is stopped_after_originals: the composite of such a pair says the deadline as a pair capture does,
+    // and the hold notice.
+    bool past_deadline{};
+    bool hold_up{};
+};
+
+// The result of a calibration shot that failed: no composite and no image. The rows of the capture's end stay. It keeps the one choice
+// that a v3 result must have (retake), so that the stage 3 state stays a v3 state; the v4 state shows it with no choice (the calibration
+// screen says what failed and the result screen of a pair capture is not offered).
+inline void MakeCalibrationShotFailure(WpdAgentV3Result& result) {
+    result.kind = WpdAgentV3ResultKind::None;
+    result.images.clear();
+    result.choices = {WpdAgentV3Choice::Retake};
+    result.warnings.clear();
+}
+
 struct WpdAgentStillCaptureCompletion {
     WpdAgentV3Result result;
     std::optional<WpdAgentStillSettingsObservation> settings;
@@ -127,6 +180,8 @@ struct WpdAgentStillCaptureCompletion {
     // The answer to seamView for the composite that this capture saved and verified (#351, #418), made once with the result. Empty for every
     // other end of a capture, and when the composite cannot be shown by the seam window. Memory only: nothing reads it from a file.
     std::optional<WpdAgentV3SeamView> seam_view;
+    std::optional<record_store::RecordRun> run;                  // the run folder of the capture, when it was made (every purpose; M4's record)
+    std::optional<WpdAgentCalibrationShot> calibration;          // set for the two calibration purposes only
 };
 
 // Once a press freezes the displayed position, the worker owns the capture

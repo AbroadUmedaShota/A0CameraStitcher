@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -84,6 +85,8 @@ fs::path PartDirectory(
     case RunPart::state: return run.Path() / "state";
     case RunPart::review: return run.Path() / "review";
     case RunPart::review_fallback: return run.Path() / "review-fallback";
+    case RunPart::recalibration: return run.Path() / "recalibration";
+    case RunPart::recalibration_review: return run.Path() / "recalibration" / "review";
     }
     throw RecordStoreError("unknown part of a run");
 }
@@ -93,8 +96,17 @@ std::string SuffixText(FileSuffix suffix) {
     case FileSuffix::json: return ".json";
     case FileSuffix::bin: return ".bin";
     case FileSuffix::jpg_partial: return ".jpg.partial";
+    case FileSuffix::png: return ".png";
     }
     throw RecordStoreError("unknown file suffix");
+}
+
+// The name of a file in a part: .png is for the record of a calibration job (recalibration) and for no other part of a run.
+std::string FileNameIn(RunPart part, const SafeName& name, FileSuffix suffix) {
+    if (suffix == FileSuffix::png && part != RunPart::recalibration) {
+        throw RecordStoreError("this part of a run takes no .png file");
+    }
+    return name.Str() + SuffixText(suffix);
 }
 
 std::optional<WIN32_FILE_ATTRIBUTE_DATA> HoldAttributes(const fs::path& path) {
@@ -253,6 +265,29 @@ void WriteApprovedSettingsExclusive(const TrustedRecordRoot& root, const std::ve
     });
 }
 
+namespace detail {
+
+std::optional<std::vector<unsigned char>> ReadBytesNoFollow(const fs::path& path, std::size_t max_bytes) {
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
+    std::vector<unsigned char> buffer;
+    BY_HANDLE_FILE_INFORMATION information{};
+    DWORD read = 0;
+    bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
+        (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
+        information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= max_bytes;
+    if (success) {
+        buffer.resize(information.nFileSizeLow);
+        success = ReadFile(handle, buffer.data(), information.nFileSizeLow, &read, nullptr) != 0;
+    }
+    const bool closed = CloseHandle(handle) != 0;
+    if (!success || !closed || read != information.nFileSizeLow) return std::nullopt;
+    return buffer;
+}
+
+} // namespace detail
+
 std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedRecordRoot& root) {
     return detail::Guarded([&]() -> std::optional<std::vector<unsigned char>> {
         const fs::path folder = root.Path() / "approved-settings";
@@ -262,20 +297,9 @@ std::optional<std::vector<unsigned char>> ReadApprovedSettings(const TrustedReco
         const fs::path file = folder / ApprovalName(latest.number);
         detail::RequireReparseFreeDirectory(root.Path(), folder);
         detail::CheckPathLength(file);
-        const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) throw RecordStoreError("capture settings approval cannot be read");
-        std::array<unsigned char, kMaximumApprovalBytes> buffer{};
-        BY_HANDLE_FILE_INFORMATION information{};
-        DWORD read = 0;
-        const bool success = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &information) &&
-            (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0 &&
-            information.nFileSizeHigh == 0 && information.nFileSizeLow > 0 && information.nFileSizeLow <= buffer.size() &&
-            ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
-        const bool closed = CloseHandle(handle) != 0;
-        if (!success || !closed || read != information.nFileSizeLow)
-            throw RecordStoreError("capture settings approval cannot be read");
-        return std::vector<unsigned char>(buffer.begin(), buffer.begin() + read);
+        auto bytes = detail::ReadBytesNoFollow(file, kMaximumApprovalBytes);
+        if (!bytes) throw RecordStoreError("capture settings approval cannot be read");
+        return bytes;
     });
 }
 
@@ -433,6 +457,22 @@ void CreateRunPart(
     });
 }
 
+bool CreateRunPartExclusive(const RecordRun& run, RunPart part) {
+    return detail::Guarded([&] {
+        const fs::path directory = PartDirectory(run, part, std::nullopt);
+        detail::CheckPathLength(directory);
+        detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
+        try {
+            // Makes exactly this folder: the parent must be there, and a folder that is there is not made again.
+            detail::CreateDirectoryExclusive(run.RootPath(), directory);
+        } catch (const std::system_error& error) {
+            if (error.code().value() == static_cast<int>(ERROR_ALREADY_EXISTS)) return false;
+            throw;
+        }
+        return true;
+    });
+}
+
 void WriteRunFileExclusive(
     const RecordRun& run,
     RunPart part,
@@ -442,7 +482,7 @@ void WriteRunFileExclusive(
     const std::vector<unsigned char>& bytes) {
     detail::Guarded([&] {
         const fs::path directory = PartDirectory(run, part, alias);
-        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        const fs::path file = directory / FileNameIn(part, name, suffix);
         detail::CheckPathLength(file);
         detail::RequireReparseFreeDirectory(run.Path(), directory);
         detail::WriteBytesExclusive(file, bytes);
@@ -457,7 +497,7 @@ std::unique_ptr<ExclusiveStream> OpenExclusiveStream(
     FileSuffix suffix) {
     return detail::Guarded([&] {
         const fs::path directory = PartDirectory(run, part, alias);
-        const fs::path file = directory / (name.Str() + SuffixText(suffix));
+        const fs::path file = directory / FileNameIn(part, name, suffix);
         detail::CheckPathLength(file);
         detail::RequireReparseFreeDirectory(run.Path(), directory);
         return detail::OpenExclusiveFile(file);
