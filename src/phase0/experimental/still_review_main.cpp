@@ -17,6 +17,7 @@
 #include "a0/m2/experimental/recalibration_grid_reading.hpp"
 #endif
 #include "a0/phase0/experimental/seam_crops_export.hpp"
+#include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/still_review_launch.hpp"
 #include "a0/m2/experimental/seam_crops.hpp"
 #include "a0/m2/stitch_job_manifest.hpp"
@@ -63,23 +64,10 @@ a0::phase0::experimental::RegistrationReviewLines RegistrationLines(const review
     return a0::phase0::experimental::DescribeRegistrationReview(result);
 }
 std::string RegistrationGateSentence(const review::SavedFixedCompositeRegistration& record){return a0::phase0::experimental::RegistrationGateStateText(record.registration.gate);}
-// v9: the amounts of a position that was set by hand, when the JPEG was made with it (the sentence the live state row says). Empty for
-// every other report: no position given, a position of another condition, or one the JPEG did not use.
-std::string HandSumSentence(const review::SavedFixedCompositeRegistration& record){
-    const auto& capture=record.registration;
-    if(!capture.confirmed_position || !capture.confirmed_check || !capture.confirmed_check->used)return {};
-    const auto& position=*capture.confirmed_position;
-    if(position.source!=review::ConfirmedPositionSource::manual || position.condition_sha256!=record.condition_sha256 || !position.manual_entered)return {};
-    return a0::phase0::experimental::LiveHandSumText(position.manual_entered);
-}
-// v9: a position was set by hand for this condition and the JPEG was made at the condition's own position all the same (the cheap check
-// refused the hand's position: level G4). The live view kept the hand's position, the JPEG does not have it.
-bool HandPositionNotUsed(const review::SavedFixedCompositeRegistration& record){
-    const auto& capture=record.registration;
-    if(!capture.confirmed_position || !capture.confirmed_check || capture.confirmed_check->used)return false;
-    const auto& position=*capture.confirmed_position;
-    return position.source==review::ConfirmedPositionSource::manual && position.condition_sha256==record.condition_sha256 && !review::IsConditionPosition(position,record.base_pose);
-}
+// v9: the amount of a position set by hand that the JPEG used, and whether the JPEG did not use a position set by hand: seam_view.hpp, shared
+// with the operator app's seam window.
+using a0::phase0::experimental::HandSumSentence;
+using a0::phase0::experimental::HandPositionNotUsed;
 // UTF-8 of a panel text, with the control's CRLF breaks as LF.
 std::string PanelUtf8(const std::wstring& text){
     std::wstring lf;for(size_t i=0;i<text.size();++i){if(text[i]==L'\r' && i+1<text.size() && text[i+1]==L'\n')continue;lf+=text[i];}
@@ -118,14 +106,30 @@ std::vector<unsigned char> ReadBackBgr(HDC source,int x,int y,unsigned width,uns
 // button, append its label here, place it in Inspector::Layout and handle its id in Inspector::Command; the
 // button array, the WM_COMMAND range, the control-fit check and EnableChanges follow this list's size.
 constexpr int kFirstButtonId=100;
-constexpr std::array kButtonLabels{L"全体表示",L"100%（等倍）",L"200%",L"継ぎ目へ",L"Bを左へ 1px",L"Bを右へ 1px",L"Bを上へ 1px",L"Bを下へ 1px",L"調整値を戻す",L"再Merge・条件保存",L"保存JPEG",L"半透明 50%",L"差分",L"Aのみ",L"Bのみ",L"回転 −0.05°",L"回転 ＋0.05°",L"倍率 −0.01%",L"倍率 ＋0.01%",L"保存条件を読込",L"入力値をプレビュー反映",L"対応点を追加",L"直前の点を取消",L"点を全消去",L"候補を計算",L"候補を適用",L"次の点: 調整用",L"直前の点の用途変更",L"作業を保存",L"作業を読込",L"継ぎ目を表示",L"合成: 線形",L"推定値を入力欄へ",L"継ぎ目の上・中・下"};
+constexpr std::array kButtonLabels{L"",L"",L"",L"",L"Bを左へ 1px",L"Bを右へ 1px",L"Bを上へ 1px",L"Bを下へ 1px",L"調整値を戻す",L"再Merge・条件保存",L"保存JPEG",L"半透明 50%",L"差分",L"Aのみ",L"Bのみ",L"回転 −0.05°",L"回転 ＋0.05°",L"倍率 −0.01%",L"倍率 ＋0.01%",L"保存条件を読込",L"入力値をプレビュー反映",L"対応点を追加",L"直前の点を取消",L"点を全消去",L"候補を計算",L"候補を適用",L"次の点: 調整用",L"直前の点の用途変更",L"作業を保存",L"作業を読込",L"",L"合成: 線形",L"推定値を入力欄へ",L""};
 // #418 stage 0: the button that shows the seam's top, middle and bottom (display only).
 constexpr int kSeamCropsButton=33;
 static_assert(kSeamCropsButton+1==static_cast<int>(kButtonLabels.size()),"the seam crops button is the last label");
-constexpr const wchar_t* kSeamCropsOn=L"全体表示に戻る";
-constexpr const wchar_t* kSeamCropsOff=L"継ぎ目の上・中・下";
-constexpr const wchar_t* kSeamCropsOnStatus=L"継ぎ目の上・中・下を原寸（保存JPEGの1画素＝画面の1画素）で並べています。左から上・中・下。「継ぎ目を表示」で桃色の線を重ねます。";
-constexpr const wchar_t* kSeamCropsNoColumnStatus=L"この保存結果には継ぎ目の列の記録がない（線形 feather の合成）ため、継ぎ目の上・中・下を並べられません。";
+namespace seam_text=a0::phase0::experimental::seam_view_text;
+// The words of the seam window are UTF-8 in seam_view_text.hpp (the operator app says the same); the window widens them.
+std::wstring Words(std::string_view utf8){return a0::phase0::experimental::WidenUtf8(utf8);}
+// The labels of the buttons that the seam window shares (the four views, the seam line, the crops) are in seam_view_text.hpp; their entries
+// in kButtonLabels are empty.
+std::wstring ButtonLabel(size_t index){
+    switch(index){
+    case 0:return Words(seam_text::kButtonFit);
+    case 1:return Words(seam_text::kButtonActual);
+    case 2:return Words(seam_text::kButtonDouble);
+    case 3:return Words(seam_text::kButtonToSeam);
+    case 30:return Words(seam_text::kButtonSeamShow);
+    case kSeamCropsButton:return Words(seam_text::kButtonCrops);
+    default:return kButtonLabels[index];
+    }
+}
+std::wstring SeamCropsOn(){return Words(seam_text::kButtonCropsBack);}
+std::wstring SeamCropsOff(){return Words(seam_text::kButtonCrops);}
+std::wstring SeamCropsOnStatus(){return Words(seam_text::kNoticeCropsShown);}
+std::wstring SeamCropsNoColumnStatus(){return Words(seam_text::kNoticeCropsUnavailable);}
 // The smallest outer size of the window of a registered report (v8, v9): its few buttons and its panel fit a narrow, tall screen.
 constexpr int kRegisteredMinWidth=960,kRegisteredMinHeight=720;
 struct Inspector {
@@ -147,7 +151,7 @@ struct Inspector {
     unsigned sessions_saved{},sessions_loaded{};
     bool resume_smoke{},resume_verified{};
     std::optional<review::ReviewSessionState> resume_expected;
-    std::wstring status=L"画像をドラッグして移動できます。調整値は「再Merge・別保存」で反映します。";
+    std::wstring status=Words(seam_text::kNoticeInitial)+L"調整値は「再Merge・別保存」で反映します。";
     bool smoke{},closing{},failed{},dragging{};
     POINT drag{};
     unsigned smoke_stage{},saved{},pan_events{},verified_paints{};
@@ -228,50 +232,44 @@ struct Inspector {
         return a0::phase0::experimental::RegisteredWindowTitle(current.record.pair_id,HandPositionNotUsed(*current.record.fixed_composite_registration));
     }
     void BlendLabels(){
-        SetWindowTextW(buttons[30],show_seam?L"継ぎ目を隠す":L"継ぎ目を表示");
+        SetWindowTextW(buttons[30],Words(show_seam?seam_text::kButtonSeamHide:seam_text::kButtonSeamShow).c_str());
         SetWindowTextW(buttons[31],blend==review::BlendMethod::seam_cut?L"合成: 継ぎ目":L"合成: 線形");
     }
     // #415: the gain that matches B to A per channel (B, G, R), when the saved composite recorded it.
     std::wstring ColorText() const {
         const auto& b=current.record.blend;
-        if(!b || b->color.mode!=review::ColorMatchMode::rgb_paper)return {};
-        const auto& c=b->color;const auto fixed=[](double v){return a0::phase0::experimental::StillFixed(v,3);};
-        std::wstring text=L"色の比 A/B（B・G・R。B 全体に掛ける）: ";
-        if(c.global_measured)text+=fixed(c.global_gain[0])+L" / "+fixed(c.global_gain[1])+L" / "+fixed(c.global_gain[2])+L"（紙の画素 "+std::to_wstring(c.paper_cells)+L"）";
-        else text+=L"測れませんでした（紙の画素が足りない、または白飛び）。色は合わせず、明るさの比だけで合わせています";
-        return text+L"\r\n";
+        if(!b)return {};
+        const auto line=a0::phase0::experimental::SeamViewColorLine(*b);
+        return line.empty()?std::wstring():Words(line)+L"\r\n";
     }
     std::wstring BlendText() const {
         const auto& b=current.record.blend;
         if(registration){
-            // The preview's sentences of a v8 or v9 report, then the saved blend's brightness ratio as v6 and v7 show it.
-            const auto lines=RegistrationLines(*current.record.fixed_composite_registration);
-            std::string text;for(const auto& line:lines.status)text+=line+"\n";
-            if(const auto hand=HandSumSentence(*current.record.fixed_composite_registration);!hand.empty())text+=hand+"\n";
-            text+="\n";for(const auto& line:lines.warnings)text+=line+"\n";
-            return ControlText(text)+L"\r\n明るさの比 A/B: "+a0::phase0::experimental::StillFixed(b->ratio_minimum,3)+L"〜"+a0::phase0::experimental::StillFixed(b->ratio_maximum,3)+L"\r\n"+ColorText()+
-                a0::phase0::experimental::kFixedMappingNoManualTools+L"\r\n\r\n";
+            // The panel of a v8 or v9 report is made by SeamViewPanelLines, as the operator app's seam window makes it (the preview's sentences, the
+            // saved blend's brightness and colour ratios); this window then says which tools are off.
+            std::string text;for(const auto& line:a0::phase0::experimental::SeamViewPanelLines(current.record,true))text+=line+"\n";
+            return ControlText(text)+a0::phase0::experimental::kFixedMappingNoManualTools+L"\r\n\r\n";
         }
-        if(lens)return a0::phase0::experimental::FixedCompositeLensDetails(current.record)+L"明るさの比 A/B: "+a0::phase0::experimental::StillFixed(b->ratio_minimum,3)+L"〜"+a0::phase0::experimental::StillFixed(b->ratio_maximum,3)+L"\r\n"+ColorText();const std::wstring next=std::wstring(L"次の再Merge: ")+(blend==review::BlendMethod::seam_cut?L"継ぎ目":L"線形")+L"\r\n\r\n";
-        if(current.record.fixed_composite)return a0::phase0::experimental::FixedCompositeDetails(current.record)+L"明るさの比 A/B: "+a0::phase0::experimental::StillFixed(b->ratio_minimum,3)+L"〜"+a0::phase0::experimental::StillFixed(b->ratio_maximum,3)+L"\r\n"+ColorText()+next;
+        if(lens)return a0::phase0::experimental::FixedCompositeLensDetails(current.record)+Words(a0::phase0::experimental::SeamViewBrightnessLine(*b))+L"\r\n"+ColorText();const std::wstring next=std::wstring(L"次の再Merge: ")+(blend==review::BlendMethod::seam_cut?L"継ぎ目":L"線形")+L"\r\n\r\n";
+        if(current.record.fixed_composite)return a0::phase0::experimental::FixedCompositeDetails(current.record)+Words(a0::phase0::experimental::SeamViewBrightnessLine(*b))+L"\r\n"+ColorText()+next;
         if(!b)return L"合成（保存JPEG）: 線形 feather\r\n"+next;
         return L"合成（保存JPEG）: 継ぎ目で切替\r\n継ぎ目 x: "+std::to_wstring(b->summary.x_minimum)+L"〜"+std::to_wstring(b->summary.x_maximum)+L" px\r\n混ぜる幅: "+std::to_wstring(b->settings.width_pixels)+
-            L" px\r\n明るさの比 A/B: "+a0::phase0::experimental::StillFixed(b->ratio_minimum,3)+L"〜"+a0::phase0::experimental::StillFixed(b->ratio_maximum,3)+L"\r\n"+next;
+            L" px\r\n"+Words(a0::phase0::experimental::SeamViewBrightnessLine(*b))+L"\r\n"+next;
     }
     bool Busy() const {return save.valid() || work_save.valid();}
     // The first view of a window started to open on the crops: the same state the crops button gives, and nothing else turned on. A report
     // without a seam column opens on the whole image and says why.
     void OpenWithSeamCrops(){
-        if(!review::SeamColumnAtRow(current.record,current.record.height/2)){status=kSeamCropsNoColumnStatus;return;}
-        seam_crops=true;opened_with_seam_crops=true;SetWindowTextW(buttons[kSeamCropsButton],kSeamCropsOn);status=kSeamCropsOnStatus;
+        if(!review::SeamColumnAtRow(current.record,current.record.height/2)){status=SeamCropsNoColumnStatus();return;}
+        seam_crops=true;opened_with_seam_crops=true;SetWindowTextW(buttons[kSeamCropsButton],SeamCropsOn().c_str());status=SeamCropsOnStatus();
     }
     // The crops are a display of the saved JPEG only. Every other command works on the whole-image view
     // (zoom, comparison, point picking, re-Merge), so it first returns to that view; the crops never
     // stay on screen while the view under them is the one that takes the clicks.
     void LeaveSeamCrops(){
         if(!seam_crops)return;
-        seam_crops=false;dragging=false;SetWindowTextW(buttons[kSeamCropsButton],kSeamCropsOff);
-        status=L"全体表示に戻しました。";++crop_returns;
+        seam_crops=false;dragging=false;SetWindowTextW(buttons[kSeamCropsButton],SeamCropsOff().c_str());
+        status=Words(seam_text::kNoticeCropsBack);++crop_returns;
     }
     // What each smoke run must have seen by the time its window closes (one function per run).
     // The crops' own stages hold apart from the window layout, so that the output can say which of the two failed.
@@ -765,15 +763,15 @@ struct Inspector {
                 ++crop_stage;
                 // Review H1: a command on the whole-image view (picking a point, zoom, a comparison, the jump to the seam)
                 // returns to that view first, so the next click is a click on the view that is shown.
-                const auto label_is=[&](const wchar_t* expected){wchar_t text[64]{};GetWindowTextW(buttons[kSeamCropsButton],text,static_cast<int>(std::size(text)));return std::wstring(text)==expected;};
+                const auto label_is=[&](const std::wstring& expected){wchar_t text[64]{};GetWindowTextW(buttons[kSeamCropsButton],text,static_cast<int>(std::size(text)));return std::wstring(text)==expected;};
                 // A fixed-mapping report has no point picking or comparison to start from the crops; its commands on the whole-image
                 // view are the four views (whole, 100%, 200%, the seam).
                 const std::vector<int> ids=fixed_mapping?std::vector<int>{1,2,3,0}:std::vector<int>{21,1,12,3};
                 for(const int id:ids){
                     if(!seam_crops)click(kSeamCropsButton);
-                    if(!seam_crops || !label_is(kSeamCropsOn))failed=true;
+                    if(!seam_crops || !label_is(SeamCropsOn()))failed=true;
                     const auto returns=crop_returns;click(id);
-                    if(seam_crops || !label_is(kSeamCropsOff) || crop_returns!=returns+1)failed=true;
+                    if(seam_crops || !label_is(SeamCropsOff()) || crop_returns!=returns+1)failed=true;
                     if(id==21){
                         const auto rejections=point_rejections;
                         SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(12+viewport.view_width/2,image_top+viewport.view_height/2));
@@ -934,23 +932,23 @@ struct Inspector {
     }
     // The three lines of text above the image area. `view_mode` is the comparison mode (0 = the saved JPEG).
     std::wstring SummaryText(int view_mode) const {
+        if(registration)return Words(a0::phase0::experimental::SeamViewSummaryLine(current.record)); // the line of the operator app's seam window
         const auto degrees=view_mode?draft_degrees:current.record.rotation_degrees,scale=view_mode?draft_scale:current.record.scale;
         const auto size=std::to_wstring(viewport.image_width)+L" × "+std::to_wstring(viewport.image_height)+L" px";
         std::wstring summary;
-        if(registration)summary=L"保存JPEG（校正の写像） / "+size+L"  / "+a0::phase0::experimental::WidenUtf8(a0::phase0::experimental::GeometryLevelName(current.record.fixed_composite_registration->registration.level.level));
-        else if(lens)summary=L"保存JPEG（校正の写像） / "+size+L"  / 倍率の補正 ×"+a0::phase0::experimental::StillFixed(current.record.fixed_composite_lens->scale.applied_scale,5);
+        if(lens)summary=L"保存JPEG（校正の写像） / "+size+L"  / 倍率の補正 ×"+a0::phase0::experimental::StillFixed(current.record.fixed_composite_lens->scale.applied_scale,5);
         else summary=std::wstring(view_mode?L"調整プレビュー（未保存） / ":L"保存JPEG / ")+size+L"  / B位置="+std::to_wstring(view_mode?draft_x:displayed_x)+L", "+std::to_wstring(view_mode?draft_y:displayed_y)+L"  回転="+std::to_wstring(degrees)+L"° 倍率="+std::to_wstring(scale*100)+L"%";
-        // v8 and v9 keep the originals in their saved orientation (the profile's mapping turns them); v1 to v7 turn them before drawing.
-        if(current.record.geometry.orientation==review::MountOrientation::rotated_180)summary+=registration?L"  取付: 180°回転":L"  取付: 180°回転（A/Bを回して表示・合成）";
+        // v1 to v7 turn the originals before drawing (v8 and v9 keep them in their saved orientation: SeamViewSummaryLine).
+        if(current.record.geometry.orientation==review::MountOrientation::rotated_180)summary+=L"  取付: 180°回転（A/Bを回して表示・合成）";
         else summary+=L"  取付: 通常";
         return summary;
     }
     std::wstring HelpText() const {
-        if(registration)return a0::phase0::experimental::kRegisteredHelpLine;
+        if(registration)return a0::phase0::experimental::RegisteredHelpLine();
         return L"未校正・操作検証用 / 回転・倍率で周辺を切り取ります。差分は重なり部分のみ。比較不可の範囲は格子表示。";
     }
     std::wstring PointHelpText(int stage) const {
-        if(registration)return a0::phase0::experimental::kRegisteredSecondHelpLine;
+        if(registration)return a0::phase0::experimental::RegisteredSecondHelpLine();
         return stage==1?std::wstring(RoleName(next_point_role))+L"点: Aの目印を左クリック。移動は右ドラッグ。":stage==2?std::wstring(RoleName(next_point_role))+L"点: Bで同じ目印を左クリック。移動は右ドラッグ。":L"F=調整点、V=検証点（候補計算から除外）。2組以上の調整点に加え、離れた場所に検証点を指定してください。";
     }
     void Paint(HWND window,HDC target){
@@ -1010,13 +1008,12 @@ struct Inspector {
     void PaintSeamCrops(HDC dc){
         const int left=12,top=image_top;
         if(!EnsureCrops()){
-            const std::wstring text=L"継ぎ目の列が記録されていない、または窓が小さいため、継ぎ目の上・中・下を並べられません。";
+            const auto text=Words(seam_text::kNoticeCropsNoRoom);
             TextOutW(dc,left,top,text.c_str(),static_cast<int>(text.size()));return;
         }
-        static const wchar_t* const names[3]={L"上",L"中",L"下"};
         for(size_t i=0;i<3;++i){
             const auto& c=crops->crop[i];const int x=left+static_cast<int>(i*(crops_cell_w+crop_gap)),y=top+static_cast<int>(crop_label);
-            const auto label=std::wstring(names[i])+L" 行 "+std::to_wstring(c.top)+L"〜"+std::to_wstring(c.top+c.image.height-1)+L" / 中央の列 "+std::to_wstring(c.seam_column);
+            const auto label=Words(seam_text::CropLabel(i,c.top,c.image.height,c.seam_column));
             TextOutW(dc,x,top+2,label.c_str(),static_cast<int>(label.size()));
             std::vector<std::uint8_t> bgra(static_cast<size_t>(c.image.width)*c.image.height*4,255);
             for(size_t p=0;p<static_cast<size_t>(c.image.width)*c.image.height;++p)std::copy_n(c.image.bgr.data()+p*3,3,bgra.data()+p*4);
@@ -1081,17 +1078,17 @@ struct Inspector {
         }
         if(id==130){
             show_seam=!show_seam;BlendLabels();
-            status=!show_seam?L"継ぎ目の線を隠しました。":!current.record.blend?L"この保存結果は線形 feather の合成で、継ぎ目の線はありません。":mode?L"継ぎ目の線は「保存JPEG」の表示に重ねます。":L"保存JPEGの継ぎ目を桃色の線で表示しています（確認用）。";
+            status=!show_seam?Words(seam_text::kNoticeSeamHidden):!current.record.blend?std::wstring(L"この保存結果は線形 feather の合成で、継ぎ目の線はありません。"):mode?std::wstring(L"継ぎ目の線は「保存JPEG」の表示に重ねます。"):Words(seam_text::kNoticeSeamShown);
             InvalidateRect(window,nullptr,FALSE);return;
         }
         if(id==kFirstButtonId+kSeamCropsButton){
             // Display only (#418 stage 0), so it needs neither a free inspector nor a loaded condition.
             if(pick_stage){status=L"対応点の指定中は切り替えられません。指定を終えるか取り消してください。";InvalidateRect(window,nullptr,FALSE);return;}
             if(!seam_crops && !review::SeamColumnAtRow(current.record,current.record.height/2)){
-                status=kSeamCropsNoColumnStatus;InvalidateRect(window,nullptr,FALSE);return;
+                status=SeamCropsNoColumnStatus();InvalidateRect(window,nullptr,FALSE);return;
             }
-            seam_crops=!seam_crops;dragging=false;SetWindowTextW(buttons[kSeamCropsButton],seam_crops?kSeamCropsOn:kSeamCropsOff);
-            status=seam_crops?kSeamCropsOnStatus:L"全体表示に戻しました。";
+            seam_crops=!seam_crops;dragging=false;SetWindowTextW(buttons[kSeamCropsButton],(seam_crops?SeamCropsOn():SeamCropsOff()).c_str());
+            status=seam_crops?SeamCropsOnStatus():Words(seam_text::kNoticeCropsBack);
             InvalidateRect(window,nullptr,FALSE);return;
         }
         // A fixed-mapping report has nothing to place by hand: every other command is refused, whoever sends it.
@@ -1299,7 +1296,7 @@ int wmain(int argc,wchar_t** argv){
         if(window)SetWindowTextW(window,app->title.c_str());
         if(!window)throw std::runtime_error("create inspector failed");
         for(int i=0;i<static_cast<int>(kButtonLabels.size());++i){
-            app->buttons[static_cast<size_t>(i)]=CreateWindowExW(0,L"BUTTON",kButtonLabels[static_cast<size_t>(i)],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFirstButtonId+i)),instance,nullptr);
+            app->buttons[static_cast<size_t>(i)]=CreateWindowExW(0,L"BUTTON",ButtonLabel(static_cast<size_t>(i)).c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFirstButtonId+i)),instance,nullptr);
             if(!app->buttons[static_cast<size_t>(i)])throw std::runtime_error("create inspector button failed");
         }
         for(int i=0;i<4;++i){app->edits[i]=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(200+i)),instance,nullptr);if(!app->edits[i])throw std::runtime_error("create translation edit failed");}
