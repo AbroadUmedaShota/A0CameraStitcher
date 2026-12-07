@@ -112,6 +112,18 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- 校正の札。カメラ用プログラムが札の文を出した時だけ出す（文はカメラ用プログラムのもの）。 -->
+                        <Border x:Name="CalibrationChip" DockPanel.Dock="Left" Margin="8,0,0,0" Height="22" Padding="9,0"
+                                VerticalAlignment="Center"
+                                Background="{StaticResource CautionBadgeBrush}" BorderBrush="{StaticResource CautionBorderBrush}"
+                                BorderThickness="1"
+                                Visibility="{Binding HasCalibrationChip, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <TextBlock Text="{Binding CalibrationChipText}" VerticalAlignment="Center"
+                                       FontSize="{StaticResource FontSizeCompact}" FontWeight="Bold"
+                                       Foreground="{StaticResource CautionBrush}"
+                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                        </Border>
+
                         <!-- 実行環境と検証範囲は常時見えていなければならない。畳まない・隠さない。 -->
                         <Border DockPanel.Dock="Left" Margin="8,0,0,0" Height="22" Padding="9,0" VerticalAlignment="Center"
                                 Background="{StaticResource CautionBadgeBrush}" BorderBrush="{StaticResource CautionBorderBrush}"
@@ -2313,6 +2325,24 @@
                                                     <DataTemplate>
                                                         <StackPanel>
                                                             <StackPanel Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <!-- 校正が終わって idle に戻った後にカメラ用プログラムが残した行（更新・やめた・中止・撮影の失敗・
+                                                                     押しが断られた理由）。次の校正が始まるまで返し続けるので、そのまま写す。 -->
+                                                                <ItemsControl ItemsSource="{Binding Calibration.IdleRows}" Margin="0,0,0,8"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}"
+                                                                              Visibility="{Binding Calibration.HasIdleRows, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                              AutomationProperties.AutomationId="WpdCalibrationIdleRows" />
+                                                                <!-- 校正を勧める行と、その隣の入口（行も札もカメラ用プログラムの文）。 -->
+                                                                <StackPanel Margin="0,0,0,8"
+                                                                            Visibility="{Binding Calibration.HasSuggest, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <ItemsControl ItemsSource="{Binding Calibration.SuggestRows}"
+                                                                                  ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                    <Button Content="{Binding Calibration.OpenChoice.Label}" Margin="0,4,0,0"
+                                                                            Command="{Binding Calibration.OpenChoice.Command}"
+                                                                            CommandParameter="{Binding Calibration.OpenChoice.CommandParameter}"
+                                                                            ToolTip="{Binding Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
+                                                                            AutomationProperties.HelpText="{Binding Calibration.OpenChoice.Reason}"
+                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion" />
+                                                                </StackPanel>
                                                                 <ItemsControl ItemsSource="{Binding CaptureRows}"
                                                                               ItemTemplate="{StaticResource WpdCaptureRowTemplate}" Margin="0,0,0,6" />
                                                                 <ItemsControl ItemsSource="{Binding Holds}">
@@ -2332,16 +2362,78 @@
                                                                         </DataTemplate>
                                                                     </ItemsControl.ItemTemplate>
                                                                 </ItemsControl>
-                                                                <Button Content="{Binding LiveAction}" Command="{Binding LiveCommand}" ToolTip="{Binding LiveReason}"
-                                                                        ToolTipService.ShowOnDisabled="True" Margin="0,0,0,8"
-                                                                        AutomationProperties.HelpText="{Binding LiveReason}" />
-                                                                <Button Content="撮影" Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
-                                                                        AutomationProperties.AutomationId="WpdCapturePair" />
-                                                                <TextBlock Text="{Binding CaptureReason}" TextWrapping="Wrap" Margin="0,6,0,0"
-                                                                           Foreground="{StaticResource CautionBrush}" AutomationProperties.LiveSetting="Polite"
-                                                                           controls:LiveRegion.Announce="True" />
-                                                                <Button Content="設置・校正" Command="{Binding OpenSettingsCommand}" Margin="0,8,0,0"
-                                                                        AutomationProperties.AutomationId="WpdOpenCaptureSettings" />
+                                                                <!-- 校正のページが開いている間は、撮影のボタン類を出さない。 -->
+                                                                <StackPanel Visibility="{Binding IsCaptureControlsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Button Content="{Binding LiveAction}" Command="{Binding LiveCommand}" ToolTip="{Binding LiveReason}"
+                                                                            ToolTipService.ShowOnDisabled="True" Margin="0,0,0,8"
+                                                                            AutomationProperties.HelpText="{Binding LiveReason}" />
+                                                                    <Button Content="撮影" Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
+                                                                            AutomationProperties.AutomationId="WpdCapturePair" />
+                                                                    <TextBlock Text="{Binding CaptureReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource CautionBrush}" AutomationProperties.LiveSetting="Polite"
+                                                                               controls:LiveRegion.Announce="True" />
+                                                                    <Button Content="設置・校正" Command="{Binding OpenSettingsCommand}" Margin="0,8,0,0"
+                                                                            AutomationProperties.AutomationId="WpdOpenCaptureSettings" />
+                                                                </StackPanel>
+                                                            </StackPanel>
+                                                            <!-- 校正（ワンボタン）の進め方。行・ボタンの文・押せない理由は全部カメラ用プログラムの文を写す。 -->
+                                                            <StackPanel x:Name="WpdCalibrationFlow"
+                                                                        Visibility="{Binding Calibration.IsActive, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        AutomationProperties.Name="校正">
+                                                                <TextBlock Text="校正" FontWeight="Bold" Margin="0,0,0,6" />
+                                                                <ItemsControl ItemsSource="{Binding Calibration.Rows}"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                <ProgressBar IsIndeterminate="True" Height="6" Margin="0,6,0,0"
+                                                                             Visibility="{Binding Calibration.Busy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Grid Margin="0,8,0,0"
+                                                                      Visibility="{Binding Calibration.HasSampleImage, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Image x:Name="CalibrationSampleImage" Source="{Binding Calibration.SampleImage}"
+                                                                           Stretch="Uniform" MaxHeight="220" HorizontalAlignment="Left"
+                                                                           AutomationProperties.Name="見本の合成" />
+                                                                    <Grid HorizontalAlignment="Left" IsHitTestVisible="False"
+                                                                          Width="{Binding ActualWidth, ElementName=CalibrationSampleImage}"
+                                                                          Height="{Binding ActualHeight, ElementName=CalibrationSampleImage}"
+                                                                          Visibility="{Binding Calibration.HasNewSeam, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="{Binding Calibration.NewSeamBefore}" />
+                                                                            <ColumnDefinition Width="{Binding Calibration.NewSeamAfter}" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <Rectangle Grid.Column="1" Width="2" HorizontalAlignment="Left"
+                                                                                   Fill="{StaticResource AccentBrightBrush}" />
+                                                                    </Grid>
+                                                                    <Grid HorizontalAlignment="Left" IsHitTestVisible="False"
+                                                                          Width="{Binding ActualWidth, ElementName=CalibrationSampleImage}"
+                                                                          Height="{Binding ActualHeight, ElementName=CalibrationSampleImage}"
+                                                                          Visibility="{Binding Calibration.HasPreviousSeam, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="{Binding Calibration.PreviousSeamBefore}" />
+                                                                            <ColumnDefinition Width="{Binding Calibration.PreviousSeamAfter}" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <Rectangle Grid.Column="1" Width="2" HorizontalAlignment="Left"
+                                                                                   Fill="{StaticResource CautionBrush}" />
+                                                                    </Grid>
+                                                                </Grid>
+                                                                <Image Source="{Binding Calibration.SeamCropsImage}" Stretch="Uniform" MaxHeight="160"
+                                                                       HorizontalAlignment="Left" Margin="0,8,0,0"
+                                                                       Visibility="{Binding Calibration.HasSeamCropsImage, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.Name="継ぎ目の切り出し" />
+                                                                <ItemsControl ItemsSource="{Binding Calibration.Choices}" Margin="0,8,0,0">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <StackPanel Margin="0,0,0,6">
+                                                                                <Button Content="{Binding Label}" Command="{Binding Command}"
+                                                                                        CommandParameter="{Binding CommandParameter}"
+                                                                                        ToolTip="{Binding Reason}" ToolTipService.ShowOnDisabled="True"
+                                                                                        AutomationProperties.HelpText="{Binding Reason}"
+                                                                                        AutomationProperties.AutomationId="{Binding Action, StringFormat='WpdCalibration{0}'}"
+                                                                                        controls:CalibrationChoiceFocus.FocusOnLoad="{Binding IsSafe}" />
+                                                                                <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                                                           Style="{StaticResource MutedTextStyle}"
+                                                                                           Visibility="{Binding HasReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </StackPanel>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
                                                             </StackPanel>
                                                             <StackPanel Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                 <Button Content="{Binding SettingsAction}" Command="{Binding ApproveCommand}"
@@ -2394,7 +2486,7 @@
                                                                            Style="{StaticResource MutedTextStyle}"
                                                                            Visibility="{Binding HasReturnToPreparationReason, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             </StackPanel>
-                                                            <StackPanel Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <StackPanel Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                 <ItemsControl ItemsSource="{Binding ResultRows}"
                                                                               ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                                 <Border Padding="8" Margin="0,8" BorderThickness="1" BorderBrush="{StaticResource CautionBrush}"
@@ -2742,7 +2834,32 @@
                                              Text="{Binding TiltToleranceInputText, UpdateSourceTrigger=PropertyChanged}"
                                              AutomationProperties.Name="許容範囲チップ 許容値入力 簡素な入力 未設定なら既定値を作らない" />
                                     <!-- 校正（カメラの間隔を変えた時だけ）: 動く部品が入るまでは理由だけを出す。 -->
-                                    <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0">
+                                    <!-- 校正の入口。カメラ用プログラムが校正を持っている時だけ出す。行・ボタンの文・押せない理由はカメラ用プログラムの文。 -->
+                                    <StackPanel x:Name="WpdCalibrationEntrance" Margin="0,18,0,0"
+                                                Visibility="{Binding IsCalibrationEntranceAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                        <TextBlock Text="校正" FontWeight="Medium" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.EntryRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.InForceRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.IdleRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}"
+                                                      Visibility="{Binding WpdCaptureStage.Calibration.HasIdleRows, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                      AutomationProperties.AutomationId="WpdCalibrationSetupIdleRows" />
+                                        <Button x:Name="WpdCalibrationEntranceButton" Content="{Binding WpdCaptureStage.Calibration.OpenChoice.Label}"
+                                                Margin="0,8,0,0" HorizontalAlignment="Left" Padding="12,4"
+                                                Command="{Binding WpdCaptureStage.Calibration.OpenChoice.Command}"
+                                                CommandParameter="{Binding WpdCaptureStage.Calibration.OpenChoice.CommandParameter}"
+                                                ToolTip="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
+                                                AutomationProperties.HelpText="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}"
+                                                AutomationProperties.AutomationId="WpdCalibrationOpen"
+                                                Visibility="{Binding WpdCaptureStage.Calibration.IsOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                        <TextBlock Text="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}" TextWrapping="Wrap"
+                                                   Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" />
+                                    </StackPanel>
+                                    <!-- 校正を持たないカメラ用プログラムでは、これまでの表示のまま。 -->
+                                    <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0"
+                                                Visibility="{Binding IsCalibrationPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                         <TextBlock Text="校正（カメラの間隔を変えた時だけ）" FontWeight="Medium" />
                                         <TextBlock Text="撮影のたびには要りません。カメラを動かす時は平行に動かし、レンズの高さ・ピントリング・ズームには触らないでください。"
                                                    Margin="0,4,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" TextWrapping="Wrap" />
