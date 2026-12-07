@@ -88,3 +88,27 @@
 - `press-return-to-automatic` の `seenSerial` は `state-live-manual` の `placement.serial`。`refuse-capture-seen-serial-changed` の `seenSerial` は、その serial と違う
 - `press-capture` の `seenSerial` は `state-live-ready` の `placement.serial`
 - `refuse-press-reuse` は `press-capture` と同じ `pressId`（新しい `requestId`）。ほかの `pressId` は 1 つずつ別
+
+## カメラの設定（任意。#416）
+
+設定の書き込みを組み込んだ Agent だけが受ける操作 `cameraSettings` と押下 `CameraSettings` の見本。`index.json` の `cases` には入れず、別の節 `cameraSettings` に一覧と表（`actions`・`items`・`rowItems`・`steps`・`controls`・`pressCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `camera-settings-` で始める（`state-`・`refuse-` で始まる見本を全部読む試験に混ざらないため）。`offered` が偽の事例は、組み込んでいない Agent の答え。
+
+| 見本 | 状態 |
+| --- | --- |
+| `camera-settings-panel-opened` | パネルを開いた直後。両台を読んだ（作り物の値）。ライブは人が止めていた（閉じるボタンは「設定の画面を閉じる」） |
+| `camera-settings-picked` | CAM-B の ISO と CAM-A のホワイトバランスを選んだ。下書きだけで、カメラには何も送っていない |
+| `camera-settings-confirming` | その 2 件の確認の画面（`view.serial` 3）。「書き込む（1回だけ）」が押せる |
+| `camera-settings-written-match` | 2 件とも書いて、読み戻しが一致。パネルの値は古い（`stale`）ので、読み直すまで選べない |
+| `camera-settings-stopped-mismatch` | CAM-B の ISO の読み戻しが違った。そこで止め、CAM-A は書いていない。撮影を止めている（不一致） |
+| `camera-settings-stopped-unknown` | CAM-B の ISO を読み戻せなかった。撮影を止めている（不明）。読み直すまで書けない |
+| `camera-settings-unreadable-cell` | CAM-B のホワイトバランスが読めない。CAM-A はプリセットで、その行は選べない今の値として先頭に立つ |
+| `camera-settings-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `camera-settings-press-pick`・`-press-confirm` | 受けた押下（項目をそのまま返す） |
+| `camera-settings-press-stale` | 読み直した後のパネルへの選び。`seenSerialChanged` で断る |
+| `camera-settings-press-value`・`-press-entry-range`・`-press-item` | 値を足した押下（`UnexpectedField`）、並びの外の番号（`InvalidFieldType`）、5 つ以外の項目（`InvalidFieldType`） |
+| `camera-settings-press-unknown` | 組み込んでいない Agent に `press-pick` を送った時の `UnknownPress` |
+
+- 文は全部、開発用の画面の共有の部品（`d810_settings_write_screen.hpp`・`d810_settings_choice.hpp`）の文を、作り物の読み取りに当ててつないだ物で、バイト単位で同じ（手で打った文は無い。作った台本は作業メモの `make_settings_fixtures.py`）。値は作り物（ISO 100・1/125・f/8・晴天・マルチパターンなど）
+- 見本の serial は、新しく立てた Agent で、ライブを人が止めてからパネルを開いた時の数（パネルを開くと `panel.serial` 1・`view` は無し、「N 件を書き込む…」で `view.serial` 2 を消して 3 の確認、書くと 4 の結果と `panel.serial` 2）。ライブの再開などで画面を片付けると数は進む
+- 同じ形を本物のセッションが返す事（A2 の票）は、まだ突き合わせていない（※未検証）
+- 組: `camera-settings-press-pick` の `seenPanelSerial` は `camera-settings-panel-opened` の `panel.serial`、`entry` 2 は CAM-B の ISO の並びの 3 番目（200）。`camera-settings-press-confirm` の `seenViewSerial` は `camera-settings-confirming` の `view.serial`。`camera-settings-press-stale` は `camera-settings-written-match`（`panel.serial` 2）の後に、古い 1 を送った時

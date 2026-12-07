@@ -4,7 +4,7 @@ Status: 案。取り決めと見本だけ（`tests/fixtures/wpd-camera-agent-v3/
 Schema: `a0.camera-agent.wpd-dual.v3`（※案名。名前と marker は実装の変更で変えてよい。変えたら見本も同時に直す）
 Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V2.md`
 
-名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印、ピント合わせ、ライブの映像からの［自動調整］（`AutoAdjust`）を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
+名前付きパイプに流す JSON の取り決めで、v2 に、撮影（`CapturePair`）とその結果、撮影を止める記録（止め）の表示と解き方、撮影の設定の承認、水準器の写真の傾きの印、ピント合わせ、ライブの映像からの［自動調整］（`AutoAdjust`）、任意のカメラの設定（`cameraSettings`・`CameraSettings`）を足す。封筒・値の形・要求の検査・拒否の符号の扱いは、断りのない所は v2 と同じ。読者は Agent と WPF の client を実装する開発者で、v2 の文書を読んである前提で、差だけを書く。
 
 ## v2 との関係
 
@@ -22,10 +22,11 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- |
 | `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination` は表の外。下の「記録先の準備」） |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination` と `CameraSettings` は表の外。下の「記録先の準備」「カメラの設定」） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
+| `cameraSettings` | v3 で増えた任意の操作。設定の書き込みを組み込んだ Agent だけが受ける（下の「カメラの設定」） |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
@@ -78,7 +79,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | そのカメラの最後に読めたフレームが 2 秒未満 | 映像を待っています |
 | そのカメラに予約・実行中の操作が無い（後ろに積まない） | 前の操作が終わるまで待ってください |
 | そのカメラにフレームの転送の終わりを待つ押下が無い（転送中の押下は断らず、そのフレームの終わりを待つ予約として 1 件だけ受ける。下の「転送中の押下」） | 前の操作が終わるまで待ってください |
-| この Agent がカメラ操作の lease を持っている（開発用の窓の設定の書き込みはこの lease の下でだけ動く） | 設定の書き込みの確認を待っています |
+| この Agent がカメラ操作の lease を持っている（設定の書き込みは、開発用の窓でも、設定の書き込みを組み込んだ Agent でも、この lease の下でだけ動く） | 設定の書き込みの確認を待っています |
 | ライブ開始前に読んだフォーカスの設定（0xD061）: AF-S なら 3 つとも、AF-F なら `AutoFocus` だけ | 本体・レンズのAF/MスイッチをAF側にしてください、微調整にはライブビューのAF-S設定が必要です、未対応のフォーカス設定です |
 
 撮影中、記録先の準備中、ライブが止まっている時、設定の書き込みの記録が書き込みの途中を示す時は、セッションが先に断る（上の表の理由より前）。映像からの位置の推定が頼まれている・走っている間（下の「自動調整」）も、セッションが 3 欄を「前の操作が終わるまで待ってください」で偽にして断る。
@@ -131,6 +132,54 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 準備が動いている間と、接続の終了を確かめられなかった後は、`state.presses[]` の全部の行が `allowed` 偽になり、`focus` の 3 欄も偽になる
 - 準備はライブが両台とも止まっている時だけ始まり、フォーカスはライブ中だけ受けるので、両者は同時に動かない。フォーカスの操作がまだ残っている間（フォーカスの境界がある Agent だけ）は、準備を `liveRunning` で断る
 
+### カメラの設定（任意の操作。#416）
+
+撮影用アプリの「設置・校正」の［カメラの設定］。開発用の画面の「カメラの設定」と同じ共有の部品（設定の画面・パネルのライブの止めと再開・23 個の操作の出し方・ドロップダウンの中身・押した後の行）が Agent の中で動き、Agent が読み・計画し・書き・読み戻す。WPF は Agent が返した画面を描き、押されたボタンを送るだけで、判定も文も持たない。
+
+操作 `cameraSettings` と押下 `CameraSettings` は、設定の書き込みを組み込んだ Agent（既定 OFF のオプション。組み込み方は A2・I2 の票で決める）だけが受ける。組み込んでいない Agent は、操作を `UnsupportedOperation`、押下を `UnknownPress` で断る（見本 `camera-settings-unsupported`・`camera-settings-press-unknown`）。どちらも `hello` の押下の表・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個のまま）。WPF は最初の `cameraSettings` が `UnsupportedOperation` なら、設定のパネルを出さない。
+
+**値を線に流さない。** 押下が運ぶのは「どのボタンか（`action`）」と、その `action` だけが持つ次の欄だけで、設定の値・プロパティの番号・書き込む数の欄は無い。値は、Agent が自分でカメラから読んだ一覧で、並びの何番目かから戻す。欄の過不足（値を足した押下も）は `UnexpectedField`、範囲の外の番号・5 つ以外の項目は `InvalidFieldType`、登録外の台は `UnknownCameraAlias`、知らない `action` は `UnknownPress` で、Agent も WPF の client も断る（見本 `camera-settings-press-value`・`-entry-range`・`-item`）。
+
+| `action` | 欄（`press`・`pressId`・`action` のほか） | 開発用の画面の操作 |
+| --- | --- | --- |
+| `openPanel` | — | 「カメラの設定」 |
+| `closePanel` | — | 「設定の画面を閉じる」／「閉じてライブに戻る」 |
+| `pick` | `cameraAlias`・`item`・`entry`・`seenPanelSerial` | 値を選ぶ欄（台 × 項目の 10 個） |
+| `pickSameAsA` | `item`・`seenPanelSerial` | 「A と同じにする」（5 個） |
+| `cancelPicks` | `seenPanelSerial` | 「変更を取り消す」 |
+| `planPicks` | `seenPanelSerial` | 「N 件を書き込む…」 |
+| `copyAToB` | — | 「A の設定を B に写す」 |
+| `confirmWrite` | `seenViewSerial` | 「書き込む（1回だけ）」 |
+| `discardPlan` | `seenViewSerial` | 「やめる」 |
+| `reread` | — | 「設定を読み直す」 |
+
+- `item` は `iso`・`shutterSpeed`・`aperture`・`whiteBalance`・`metering` の 5 つだけ（露出モード・ISO 感度自動制御・露出補正などは読むだけで、選べない）
+- `entry` はそのセルの `entries[]` の何番目か（0〜1,024。カメラが並べる値は 1,024 個までで、選べない今の値の行が 1 つ前に立つ事がある）。値ではない
+- `seenPanelSerial` は見ていた `panel.serial`、`seenViewSerial` は見ていた `view.serial`（どちらも 1〜2,147,483,647）。今の物と違えば、Agent は何も変えずに `seenSerialChanged` で断る（見本 `camera-settings-press-stale`）
+- 押下の答え `PressAccepted` は「受けた」だけを言い、項目をそのまま返す。何が起きたかは次の `cameraSettings` で読む
+- 断りの `code` は `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` の 4 つだけ（新しい符号は作らない）。いつ使うかは Agent の決まり（A2 の票）。それ以外の「今は押せない」は、開発用の画面と同じく受けて何もせず、`notice` の文で言う
+
+`cameraSettings` の `payload` は `{}`。答えの `resultCode` は `CameraSettings` で、`payload` は次の欄（見本 `camera-settings-*.response.json`）。
+
+| 欄 | 中身 |
+| --- | --- |
+| `step` | `idle`・`readingForPlan`・`confirming`・`writing`・`rereading`・`readingForPanel`・`readingForChosen` |
+| `busy` | カメラを読む・書く仕事が走っている。`step` が `idle`・`confirming` 以外の時だけ真 |
+| `captureHeld` | 設定の書き込みの記録が撮影を止めている（開発用の画面が橙で描く時） |
+| `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない |
+| `notice` | 最後の押下か、読み・書きの終わりの後に言う行。空でもよい |
+| `controls` | 8 つのボタンを決まった順に: `openPanel`・`closePanel`・`cancelPicks`・`planPicks`・`copyAToB`・`reread`・`confirmWrite`・`discardPlan`。各 `label`（今の名前）・`shown`・`enabled`。ボタンの名前が押下の `action` |
+| `panel` | パネルが開いている時だけ。`serial`・`stale`（書いた後で値が古い）・`title`・`headers`（5 列の名）・`rows`（7 行）・`summary`（パネルの下の行）。閉じている時は `null` |
+| `panel.rows[]` | 上から `exposureMode`・`isoAuto`（読むだけ）、`iso`・`shutterSpeed`・`aperture`・`whiteBalance`・`metering`（選べる）。各 `item`・`label`・`difference`（`=`・`≠`・`?`）・`cameras`（登録順に 1 台 1 つ）・`sameAsA`（選べる行だけ。`label`・`shown`・`enabled`。読むだけの行は `null`） |
+| `panel.rows[].cameras[]` | `alias`・`value`（読むだけの行の値の文。選べる行は空）・`note`（選べない理由か「＊変更予定」。空でもよい）・`entries`（選べる行のドロップダウンの中身。各 `label`・`pickable`。読むだけの行は空）・`selected`（今出す番号か `null`）・`pick`（選べる行のドロップダウンの `shown`・`enabled`。読むだけの行は `null`） |
+| `view` | 確認の画面か最後の結果。`serial`・`title`・`lines`（32 行まで ※仮の値）・`confirmation`（確認の画面なら真）。無い時は `null` |
+
+- 23 個の操作の内訳: `controls` の 8 つ、`pick` の 10 個（選べる行 × 2 台）、`sameAsA` の 5 個。WPF は `shown` が真の物を出し、`shown` と `enabled` が両方真の物だけ押せる
+- 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A`・`CAM-B`）を含んでよい（止めの文と同じ決まり）。時刻・日付・パス・識別子は入れない。1 つの文は 512 バイトまで（超える文があると答え全体が書けない。共有の部品が作りうる全部の文の長さを `settings_write_wire_text_contracts` が見る）
+- client の検証（WPF と C++ の読み手が同じ物を見る）: `busy` と `step` が合う、`step` が `confirming` なら `view.confirmation` が真、`controls` が 8 つで決まった順、`panel` があれば `serial` が 1 以上・列の名が 5 つ・行が 7 つで決まった順・`difference` が 3 つの印のどれか・各行が登録の台の数のセルを登録順に持つ・読むだけの行は値があってドロップダウンが無い・選べる行はドロップダウン（1〜1,025 個）があって値が無い・`selected` が並びの中、`view` があれば `serial` が 1 以上で行が 32 まで。1 つでも外れたら不正な応答
+- 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作・押下として断られるだけで、Agent を信用しない扱いにはならない
+- 押下の印は設定の表（下の「押下の印の表」）
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -149,16 +198,17 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `ReleaseCameraHold` | `liveRunning`・`captureRunning`・`holdRecordUnreadable`・`holdChanged`・`holdNotFound`・`holdMoveFailed` |
 | `ApproveCaptureSettings` | `captureRunning`・`settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` |
 | `PrepareRecordingDestination`（任意・表の外） | `liveRunning`・`captureRunning`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
+| `CameraSettings`（任意・表の外） | `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` |
 
 | `code` | いつ |
 | --- | --- |
 | `liveNotRunning`・`liveRunning` | ライブの状態が合わない。`CapturePair` では `capture.allowed.code` にも出る |
 | `captureRunning` | 撮影の途中 |
-| `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う |
+| `seenSerialChanged` | `CapturePair` の `seenSerial` が今の serial と違う。`CameraSettings` では、見ていたパネルか確認の画面が今の物と違う |
 | `compositeNotReady` | 両台の新しい frame がそろっていない、または、条件が読めているのに今の位置で C を描けていない（写真からの直しの後の焼き直しが済む前を含む）。合成の条件が無い・読めない時は、この符号で断らない（撮影は受け、合成は「作れませんでした」と校正の選びで終わる） |
 | `cameraHold` | 止めが 1 つでも立っている |
 | `holdRecordUnreadable` | 止めの記録が読めない（`holdsReadable` が偽）。`CapturePair` と `ReleaseCameraHold` の断り |
-| `settingsWriteHold` | 開発用の窓の設定の書き込みの止めが効いている |
+| `settingsWriteHold` | 設定の書き込みの止めが効いている（止めの記録は、開発用の画面と設定の書き込みを組み込んだ Agent で同じ物を読む）。`CameraSettings` では、止めが写す・書く計画を許さない時 |
 | `settingsMismatch`・`settingsSerialChanged`・`noSettingsToApprove` | `ApproveCaptureSettings` の断り（2 台で違う・札が今と違う・承認する物が無い）。`noSettingsToApprove` は設定が `unread` か `approved` の時 |
 | `holdChanged`・`holdNotFound`・`holdMoveFailed` | `ReleaseCameraHold` の断り（札が今の止めと違う・その止めが無い・止めの記録を動かせなかった） |
 | `focusUnavailable` | 対象カメラがピント操作を受け付けない。フォーカス欄に理由を表示する |
@@ -171,13 +221,14 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 ## 押下の印の表
 
-Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わせの表を足して 3 つに分ける。どの `pressId` も、どの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
+Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わせの表と設定の表（任意）を足して 4 つに分ける。どの `pressId` も、どの表でも、どの押下でも、2 度は使えない（`PressAlreadySeen`）。
 
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
 | 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings` | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust` | この 2 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
 | ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
+| 設定の表（65,536 件。※仮の値） | `CameraSettings`（任意） | 設定の押下だけを `PressIdTableFull` で断る。値を選ぶ押下が多くても、制御の表は埋まらない |
 
 断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
 
@@ -338,7 +389,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 ## 文の決まり
 
-v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。合成の位置の言葉には、v2 のとおり alias を書かない。
+v1・v2 の文の禁止の型を、v3 の全部の文の欄に当てる。文の欄は、`rows`・`resultRows`・`action`・`confirm` の 3 つの文・`warnings[].text`・`photoTilt.text`・`presses[].reason`・`capture.allowed.reason`・`pressRefusals[].text`・`level[].position`・`level[].text`・`stepPosition` の文・`settings.rows`・`settings.action`・`settings.confirm`。時刻・日付・パス・識別子・`serial` の字・32 桁以上の 16 進の連なりを文に入れない。止めの文は、台の名前（`CAM-B`）を入れてよい（ボタンの名前と同じ字にするため）。カメラの設定（任意）の文も、台の名前を入れてよい（開発用の画面の文をそのまま載せるため）。合成の位置の言葉には、v2 のとおり alias を書かない。
 
 構造の欄の例外は 2 つだけ。
 
@@ -378,7 +429,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。
 
 ## 決めていない所・※要確認
 
@@ -391,4 +442,4 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## この schema に無い物
 
-校正の実行、撮影とAFの一体操作、AF枠の移動、設定の書き込み、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
+校正の実行、撮影とAFの一体操作、AF枠の移動、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
