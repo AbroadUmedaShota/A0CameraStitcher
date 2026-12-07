@@ -27,7 +27,7 @@
 
 namespace a0::phase0::experimental {
 
-inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
+// The name of the answer (kWpdAgentV3ResultCalibration) is in wpd_camera_agent_protocol_v3.hpp with the success code of every operation.
 
 // The limits of the answer.
 inline constexpr std::size_t kWpdAgentV3MaxCalibrationRows = 16;      // entryRows (1 to 16), rows (0 to 16), inForce.rows, suggest.rows
@@ -35,6 +35,9 @@ inline constexpr std::size_t kWpdAgentV3MaxCalibrationChoices = 4;
 inline constexpr std::size_t kWpdAgentV3MaxOutcomeImages = 2;
 inline constexpr std::uint32_t kWpdAgentV3MaxSequence = 999'999;      // the revision number of the condition in force (inForce.sequence)
 static_assert(kWpdAgentV3MaxCalibrationRows <= kWpdAgentV3MaxRows, "a list of rows of the calibration fits the rows of v3");
+// The flow serial, the outcome id and the numbers of the Recalibration press are 1 to 2,147,483,647, the counter of v3.
+static_assert(kWpdAgentV3MaxCounter == 2'147'483'647U, "the counter of the calibration is the one of the document");
+static_assert(kWpdAgentV3MaxSequence <= kWpdAgentV3MaxCounter, "the revision number of the condition in force is a counter");
 
 // The step of the flow (RecalibrationPhase, in its order).
 enum class WpdAgentV3CalibrationPhase {
