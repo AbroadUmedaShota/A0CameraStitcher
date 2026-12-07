@@ -36,6 +36,32 @@
                 <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2,0,2"
                            Foreground="{StaticResource TextPrimaryBrush}" />
             </DataTemplate>
+            <!-- カメラの設定の表の 1 マス。文・並び・今の番号はカメラ用プログラムの物をそのまま出す。
+                 読むだけの行は値、選べる行はドロップダウン。選べない行（今の値・読めない値）は選択できない。 -->
+            <DataTemplate x:Key="WpdSettingsCellTemplate">
+                <StackPanel Margin="0,2,8,2">
+                    <TextBlock Text="{Binding Value}" TextWrapping="Wrap"
+                               Visibility="{Binding IsReadOnly, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <ComboBox ItemsSource="{Binding Entries}" DisplayMemberPath="Label"
+                              SelectedIndex="{Binding SelectedIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              IsEnabled="{Binding PickEnabled}"
+                              Visibility="{Binding IsPickShown, Converter={StaticResource BoolToVisibilityConverter}}"
+                              AutomationProperties.Name="{Binding AutomationName}">
+                        <ComboBox.ItemContainerStyle>
+                            <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+                                <Setter Property="IsEnabled" Value="{Binding Pickable}" />
+                                <Style.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ComboBox.ItemContainerStyle>
+                    </ComboBox>
+                    <TextBlock Text="{Binding Note}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                               Visibility="{Binding HasNote, Converter={StaticResource BoolToVisibilityConverter}}" />
+                </StackPanel>
+            </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
         </ResourceDictionary>
@@ -1443,6 +1469,75 @@
                                                                 </DataTemplate>
                                                             </ItemsControl.ItemTemplate>
                                                         </ItemsControl>
+                                                        <!-- ==================== カメラの設定（Issue #416） ====================
+                                                             書き込みはカメラ用プログラムの中だけ。ここは、カメラ用プログラムが返した表・文・確認をそのまま
+                                                             出し、押した事（台・項目・並びの何番目か・見ていた番号）を送るだけ。値は送らない。
+                                                             上の承認の行（撮影の前の確かめの 11 項目）とは別の表で、まとめない。 -->
+                                                        <StackPanel x:Name="WpdCaptureStage_CameraSettings" Margin="0,16,0,0"
+                                                                    DataContext="{Binding SettingsPanel}"
+                                                                    Visibility="{Binding IsAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <StackPanel Visibility="{Binding IsPanelOpen, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        AutomationProperties.Name="{Binding PanelTitle}">
+                                                                <TextBlock Text="{Binding PanelTitle}" Style="{StaticResource SectionTitleStyle}" />
+                                                                <Grid Margin="0,8,0,4">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="150" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="44" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="170" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Headers[0]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Headers[1]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="2" Text="{Binding Headers[2]}" FontWeight="Bold" HorizontalAlignment="Center" />
+                                                                    <TextBlock Grid.Column="3" Text="{Binding Headers[3]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="4" Text="{Binding Headers[4]}" FontWeight="Bold" />
+                                                                </Grid>
+                                                                <ItemsControl ItemsSource="{Binding Rows}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <Grid Margin="0,4,0,4">
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="150" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="44" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="170" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,4,8,0" />
+                                                                                <ContentControl Grid.Column="1" Content="{Binding LeftCell}"
+                                                                                                ContentTemplate="{StaticResource WpdSettingsCellTemplate}"
+                                                                                                IsTabStop="False" />
+                                                                                <TextBlock Grid.Column="2" Text="{Binding Difference}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                                                                <ContentControl Grid.Column="3" Content="{Binding RightCell}"
+                                                                                                ContentTemplate="{StaticResource WpdSettingsCellTemplate}"
+                                                                                                IsTabStop="False" />
+                                                                                <Button Grid.Column="4" Content="{Binding SameAsALabel}"
+                                                                                        Command="{Binding SameAsACommand}" VerticalAlignment="Top"
+                                                                                        AutomationProperties.Name="{Binding SameAsAAutomationName}"
+                                                                                        Visibility="{Binding HasSameAsA, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </Grid>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                                <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                                            </StackPanel>
+                                                            <!-- 確認と結果の行。確認の全部の行が一度は見えるまで［書き込む（1回だけ）］は押せない（右の列）。 -->
+                                                            <StackPanel x:Name="WpdCaptureStage_CameraSettingsView" Margin="0,12,0,0"
+                                                                        Visibility="{Binding HasView, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        controls:ViewportCoverage.Watch="True"
+                                                                        controls:ViewportCoverage.Key="{Binding ViewSerial}"
+                                                                        controls:ViewportCoverage.Seen="{Binding ConfirmationSeen, Mode=OneWayToSource}">
+                                                                <TextBlock Text="{Binding ViewTitle}" Style="{StaticResource SectionTitleStyle}" />
+                                                                <ItemsControl ItemsSource="{Binding ViewLines}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2" />
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                        </StackPanel>
                                                     </StackPanel>
                                                 </ScrollViewer>
                                             </Grid>
@@ -2260,7 +2355,40 @@
                                                                                Foreground="{StaticResource TextPrimaryBrush}"
                                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                                                                 </StackPanel>
-                                                                <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0" />
+                                                                <!-- カメラの設定（Issue #416）。ボタンの名前・出す・押せるはカメラ用プログラムの物。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_CameraSettingsControls" Margin="0,8,0,0"
+                                                                            DataContext="{Binding SettingsPanel}"
+                                                                            Visibility="{Binding IsAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <TextBlock Text="{Binding Offer}" TextWrapping="Wrap">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding CaptureHeld}" Value="True">
+                                                                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <ItemsControl ItemsSource="{Binding Buttons}" IsTabStop="False">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <Button Content="{Binding Label}" Command="{Binding Command}" Margin="0,6,0,0"
+                                                                                        AutomationProperties.AutomationId="{Binding AutomationId}"
+                                                                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <TextBlock x:Name="WpdCaptureStage_CameraSettingsNotice" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                </StackPanel>
+                                                                <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0"
+                                                                        ToolTip="{Binding ReturnToPreparationReason}" ToolTipService.ShowOnDisabled="True"
+                                                                        AutomationProperties.HelpText="{Binding ReturnToPreparationReason}" />
+                                                                <TextBlock x:Name="WpdCaptureStage_ReturnReason" Text="{Binding ReturnToPreparationReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                           Style="{StaticResource MutedTextStyle}"
+                                                                           Visibility="{Binding HasReturnToPreparationReason, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             </StackPanel>
                                                             <StackPanel Visibility="{Binding IsResultVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                 <ItemsControl ItemsSource="{Binding ResultRows}"

@@ -1,4 +1,5 @@
 #include "a0/phase0/experimental/wpd_agent_recording_destination.hpp"
+#include "a0/phase0/experimental/wpd_attached_d810s.hpp"
 #include "a0/phase0/experimental/wpd_recording_destination_camera_access.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 
@@ -20,32 +21,6 @@ public:
 private:
     HRESULT status_;
 };
-
-std::vector<std::wstring> FindAttachedD810s() {
-    Microsoft::WRL::ComPtr<IPortableDeviceManager> manager;
-    if (CoCreateInstance(CLSID_PortableDeviceManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&manager)) != S_OK ||
-        manager->RefreshDeviceList() != S_OK) return {};
-    DWORD count{};
-    if (manager->GetDevices(nullptr, &count) != S_OK || count == 0 || count > 32) return {};
-    struct DeviceIds {
-        std::vector<PWSTR> values;
-        ~DeviceIds() { for (const auto id : values) CoTaskMemFree(id); }
-    } ids{std::vector<PWSTR>(count, nullptr)};
-    if (manager->GetDevices(ids.values.data(), &count) != S_OK || count > ids.values.size()) return {};
-
-    std::vector<std::wstring> candidates;
-    for (DWORD index = 0; index < count; ++index) {
-        const auto id = ids.values[index];
-        if (!id || !*id) return {};
-        DWORD length{};
-        if (manager->GetDeviceFriendlyName(id, nullptr, &length) != S_OK || length == 0 || length > 4096)
-            continue;
-        std::wstring name(length, L'\0');
-        if (manager->GetDeviceFriendlyName(id, name.data(), &length) != S_OK) return {};
-        if (name.find(L"D810") != std::wstring::npos) candidates.emplace_back(id);
-    }
-    return candidates;
-}
 
 RecordingDestinationPreparationPairResult PreflightFailure(Status status, std::optional<std::size_t> index = {}) {
     const RecordingDestinationPreparationResult result{status};

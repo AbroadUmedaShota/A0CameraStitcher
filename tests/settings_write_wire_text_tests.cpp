@@ -11,6 +11,12 @@
 //      (written out below as the members write them; each names the member it follows).
 // A sentence over the limit is not cut and not reworded here: the test fails and names it, and the words are a decision of the
 // owner (the agreement does not cut a sentence either).
+//
+// What counts is the sentence the Agent puts in one field, not the sentence a window draws in one line. Where the window joins two
+// sentences ("what the line said" + " " + "the stop sentence"), the screen gives the Agent the whole line when it fits the field and
+// the first part alone when it does not (D810SettingsWriteScreen::StatusLineForField); the stop sentence is carried on its own by
+// the capture refusal and by the offer when a write is held. Where the window adds a sentence to the line it already shows (a Live
+// stop or restart the panel asked for), the Agent carries the added sentence alone.
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
@@ -32,6 +38,8 @@ using namespace a0::phase0::experimental;
 
 int checks = 0;
 int failures = 0;
+// Panel read lines whose stop sentence does not fit the field with the first part (the field carries the first part alone).
+int head_only = 0;
 std::size_t longest = 0;
 std::string longest_where;
 
@@ -219,9 +227,17 @@ void CheckMembers(const std::vector<std::string>& literals) {
                 if (chosen && damaged) continue;
                 blocks.push_back(D810CaptureBlockText(block, chosen, damaged));
             }
-    // ApplyPanelRead: the status line after the panel was read, with the hold when capture is held.
+    // ApplyPanelRead: the status line after the panel was read, with the hold when capture is held. The field takes what
+    // StatusLineForField gives: the whole line when it fits, else the first part alone. Both parts are checked on their own as well.
     const auto panel_read = Part(literals, "両台の設定を読みました（読み取りのみ）。");
-    for (const auto& block : blocks) Sentence(panel_read + L" " + block, "panel read status line with the hold: " + Utf8(block).substr(0, 60));
+    for (const auto& block : blocks) {
+        const auto joined = panel_read + L" " + block;
+        const auto carried = Utf8(joined).size() <= kWpdAgentMaxTextBytes ? joined : panel_read;
+        if (carried.size() != joined.size()) ++head_only;
+        Sentence(carried, "panel read status line as the field takes it: " + Utf8(block).substr(0, 60));
+        Sentence(panel_read, "panel read status line without the hold");
+        Sentence(block, "stop sentence alone: " + Utf8(block).substr(0, 60));
+    }
 
     // ApplyReread: a reread title with the picks it dropped.
     const auto dropped = Part(literals, "（書いていない変更 ") + L"10" + Part(literals, " 件を捨てました）");
@@ -236,11 +252,12 @@ void CheckMembers(const std::vector<std::string>& literals) {
     for (const auto item : kD810ChoiceItems)
         for (const auto& core : cores) Sentence(D810ChoiceItemLabel(item) + removed + L" " + core, "panel summary with a note");
 
-    // D810SettingsPanelLiveHold::PressClose: what closing did, and why Live stays stopped.
+    // D810SettingsPanelLiveHold::PressClose: what closing did (ClosePress::said, which the Agent carries for a restart of Live, without the
+    // space the window puts before it), and with why Live stays stopped (ClosePress::text for LiveStays).
     const std::vector<std::wstring> closed{Part(literals, "設定の画面を閉じました。"),
         L"書いていない変更 10" + Part(literals, " 件を捨てて、設定の画面を閉じました。")};
     for (const auto& text : closed) {
-        Sentence(L" " + text, "close and restart");
+        Sentence(text, "close and restart");
         for (const auto& why : literals)
             if (why.starts_with(" ") && why.find("再開") != std::string::npos) Sentence(text + W(why), "close, Live stays");
     }
@@ -298,6 +315,6 @@ int main(int argc, char** argv) {
         ++failures;
         std::cerr << "FAIL unexpected exception: " << error.what() << '\n';
     }
-    std::cout << "checks=" << checks << " failures=" << failures << " longest=" << longest << " (" << longest_where << ")\n";
+    std::cout << "checks=" << checks << " failures=" << failures << " longest=" << longest << " (" << longest_where << ") head_only=" << head_only << "\n";
     return failures == 0 ? 0 : 1;
 }

@@ -11,7 +11,7 @@ using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
-internal static class WpdCaptureStageContracts
+internal static partial class WpdCaptureStageContracts
 {
     public static async Task RunWindowAsync()
     {
@@ -21,6 +21,10 @@ internal static class WpdCaptureStageContracts
         await ShutdownWaitsForRecordingDestinationPreparationAsync();
         await RecordingDestinationPreparationWindowAsync();
         await AutoAdjustWindowAsync();
+        CameraSettingsViewportTracker();
+        await CameraSettingsPanelModelAsync();
+        await CameraSettingsWindowAsync();
+        await CameraSettingsShutdownAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>
@@ -732,8 +736,37 @@ internal static class WpdCaptureStageContracts
         return state with { Capture = state.Capture with { Result = result with { Images = images } } };
     }
 
-    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient
+    private sealed class FakeClient : IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient
     {
+        // The settings screen (#416). Nothing set: the Agent has no settings screen and refuses the read as unsupported.
+        public WpdV3CameraSettings? CurrentSettings { get; set; }
+        public Func<int, WpdV3CameraSettings?>? SettingsByRead { get; set; }
+        public Func<WpdV3CameraSettingsPress, WpdV3Refusal?>? OnSettingsPress { get; set; }
+        public List<WpdV3CameraSettingsPress> SettingsPresses { get; } = [];
+        public int SettingsReads { get; private set; }
+
+        public Task<WpdV3Reply<WpdV3CameraSettings>> ReadCameraSettingsAsync(CancellationToken cancellationToken = default)
+        {
+            var current = SettingsByRead is { } byRead ? byRead(SettingsReads) : CurrentSettings;
+            SettingsReads++;
+            return Task.FromResult(current is { } settings
+                ? WpdV3Reply<WpdV3CameraSettings>.Accepted(settings)
+                : WpdV3Reply<WpdV3CameraSettings>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> CameraSettingsAsync(WpdV3CameraSettingsPress press, CancellationToken cancellationToken = default)
+        {
+            SettingsPresses.Add(press);
+            return Task.FromResult(OnSettingsPress?.Invoke(press) is { } refusal
+                ? WpdV3Reply<WpdV3PressResult>.Refused(refusal)
+                : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult
+                    { Press = WpdV3Press.CameraSettings, PressId = "test-press", CameraSettings = press }));
+        }
+
         public List<(WpdV3Press Press, int Serial)> Calls { get; } = [];
         public Queue<WpdV3StateResult> States { get; } = new();
         public Func<Task<WpdV3Reply<WpdV3StateResult>>>? StateReplyOverride { get; set; }
