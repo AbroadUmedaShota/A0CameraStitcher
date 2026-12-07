@@ -166,7 +166,7 @@ namespace wpd_agent_recalibration_pipe_detail {
     case R::none: return std::nullopt;
     case R::capture_running: return C::CaptureRunning;
     case R::calibrating: return C::CaptureRunning;
-    case R::busy: return C::CompositeNotReady;
+    case R::busy: return C::SeenSerialChanged;
     case R::flow_changed: return C::SeenSerialChanged;
     case R::shot_not_offered: return C::SeenSerialChanged;
     case R::outcome_changed: return C::SeenSerialChanged;
