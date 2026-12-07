@@ -102,10 +102,25 @@ struct FakeLive {
     std::uint32_t placement_serial{};
 };
 
+// A made-up condition as the reader gives it. Through ConditionInForce the session reads only the code, the digest of the file and the revision
+// number of it (RecalibrationFacts), so the profile that goes with it is made up too: two pinhole cameras side by side that map the document
+// by the identity, over a raster of 100 x 100 pixels. It is there only because DocumentRenderParameters has no default constructor, so a loaded
+// condition cannot be left without one.
+a0::m2::experimental::LoadedFixedCompositeConditionV3 MadeUpLoadedCondition() {
+    namespace render = a0::m2::render;
+    const render::OutputRaster raster{render::DocumentRegionUm{0, 0, 10000, 10000}, 254, 100, 100};
+    const render::Matrix3 identity{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const render::CameraProjection camera{render::CameraIntrinsics(1000, 1000, 50, 50), render::LensDistortion(0, 0, 0, 0, 0), identity};
+    const render::DocumentRenderParameters parameters{raster, camera, camera, a0::m2::StitchLayout::camera_a_left_camera_b_right,
+        render::Resampling::bilinear};
+    return a0::m2::experimental::LoadedFixedCompositeConditionV3{a0::m2::experimental::FixedCompositeConditionV3{}, std::string{},
+        a0::m2::experimental::FixedCompositeProfileBinding{parameters, std::string("synthetic"), std::string(64, 'e'), std::string(64, 'f')}};
+}
+
 AgentCondition ConditionOf(const std::string& sha256, std::uint32_t sequence) {
     AgentCondition condition;
     condition.code = AgentConditionCode::read;
-    a0::m2::experimental::LoadedFixedCompositeConditionV3 loaded;
+    auto loaded = MadeUpLoadedCondition();
     loaded.condition.revision.sequence = sequence;
     loaded.file_sha256 = sha256;
     condition.source.loaded_v3 = std::move(loaded);
