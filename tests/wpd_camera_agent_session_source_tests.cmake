@@ -9,7 +9,7 @@
 #
 # The estimate of the live C (#351, #437) runs in the Agent on frames that the session already received, and sends nothing. The files of its
 # path (the estimate itself, the runtime that runs it, the stage 2 composite that starts its worker, and the frame, hand lane, placement and
-# stage 2 hand headers that these include) call none of the functions above and
+# stage 2 hand headers and the freshness rule of a pair that these include) call none of the functions above and
 # name no send port, no camera or device type, no gate or admission, no WPD name and no operation code of a camera (0x1nnn or 0x9nnn).
 # These files must exist as well, and the check is run on copies of them with one word added.
 #
@@ -52,7 +52,8 @@ set(estimate_sources
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
     src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
-    src/phase0/include/a0/phase0/experimental/live_placement.hpp)
+    src/phase0/include/a0/phase0/experimental/live_placement.hpp
+    src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp)
 
 function(a0_estimate_violations file out)
     file(READ "${file}" raw)
