@@ -1416,8 +1416,10 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
             At(json, {"payload", "summary", "0"}) = Value(JsonKind::string, unconfirmed + "x"); });
         broken(*sample_text, "the unconfirmed sentence with the wide space made narrow", [&](JsonValue& json) {
             auto text = unconfirmed;
-            const std::string wide = "ã";
-            text.replace(text.find(wide), wide.size(), " ");
+            const std::string wide = "\xE3\x80\x80";
+            const auto wide_at = text.find(wide);
+            Check(wide_at != std::string::npos, "the unconfirmed sentence has a wide space to make narrow");
+            if (wide_at != std::string::npos) text.replace(wide_at, wide.size(), " ");
             At(json, {"payload", "summary", "0"}) = Value(JsonKind::string, text); });
     }
     broken(available, "a time in a numbers line", [&](JsonValue& json) { At(json, {"payload", "lines", "0"}) = word("12:30"); });

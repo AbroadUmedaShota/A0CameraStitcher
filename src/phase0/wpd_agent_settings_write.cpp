@@ -172,6 +172,47 @@ std::optional<D810Camera> CameraOfAlias(const std::string& alias) {
 
 WpdAgentV3CameraSettingsControlState Pipe(const D810ControlState& state) { return {state.shown, state.enabled}; }
 
+// Press, State and Panel turn the pipe's enums and the screen's into each other by number (static_cast). The two orders are fixed to each
+// other here, item by item up to the last item and with the number of items, so that an item added to or moved in either of them stops
+// the build instead of turning a press, a step or a row into another one.
+template <typename Enum>
+constexpr std::size_t EnumNumber(Enum value) {
+    return static_cast<std::size_t>(value);
+}
+using PipeItem = WpdAgentV3CameraSettingsItem;
+using PipeStep = WpdAgentV3CameraSettingsStep;
+using PipeRow = WpdAgentV3CameraSettingsRowItem;
+using ScreenStep = D810WriteScreenStep;
+// The item of a press (Press): WpdAgentV3CameraSettingsItem to D810ChoiceItem.
+static_assert(EnumNumber(PipeItem::Iso) == EnumNumber(D810ChoiceItem::Iso), "item order: Iso");
+static_assert(EnumNumber(PipeItem::ShutterSpeed) == EnumNumber(D810ChoiceItem::ShutterSpeed), "item order: ShutterSpeed");
+static_assert(EnumNumber(PipeItem::Aperture) == EnumNumber(D810ChoiceItem::Aperture), "item order: Aperture");
+static_assert(EnumNumber(PipeItem::WhiteBalance) == EnumNumber(D810ChoiceItem::WhiteBalance), "item order: WhiteBalance");
+static_assert(EnumNumber(PipeItem::Metering) == EnumNumber(D810ChoiceItem::Metering), "item order: Metering");
+static_assert(EnumNumber(PipeItem::Metering) + 1U == kD810ChoiceItemCount, "item order: Metering is the last item");
+static_assert(kWpdAgentV3CameraSettingsItemNames.size() == kD810ChoiceItemCount, "item order: the number of items");
+// The step of the screen (State): D810WriteScreenStep to WpdAgentV3CameraSettingsStep.
+static_assert(EnumNumber(ScreenStep::Idle) == EnumNumber(PipeStep::Idle), "step order: Idle");
+static_assert(EnumNumber(ScreenStep::ReadingForPlan) == EnumNumber(PipeStep::ReadingForPlan), "step order: ReadingForPlan");
+static_assert(EnumNumber(ScreenStep::Confirming) == EnumNumber(PipeStep::Confirming), "step order: Confirming");
+static_assert(EnumNumber(ScreenStep::Writing) == EnumNumber(PipeStep::Writing), "step order: Writing");
+static_assert(EnumNumber(ScreenStep::Rereading) == EnumNumber(PipeStep::Rereading), "step order: Rereading");
+static_assert(EnumNumber(ScreenStep::ReadingForPanel) == EnumNumber(PipeStep::ReadingForPanel), "step order: ReadingForPanel");
+static_assert(EnumNumber(ScreenStep::ReadingForChosen) == EnumNumber(PipeStep::ReadingForChosen), "step order: ReadingForChosen");
+static_assert(EnumNumber(PipeStep::ReadingForChosen) + 1U == kWpdAgentV3CameraSettingsStepNames.size(), "step order: the last step");
+// The rows of the panel (Panel): the place of a row in the screen's PanelRows to WpdAgentV3CameraSettingsRowItem. PanelRows puts the two
+// rows that are only read first (exposure mode, then ISO auto control), then the five that may be picked in the order of kD810ChoiceItems.
+constexpr std::size_t kReadOnlyPanelRows = 2;
+static_assert(EnumNumber(PipeRow::ExposureMode) == 0U, "row order: ExposureMode");
+static_assert(EnumNumber(PipeRow::IsoAuto) == 1U, "row order: IsoAuto");
+static_assert(EnumNumber(PipeRow::Iso) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Iso), "row order: Iso");
+static_assert(EnumNumber(PipeRow::ShutterSpeed) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::ShutterSpeed), "row order: ShutterSpeed");
+static_assert(EnumNumber(PipeRow::Aperture) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Aperture), "row order: Aperture");
+static_assert(EnumNumber(PipeRow::WhiteBalance) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::WhiteBalance), "row order: WhiteBalance");
+static_assert(EnumNumber(PipeRow::Metering) == kReadOnlyPanelRows + EnumNumber(D810ChoiceItem::Metering), "row order: Metering");
+static_assert(EnumNumber(PipeRow::Metering) + 1U == kReadOnlyPanelRows + kD810ChoiceItemCount, "row order: Metering is the last row");
+static_assert(kWpdAgentV3CameraSettingsRowItemNames.size() == kReadOnlyPanelRows + kD810ChoiceItemCount, "row order: the number of rows");
+
 // The screen, its record and the Live hold of its panel, behind the functions of the boundary.
 class Impl {
 public:
@@ -248,7 +289,9 @@ public:
             if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         case Action::DiscardPlan:
-            if (!(screen_->View() && screen_->ViewSerial() == request.seen_view_serial)) return refuse(Code::SeenSerialChanged);
+            // The same as a confirm: only a confirmation that stands must be the one the operator saw. With none standing the press is
+            // taken, the screen's discard does nothing, and the line is the screen's status line, as the preview's discard button.
+            if (screen_->ConfirmationShown() && screen_->ViewSerial() != request.seen_view_serial) return refuse(Code::SeenSerialChanged);
             break;
         default: break;
         }
