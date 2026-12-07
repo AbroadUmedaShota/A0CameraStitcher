@@ -58,6 +58,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly RelayCommand _openSettings;
     private readonly RelayCommand _closeSettings;
     private readonly WpdCameraSettingsPanelViewModel _settingsPanel;
+    private readonly WpdCalibrationViewModel _calibrationPage;
+    private bool _calibrationWasActive;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _pollLifetime;
     private long _generation;
@@ -98,7 +100,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
         : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
             : throw new ArgumentException("The product capture stage requires the real Agent lifecycle.", nameof(host)),
-            new WpdLiveStageOptions())
+            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder())
     {
     }
 
@@ -106,17 +108,19 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal WpdCaptureStageViewModel(IWpdCameraAgentClientV3 client, string syntheticLocalApplicationData,
         Func<byte[], ImageSource?>? decoder = null, WpdLiveStageOptions? options = null)
         : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
-            (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder })
+            (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder },
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData))
     {
     }
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host, string syntheticLocalApplicationData, WpdLiveStageOptions options)
-        : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options)
+        : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options,
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData))
     {
     }
 
     private WpdCaptureStageViewModel(IWpdCameraAgentClientV3? client, WpdCameraAgentLifecycleV3? host,
-        WpdPairReviewService reviews, WpdLiveStageOptions options)
+        WpdPairReviewService reviews, WpdLiveStageOptions options, WpdCalibrationImageFiles calibrationImages)
     {
         _client = client;
         _host = host;
@@ -132,26 +136,51 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _release = new AsyncRelayCommand<WpdV3Hold>(ReleaseAsync, CanRelease);
         _approve = new AsyncRelayCommand(ApproveAsync, () => CanApprove);
         _prepareRecordingDestination = new AsyncRelayCommand(PrepareRecordingDestinationAsync, () => CanPrepareRecordingDestination);
-        _live = new AsyncRelayCommand(LiveAsync, () => IsPreparationVisible && ReadyForAgentPress && AgentAllows(LivePress));
+        _live = new AsyncRelayCommand(LiveAsync,
+            () => IsPreparationVisible && !_calibrationPage.IsActive && ReadyForAgentPress && AgentAllows(LivePress));
         _step = new AsyncRelayCommand<string>(StepAsync, direction => ParseDirection(direction) is not null && CanStep);
         _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
             () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));
         _autoAdjust = new AsyncRelayCommand(AutoAdjustAsync, () => CanAutoAdjust);
         _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
-        _calibration = new RelayCommand(() =>
-        {
-            _notice = CalibrationText;
-            OnPropertyChanged(nameof(Notice));
-        }, () => ShowCalibration);
-        _openSettings = new RelayCommand(() => SetSettings(true), () => IsPreparationVisible && !_busy);
+        _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration);
+        _openSettings = new RelayCommand(() => SetSettings(true),
+            () => IsPreparationVisible && !_busy && !_calibrationPage.IsActive);
         _settingsPanel = new WpdCameraSettingsPanelViewModel(this);
         _closeSettings = new RelayCommand(() => SetSettings(false),
             () => IsSettingsVisible && !_busy && !_settingsPanel.HoldsScreen);
+
+        // The calibration page sends through this stage's lock, and only while the screen allows an action.
+        _calibrationPage = new WpdCalibrationViewModel(() => _client, _agentIo,
+            () => !_closing && !_busy && _screenAllowsActions && !RecordingDestinationPreparationActive, calibrationImages)
+        {
+            ProblemReported = OnCalibrationProblemAsync,
+        };
+        _calibrationPage.PropertyChanged += (_, _) =>
+        {
+            DismissResultWhenCalibrationStarts();
+            NotifyControls();
+        };
     }
 
     internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
     internal Func<string?>? ChooseExportFile { get; set; }
+
+    /// <summary>
+    /// Moves the shell to the page that holds the entrance of the calibration. Set by the shell; the result's calibration button
+    /// uses it when the Agent has the calibration.
+    /// </summary>
+    internal Action? ShowCalibrationPage { get; set; }
+
+    /// <summary>The one-button calibration of the Agent. It has no content for an Agent that does not have it.</summary>
+    public WpdCalibrationViewModel Calibration => _calibrationPage;
+
+    /// <summary>False while the calibration flow is open: the capture buttons are not shown then.</summary>
+    public bool IsCaptureControlsVisible => !_calibrationPage.IsActive;
+
+    /// <summary>The result is on the screen, and the calibration flow is not: the flow's page takes the place until it ends.</summary>
+    public bool IsResultPanelVisible => _result is not null && !_calibrationPage.IsActive;
 
     /// <summary>Opens the seam review window for the model it is given, owned by the main window. Set by the window.</summary>
     internal Action<WpdSeamReviewViewModel>? ShowSeamReview { get; set; }
@@ -435,7 +464,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     };
 
     internal string? CaptureBlocker => WpdStage3CaptureControls.CaptureBlocker(_state);
-    internal bool CanCapture => IsPreparationVisible && IsJoinedView && ReadyForAgentPress && !_waitingForCapture &&
+    internal bool CanCapture => IsPreparationVisible && !_calibrationPage.IsActive && IsJoinedView && ReadyForAgentPress && !_waitingForCapture &&
         WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, _state, _displayedPlacementSerial, _screenAllowsActions);
 
     private bool CanOutput => !_closed && !_busy && ShowOutput && _verifiedReview?.Record.State == "Pending";
@@ -516,6 +545,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             {
                 checkpoint = "read camera settings";
                 await ReadCameraSettingsAsync(client, token).ConfigureAwait(true);
+            }
+            // The calibration is read once after connecting, once after an answer to a press (by the page), and here at every
+            // state read while its page is open. An Agent that has none is asked once and not again.
+            if (state is not null && TrustedStage && _calibrationPage.WantsRead && CurrentAgentIsRunning() && !_closing)
+            {
+                checkpoint = "read calibration";
+                await _calibrationPage.ReadAsync(token).ConfigureAwait(true);
             }
             WpdV3CompositeFrameResult? frame = null;
             if (state is not null && IsPreparationVisible)
@@ -657,7 +693,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             while (!_trustLost && !_closing && CurrentAgentIsRunning())
             {
                 var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true ||
-                    _settingsPanel.Busy
+                    _settingsPanel.Busy || _calibrationPage.IsActive
                     ? _options.ActivePollInterval : _options.IdlePollInterval;
                 await _delay(interval, token).ConfigureAwait(true);
                 await PollOnceAsync(token).ConfigureAwait(true);
@@ -691,6 +727,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal async Task ApplyStateAsync(WpdV3StateResult? state, WpdV3CompositeFrameResult? frame = null)
     {
         _state = TrustedStage ? state : null;
+        if (_state is null)
+            _calibrationPage.Reset();
+        else
+            _calibrationPage.SetStage(WpdCameraAgentProtocolV3.Stage);
+        DismissResultWhenCalibrationStarts();
         if (_state is not null && (_focusAlias is not { } alias || !FocusCameras.Contains(alias, StringComparer.Ordinal)))
             _focusAlias = FocusCameras.FirstOrDefault();
         if (_state is not null)
@@ -957,8 +998,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     // The sentence of the old-picture refusal is about the picture; a settings press that named an old panel is
                     // answered by reading the panel again, below.
                     if (!(settings && refusal.Code == SeenSerialChangedCode))
-                        _notice = refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
-                            ? WpdCompositeStageText.PressTableFull : OperationRefused);
+                        _notice = RefusalNotice(refusal);
                     if (capture)
                         _waitingForCapture = false;
                     if (recordingDestinationPreparation)
@@ -1001,6 +1041,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         if (_busy || !CanRetake)
             return;
+        ClearResult();
+        NotifyControls();
+    }
+
+    // The result on the screen is put away, and the same run is not shown again.
+    private void ClearResult()
+    {
         _dismissedRunId = _result?.RunId;
         _result = null;
         _verifiedReview = null;
@@ -1009,8 +1056,61 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
-        NotifyControls();
     }
+
+    // The result's calibration button: with an Agent that has the calibration it goes to the page that holds the entrance, and the
+    // result stays until the flow starts. With an Agent that does not, the screen keeps its old sentence.
+    private void OpenCalibration()
+    {
+        if (_calibrationPage.IsSupported && ShowCalibrationPage is { } show)
+        {
+            show();
+            return;
+        }
+
+        _notice = CalibrationText;
+        OnPropertyChanged(nameof(Notice));
+    }
+
+    // The flow and the result are one path: when the flow starts, the result that was held is put away (the same as a retake), and
+    // the composite that follows the decision arrives as an ordinary result of a new run. A result that arrives while the flow is open
+    // is kept and shown when the flow ends. While a press of the screen is under way the result is left, and this is tried again.
+    private void DismissResultWhenCalibrationStarts()
+    {
+        var active = _calibrationPage.IsActive;
+        if (active && !_calibrationWasActive && _result is not null)
+        {
+            if (_busy)
+                return;
+            ClearResult();
+        }
+
+        _calibrationWasActive = active;
+    }
+
+    private Task OnCalibrationProblemAsync(WpdCalibrationPressProblem problem, WpdV3Refusal? refusal)
+    {
+        switch (problem)
+        {
+            case WpdCalibrationPressProblem.Refused:
+                // The reason of a refused press of the calibration is a line of the rows that the Agent gives after it. Only a refusal
+                // that is not about the press itself has no such line and gets the screen's existing sentence.
+                _notice = refusal is { } refused && refused.ResultCode != WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed
+                    ? RefusalNotice(refused) : string.Empty;
+                NotifyControls();
+                return Task.CompletedTask;
+            case WpdCalibrationPressProblem.AgreementBroken:
+                return StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement);
+            default:
+                _notice = UnconfirmedOperation;
+                NotifyControls();
+                return Task.CompletedTask;
+        }
+    }
+
+    private static string RefusalNotice(WpdV3Refusal refusal) =>
+        refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
+            ? WpdCompositeStageText.PressTableFull : OperationRefused);
 
     private async Task OutputAsync()
     {
@@ -1084,6 +1184,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (_closed)
             return;
         _closed = true;
+        _calibrationPage.Close();
         _pollLifetime?.Cancel();
         _pollLifetime?.Dispose();
         _lifetime.Cancel();
@@ -1153,6 +1254,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _openSettings.NotifyCanExecuteChanged();
         _closeSettings.NotifyCanExecuteChanged();
         _settingsPanel.NotifyHostChanged();
+        _calibrationPage.NotifyScreenChanged();
     }
 
     private ImageSource? TryDecode(byte[] jpeg)
