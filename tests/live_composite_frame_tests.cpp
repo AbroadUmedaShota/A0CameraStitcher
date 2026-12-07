@@ -6,6 +6,8 @@
 //    its pixels, in both mount orientations. The reference and the new functions must both give that value;
 //  - what is not drawn (a condition of the other orientation, a damaged one, frames of another size) is an outcome with a code and a sentence,
 //    and the sentence is the one that the preview shows;
+//  - the pair that the estimate of the live registration reads (when it is fresh, and its snapshot) is the preview's code as it was before it moved
+//    (#437), on fresh, old, future and missing frames;
 //  - the header is read as a file: none of the words that a product Agent must not carry, no #if, no window words (so that the Agent can include it
 //    later), and the scan is shown to see what it is meant to see.
 // Camera free and window free; files only in a temporary folder. Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture
@@ -152,6 +154,55 @@ void Reduction(){
         const auto pair=px::ReduceLivePair(a,b,orientation);
         CHECK(SameImage(old_a,pair.a) && SameImage(old_b,pair.b));
     }
+}
+
+// ---- The pair that the estimate of the live registration reads (#437) ----
+// The preview's LivePairReady and SnapshotLivePair as they were before the move (4475cefd), after the copies under the camera locks: the same statements
+// over frames and times that the test gives. The shared functions (LiveEstimatePairReady, SnapshotReducedLivePair) must answer the same and give the same
+// pixels, on fresh, old, future and missing frames, in both orientations; a refused snapshot leaves what it was given untouched.
+using SteadyTime=std::chrono::steady_clock::time_point;
+bool OldLivePairReady(bool present_a,bool present_b,SteadyTime time_a,SteadyTime time_b,SteadyTime now){
+    const bool stopping=false;   // the window's own flag stays in the window, before the shared rule
+    return !stopping && present_a && present_b && px::PreviewPairFresh(now,time_a,time_b);
+}
+bool OldSnapshotLivePair(const OldPixels& a,const OldPixels& b,SteadyTime time_a,SteadyTime time_b,SteadyTime now,m2::MountOrientation orientation,
+    render::BgrImage& small_a,render::BgrImage& small_b){
+    if(a.bytes.empty() || b.bytes.empty() || !px::PreviewPairFresh(now,time_a,time_b))return false;
+    auto pair=px::ReduceLivePair(a,b,orientation);
+    small_a=std::move(pair.a);small_b=std::move(pair.b);
+    return true;
+}
+void EstimatePair(){
+    using namespace std::chrono_literals;
+    const SteadyTime now=SteadyTime{}+1h;
+    const std::vector<std::pair<SteadyTime,SteadyTime>> times{{now,now},{now-1s,now-500ms},{now-1999ms,now},{now-2s,now},{now,now-2001ms},
+        {now+1ms,now},{now,now+1s},{SteadyTime{},now},{now,SteadyTime{}},{now-10s,now-10s}};
+    size_t fresh=0,stale=0;
+    for(const auto orientation:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180})
+    for(const auto& [time_a,time_b]:times)
+    for(const bool present_a:{true,false})for(const bool present_b:{true,false}){
+        const bool ready=px::LiveEstimatePairReady(present_a,present_b,time_a,time_b,now);
+        CHECK(ready==OldLivePairReady(present_a,present_b,time_a,time_b,now));
+        const auto a=present_a?TexturedFrame(1281,855,1):px::LiveFramePixels{1281,855,{}};
+        const auto b=present_b?TexturedFrame(1281,855,2):px::LiveFramePixels{1281,855,{}};
+        const render::BgrImage untouched{3,2,std::vector<std::uint8_t>(18,7)};
+        render::BgrImage new_a=untouched,new_b=untouched,old_a=untouched,old_b=untouched;
+        const bool taken=px::SnapshotReducedLivePair(a,b,time_a,time_b,now,orientation,new_a,new_b);
+        const bool old_taken=OldSnapshotLivePair(OldOf(a),OldOf(b),time_a,time_b,now,orientation,old_a,old_b);
+        CHECK(taken==old_taken && SameImage(new_a,old_a) && SameImage(new_b,old_b));
+        CHECK(taken==ready);   // with both frames present, ready and the snapshot agree; with one missing, neither is taken
+        if(taken){
+            ++fresh;
+            CHECK(std::max(new_a.width,new_a.height)<=px::kLiveFrameReducedDimension && new_a.width==new_b.width && new_a.height==new_b.height);
+        }else{
+            ++stale;
+            CHECK(SameImage(new_a,untouched) && SameImage(new_b,untouched));
+        }
+        // The window's own pixel type is such a frame type too.
+        render::BgrImage typed_a=untouched,typed_b=untouched;
+        CHECK(px::SnapshotReducedLivePair(OldOf(a),OldOf(b),time_a,time_b,now,orientation,typed_a,typed_b)==taken && SameImage(typed_a,new_a) && SameImage(typed_b,new_b));
+    }
+    CHECK(fresh>0 && stale>0);
 }
 
 // ---- The condition v3, made by the development tool and read by the preview's reader ----
@@ -660,6 +711,7 @@ int main(int argc,char* argv[]){
         if(ReadAll(profile_path).empty())throw std::runtime_error("fixture profile is missing");
         const auto step=[](const char* name){std::cerr<<"["<<name<<"]"<<std::endl;};
         step("reduction");Reduction();
+        step("the pair of the estimate");EstimatePair();
         step("utf-8");Utf8();
         step("header source");SourceOfTheHeader(root);IncludesOfTheHeader(root);
         step("conditions");

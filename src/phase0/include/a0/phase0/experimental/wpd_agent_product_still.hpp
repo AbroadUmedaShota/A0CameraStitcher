@@ -12,7 +12,9 @@
 #include <WpdMtpExtensions.h>
 
 #include <condition_variable>
+#include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace a0::phase0::experimental {
@@ -255,6 +257,9 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
     boundaries.capture_log = host.log;
     boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
+    // "自動調整" (#437): the stage 2 session's button, which estimates only when the main gave it the entrance of the estimate.
+    boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };
+    boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };
     boundaries.capture_closed = [](Stage2Session& stage) {
         using Progress = typename Stage2Session::StillCloseProgress;
         switch (stage.PollStillClose()) {
@@ -273,8 +278,10 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         if (!view) return std::nullopt;
         const auto frozen_runtime = view->runtime;
         try {
-            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline,
-                CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant)};
+            auto setup = CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+            // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
+            setup.estimate_button = stage.EstimateConnected();
+            WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup)};
             using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
             auto verified_review = std::make_shared<std::optional<Review>>();
             WpdAgentStillCaptureJob job;
@@ -333,6 +340,17 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     };
     AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;
+}
+
+// How the worker of the live registration (the estimate and the bake of the live C) runs in the camera agent: at the priority of the one place that
+// every host reads (kLiveRegistrationWorkerPriority), set on the worker's own thread for as long as it runs. The stage 2 session takes it as a
+// boundary (WpdAgentStage2Boundaries::live_worker_run), so that its lanes hold no thread priority of the system.
+[[nodiscard]] inline std::function<void(const std::function<void()>&)> MakeWpdAgentLiveWorkerRun() {
+    return [](const std::function<void()>& run) {
+        std::optional<ScopedThreadPriority> lowered;
+        if constexpr (kLiveRegistrationWorkerPriority == LiveWorkerPriority::below_normal) lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
+        run();
+    };
 }
 
 } // namespace a0::phase0::experimental

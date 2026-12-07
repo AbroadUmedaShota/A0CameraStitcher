@@ -1746,6 +1746,108 @@ void PhotoCorrectionIsDropped(){
     }
 }
 
+// The connection of the worker that every host makes (MakeRuntimeLiveEstimator, LiveRegistrationRangesOfSource; #437): the development preview's own
+// connection of before (MakeLiveEstimator on the runtime's base plan, with the condition's ranges) moved without a change, so that the operator app's
+// camera agent connects the estimate in the same way. Both are given the same job and frames, and what each entrance is given is the same; after P was
+// placed and baked, the plan that is estimated on is still the base plan, not the plan baked for P.
+struct SeenInputs {
+    bool called{false};
+    double left_mm{},top_mm{},pitch_mm{};
+    unsigned grid_width{},grid_height{};
+    std::uint32_t raster_width{},seam_column{},grid_seam_column{},grid_mixing_width_px{};
+    bool limits{false},ranges{false},apply_beyond{false},surface_envelope{false};
+    double envelope_position_mm{},envelope_rotation_deg{},envelope_tilt_deg{},envelope_height_percent{};
+    std::uint32_t omega_margin_px{},guard_px{},band_half_width_px{};
+    const cr::PoseModel* model_b{};
+    std::uint64_t job_id{};
+    bool job_stop{false};
+    unsigned frame_a_width{},frame_b_height{};
+};
+SeenInputs SeenOf(const LiveEstimatorInputs& in){
+    SeenInputs seen;
+    seen.called=true;
+    seen.left_mm=in.grid.left_mm;seen.top_mm=in.grid.top_mm;seen.pitch_mm=in.grid.pitch_mm;seen.grid_width=in.grid.width;seen.grid_height=in.grid.height;
+    seen.raster_width=in.raster.width_pixels;seen.seam_column=in.seam_column;seen.grid_seam_column=in.grid_seam_column;seen.grid_mixing_width_px=in.grid_mixing_width_px;
+    seen.limits=in.limits.has_value();
+    seen.ranges=in.ranges.has_value();
+    if(in.ranges){
+        seen.apply_beyond=in.ranges->apply_beyond_envelope;seen.surface_envelope=in.ranges->surface_envelope.has_value();
+        seen.envelope_position_mm=in.ranges->envelope.position_mm;seen.envelope_rotation_deg=in.ranges->envelope.rotation_deg;
+        seen.envelope_tilt_deg=in.ranges->envelope.tilt_deg;seen.envelope_height_percent=in.ranges->envelope.height_percent;
+        seen.omega_margin_px=in.ranges->omega_margin_px;seen.guard_px=in.ranges->guard_px;seen.band_half_width_px=in.ranges->band_half_width_px;
+    }
+    seen.model_b=in.model_b;
+    seen.job_id=in.job?in.job->id:0;seen.job_stop=in.job && static_cast<bool>(in.job->stop);
+    seen.frame_a_width=in.camera_a?in.camera_a->width:0;seen.frame_b_height=in.camera_b?in.camera_b->height:0;
+    return seen;
+}
+bool SameSeen(const SeenInputs& a,const SeenInputs& b){
+    return a.called && b.called && a.left_mm==b.left_mm && a.top_mm==b.top_mm && a.pitch_mm==b.pitch_mm && a.grid_width==b.grid_width && a.grid_height==b.grid_height &&
+        a.raster_width==b.raster_width && a.seam_column==b.seam_column && a.grid_seam_column==b.grid_seam_column && a.grid_mixing_width_px==b.grid_mixing_width_px &&
+        a.limits==b.limits && a.ranges==b.ranges && a.apply_beyond==b.apply_beyond && a.surface_envelope==b.surface_envelope &&
+        a.envelope_position_mm==b.envelope_position_mm && a.envelope_rotation_deg==b.envelope_rotation_deg && a.envelope_tilt_deg==b.envelope_tilt_deg &&
+        a.envelope_height_percent==b.envelope_height_percent && a.omega_margin_px==b.omega_margin_px && a.guard_px==b.guard_px &&
+        a.band_half_width_px==b.band_half_width_px && a.model_b==b.model_b && a.job_id==b.job_id && a.job_stop==b.job_stop &&
+        a.frame_a_width==b.frame_a_width && a.frame_b_height==b.frame_b_height;
+}
+void RuntimeEstimatorConnection(){
+    const auto condition=MakeCondition(true,Pose{},ex::MountOrientation::normal);
+    LiveRegistrationRuntime::Config config;
+    config.base_pose=Pose{};config.live_enabled=true;config.mount=ex::MountOrientation::normal;config.condition_sha256=kSha;
+    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+    const auto runtime=std::make_shared<LiveRegistrationRuntime>(config,condition.profile.parameters);
+    const auto plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
+    if(plan.skip || !plan.live){Check(false,"plan");return;}
+    runtime->PublishBase(plan);
+    // The ranges of the source: none without a condition v3, the condition's own with one.
+    FixedPreviewSource source;
+    CHECK(!LiveRegistrationRangesOfSource(source));
+    source.loaded_v3=condition;
+    const auto ranges=LiveRegistrationRangesOfSource(source);
+    const auto direct=LiveRegistrationRangesOf(condition.condition.registration);
+    CHECK(ranges.has_value() && ranges->envelope.position_mm==direct.envelope.position_mm && ranges->envelope.rotation_deg==direct.envelope.rotation_deg &&
+        ranges->envelope.tilt_deg==direct.envelope.tilt_deg && ranges->envelope.height_percent==direct.envelope.height_percent &&
+        ranges->surface_envelope.has_value()==direct.surface_envelope.has_value() && ranges->omega_margin_px==direct.omega_margin_px &&
+        ranges->guard_px==direct.guard_px && ranges->band_half_width_px==direct.band_half_width_px && ranges->apply_beyond_envelope==direct.apply_beyond_envelope);
+    CHECK(ranges && ranges->apply_beyond_envelope && ranges->band_half_width_px==256);   // what MakeCondition says
+    // The shared connection and the window's connection of before, side by side.
+    SeenInputs shared_seen,window_seen;
+    const auto shared=MakeRuntimeLiveEstimator(runtime,[&](const LiveEstimatorInputs& in){shared_seen=SeenOf(in);return LiveEstimatorNotConnected(in);},
+        LiveRegistrationRangesOfSource(source));
+    const auto window=MakeLiveEstimator([runtime]{return runtime->BasePlan();},runtime->Design(),[&](const LiveEstimatorInputs& in){window_seen=SeenOf(in);return LiveEstimatorNotConnected(in);},
+        source.loaded_v3?std::optional<LiveRegistrationRanges>(LiveRegistrationRangesOf(source.loaded_v3->condition.registration)):std::nullopt);
+    const auto a=Textured(kW,kH,1),b=Textured(kW,kH,2);
+    LiveJob job;job.id=7;job.kind=LiveJobKind::full;job.full_reason=LiveFullReason::button;job.stop=[]{return false;};
+    const auto shared_outcome=shared(job,a,b),window_outcome=window(job,a,b);
+    CHECK(SameSeen(shared_seen,window_seen));
+    CHECK(shared_seen.ranges && shared_seen.limits && shared_seen.job_id==7 && shared_seen.job_stop && shared_seen.frame_a_width==kW && shared_seen.frame_b_height==kH);
+    CHECK(shared_seen.model_b==&runtime->BasePlan()->live->model_b);
+    CHECK(!shared_outcome.usable && shared_outcome.reasons==window_outcome.reasons);
+    // Without ranges (a source with no condition v3) the entrance is given none, as the window's was.
+    SeenInputs bare_seen;
+    const auto bare=MakeRuntimeLiveEstimator(runtime,[&](const LiveEstimatorInputs& in){bare_seen=SeenOf(in);return LiveEstimatorNotConnected(in);});
+    (void)bare(job,a,b);
+    CHECK(bare_seen.called && !bare_seen.ranges);
+    // P is placed and baked: the plan baked for P is in force for C, and the estimate is still made on the base plan.
+    LiveFrameSource frames;
+    frames.ready=[]{return true;};
+    frames.snapshot=[&](render::BgrImage& x,render::BgrImage& y){x=a;y=b;return true;};
+    const LiveEstimator place=[](const LiveJob&,const render::BgrImage&,const render::BgrImage&){return Estimate(Pose{0.2,-0.1,0.3,1.0,-0.5,0.0});};
+    (void)runtime->RunPass(frames,place);
+    (void)runtime->RunPass(frames,place);
+    const auto base=runtime->BasePlan(),current=runtime->CurrentPlan();
+    CHECK(base && current && current!=base);
+    shared_seen={};window_seen={};
+    (void)shared(job,a,b);(void)window(job,a,b);
+    CHECK(SameSeen(shared_seen,window_seen) && shared_seen.model_b==&base->live->model_b);
+    if(current && base && current->live!=base->live)CHECK(shared_seen.model_b!=&current->live->model_b);
+    // What it refuses: no runtime, no entrance.
+    REJECT(MakeRuntimeLiveEstimator(nullptr,ConnectedLiveEstimatorEntrance()));
+    REJECT(MakeRuntimeLiveEstimator(runtime,LiveEstimatorEntrance{}));
+    // The worker's priority: one value for every host, the development preview's as it has always run (as started).
+    CHECK(kLiveRegistrationWorkerPriority==LiveWorkerPriority::as_started);
+}
+
 int main(){
     try{
         LogSafeText();
@@ -1784,6 +1886,7 @@ int main(){
         Rejects();
         PhotoCorrectionIsDrawnInTheSessionAfterTheShot();
         PhotoCorrectionIsDropped();
+        RuntimeEstimatorConnection();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     try{AppliedSurfaceAtTheSeam();}
     catch(const std::exception& e){++failures;std::cerr<<"unexpected exception in AppliedSurfaceAtTheSeam: "<<e.what()<<'\n';}

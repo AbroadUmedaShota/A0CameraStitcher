@@ -791,4 +791,29 @@ private:
     unsigned hand_checks_running_{};   // hand presses between PrepareHandStep and CommitHandStep
     std::atomic<int> workers_running_{0};
 };
+
+// ---- How a host connects the worker of a session (the same for every host) -------------------------------------------------------------
+// The estimator that the worker of `runtime` runs its jobs with: the plan that it estimates on is the runtime's base plan (the fixed mapping of the
+// frame size, which the host publishes; never the plan baked for P), `entrance` is the estimate itself (given by the host: this header holds no
+// estimate) and `ranges` are what the condition says about the registration (LiveRegistrationRangesOf; without them the estimate answers "not
+// connected"). Throws std::invalid_argument without a runtime or an entrance; a host makes it before its worker exists, so that what it throws is
+// logged and C stays on the fixed mapping.
+[[nodiscard]] inline LiveEstimator MakeRuntimeLiveEstimator(const std::shared_ptr<LiveRegistrationRuntime>& runtime,LiveEstimatorEntrance entrance,
+    std::optional<LiveRegistrationRanges> ranges=std::nullopt){
+    if(!runtime)throw std::invalid_argument("live estimator: no runtime");
+    return MakeLiveEstimator([runtime]{return runtime->BasePlan();},runtime->Design(),std::move(entrance),std::move(ranges));
+}
+// The ranges of the registration of the condition that was read: the condition v3's, or none (a source without a condition v3).
+[[nodiscard]] inline std::optional<LiveRegistrationRanges> LiveRegistrationRangesOfSource(const FixedPreviewSource& source){
+    if(!source.loaded_v3)return std::nullopt;
+    return LiveRegistrationRangesOf(source.loaded_v3->condition.registration);
+}
+
+// The priority that the worker of the live registration (Work: the estimate and the bake) runs at, beside the two camera threads and the loop of C.
+// The one place that every host reads; the host sets it on the worker's thread itself (this header holds no thread priority of the system).
+// as_started: the priority of the thread that started the worker, as the development preview has always run it. below_normal: one step lower, an
+// assumption of the operator app's design for a four-core machine, where the estimate meets the transfers of two cameras; it is decided only after it is
+// seen on the rig.
+enum class LiveWorkerPriority {as_started,below_normal};
+inline constexpr LiveWorkerPriority kLiveRegistrationWorkerPriority=LiveWorkerPriority::as_started;
 }

@@ -220,7 +220,7 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
 // The sentences of the status row of a v8 or v9 record, one per line: the level and why; the position given and what the photos did to
 // it; the pose of B and the surface; the gate and its largest displacement; the warnings and the assessment; the stages the time budget
 // dropped. The window's status row and the pair capture's result of the operator app say these lines and no others.
-// `estimate_button`: see ConfirmedPositionText (the operator app passes false).
+// `estimate_button`: see ConfirmedPositionText (a camera agent with no estimate connected passes false).
 [[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record,bool estimate_button=true){
     using namespace pair_review_detail;
     std::vector<std::string> status;

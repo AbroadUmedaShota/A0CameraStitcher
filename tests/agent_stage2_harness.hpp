@@ -302,14 +302,18 @@ std::string ShaOfFakeJpeg(const std::vector<std::uint8_t>& jpeg) {
 fs::path profile_path;
 const auto kNow = std::chrono::system_clock::time_point{std::chrono::seconds{1800000000}};
 const m2::FixedCompositeSha256 kHash = [](const std::vector<unsigned char>& bytes) { return m2::FixedCompositeBytesSha256(bytes); };
-std::string Policy() {
+// `live`: the condition has registration.live (the limits of the live view are the capture's, a value of these tests), so that a host that has the
+// entrance of the estimate estimates; otherwise live is null, as the stage 2 scenes have always had it.
+std::string Policy(bool live = false) {
+    const std::string limits = "{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
+        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25}";
     return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":5,"
         "\"rotationDeg\":1.5,\"tiltDeg\":2.5,\"heightPercent\":3},"
-        "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
-        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25},"
+        "\"limits\":") + limits + ","
         "\"geometry\":{\"omegaMarginPx\":2,\"guardPx\":72,\"bandHalfWidthPx\":96},\"surfaceEnvelope\":{\"heightMm\":10,\"tiltDeg\":4},"
-        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null},"
-        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}");
+        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":" +
+        (live ? "{\"limits\":" + limits + "}" : std::string("null")) + "},"
+        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}";
 }
 constexpr const char* kRotated = "{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
 int folder_serial = 0;
@@ -344,9 +348,9 @@ ToolCondition MakeToolCondition(const ToolConditionRequest& request) {
         return result;
     }, request);
 }
-// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned.
-void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region) {
-    WriteAll(root / "wpd-registration-policy.json", Policy());
+// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned. `live`: see Policy.
+void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region, bool live = false) {
+    WriteAll(root / "wpd-registration-policy.json", Policy(live));
     if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
     FixedConditionV3Request request;
     request.settings_folder = root;
@@ -359,9 +363,9 @@ void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long,
     Expect(made.made, "the tool made the condition v3: " + made.message);
     Expect(!made.profile_file.empty() && made.profile_file.parent_path() == root, "the profile copy is in the settings folder");
 }
-fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region, bool live = false) {
     const auto root = NewFolder(name);
-    MakeConditionV3In(root, rotated, region);
+    MakeConditionV3In(root, rotated, region, live);
     return root;
 }
 // The profile copy of a settings folder made by MakeSettings (the one file whose name the condition holds; found by trying each file).
@@ -710,5 +714,71 @@ std::string Source(const fs::path& root, const std::string& relative) {
     const auto text = ReadAll(root / relative);
     Expect(!text.empty(), "the source is read: " + relative);
     return StripComments(text);
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// The estimate of the live C (#437) for the scenes that estimate: an entrance of the tests stands in for the estimate (the Agent's main gives
+// the real one; these tests link no estimator, see MapOfThisExecutable of agent_stage2_host_tests.cpp). Its n-th call answers one usable
+// position: the job's base pose moved by n times kScriptedStepMm along x, with a level surface, so that every estimate is told apart from the
+// ones before it. It records why each job ran. While `held`, a call waits inside, as an
+// estimate that takes a while, until it is released or the worker is stopped; a stopped call answers as the estimate does (the reason "stopped").
+using Pose = a0::m2::experimental::content_registration::PoseParameters;
+constexpr double kScriptedStepMm = 0.05;
+struct ScriptedEstimate {
+    std::atomic<int> calls{0};
+    std::atomic<bool> held{false}, hold_expired{false};
+    std::mutex mutex;
+    std::vector<std::optional<LiveFullReason>> reasons;
+    std::optional<LiveFullReason> Reason(int call) {
+        std::lock_guard lock(mutex);
+        if (call < 1 || static_cast<std::size_t>(call) > reasons.size()) return std::nullopt;
+        return reasons[static_cast<std::size_t>(call) - 1];
+    }
+};
+LiveEstimatorEntrance ScriptedEntrance(const std::shared_ptr<ScriptedEstimate>& script) {
+    return [script](const LiveEstimatorInputs& in) {
+        LiveEstimateOutcome outcome;
+        int call = 0;
+        {
+            std::lock_guard lock(script->mutex);
+            script->reasons.push_back(in.job ? in.job->full_reason : std::optional<LiveFullReason>{});
+            call = ++script->calls;
+        }
+        const auto limit = Clock::now() + kCheckHoldLimit;
+        while (script->held) {
+            if (in.stop && in.stop()) {
+                outcome.reasons.emplace_back(kLiveEstimateStoppedReason);
+                return outcome;
+            }
+            if (Clock::now() >= limit) {
+                script->hold_expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!in.job) {
+            outcome.reasons.emplace_back("no-job");
+            return outcome;
+        }
+        outcome.usable = true;
+        outcome.pose = in.job->base_pose;
+        outcome.pose.tx_mm += kScriptedStepMm * call;
+        return outcome;
+    };
+}
+// The position that the n-th call answers for a condition of base pose `base`.
+m2::RegisteredMapping ScriptedMapping(const Pose& base, int call) {
+    m2::RegisteredMapping mapping{base, {}, std::nullopt};
+    mapping.pose.tx_mm += kScriptedStepMm * call;
+    return mapping;
+}
+Pose BasePoseOf(const fs::path& folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    Expect(source.loaded_v3.has_value() && source.loaded_v3->condition.registration.live.has_value(), "the condition has registration.live");
+    return source.loaded_v3 ? source.loaded_v3->condition.base_pose : Pose{};
+}
+WpdAgentStage2Boundaries EstimateBoundaries(const fs::path& folder, const std::shared_ptr<ScriptedEstimate>& script) {
+    auto boundaries = Boundaries(folder);
+    boundaries.live_estimate = ScriptedEntrance(script);
+    return boundaries;
 }
 }  // namespace
