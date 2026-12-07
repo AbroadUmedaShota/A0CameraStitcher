@@ -236,8 +236,8 @@ inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& bounda
 }
 
 // The freezing of a pair capture: the frozen view of the session, the request of `purpose` and the job that the session runs and finishes.
-// The same for every purpose (the capture path does not change for a calibration shot); a calibration shot gives no verified review, so
-// the frozen runtime ends its capture at the finish.
+// The same for every purpose (the capture path does not change for a calibration shot). Only a pair capture gives its verified review to
+// the frozen runtime (ShouldApplyVerifiedReview); for every other purpose the frozen runtime ends its capture at the finish.
 template<class Stage2Session, class ReadRegistration, class MapDigest>
 [[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCapture(Stage2Session& stage, const record_store::RunId& id,
     const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial,
@@ -288,11 +288,11 @@ template<class Stage2Session, class ReadRegistration, class MapDigest>
             }
             return completion;
         };
-        job.finish = [&stage, frozen_runtime, verified_review](const WpdAgentStillCaptureCompletion&) {
+        job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {
             stage.EndStillClose();
             if (!frozen_runtime) return;
             try {
-                if (*verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
+                if (ShouldApplyVerifiedReview(purpose) && *verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
                 else frozen_runtime->EndCapture();
             } catch (...) {
                 frozen_runtime->EndCapture();

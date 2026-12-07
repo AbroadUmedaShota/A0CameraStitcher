@@ -134,8 +134,38 @@ struct WpdAgentStillCaptureSetup {
 // ADR-0050 item (d)); the two calibration shots are ordinary pair captures otherwise. `calibration_decided` is never a shot: it labels the
 // composite that the stage 4 desk makes after the person decides.
 enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, calibration_decided };
-[[nodiscard]] constexpr bool ShouldComposeAtCapture(WpdAgentCapturePurpose purpose) { return purpose == WpdAgentCapturePurpose::pair; }
-[[nodiscard]] constexpr bool ShouldMeasureTilt(WpdAgentCapturePurpose purpose) { return purpose == WpdAgentCapturePurpose::pair; }
+// Each answer below names every purpose in a switch with no default, so that a purpose added later (a one-camera capture) is answered
+// here on purpose and not by a fallback.
+[[nodiscard]] constexpr bool ShouldComposeAtCapture(WpdAgentCapturePurpose purpose) {
+    switch (purpose) {
+    case WpdAgentCapturePurpose::pair: return true;
+    case WpdAgentCapturePurpose::calibration_mat:
+    case WpdAgentCapturePurpose::calibration_drawing:
+    case WpdAgentCapturePurpose::calibration_decided: return false;
+    }
+    return false;
+}
+[[nodiscard]] constexpr bool ShouldMeasureTilt(WpdAgentCapturePurpose purpose) {
+    switch (purpose) {
+    case WpdAgentCapturePurpose::pair: return true;
+    case WpdAgentCapturePurpose::calibration_mat:
+    case WpdAgentCapturePurpose::calibration_drawing:
+    case WpdAgentCapturePurpose::calibration_decided: return false;
+    }
+    return false;
+}
+// The verified report of a capture is given to the live view for a pair capture only, as the development preview does: its recalibration
+// never moves the live view with a composite. A calibration shot is not composed when it is captured, and after a decision the position
+// comes from the changed condition and the one estimate after it (AGENTS.md (c)), not from the decided composite.
+[[nodiscard]] constexpr bool ShouldApplyVerifiedReview(WpdAgentCapturePurpose purpose) {
+    switch (purpose) {
+    case WpdAgentCapturePurpose::pair: return true;
+    case WpdAgentCapturePurpose::calibration_mat:
+    case WpdAgentCapturePurpose::calibration_drawing:
+    case WpdAgentCapturePurpose::calibration_decided: return false;
+    }
+    return false;
+}
 
 // How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.
 enum class WpdAgentCalibrationShotEnd { complete, stopped_after_originals, failed };

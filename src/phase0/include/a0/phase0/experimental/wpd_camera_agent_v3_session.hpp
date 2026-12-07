@@ -805,9 +805,12 @@ public:
 
     // The composite the desk made (purpose calibration_decided, or calibration_drawing for a shot that only a deadline or a hold stopped),
     // shown as the capture's result (status Ended). The calibration shot that is accepted clears the result before it (ClearCaptureResult).
-    void ShowCalibrationResult(WpdAgentV3Result result, WpdAgentCapturePurpose purpose) {
+    // `seam_view`: the answer to seamView of that composite (the desk's tick gives it with the result), as FinishCapture keeps a pair's.
+    void ShowCalibrationResult(WpdAgentV3Result result, WpdAgentCapturePurpose purpose,
+        std::optional<WpdAgentV3SeamView> seam_view = std::nullopt) {
         capture_result_ = std::move(result);
         result_purpose_ = purpose;
+        seam_view_ = std::move(seam_view);
     }
     void ClearCaptureResult() {
         capture_result_.reset();

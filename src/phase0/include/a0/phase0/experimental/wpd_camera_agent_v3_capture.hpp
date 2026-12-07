@@ -753,10 +753,12 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
 // The composite of a calibration's drawing pair, after the decision or after a shot that only a deadline or a hold stopped: the same
 // wpd_agent_still_capture_detail::Compose as a pair capture (so the same photo correction and the same result rows), on the two verified
 // originals of `shot`, into the review folder of its run. No camera. `io.verified_review` gets the record (the desk hands it to the live view
-// on the host thread). The result's run id is the shot's.
+// on the host thread). The result's run id is the shot's. `seam_view`: the answer to seamView of the composite, made by the same Compose as
+// for a pair capture; empty when no composite was saved.
 [[nodiscard]] inline WpdAgentV3Result ComposeCalibrationPair(const WpdAgentCalibrationShot& shot, const WpdAgentStillCaptureSetup& setup,
-    WpdAgentStillClock::time_point deadline, const WpdAgentStillCaptureBoundaries& io) {
+    WpdAgentStillClock::time_point deadline, const WpdAgentStillCaptureBoundaries& io, std::optional<WpdAgentV3SeamView>& seam_view) {
     using namespace wpd_agent_still_capture_detail;
+    seam_view.reset();
     if (!shot.run || shot.end == WpdAgentCalibrationShotEnd::failed)
         throw std::logic_error("a calibration pair without its verified originals cannot be composed");
     const auto id = records::RunId::Check(shot.run->Path().filename().string());
@@ -784,8 +786,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     WpdAgentStillCaptureRequest request{*id, {shot.originals[0].alias, shot.originals[1].alias}, shot.registration_digest, deadline, setup,
         WpdAgentCapturePurpose::calibration_decided};
     try {
-        Compose(request, *shot.run, pair, result, io);
+        Compose(request, *shot.run, pair, result, seam_view, io);
     } catch (...) {
+        seam_view.reset();
         AppendRows(result, ResultReason::SaveUnavailable);
     }
     if (shot.hold_up) AppendRows(result, ResultReason::HoldNotice);

@@ -80,6 +80,7 @@ inline constexpr std::chrono::seconds kWpdAgentRecalibrationLifetimeNeed =
 struct WpdAgentRecalibrationTick {
     bool resume_live{};                                                  // the flow said resume_live
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;   // to ShowCalibrationResult
+    std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
     std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;  // to the live view, on the host thread
     bool condition_written{};                                            // a revision was written: the mark was read again
 };
@@ -499,6 +500,7 @@ public:
                     if (!work.mark_recorded) Log("recalibration_decided_composite composed_on_unchecked_record=0");
                 }
                 tick.composed.emplace(std::move(result), compose_purpose_);
+                tick.seam_view = std::move(work.seam_view);
             }
             tick.verified_review = std::move(work.verified_review);
             tick.resume_live = Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr) ||
@@ -569,6 +571,7 @@ private:
         std::vector<WpdAgentV4CalibrationImage> images;
         std::optional<RecalibrationConfirmResult> confirm;
         std::optional<WpdAgentV3Result> composed;
+        std::optional<WpdAgentV3SeamView> seam_view;
         std::optional<a0::m2::experimental::SavedFixedCompositeRegistration> verified_review;
         bool mark_recorded{};   // the record of a composite made on an unchecked calibration was written in the run
     };
@@ -795,7 +798,7 @@ private:
             io.verified_review = [&work](const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
                 work.verified_review.emplace(record);
             };
-            work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io);
+            work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, work.seam_view);
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
             if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(mark) && shot.run)
                 work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, mark);
