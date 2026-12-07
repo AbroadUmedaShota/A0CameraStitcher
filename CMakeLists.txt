@@ -2712,7 +2712,10 @@ if(BUILD_TESTING)
                 a0_m2_fixed_composite_condition_writer a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_phase0_record_store_test_root
                 a0_phase0_record_store_settings a0_wpd_live_view_transfer a0_live_view_map_nominal advapi32 ole32 shell32 windowscodecs PortableDeviceGuids)
             if("a0_agent_stage4_recalibration_tests" IN_LIST A0_M2_STILL_REVIEW_ALLOWED_USERS)
-                add_executable(a0_agent_stage4_recalibration_tests tests/agent_stage4_recalibration_tests.cpp)
+                # Two sources: the desk's way and the tables, with main, and the rows at the head of the answer to `calibration` (the refusal row,
+                # a failed shot's rows, #439), which main runs as RunRecalibrationRowsScenes. No new target is made.
+                add_executable(a0_agent_stage4_recalibration_tests tests/agent_stage4_recalibration_tests.cpp
+                    tests/agent_recalibration_rows_tests.cpp)
                 target_include_directories(a0_agent_stage4_recalibration_tests PRIVATE src/phase0/include src/m2/include src/common/include tests)
                 target_compile_definitions(a0_agent_stage4_recalibration_tests PRIVATE UNICODE _UNICODE NOMINMAX)
                 target_link_libraries(a0_agent_stage4_recalibration_tests PRIVATE ${a0_agent_stage4_test_libraries})
