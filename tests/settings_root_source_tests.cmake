@@ -275,9 +275,25 @@ endfunction()
 # What the window keeps and does (wpd_recalibration_ui.hpp), and the statements that its copies repeat.
 set(decided_shared_statements
     "constauto*condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr@SC@"
-    "if(!record.position||!condition||record.position->condition_sha256!=condition->file_sha256)returnstd::nullopt@SC@"
-    "returnrecord.position@SC@"
+    "DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@"
     "constboolsurvives_deadline=selection.loaded&&std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr@SC@")
+# The rule of the position itself is one function (DecidedPairPosition, pair_review_registration.hpp), which the window, its copies and the camera
+# program's decided composite call. The window and each copy hold it with the same three inputs (the condition of the shot, the position at the shot and
+# the condition in force, in decided_shared_statements) and the return of its answer; the function's own text and the Agent's call are held below.
+set(decided_window_return_statement
+    "returna0::phase0::experimental::DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@")
+set(decided_copy_return_statement
+    "returnDecidedPairPosition(record.condition_sha256,record.position,condition)@SC@")
+set(decided_position_rule_statements
+    "DecidedPairPosition(std::string_viewshot_condition_sha256,conststd::optional<a0::m2::experimental::ConfirmedPosition>&position_at_shot,consta0::m2::experimental::LoadedFixedCompositeConditionV3*in_force){if(!in_force)returnstd::nullopt@SC@"
+    "conststd::string_viewat_shot=!shot_condition_sha256.empty()?shot_condition_sha256:(position_at_shot?std::string_view(position_at_shot->condition_sha256):std::string_view{})@SC@"
+    "if(!at_shot.empty()&&at_shot!=in_force->file_sha256)returnConditionOwnConfirmedPosition(*in_force)@SC@"
+    "if(position_at_shot&&position_at_shot->condition_sha256==in_force->file_sha256)returnposition_at_shot@SC@returnstd::nullopt@SC@}")
+# The camera program's side of the same rule: the position of its decided composite is the function's answer for the same three inputs, and the
+# condition of its shot is the selection that the shot was asked for under (wpd_camera_agent_v3_capture.hpp).
+set(decided_agent_statements
+    "setup.position=DecidedPairPosition(shot_condition_sha256,at_shot.position,&*used_condition)@SC@"
+    "shot.condition_sha256=std::get<m2::LoadedFixedCompositeConditionV3>(*loaded).file_sha256@SC@")
 set(decided_window_only_statements
     "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@"
     "m2e::StillReviewRequestrequest{record.originals@LB@0@RB@,record.originals@LB@1@RB@,review_directory,record.sha@LB@0@RB@,record.sha@LB@1@RB@,record.pair_id,*record.geometry,Clock::now()+a0::phase0::experimental::kRecalibrationSampleWindow}@SC@")
@@ -336,6 +352,7 @@ endfunction()
 a0_squeeze("${window}" decided_window_text)
 a0_check_decided_statements("${decided_shared_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
 a0_check_decided_statements("${decided_window_only_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_check_decided_statements("${decided_window_return_statement}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
 a0_read_source("src/phase0/experimental/wpd_dual_preview_ui.hpp" decided_dual_raw)
 a0_squeeze("${decided_dual_raw}" decided_dual_text)
 a0_check_decided_statements("${decided_dual_statements}" "${decided_dual_text}" "wpd_dual_preview_ui.hpp" violations)
@@ -346,6 +363,7 @@ foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_l
     a0_squeeze("${decided_copy_raw}" decided_copy_text)
     a0_check_decided_statements("${decided_shared_statements}" "${decided_copy_text}" "${relative}" violations)
     a0_check_decided_statements("${decided_copy_call}" "${decided_copy_text}" "${relative}" violations)
+    a0_check_decided_statements("${decided_copy_return_statement}" "${decided_copy_text}" "${relative}" violations)
     if(relative STREQUAL "tests/agent_stage4_recalibration_tests.cpp")
         a0_check_decided_statements("${decided_revision_shared_statements}" "${decided_copy_text}" "${relative}" violations)
         a0_check_decided_statements("${decided_recalibration_copy_condition_statement}" "${decided_copy_text}" "${relative}" violations)
@@ -363,6 +381,10 @@ a0_check_decided_statements("${decided_mark_shared_statements}" "${decided_mark_
 # The merge policy: only the branches of a condition v1 and v2 read it, so a copy that gives none makes the picture that the window makes of a v3.
 a0_read_source("src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp" decided_pair_raw)
 a0_squeeze("${decided_pair_raw}" decided_pair_text)
+a0_check_decided_statements("${decided_position_rule_statements}" "${decided_pair_text}" "pair_review_registration.hpp" violations)
+a0_read_source("src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp" decided_agent_raw)
+a0_squeeze("${decided_agent_raw}" decided_agent_text)
+a0_check_decided_statements("${decided_agent_statements}" "${decided_agent_text}" "wpd_camera_agent_v3_capture.hpp" violations)
 string(FIND "${decided_pair_text}" "}elseif(condition_v3){" v3_branch_start)
 string(FIND "${decided_pair_text}" "}else{outcome.skip=selection.reason@SC@" v3_branch_end)
 if(v3_branch_start EQUAL -1 OR v3_branch_end EQUAL -1 OR v3_branch_end LESS v3_branch_start)
@@ -374,14 +396,14 @@ else()
         list(APPEND violations "pair_review_registration.hpp: the branch of a condition v3 reads the merge policy, and the copies in the tests give none")
     endif()
 endif()
-# Blindness of this section: a window that gives no position, a position that is kept whatever the condition, a copy whose call changed, and a v3
-# branch that reads the policy are each seen; the texts as they are pass.
+# Blindness of this section: a window that gives no position, a call of the rule with the condition in force left out, a copy whose call changed, and
+# a v3 branch that reads the policy are each seen; the texts as they are pass.
 a0_count_text("autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@"
     "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@" blind_decided_whole)
 a0_count_text("autocomposed=ComposeWindowPair(selection,request,std::nullopt,survives_deadline)@SC@"
     "autocomposed=ComposeWindowPair(selection,request,RecalibrationDecidedPosition(record,selection),survives_deadline)@SC@" blind_decided_no_position)
-a0_count_text("if(!record.position||!condition)returnstd::nullopt@SC@returnrecord.position@SC@"
-    "if(!record.position||!condition||record.position->condition_sha256!=condition->file_sha256)returnstd::nullopt@SC@" blind_decided_any_condition)
+a0_count_text("DecidedPairPosition(record.condition_sha256,record.position,nullptr)@SC@"
+    "DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@" blind_decided_any_condition)
 a0_count_text("x=ComposePairWithSelection(selection,request,merge_policy,RecalibrationDecidedPosition(record,selection),survives_deadline,true)@SC@"
     "${decided_copy_call}" blind_decided_policy_call)
 a0_count_text("x=${decided_copy_call}@SC@y=${decided_copy_call}@SC@" "${decided_copy_call}" blind_decided_twice)
@@ -394,6 +416,18 @@ endif()
 # seen; the texts as they are pass (twice when the text is written twice).
 a0_count_text("calibration_record->condition_sha256=confirmed?confirmed->condition_sha256:std::string{}@SC@"
     "calibration_record->condition_sha256=pending_condition_sha256@SC@" blind_condition_from_position)
+# The rule of the position and its callers: the condition of the shot taken from the position, the answer not returned, a rule that keeps the position
+# whatever the condition, and an Agent that gives the rule other inputs are each seen.
+a0_count_text("DecidedPairPosition(record.position?record.position->condition_sha256:std::string{},record.position,condition)@SC@"
+    "DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@" blind_call_from_position)
+a0_count_text("x=a0::phase0::experimental::DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@"
+    "returna0::phase0::experimental::DecidedPairPosition(record.condition_sha256,record.position,condition)@SC@" blind_answer_not_returned)
+a0_count_text("if(position_at_shot)returnposition_at_shot@SC@returnstd::nullopt@SC@}"
+    "if(position_at_shot&&position_at_shot->condition_sha256==in_force->file_sha256)returnposition_at_shot@SC@returnstd::nullopt@SC@}" blind_rule_any_condition)
+a0_count_text("setup.position=DecidedPairPosition(shot_condition_sha256,std::nullopt,&*used_condition)@SC@"
+    "setup.position=DecidedPairPosition(shot_condition_sha256,at_shot.position,&*used_condition)@SC@" blind_agent_inputs)
+a0_count_text("returnDecidedPairPosition(record.condition_sha256,record.position,condition)@SC@x@SC@returnDecidedPairPosition(record.condition_sha256,record.position,condition)@SC@"
+    "returnDecidedPairPosition(record.condition_sha256,record.position,condition)@SC@" blind_return_twice)
 a0_count_text("calibration_record->condition_sha256=pending_condition_sha256@SC@x@SC@calibration_record->condition_sha256=pending_condition_sha256@SC@"
     "calibration_record->condition_sha256=pending_condition_sha256@SC@" blind_condition_twice)
 a0_count_text("conststd::string&expected_revision=written_revision_sha256.empty()?position_condition_sha256:written_revision_sha256@SC@"
@@ -403,8 +437,9 @@ a0_count_text("if(plan.compose_pair)RecalibrationStartDecidedComposite(std::stri
 a0_count_text("record.condition_sha256=position_at_shot?position_at_shot->condition_sha256:std::string{}@SC@"
     "record.condition_sha256=shot.condition_sha256@SC@" blind_copy_from_position)
 if(NOT blind_condition_from_position EQUAL 0 OR NOT blind_condition_twice EQUAL 2 OR NOT blind_expected_from_position EQUAL 0 OR
-        NOT blind_written_not_handed_on EQUAL 0 OR NOT blind_copy_from_position EQUAL 0)
-    list(APPEND violations "blindness: the check of the condition of the shot and of the line that names the revision does not tell the statements from changed ones (${blind_condition_from_position} ${blind_condition_twice} ${blind_expected_from_position} ${blind_written_not_handed_on} ${blind_copy_from_position})")
+        NOT blind_written_not_handed_on EQUAL 0 OR NOT blind_copy_from_position EQUAL 0 OR NOT blind_call_from_position EQUAL 0 OR
+        NOT blind_answer_not_returned EQUAL 0 OR NOT blind_rule_any_condition EQUAL 0 OR NOT blind_agent_inputs EQUAL 0 OR NOT blind_return_twice EQUAL 2)
+    list(APPEND violations "blindness: the check of the condition of the shot, of the rule of the position and of the line that names the revision does not tell the statements from changed ones (${blind_condition_from_position} ${blind_condition_twice} ${blind_expected_from_position} ${blind_written_not_handed_on} ${blind_copy_from_position} ${blind_call_from_position} ${blind_answer_not_returned} ${blind_rule_any_condition} ${blind_agent_inputs} ${blind_return_twice})")
 endif()
 a0_count_text("if(survives_deadline&&compose_mark)@SC@" "if(survives_deadline&&compose_mark&&compose_mark->row){" blind_mark_without_row)
 a0_count_text("if(survives_deadline&&compose_mark&&compose_mark->row){a@SC@}if(survives_deadline&&compose_mark&&compose_mark->row){b@SC@}"
