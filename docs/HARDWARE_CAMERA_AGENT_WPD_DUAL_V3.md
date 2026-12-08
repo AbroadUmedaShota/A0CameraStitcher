@@ -396,7 +396,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 - 寿命が足りない時に `compositeNotReady` を使うのは、いつもの撮影の断りと同じ
 - 断った時、Agent は `calibration.rows` の先頭に `refusal` 行を 1 つ置く。文は校正の文の部品の断りの文。この行は 16 行の上限で落とさない（足りない時は後ろの行を落とす ※仮定）。消えるのは、`flowSerial` が進んだ時か、次の `Recalibration` を受けた時。Agent のログには断りの理由の語を 1 行残す（符号は 7 つにまとまるので、理由はログで区別する）
-- WPF は、`Recalibration` の断りでは `code` で `pressRefusals` を引かない。`calibration` を読み直し、断りの行を出す。`code` はログと試験のため（`seenSerialChanged` の文「画面の絵が今の位置より古くなりました…」を校正の画面に出さないため）
+- WPF は、`Recalibration` の断りでは `code` で `pressRefusals` を引かない。`calibration` を読み直し、断りの行を出す。`code` はログと試験のため（`seenSerialChanged` の文「画面の絵が今の位置より古くなりました…」を校正の画面に出さないため）。`Recalibration` 以外の押下を校正が断った時（下の「校正の間のほかの押下」）は、断りの行は無く、v3 のとおり `code` で `pressRefusals` を引く
 
 #### 校正の間のほかの押下
 
@@ -405,11 +405,13 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `phase` | 固定の 11（`StopLive` 以外）・`MoveAfArea`・`CaptureOne` | `StopLive` | `CameraSettings`・`PrepareRecordingDestination` |
 | --- | --- | --- | --- |
 | `idle` | 校正は何もしない | 校正は何もしない | 校正は何もしない |
-| `guide`・`awaitingDrawing` | 各押下の v3 の決まりだけ（校正は断らない） | v3 の決まり。流れは段に残り、撮影の押下は `liveNotRunning` で断る | `captureRunning`。理由の文は校正の文 |
+| `guide`・`awaitingDrawing` | 各押下の v3 の決まりだけ（校正は断らない） | v3 の決まり。流れは段に残り、撮影の押下は `liveNotRunning` で断る | `captureRunning`（線に乗るのは `code` だけ。下の注） |
 | `capturingMat`・`capturingDrawing`・`composing` | `captureRunning`（いつもの撮影の途中と同じ） | v3 の決まり（撮影の途中は受ける） | `captureRunning` |
-| `computing`・`result`・`committing` | `captureRunning`。理由の文は校正の文 | v3 の決まり（ライブは止まっているので `liveNotRunning`） | `captureRunning`。理由の文は校正の文 |
+| `computing`・`result`・`committing` | `captureRunning`。理由の文は校正の文 | v3 の決まり（ライブは止まっているので `liveNotRunning`） | `captureRunning`（線に乗るのは `code` だけ。下の注） |
 
 - `state` の `presses[]` と `capture.allowed` は、撮影・合成の間は今の `capture` の枝のまま（校正の撮影も同じ道を通る）。`computing`・`result`・`committing` の間は、`StopLive` 以外の行が全部 `allowed` 偽で、`reason` は校正の文。案内の間は v3 のまま
+- 右の列の `CameraSettings`・`PrepareRecordingDestination` を校正が断る時（`idle` 以外の全部の段）、線に乗るのは `PressNotAllowed` の `code`（`captureRunning`）だけで、校正の文を運ぶ欄は無い。2 つとも `presses[]` の表の外で、`calibration.rows` の `refusal` 行も置かない（置くのは `Recalibration` の断りだけ）。WPF はほかの押下と同じに `code` で `pressRefusals` を引き、`captureRunning` の文を出す。`recordingDestinationPreparation` の `reason` も、この間は `captureRunning` の文
+- 校正と設定の書き込みは同じ Agent に組み込めない（`A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION` と `A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE` を両方 ON にすると構成で止まる）。校正を組み込んだ Agent は `CameraSettings` を `UnknownPress` で断るので、右の列で実際に届くのは `PrepareRecordingDestination` だけ。校正を組み込んでいない Agent では、校正は何も断らない
 - 案内の間に `CameraSettings` を断るのは、マットの組と図面の組の間で露出が変わると、校正が比べる 2 組の写りが変わるため（※推定）。撮影用アプリは、校正の頁を開いている間、撮影のボタンを出さない（画面の決め。線では断らない）
 
 #### 校正の撮影の間と後

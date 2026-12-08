@@ -1102,7 +1102,8 @@ private:
         if (!SupportsCameraSettings()) throw std::runtime_error("camera settings are unavailable");
         // A recording destination preparation owns both cameras (or could not close them): the settings screen is not used meanwhile.
         if (PreparationBlocksControls()) return Code::LiveRunning;
-        // An open calibration refuses the settings screen (captureRunning; the calibration's sentence is in its state).
+        // An open calibration refuses the settings screen with captureRunning. Only the code goes on the pipe: no field carries the
+        // calibration's sentence, and the app shows the sentence of hello's refusal table for the code.
         if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return refusal->code;
         const auto now = WpdAgentStillClock::now();
         const auto result = boundaries_.settings_write.press(request, SettingsConditions(), now);
