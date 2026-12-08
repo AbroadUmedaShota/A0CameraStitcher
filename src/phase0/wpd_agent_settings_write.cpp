@@ -233,12 +233,17 @@ public:
 
     WpdAgentV3CameraSettings State(const Conditions& cond) {
         const auto host = Host(cond);
-        const auto controls = D810SettingsControls(*screen_, live_, host, /*confirm_drawn=*/true);
+        auto controls = D810SettingsControls(*screen_, live_, host, /*confirm_drawn=*/true);
+        // A capture takes no settings press (Press refuses every one first), and the session marks a recording destination preparation the same
+        // way, as it holds both cameras: the control that closes the panel is then not pressable.
+        if (cond.capture_running) controls.panel_close.enabled = false;
         WpdAgentV3CameraSettings out;
         out.step = static_cast<WpdAgentV3CameraSettingsStep>(screen_->Step());
         out.busy = IsWpdAgentV3CameraSettingsBusyStep(out.step);
         out.capture_held = !screen_->Status().capture_allowed;
-        out.offer = Utf8(screen_->OfferText(host.ready));
+        // The offer is led by the way out exactly when the control that closes the panel is sent as pressable: it is the reason the control that
+        // returns to the preparation gives (that control is the operator app's; the development window has none).
+        out.offer = Utf8(D810OfferWithLeaveHold(screen_->OfferText(host.ready), controls.panel_close.Pressable(), controls.panel_close_label));
         out.notice = Utf8(notice_);
         out.stop_notice = Utf8(stop_notice_);
         const auto button = [](WpdAgentV3CameraSettingsControl control, const std::wstring& label, const D810ControlState& state) {
@@ -421,8 +426,9 @@ public:
     bool CloseFailed() const {
         return screen_->CloseFailed() || (extras_.camera_close_unconfirmed && extras_.camera_close_unconfirmed());
     }
-    // The screen's own sentence for a read or a write that runs (it names no camera, as a reason of the press table may not).
-    std::string BusyText() const { return Utf8(screen_->CaptureRefusalText()); }
+    // The screen's own sentence for the presses that are not a capture while a read or a write runs (it names no camera, as a reason of the
+    // press table may not; the capture row has its own sentence in the table).
+    std::string BusyText() const { return Utf8(screen_->BusyPressRefusalText()); }
     void Stop() { screen_->Stop(); }
 
     bool WaitClosed(std::chrono::milliseconds budget) {

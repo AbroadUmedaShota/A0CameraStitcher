@@ -4477,6 +4477,68 @@ std::size_t LineIndex(const D810WriteScreenView* view, const std::wstring& part)
     return static_cast<std::size_t>(-1);
 }
 // A confirmation of picked values says what the white balance line does not carry over (the line count stays within the window).
+// A camera that cannot be closed after a read ends that read incomplete and holds the screen: Live does not start again and no capture can be
+// taken, whichever read it was. Every result then ends in the same line (the close failure, Live, capture, what to check) and never says that
+// capture is free; the line that the panel read gives about Live when the cameras are fine is not said then. A read that fails for another
+// reason keeps its own lines.
+void ScreenCloseFailsInTheReads() {
+    using Item = D810ChoiceItem;
+    const auto B = D810Camera::B;
+    const std::wstring whole = L"カメラとの接続を閉じられなかったため、ライブは再開できません。撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+    const std::wstring live_line = L"ライブは止まっています。「ライブ再開」で再開できます。";
+    const auto says_the_close = [&](const D810SettingsWriteScreen& screen, const std::string& where) {
+        const auto* view = screen.View();
+        check(screen.CloseFailed() && screen.Step() == D810WriteScreenStep::Idle && view && !view->confirmation && !view->lines.empty() &&
+                view->lines.back() == whole && !Shows(view, L"撮影の止めはありません。") && !Shows(view, live_line),
+            (where + ": the result ends in the line of the close failure, and says neither that capture is free nor that Live can be restarted").c_str());
+        check(view && view->lines.size() <= D810WriteViewMaxLines() && screen.StatusLine() == view->title,
+            (where + ": within the window's line limit, the status line is the title").c_str());
+    };
+    {
+        // The read made for "N 件を書き込む…".
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "close fails in the read of the picks: a pick");
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestChosen(true) && s.WaitIdle() && s.bench.Writes() == 0 && !screen.ConfirmationShown() && screen.Status().capture_allowed,
+            "close fails in the read of the picks: no confirmation, nothing written, the record holds no capture stop");
+        check(screen.View() && screen.View()->title.find(L"書く前の読み取りを最後まで終えられませんでした") == 0, "close fails in the read of the picks: the title");
+        says_the_close(screen, "close fails in the read of the picks");
+    }
+    {
+        // The read that opens the panel: the panel does not open. With the cameras fine, the line about Live is said (a read that failed to open
+        // CAM-B is no close failure) and so is the line that capture is free.
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestPanelOpen(true) && s.WaitIdle() && !screen.PanelOpen() && screen.Status().capture_allowed, "close fails in the read of the panel: the panel does not open");
+        check(screen.View() && screen.View()->title.find(L"設定の画面は開きません") != std::wstring::npos, "close fails in the read of the panel: the title");
+        says_the_close(screen, "close fails in the read of the panel");
+        ScreenBench t(kChosenTable);
+        t.bench.access.open_fail[1] = true;
+        check(t.screen->RequestPanelOpen(true) && t.WaitIdle() && !t.screen->PanelOpen() && !t.screen->CloseFailed(), "open fails in the read of the panel: no close failure");
+        check(Shows(t.screen->View(), live_line) && Shows(t.screen->View(), L"撮影の止めはありません。") && !Shows(t.screen->View(), whole),
+            "open fails in the read of the panel: the line about Live and the line that capture is free are said, not the close failure");
+    }
+    {
+        // The read of a copy.
+        ScreenBench s;
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestCopy(true) && s.WaitIdle() && s.bench.Writes() == 0 && screen.Status().capture_allowed, "close fails in the read of a copy: nothing written");
+        check(screen.View() && screen.View()->title.find(L"両台の設定を読めませんでした。何も書いていません。") == 0, "close fails in the read of a copy: the title");
+        says_the_close(screen, "close fails in the read of a copy");
+    }
+    {
+        // The reread.
+        ScreenBench s;
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(s.Reread() && screen.Status().capture_allowed, "close fails in the reread: the record holds no capture stop");
+        check(screen.View() && screen.View()->title.find(L"読み直しを最後まで終えられませんでした") == 0, "close fails in the reread: the title");
+        says_the_close(screen, "close fails in the reread");
+    }
+}
 void ScreenChosenWhiteBalanceNote() {
     using Item = D810ChoiceItem;
     const auto B = D810Camera::B;
@@ -4503,10 +4565,45 @@ void ScreenChosenFlow() {
         ScreenBench s(kChosenTable);
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "chosen: a pick");
+        {
+            // The operator app's offer line: it is led by the way out (the reason of the control that returns to the preparation), with either name
+            // of the close control, exactly when the control that closes the panel is pressable (the control the host reads, shown and enabled);
+            // otherwise it is the plain offer.
+            const std::wstring label = kD810PanelCloseLabel, restart_label = kD810PanelCloseRestartLabel;
+            check(screen.PanelCloseOffered() && D810LeaveHoldText(label) == L"撮影の準備に戻るには、先に「設定の画面を閉じる」を押してください。" &&
+                    D810LeaveHoldText(restart_label) == L"撮影の準備に戻るには、先に「閉じてライブに戻る」を押してください。",
+                "leave hold: the sentence names the close control");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), true, label) == D810LeaveHoldText(label) + L" " + screen.OfferText(true) &&
+                    D810OfferWithLeaveHold(screen.OfferText(false), true, restart_label) == D810LeaveHoldText(restart_label) + L" " + screen.OfferText(false),
+                "leave hold: the offer is led by the way out when the control that closes the panel is pressable");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), false, label) == screen.OfferText(true),
+                "leave hold: the offer stays plain when the control is not pressable, whatever the screen itself would do");
+            // The control as the host reads it: shown and enabled with the host showing the controls; not shown when it does not (the host cannot
+            // read the state of Live), so that no sentence names a control that is not there.
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto shown_controls = D810SettingsControls(screen, hold, host, true);
+            check(shown_controls.panel_close.Pressable() && shown_controls.panel_close_label == label,
+                "leave hold: the close control stands and can be pressed while the panel stands idle and the host shows the controls");
+            host.shown = false;
+            const auto hidden_controls = D810SettingsControls(screen, hold, host, true);
+            check(screen.PanelCloseOffered() && !hidden_controls.panel_close.shown && !hidden_controls.panel_close.Pressable(),
+                "leave hold: with the host not showing the controls the panel could be closed by the screen, but the control is not pressable");
+        }
         check(!screen.ChosenOffered(false) && screen.ChosenOffered(true) && screen.ChosenOfferText(true).find(L"1 件を書き込む…") != std::wstring::npos, "chosen: offered when ready, and the text says what it does");
         const int opens_a = s.bench.access.opens[0];
         check(screen.RequestChosen(true) && screen.Busy() && !screen.ChosenOffered(true) && !screen.PanelEditable(), "chosen: the read runs");
         check(screen.OfferText(true).find(L"もう一度読んでいます") != std::wstring::npos, "chosen: the offer says it reads again");
+        {
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto running = D810SettingsControls(screen, hold, host, true);
+            check(!screen.PanelCloseOffered() && !running.panel_close.Pressable() &&
+                    D810OfferWithLeaveHold(screen.OfferText(true), running.panel_close.Pressable(), running.panel_close_label) == screen.OfferText(true),
+                "leave hold: a running read keeps the plain offer");
+        }
         check(s.WaitIdle() && screen.Step() == D810WriteScreenStep::Confirming && screen.ConfirmationShown(), "chosen: the confirmation is up");
         check(s.bench.access.opens[0] == opens_a + 1 && s.bench.Writes() == 0 && !s.bench.access.overlap && screen.Status().plan_pending && !screen.Status().plan_confirmed, "chosen: a new read, nothing written, not confirmed");
         const auto* view = screen.View();
@@ -4526,6 +4623,25 @@ void ScreenChosenFlow() {
         const bool logged = std::any_of(s.log.begin(), s.log.end(), [](const auto& line) { return line.find("settings_write_ui_chosen_requested=1 changes=1") != std::string::npos; });
         check(logged && std::none_of(s.log.begin(), s.log.end(), [](const auto& line) { return HasIdentifierShape(line); }), "chosen: logged without identifiers");
         check(screen.RequestPanelReread(true) && s.WaitIdle() && !screen.PanelStale() && screen.Panel()->At(B, Item::Iso).current == 200, "chosen: a reread shows the written value");
+    }
+    {
+        // CAM-B cannot be closed after the read that the run makes before it sends: nothing is sent, and the result names the close failure and
+        // what follows (Live and capture do not come back; look at the body and the USB connection), as stage A does.
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && screen.ConfirmationShown(), "close fails before the write: the confirmation is up");
+        s.bench.access.close_ok[1] = false;
+        check(s.Confirm() && screen.Step() == D810WriteScreenStep::Idle && s.bench.Writes() == 0 && screen.CloseFailed() && screen.Status().capture_allowed,
+            "close fails before the write: nothing was written, the screen holds, the record holds no capture stop");
+        const auto* view = screen.View();
+        const std::wstring closed_text = L"カメラとの接続を閉じられなかったため、ライブは再開できません";
+        check(view && !view->confirmation && view->title.find(L"何も書いていません") == 0 && view->title.find(closed_text) != std::wstring::npos,
+            "close fails before the write: the title says nothing was written, the close failure and that Live does not come back");
+        check(view && screen.StatusLine() == view->title, "close fails before the write: the status line (the Agent's notice) is the title");
+        check(Shows(view, L"止めた理由: ") && Shows(view, L"再送も、前の値への書き戻しもしていません。") &&
+                Shows(view, L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。") && !Shows(view, L"撮影の止めはありません。"),
+            "close fails before the write: the lines say the reason, no resend, that capture does not come back and what to check, and not that capture is free");
+        check(view && view->lines.size() <= D810WriteViewMaxLines(), "close fails before the write: within the window's line limit");
     }
     {
         // Both cameras: the rows follow the steps (CAM-B's shutter speed first, then CAM-A's ISO), the writes go B then A.
@@ -4994,6 +5110,13 @@ void ScreenCancelAndStop() {
         }
         check(s.screen->Busy() && !s.screen->AdmitCapture() && !s.screen->CopyOffered(true) && !s.screen->RereadOffered(true), "screen: busy: nothing else");
         check(!s.screen->CaptureRefusalText().empty(), "screen: busy: the capture refusal says why");
+        {
+            // The press rows that are not a capture say a sentence of their own: the capture refusal speaks of capture only.
+            const auto others = s.screen->BusyPressRefusalText();
+            check(!others.empty() && others != s.screen->CaptureRefusalText() && others.find(L"ほかの操作はできません") != std::wstring::npos &&
+                    others.find(L"撮影") == std::wstring::npos && others.find(L"CAM-") == std::wstring::npos,
+                "screen: busy: the other presses say that nothing else can be done, without naming capture or a camera");
+        }
         s.screen->Stop();
         {
             std::lock_guard lock(mutex);
@@ -5937,6 +6060,7 @@ int main() {
     run("ScreenStatusLineParts", ScreenStatusLineParts);
     run("ScreenPanelLocksAndFailures", ScreenPanelLocksAndFailures);
     run("ScreenChosenFlow", ScreenChosenFlow);
+    run("ScreenCloseFailsInTheReads", ScreenCloseFailsInTheReads);
     run("ScreenChosenWhiteBalanceNote", ScreenChosenWhiteBalanceNote);
     run("ScreenChosenRefusals", ScreenChosenRefusals);
     run("ScreenChosenWorkerFailure", ScreenChosenWorkerFailure);
