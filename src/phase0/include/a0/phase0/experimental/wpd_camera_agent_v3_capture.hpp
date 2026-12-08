@@ -355,20 +355,8 @@ inline WpdAgentV3Measure Measure(double value) {
 // Said in place of a sentence that the pipe's rules do not let through (a camera name, a time of day, a path in it).
 inline constexpr std::string_view kUnshowableText = "この文は表示できませんでした。記録を確かめてください";
 
-// A sentence fitted to the pipe's rule for a text (kWpdAgentMaxTextBytes, UTF-8): cut at a character boundary with "…" when longer.
-// A sentence that the rules for a displayed text still refuse is empty.
-[[nodiscard]] inline std::string FitPipeTextOrEmpty(std::string text) {
-    constexpr std::string_view ellipsis = "\xE2\x80\xA6";
-    if (text.size() > kWpdAgentMaxTextBytes) {
-        auto cut = kWpdAgentMaxTextBytes - ellipsis.size();
-        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) --cut;
-        text.resize(cut);
-        text += ellipsis;
-    }
-    return IsWpdAgentV3DisplayText(text) ? text : std::string{};
-}
-
-// The same, and a fixed sentence in place of one the rules refuse, so that a warning is never lost.
+// FitPipeTextOrEmpty (a sentence fitted to the pipe's rule for a text, or empty) is in wpd_camera_agent_v3_text.hpp, in this namespace.
+// FitPipeText is the same with a fixed sentence in place of one the rules refuse, so that a warning is never lost.
 [[nodiscard]] inline std::string FitPipeText(std::string text) {
     auto fitted = FitPipeTextOrEmpty(std::move(text));
     return fitted.empty() ? std::string(kUnshowableText) : fitted;

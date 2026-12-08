@@ -30,6 +30,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 
 namespace a0::phase0::experimental {
@@ -92,5 +93,23 @@ namespace a0::phase0::experimental {
     if (text.empty()) return allow_empty;
     return IsWpdAgentV3Text(text) && !WpdAgentV2TextMentionsCameraAlias(text);
 }
+
+namespace wpd_agent_still_capture_detail {
+
+// A sentence fitted to the pipe's rule for a text (kWpdAgentMaxTextBytes, UTF-8): cut at a character boundary with an ellipsis (U+2026) when longer.
+// A sentence that the rules for a displayed text still refuse is empty. Shared by the capture (wpd_camera_agent_v3_capture.hpp) and the
+// calibration desk, which must not read the capture's header.
+[[nodiscard]] inline std::string FitPipeTextOrEmpty(std::string text) {
+    constexpr std::string_view ellipsis = "\xE2\x80\xA6";
+    if (text.size() > kWpdAgentMaxTextBytes) {
+        auto cut = kWpdAgentMaxTextBytes - ellipsis.size();
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) --cut;
+        text.resize(cut);
+        text += ellipsis;
+    }
+    return IsWpdAgentV3DisplayText(text) ? text : std::string{};
+}
+
+} // namespace wpd_agent_still_capture_detail
 
 } // namespace a0::phase0::experimental
