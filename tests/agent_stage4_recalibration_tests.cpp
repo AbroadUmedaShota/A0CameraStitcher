@@ -1112,6 +1112,25 @@ bool SameFindings(const std::vector<RecalibrationFinding>& a, const std::vector<
     return true;
 }
 
+// A log line with the number of each clock value (at_s=, total_s= and name_ms=, the way the job and the review report the time of a stage) replaced by
+// T. A value is a word of the line, cut at the next space.
+std::string MaskClockValues(const std::string& line) {
+    std::string masked;
+    std::size_t begin = 0;
+    while (begin <= line.size()) {
+        auto end = line.find(' ', begin);
+        if (end == std::string::npos) end = line.size();
+        const auto word = line.substr(begin, end - begin);
+        const auto equals = word.find('=');
+        const auto key = equals == std::string::npos ? std::string{} : word.substr(0, equals);
+        const bool clock = key == "at_s" || key == "total_s" || (key.size() > 3 && key.ends_with("_ms"));
+        masked += clock ? key + "=T" : word;
+        if (end < line.size()) masked += ' ';
+        begin = end + 1;
+    }
+    return masked;
+}
+
 void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun& agent) {
     const auto& w = window.outcome;
     const auto& a = agent.outcome;
@@ -1126,9 +1145,12 @@ void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun
     }
     Check(w.thumbnail.width == a.thumbnail.width && w.thumbnail.height == a.thumbnail.height && w.thumbnail.bgr == a.thumbnail.bgr, label + ": the same thumbnail, pixel for pixel");
     // The log: the agent's sink cuts a SHA-256 to its first 8 digits (the window's sink does not), so the window's lines are cut by the same function.
-    std::vector<std::string> window_log;
-    for (const auto& line : window.log) window_log.push_back(wpd_agent_recalibration_desk_detail::TagHashes(line));
-    Check(window_log == agent.log, label + ": the same log lines, with a hash given as 8 digits in the agent's");
+    // The lines say how long a stage took (at_s, total_s and every name_ms: the clock of each run); the number of such a value is not compared, and
+    // the rest of the line is.
+    std::vector<std::string> window_log, agent_log;
+    for (const auto& line : window.log) window_log.push_back(MaskClockValues(wpd_agent_recalibration_desk_detail::TagHashes(line)));
+    for (const auto& line : agent.log) agent_log.push_back(MaskClockValues(line));
+    Check(window_log == agent_log, label + ": the same log lines, with a hash given as 8 digits in the agent's");
     for (const auto& line : agent.log) Check(line.find(agent.staging.string()) == std::string::npos, label + ": a log line names no path");
     // The record on disk: the same names, and the same bytes of every file that holds no place; the sample composite as the review writer made it.
     const auto window_files = Files(window.staging);
@@ -1153,6 +1175,31 @@ void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun
     }
 }
 
+// The window's folder sink, with the folder of the sample made the way the Agent's sink makes it. This program links the still review writer that
+// takes a folder that is there and empty (a0_m2_still_review_folder_existing, src/m2/still_review_folder_existing.cpp, taken in by commit 5ac3b4c9),
+// as the camera program does; the window's folder sink only names the place of the sample (RecalibrationFolderSink::SampleReviewFolder) and leaves
+// the making of it to the writer that the development window links (a0_m2_still_review_folder_reserve), which cannot be linked here as well. So the
+// folder is made here, empty, where the window's writer would have made it; everything else is the window's sink.
+class WindowSinkWithReservedReview final : public RecalibrationRecordSink {
+public:
+    explicit WindowSinkWithReservedReview(fs::path staging) : inner_(std::move(staging)) {}
+    bool CreateStaging() override { return inner_.CreateStaging(); }
+    void WriteRecord(std::string_view name, const std::vector<std::uint8_t>& bytes) override { inner_.WriteRecord(name, bytes); }
+    std::optional<RecalibrationSampleOriginals> SampleOriginals(const fs::path& original_a, const fs::path& original_b) override {
+        return inner_.SampleOriginals(original_a, original_b);
+    }
+    fs::path SampleReviewFolder() override {
+        const auto folder = inner_.SampleReviewFolder();
+        if (!fs::create_directory(folder)) throw std::runtime_error("the folder of the sample is there already");
+        return folder;
+    }
+    void Log(std::string line) override { inner_.Log(std::move(line)); }
+    std::vector<std::string> TakeLog() { return inner_.TakeLog(); }
+
+private:
+    RecalibrationFolderSink inner_;
+};
+
 // Runs one scene through both sinks. Returns the agent's outcome (for the confirmation scenes) when a candidate was made.
 std::optional<RecalibrationJobOutcome> RunJobScene(const Sandbox& sandbox, const JobScene& scene, const fs::path& settings, const ps::Frames& frames, unsigned run_number,
     std::vector<std::string>& summary) {
@@ -1163,7 +1210,9 @@ std::optional<RecalibrationJobOutcome> RunJobScene(const Sandbox& sandbox, const
         window.staging = sandbox.Root() / ("window-" + std::to_string(run_number));
         std::stop_source source;
         auto request = SceneRequest(scene, settings, frames, pair_id, window.staging, source);
-        window.outcome = RunRecalibrationJob(request);
+        WindowSinkWithReservedReview sink(request.staging_folder);
+        window.outcome = RunRecalibrationJobCore(request, sink);
+        window.outcome.log_lines = sink.TakeLog();   // what RunRecalibrationJob does after the job
         window.log = window.outcome.log_lines;
     }
     Check(Snapshot(settings) == before, scene.name + ": the window's job leaves the settings folder as it was");
@@ -1462,7 +1511,12 @@ void TestMarkReader(const RecalibrationJobOutcome& base) {
                 auto adjusted = world.outcome->candidate->condition;
                 adjusted.revision.sequence = 3;
                 adjusted.revision.parent_sha256 = world.outcome->candidate->sha256;
+                // A revision of the kind manual_adjustment carries the entered values and the largest seam displacement, and no member of
+                // another kind (fixed_composite_condition_v3.cpp, ValidateChange); the members of the recalibration that it was copied from go.
+                adjusted.revision.change = {};
                 adjusted.revision.change.kind = m2e::FixedCompositeRevisionKind::manual_adjustment;
+                adjusted.revision.change.entered = m2e::FixedCompositeRevisionChangeV3::Entered{1, 0, 0};
+                adjusted.revision.change.maximum_seam_displacement_px = 1;
                 m2e::WriteFixedCompositeConditionV3(world.settings / std::string(m2e::kFixedCompositeRevisionFolderName), adjusted);
                 Check(Active(world.settings) && Active(world.settings)->condition.revision.sequence == 3, "the hand adjustment is the revision in force");
                 ExpectMark(line ? "3: a hand adjustment after a line not met" : "1: a hand adjustment after an unchecked calibration",
@@ -1479,6 +1533,7 @@ void TestMarkReader(const RecalibrationJobOutcome& base) {
         Check(ReadAll(file) == good_mark, "the mark that the confirmation placed is the format's bytes");
         const auto variant = [&](const std::string& label, RecalibrationMarkState expected, const std::function<void(const fs::path& settings, const fs::path& earlier)>& change) {
             const auto copy_root = unchecked.sandbox->Root() / ("variant-" + std::to_string(++number));
+            fs::create_directories(copy_root);   // the copy of a folder makes its last folder only, so the one above it has to be there
             World copy;
             copy.settings = copy_root / "phase0";
             copy.earlier = copy_root / "earlier";
@@ -2347,7 +2402,8 @@ void TestShotEndIsJudgedAlike() {
                                 " stopped=" + (stopped ? "1" : "0") + " hold=" + (hold ? "1" : "0") + " side=" + std::to_string(static_cast<int>(side)));
                         ++compared;
                     }
-    Check(compared == 160, "shot end: every combination was compared");
+    // The shot (2) x the originals (2) x the stop (2) x the hold (2) x the camera side (5) of the loops above.
+    Check(compared == 2U * 2U * 2U * 2U * 5U, "shot end: every combination was compared");
     // The three ends that the design names, by their facts.
     Check(RecalibrationCaptureEndOf({true, true, false, false, false, true}) == RecalibrationCaptureEnd::complete, "shot end: a whole drawing pair is calibrated from");
     Check(RecalibrationCaptureEndOf({true, true, false, false, true, false}) == RecalibrationCaptureEnd::stopped_after_originals,
