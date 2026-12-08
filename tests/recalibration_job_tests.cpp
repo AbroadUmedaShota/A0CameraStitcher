@@ -3029,8 +3029,10 @@ void ConfirmCore(const Pair& pair) {
             CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
         }
         {   // A folder in the place of the file; no marks folder; a plain file in the place of the folder.
-            const auto copy = put("confirm-bad-dir", "");
+            const auto copy = fresh("confirm-bad-dir", keep_settings);
+            fs::remove(marks(copy) / mark_name);   // the copy holds the mark as a file; the file goes and a folder takes its name
             fs::create_directories(marks(copy) / mark_name);
+            CHECK(fs::is_directory(marks(copy) / mark_name));
             CHECK(ReadRecalibrationMarkFromFolders(copy, {}, kHash) == RecalibrationMarkState::unknown);
             const auto none = fresh("confirm-bad-no-folder", keep_settings);
             fs::remove_all(marks(none));
