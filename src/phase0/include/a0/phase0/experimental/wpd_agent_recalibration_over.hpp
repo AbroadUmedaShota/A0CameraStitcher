@@ -11,7 +11,8 @@
 //    desk keeps the refusal row and logs the flow's word, WpdAgentRecalibrationDesk::Refused);
 //  - the rows that say why a failed shot failed, given to the desk with the end of the shot;
 //  - the presses of the rest of the program judged in their kind (RecalibrationJudgeOtherPress);
-//  - the mark in force given to a pair capture's job at its press.
+//  - the mark of the condition in force given to a pair capture's job at its press (the desk reads it again when it is not the one the mark
+//    was read for: WpdAgentRecalibrationDesk::MarkForPair).
 // Every sentence comes from recalibration_text.hpp or from the rows the capture made: none is made here.
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/recalibration_mark.hpp"
@@ -222,15 +223,18 @@ public:
     }
     [[nodiscard]] bool Composing() const noexcept { return desk_.Composing(); }
 
-    [[nodiscard]] WpdAgentStillCaptureJob MarkPairJob(WpdAgentStillCaptureJob job) const {
-        return wpd_agent_recalibration_over_detail::WithComposedOnUncheckedMark(std::move(job), desk_.MarkInForce(), log_);
+    // The mark that the job carries is the one of the condition in force at the press (the desk's MarkForPair), not the one read at the last
+    // `calibration`: the live session may have been restarted under another revision since, with nothing asked of the calibration in between.
+    [[nodiscard]] WpdAgentStillCaptureJob MarkPairJob(WpdAgentStillCaptureJob job) {
+        return wpd_agent_recalibration_over_detail::WithComposedOnUncheckedMark(std::move(job), desk_.MarkForPair(condition_seen_), log_);
     }
 
     void Stop() noexcept { desk_.RequestStop(); }
     void Wait() { desk_.Wait(); }
 
 private:
-    // The facts of a step. The mark is read again when the condition that the live session read changed since the last facts.
+    // The facts of a step. The mark is read again, for the condition that the session now reads, when that condition changed since the last
+    // facts. The desk keeps the condition with the mark (RefreshMark), so what it is used for does not depend on this being called in time.
     WpdAgentRecalibrationFacts Facts(const WpdAgentRecalibrationSessionFacts& session) {
         bool lifetime = false;
         if (connected_) {
@@ -244,7 +248,7 @@ private:
         facts.position_set_by_hand = session.position_set_by_hand;
         if (facts.flow.condition_sha256 != condition_seen_) {
             condition_seen_ = facts.flow.condition_sha256;
-            desk_.RefreshMark();
+            desk_.RefreshMark(condition_seen_);
         }
         return facts;
     }

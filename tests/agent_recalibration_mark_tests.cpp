@@ -16,6 +16,9 @@
 //    mark, a write that did not hold), and what each of the two says about the composite that follows. They agree except where the file
 //    says so: when a revision was reported written and another one is in force, the agent says `unknown` and the window says the mark of
 //    the revision in force. Neither shows a composite that claims a checked calibration when the revision written cannot be read.
+//  - The mark of an ordinary pair capture, the window and the agent's boundary side by side (the reading 48, M1 and M2): with Live not
+//    restarted, restarted under another revision with nothing asked of `calibration` since, and with it asked, the two say the same; the desk
+//    keeps the condition its mark was read for together with the mark, also after a revision was written and before the session reads it.
 //  - The state of the session while the calibration holds the cameras (MEDIUM-1): in the stages computing, result and committing, with the
 //    holds unreadable or a hold up, State() answers a state that CheckWpdAgentV3State accepts, with the code of the holds and the calibration's
 //    sentence. While the desk composes the capture is shown as running, with the calibration's code.
@@ -55,6 +58,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -496,6 +500,7 @@ public:
                 *rs::ProfileSha256::Check(profile), ps::Hash());
         };
         b.read_mark = [this] {
+            ++mark_reads_;
             if (after_write_ && !after_write_done_ &&
                 Exists(settings_ / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(2))) {
                 after_write_done_ = true;
@@ -527,6 +532,8 @@ public:
         b.thread_count = 2;
         b.log = [this](std::string_view line) { AddLog(line); };
         desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(b));
+        // What the boundary over the desk does when the session first gives a condition (WpdAgentRecalibrationOver::Facts): the mark is read for it.
+        desk->RefreshMark(facts.flow.condition_sha256);
     }
     ~DeskWorld() { desk.reset(); }
     DeskWorld(const DeskWorld&) = delete;
@@ -591,6 +598,7 @@ public:
     [[nodiscard]] const std::string& AfterWriteError() const { return after_write_error_; }
     [[nodiscard]] const rs::RecordRun& DrawingRun() const { return *drawing_run_; }
     [[nodiscard]] int ConditionReads() const { return condition_reads_.load(); }
+    [[nodiscard]] int MarkReads() const { return mark_reads_.load(); }
     [[nodiscard]] const std::optional<m2e::LoadedFixedCompositeConditionV3>& Earlier() const { return earlier_; }
 
     WpdAgentRecalibrationFacts facts;
@@ -614,6 +622,7 @@ private:
     std::optional<rs::RecordRun> mat_run_, drawing_run_;
     WpdAgentStillCaptureSetup setup_;
     std::atomic<int> condition_reads_{0};
+    std::atomic<int> mark_reads_{0};
     std::mutex log_mutex_;
     std::vector<std::string> log_;
 };
@@ -653,7 +662,7 @@ void SceneDecidedComposeMarkOf() {
         "judge: a revision read again when nothing says which was written is unknown");
     // Nothing was written. The composite is made with the condition in force when the composing began (every decision reads it), or with the
     // shot's own condition when that could not be read. The mark read stands only when it was read for that condition (`mark_for`: the condition
-    // that the session had read when the desk's mark was last read); a revision in force that is another one than the shot's (written by another
+    // that the desk keeps with its mark, WpdAgentRecalibrationDesk::MarkConditionSha256); a revision in force that is another one than the shot's (written by another
     // tool while the result was on the screen) has a mark that this desk did not read.
     const std::string at_shot(64, 'f');
     const std::string elsewhere(64, 'e');
@@ -668,6 +677,12 @@ void SceneDecidedComposeMarkOf() {
         "judge: nothing written, the revision in force is not the one of the shot: unknown");
     Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, loaded->file_sha256, elsewhere), RecalibrationMarkState::unknown, true, false),
         "judge: nothing written, the mark was read for another condition than the one the composite is made with: unknown");
+    // The condition in force was read and is not the shot's, and the mark was read for exactly that condition (not for the shot's): the mark is
+    // the in-force condition's, but the picture is not made by the flow's own shot condition, and the desk does not take that for a match.
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, at_shot, loaded->file_sha256), RecalibrationMarkState::unknown, true, false),
+        "judge: nothing written, the revision in force is not the shot's and the mark was read for the revision in force: still unknown");
+    Check(same(judge_unwritten(RecalibrationMarkState::unchecked, loaded, at_shot, loaded->file_sha256), RecalibrationMarkState::unknown, true, false),
+        "judge: the same with an unchecked mark: unknown, not the mark read");
     Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, loaded->file_sha256, ""), RecalibrationMarkState::unknown, true, false),
         "judge: nothing written, nothing says which condition the mark was read for: unknown");
     Check(same(judge_unwritten(RecalibrationMarkState::not_calibrated, loaded, "", loaded->file_sha256), RecalibrationMarkState::not_calibrated, true, true),
@@ -857,7 +872,7 @@ MarkSays AgentSays(DeskWorld& world) {
 // The agent's judgement with the inputs that the desk gives it (StartCompose of the desk, then the compose branch of Advance): the mark that
 // its reader gives, the condition that its reader gives (the desk reads it for every decision), the sha of the revision that was written, and the
 // sha of the condition that the drawing's shot was taken under.
-// `mark_for`: the condition that the mark was read for (the condition that the session had read at the press). In the ordinary flow it is the
+// `mark_for`: the condition that the mark was read for (the one that the desk keeps with its mark). In the ordinary flow it is the
 // condition of the shot (the flow refuses a shot under another condition), so it is that unless a scene says otherwise.
 MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_records, bool revision_written, std::string_view written_sha,
     std::string_view shot_sha = {}, std::string_view mark_for = {}) {
@@ -874,7 +889,9 @@ MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_
     says.composed = true;
     says.unchecked_row = RecalibrationComposedOnUncheckedRow(decided.mark);
     if (says.unchecked_row) says.state_code = std::string(RecalibrationMarkStateCode(decided.mark));
-    says.earlier_sentence = !decided.condition_reread;
+    // The row `calibration` says "the earlier calibration" only after a revision was written and could not be read again (the desk:
+    // `!work.condition_reread && work.after_writing`); when nothing was written the flow's own sentence stays.
+    says.earlier_sentence = !decided.condition_reread && revision_written;
     return says;
 }
 
@@ -1002,6 +1019,274 @@ void ScenePreviousRevisionInForce(unsigned run_number) {
         // revision that is not the one in force. The window says the mark of the revision in force. The difference is intended.
         CheckSays(label + ", agent, write refused but the shot was taken under another revision",
             AgentSaysByJudgement(settings, earlier_records, false, "", not_in_force), Want(true, "unknown"));
+    }
+}
+
+// =========================================================================================================================================
+// A pair capture's mark: the window and the agent side by side (the reading 48, M1 and M2)
+// =========================================================================================================================================
+// A pair capture pressed in the camera app carries the mark of the calibration in force (ADR-0048, using it in the camera app, 4). Two programs
+// do this: the development window (RecalibrationComposeMarkOfWindow of wpd_recalibration_ui.hpp) and the agent's boundary over the desk
+// (WpdAgentRecalibrationOver::MarkPairJob, which gives the job of the pair capture its mark at the press).
+//
+//  - The window reads the mark again at every session start (RecalibrationRefreshUncheckedMark: once per revision in force) and says the state it
+//    holds only while it was read for the condition that its session reads now (the `mark_sha` that it keeps); otherwise `unknown`.
+//  - The agent used to say the mark that its desk held, whatever the revision in force was. The desk read it again only when the boundary was
+//    given the session's condition, which only a question of `calibration` (or a press of the calibration) gives it. A pair capture pressed after
+//    Live was restarted under another revision, with nothing asked in between, carried the earlier revision's mark. The desk now keeps the
+//    condition that its mark was read for, and a pair capture compares it with the revision in force at the press (the settings are read there,
+//    as the decided composite reads them) and reads the mark again for the revision in force when they differ, which is what the window does at
+//    a session start.
+//  - The window's side is not run: its header holds the window's own types (WindowSession below writes the two functions out again, in the
+//    window's words), so the statements of the window that WindowSession repeats are held in settings_root_source_tests.cmake (section 6; the
+//    statements to add there are in the note that goes with this change).
+//  - The settings are a stand-in (StandInSettings): which revision is in force, the mark of each revision, and whether the reader of the
+//    condition answers. No file is read or written.
+struct StandInSettings {
+    std::string in_force;                                           // the SHA-256 of the revision in force
+    std::map<std::string, RecalibrationMarkState> marks;           // the mark that each revision has
+    bool readable{true};                                            // the reader of the condition in force answers
+    [[nodiscard]] RecalibrationMarkState MarkOfRevisionInForce() const {
+        const auto found = marks.find(in_force);
+        return found == marks.end() ? RecalibrationMarkState::unknown : found->second;
+    }
+};
+
+// The agent's side: the boundary over the desk, with the stand-in settings under its readers (the same wiring as the rows scenes).
+class PairAgent {
+public:
+    PairAgent(const StandInSettings& settings, const m2e::LoadedFixedCompositeConditionV3& model) : settings_(settings), model_(model) {
+        WpdAgentRecalibrationBoundaries b;
+        b.job_sink = [](const rs::RecordRun&) -> std::unique_ptr<RecalibrationRecordSink> { throw std::logic_error("no job starts in these scenes"); };
+        b.confirm_sink = [](const rs::RecordRun&, const std::string&) -> std::unique_ptr<RecalibrationConfirmSink> {
+            throw std::logic_error("no confirmation starts in these scenes");
+        };
+        b.read_mark = [this] {
+            ++mark_reads_;
+            return settings_.MarkOfRevisionInForce();
+        };
+        b.read_condition = [this]() -> std::optional<m2e::LoadedFixedCompositeConditionV3> {
+            if (!settings_.readable) return std::nullopt;
+            auto loaded = model_;
+            loaded.file_sha256 = settings_.in_force;
+            return loaded;
+        };
+        b.compose_pair = [](const WpdAgentCalibrationShot&, const std::optional<m2e::LoadedFixedCompositeConditionV3>&,
+                             WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&) -> WpdAgentV3Result {
+            throw std::logic_error("no composite is made in these scenes");
+        };
+        b.settings_read_folder = fs::path("unread-settings-folder");
+        b.hash = [](const std::vector<unsigned char>&) -> std::string { throw std::logic_error("nothing is hashed in these scenes"); };
+        b.lifetime_permits = [] { return true; };
+        b.utc_now = [] { return std::string(kMeasuredAt); };
+        b.seed = [] { return std::uint64_t{41}; };
+        b.log = [this](std::string_view line) { log_.emplace_back(line); };
+        boundary_ = MakeWpdAgentRecalibrationOver(std::move(b));
+    }
+    // A question of `calibration`: the session gives the condition that its live session reads (the one thing that makes the boundary read the
+    // mark again for it, on its own).
+    void Ask(const std::string& session_condition_sha256) {
+        WpdAgentRecalibrationSessionFacts facts;
+        facts.condition_sha256 = session_condition_sha256;
+        (void)boundary_.state(facts);
+    }
+    // A pair capture pressed: the job that the boundary gives back is run on a made-up composite, and what it says about the mark is read from
+    // the result (the row) and the log (the state's code), as the screen and the log would.
+    [[nodiscard]] MarkSays Press() {
+        log_.clear();
+        WpdAgentStillCaptureJob job;
+        job.run = [](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.kind = WpdAgentV3ResultKind::Composite;
+            return completion;
+        };
+        job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+        auto marked = boundary_.mark_pair_job(std::move(job));
+        Must(static_cast<bool>(marked.run) && static_cast<bool>(marked.finish), "the job keeps its run and its finish");
+        CameraHoldSession holds;
+        WpdAgentStillCaptureControl control;
+        const auto completion = marked.run(holds, control);
+        marked.finish(completion);
+        MarkSays says;
+        says.composed = completion.result.kind == WpdAgentV3ResultKind::Composite;
+        const auto row = RowText(completion.result, "calibrationMark");
+        if (!row.empty()) {
+            says.unchecked_row = row;
+            says.state_code = LoggedPairMarkState();
+        }
+        return says;
+    }
+    [[nodiscard]] int MarkReads() const { return mark_reads_; }
+
+private:
+    // The state that the log names for a pair composite made on an unchecked calibration ("pair_composed_on_unchecked=1 mark_state=<code>").
+    [[nodiscard]] std::string LoggedPairMarkState() const {
+        constexpr std::string_view head = "pair_composed_on_unchecked=1 mark_state=";
+        for (const auto& line : log_)
+            if (line.starts_with(head)) return line.substr(head.size());
+        return "-";
+    }
+    const StandInSettings& settings_;
+    const m2e::LoadedFixedCompositeConditionV3& model_;
+    WpdAgentRecalibrationBoundary boundary_;
+    std::vector<std::string> log_;
+    int mark_reads_{};
+};
+
+// The window's side: what its session keeps (`recal_ui.mark_sha`, `mark_state`) and the two functions that use it, written out again from
+// wpd_recalibration_ui.hpp (RecalibrationRefreshUncheckedMark and RecalibrationComposeMarkOfWindow).
+struct WindowSession {
+    std::string loaded;       // fixed_source.loaded_v3->file_sha256 (empty: no condition v3)
+    std::string mark_sha;     // recal_ui.mark_sha
+    RecalibrationMarkState mark_state{RecalibrationMarkState::not_calibrated};   // recal_ui.mark_state
+    // A session start: the condition is read, and the mark once per revision in force.
+    void SessionStarts(const StandInSettings& settings) {
+        loaded = settings.in_force;
+        if (loaded.empty()) {
+            mark_sha.clear();
+            mark_state = RecalibrationMarkState::not_calibrated;
+            return;
+        }
+        if (loaded == mark_sha) return;
+        mark_sha = loaded;
+        mark_state = settings.MarkOfRevisionInForce();
+    }
+    // A pair capture pressed: the state that the title and the state row go by, `unknown` when the mark was not read for the condition in force.
+    [[nodiscard]] MarkSays PairPress() const {
+        MarkSays says;
+        says.composed = true;
+        const auto mark = WindowComposeMarkOf(mark_sha == loaded ? mark_state : RecalibrationMarkState::unknown);
+        if (mark.row) {
+            says.unchecked_row = *mark.row;
+            says.state_code = mark.state_code;
+        }
+        return says;
+    }
+};
+
+// One scene: Live starts under revision A (the window starts its session; the agent is asked once), then Live is started again under revision B
+// (the window starts a session again and reads the mark for B), and a pair capture is pressed. `ask_again`: the client asks `calibration` once
+// more after the restart. The window and the agent must say the same, and what they say is the mark of B.
+void RunPairMarkScene(const std::string& label, const m2e::LoadedFixedCompositeConditionV3& model, RecalibrationMarkState mark_a,
+    RecalibrationMarkState mark_b, bool restart_under_b, bool ask_again) {
+    const std::string a(64, 'a'), b(64, 'b');
+    StandInSettings settings;
+    settings.in_force = a;
+    settings.marks = {{a, mark_a}, {b, mark_b}};
+    PairAgent agent(settings, model);
+    WindowSession window;
+    window.SessionStarts(settings);
+    agent.Ask(a);
+    if (restart_under_b) {
+        settings.in_force = b;
+        window.SessionStarts(settings);
+        if (ask_again) agent.Ask(b);
+    }
+    const auto reads_before_press = agent.MarkReads();
+    const auto mark_of_live = restart_under_b ? mark_b : mark_a;
+    const auto expected = RecalibrationComposedOnUncheckedRow(mark_of_live)
+        ? Want(true, RecalibrationMarkStateCode(mark_of_live)) : Want(true, "-");
+    const auto from_window = window.PairPress();
+    const auto from_agent = agent.Press();
+    CheckSays(label + ", window", from_window, expected);
+    CheckSays(label + ", agent", from_agent, expected);
+    CheckSays(label + ", agent against window", from_agent, from_window);
+    // The ordinary use stays as it was: no restart, or a question asked after the restart, and the press reads nothing again.
+    if (!restart_under_b || ask_again)
+        Check(agent.MarkReads() == reads_before_press, label + ": the press reads the mark no more than the questions did");
+    // The one read that the press may add is the one for the revision in force, and only when no question gave it the condition.
+    if (restart_under_b && !ask_again)
+        Check(agent.MarkReads() == reads_before_press + 1, label + ": the press read the mark again once, for the revision in force");
+}
+
+void ScenePairMarkWindowAndAgent(unsigned) {
+    const Sandbox sandbox("pair-mark");
+    const auto settings = MakeSettingsIn(sandbox.Settings());
+    const auto model = Active(settings);
+    Must(model.has_value(), "the settings hold a revision (a model for the stand-in's condition)");
+    using M = RecalibrationMarkState;
+    // (a) Live was not restarted: the mark that was read when Live started is the one in force.
+    for (const auto mark : {M::unchecked, M::checked, M::unknown, M::line_not_met, M::not_calibrated})
+        RunPairMarkScene(std::string("pair capture, unchanged, ") + std::string(RecalibrationMarkStateCode(mark)), *model, mark, mark, false, false);
+    // (b) Live was started again under another revision and nothing asked `calibration` since: before the repair the agent said the earlier
+    // revision's mark here. (c) The same with a question asked after the restart.
+    const std::array<std::pair<M, M>, 5> changes{{{M::unchecked, M::checked}, {M::checked, M::unchecked}, {M::checked, M::unknown},
+        {M::unknown, M::checked}, {M::line_not_met, M::not_calibrated}}};
+    for (const auto& [before, after] : changes)
+        for (const bool asked : {false, true})
+            RunPairMarkScene(std::string("pair capture, Live restarted under another revision (") + std::string(RecalibrationMarkStateCode(before)) + " to " +
+                std::string(RecalibrationMarkStateCode(after)) + (asked ? "), calibration asked after the restart" : "), calibration not asked"), *model, before, after,
+                true, asked);
+
+    // The settings cannot be read at the press (the reader answers nothing). The window has no such moment: its condition is the one that its
+    // session read. The agent says the mark that it holds when the session gave it the condition that the mark was read for, and `unknown`
+    // otherwise (it cannot tell which revision is in force).
+    const std::string a(64, 'a');
+    for (const auto mark : {M::checked, M::unchecked}) {
+        const std::string label = std::string("pair capture, settings unreadable, ") + std::string(RecalibrationMarkStateCode(mark));
+        StandInSettings stand_in;
+        stand_in.in_force = a;
+        stand_in.marks = {{a, mark}};
+        PairAgent agent(stand_in, *model);
+        WindowSession window;
+        window.SessionStarts(stand_in);
+        agent.Ask(a);
+        stand_in.readable = false;
+        CheckSays(label + ", the session gave the condition", agent.Press(), window.PairPress());
+        PairAgent never_asked(stand_in, *model);
+        CheckSays(label + ", the session never gave it (the agent cannot tell, the cautious side)", never_asked.Press(), Want(true, "unknown"));
+    }
+}
+
+// The desk keeps the condition that its mark was read for, together with the mark (M2): after a revision was written the mark is that revision's
+// and the desk says so, whatever the session has read, and a pair capture pressed before the session reads the new revision carries that mark.
+void SceneDeskKeepsTheConditionOfItsMark(unsigned first_run_number) {
+    {
+        DeskWorld world(first_run_number, ConditionAnswer::as_is);
+        const std::string session_before = world.facts.flow.condition_sha256;
+        Check(!session_before.empty() && world.desk->MarkConditionSha256() == session_before,
+            "desk keeps the condition: from the first facts the mark is for the condition that the session read");
+        Must(world.ToResult(), "the result is reached");
+        Must(world.DecideUseUnchecked(), "use unchecked is taken");
+        Must(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "the flow ends");
+        const auto active = Active(world.Settings());
+        Check(world.condition_written && active && active->condition.revision.sequence == 2, "desk keeps the condition: the revision r000002 was written");
+        if (!active) return;
+        Check(active->file_sha256 != session_before, "desk keeps the condition: the revision written is not the one the session had read");
+        Check(world.facts.flow.condition_sha256 == session_before, "desk keeps the condition: the session has not read the new revision yet (Live has not started again)");
+        Check(world.desk->MarkInForce() == RecalibrationMarkState::unchecked && world.desk->MarkConditionSha256() == active->file_sha256,
+            "desk keeps the condition: after the write the mark is the written revision's, and the desk says which revision it is for");
+        // A pair capture pressed now: the revision in force is the one the mark is for, so the mark is used with no second read.
+        const auto reads = world.MarkReads();
+        Check(world.desk->MarkForPair(session_before) == RecalibrationMarkState::unchecked,
+            "desk keeps the condition: a pair capture pressed before the session reads the new revision carries the new revision's mark");
+        Check(world.MarkReads() == reads, "desk keeps the condition: the mark that is held is of the revision in force, so it is not read again");
+        Check(world.desk->MarkConditionSha256() == active->file_sha256, "desk keeps the condition: the pair capture left the pair of the mark and its condition as it was");
+    }
+    {
+        // The revision in force is not the one the mark was read for (the reader answers the earlier revision): the mark is read again, for it.
+        DeskWorld world(first_run_number + 10, ConditionAnswer::earlier);
+        Must(world.ToResult(), "the result is reached (the earlier revision is in force for the reader)");
+        Must(world.DecideUseUnchecked(), "use unchecked is taken");
+        Must(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "the flow ends");
+        const auto written = Active(world.Settings());
+        Must(written.has_value() && world.Earlier().has_value(), "the revisions are there");
+        Check(world.desk->MarkConditionSha256() == written->file_sha256, "desk reads again: after the write the mark is the written revision's");
+        const auto reads = world.MarkReads();
+        (void)world.desk->MarkForPair(world.facts.flow.condition_sha256);
+        Check(world.MarkReads() == reads + 1 && world.desk->MarkConditionSha256() == world.Earlier()->file_sha256,
+            "desk reads again: the revision in force is another one than the mark's, so the mark is read again, once, and kept with that revision");
+    }
+    {
+        // The settings cannot be read: only the condition that the session last gave can stand for the one in force.
+        DeskWorld world(first_run_number + 20, ConditionAnswer::empty);
+        const auto held = world.desk->MarkInForce();
+        const auto reads = world.MarkReads();
+        Check(world.desk->MarkForPair(world.facts.flow.condition_sha256) == held, "desk, settings unreadable: the session's condition is the one the mark was read for, so the mark stands");
+        Check(world.desk->MarkForPair(std::string(64, '9')) == RecalibrationMarkState::unknown,
+            "desk, settings unreadable: the session gave another condition than the mark was read for: unknown");
+        Check(world.desk->MarkForPair("") == RecalibrationMarkState::unknown, "desk, settings unreadable: no condition is known: unknown");
+        Check(world.MarkReads() == reads, "desk, settings unreadable: nothing was read again (there is no revision to read it for)");
     }
 }
 
@@ -1225,6 +1510,8 @@ int RunRecalibrationMarkScenes(const std::filesystem::path& fixtures, int& check
         run_number += 10;
     }
     run("ScenePreviousRevisionInForce", [run_number] { ScenePreviousRevisionInForce(run_number); });
+    run("ScenePairMarkWindowAndAgent", [] { ScenePairMarkWindowAndAgent(0); });
+    run("SceneDeskKeepsTheConditionOfItsMark", [] { SceneDeskKeepsTheConditionOfItsMark(1400); });
     for (const auto stage : {FlowStage::computing, FlowStage::result, FlowStage::committing, FlowStage::composing})
         for (const auto holds : {HoldsAre::none, HoldsAre::up, HoldsAre::unreadable})
             run(StageName(stage), [stage, holds] { SceneSessionState(stage, holds); });

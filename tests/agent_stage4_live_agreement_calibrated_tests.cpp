@@ -790,6 +790,8 @@ public:
         b.thread_count = 2;
         b.log = [this](std::string_view line) { AddLog(line); };
         desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(b));
+        // What the boundary over the desk does when the session first gives a condition (WpdAgentRecalibrationOver::Facts): the mark is read for it.
+        desk->RefreshMark(facts.flow.condition_sha256);
     }
     ~DeskHost() { desk.reset(); }
     DeskHost(const DeskHost&) = delete;

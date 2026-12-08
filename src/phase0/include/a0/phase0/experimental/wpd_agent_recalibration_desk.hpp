@@ -309,8 +309,8 @@ inline constexpr std::string_view kComposedOnUncheckedRecordStem = "composed-on-
 // write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked".
 // When nothing was written, the composite is made with the condition in force when the composing began (`used`), or with the shot's own
 // condition (`shot_condition_sha256`) when that could not be read. The mark read stands only when it is known to belong to the condition
-// the composite is made with: `mark_condition_sha256` is the condition that the mark was read for (the condition that the session had read
-// when the desk's mark was last read, WpdAgentRecalibrationFacts::flow.condition_sha256). A revision in force that is another one than the
+// the composite is made with: `mark_condition_sha256` is the condition that the mark was read for, which the desk keeps with the mark
+// (WpdAgentRecalibrationDesk::RefreshMark; for the composite, the one it held when the composing began). A revision in force that is another one than the
 // shot's (written by another tool while the result was on the screen) has a mark that this desk did not read; a mark whose condition is not
 // the one that the composite is made with, or not known, is not its mark either: all of these are `unknown`, on the side of "unchecked".
 struct DecidedComposeMark {
@@ -454,7 +454,8 @@ public:
             }
         } catch (...) {}
         state_ = RecalibrationFlowStart(flow_seed, outcome_seed);
-        RefreshMark();
+        // The condition that the mark is for is not known yet: the mark is used only after RefreshMark names one.
+        RefreshMark({});
     }
     ~WpdAgentRecalibrationDesk() {
         RequestStop();
@@ -571,7 +572,8 @@ public:
                 written_revision_sha256_ = work.confirm->revision_sha256;
                 written_sequence_ = work.confirm->sequence;
                 // The mark is read again after a revision was written: the composite of the decision says how the new one was checked.
-                RefreshMark();
+                // The mark read now is the written revision's, and the desk keeps it with that revision, whatever the session has read.
+                RefreshMark(written_revision_sha256_);
                 tick.condition_written = true;
                 for (auto& line : RecalibrationConfirmedLines(work.confirm->sequence, work.confirm->unverified ? state_.unverified_kind :
                          RecalibrationUnverifiedKind::none))
@@ -664,13 +666,41 @@ public:
     // The purpose of the composite that is being made (calibration_decided, or calibration_drawing for a stopped drawing pair).
     [[nodiscard]] WpdAgentCapturePurpose ComposingPurpose() const noexcept { return compose_purpose_; }
     [[nodiscard]] RecalibrationMarkState MarkInForce() const noexcept { return mark_; }
-    // Reads the mark again. Called when the desk is made, when the condition that the live session read changed, and after a revision was
-    // written; never for each state.
-    void RefreshMark() {
+    // The condition that the mark in force was read for (empty: not known). It is kept with the mark and changes only with it.
+    [[nodiscard]] const std::string& MarkConditionSha256() const noexcept { return mark_condition_sha256_; }
+    // Reads the mark again, for the condition `condition_sha256` (the revision that the mark is of: the one the live session read, or the one
+    // that was written; empty: not known, and then the mark stands for no composite). Called when the desk is made, when the condition that
+    // the live session read changed, when a pair capture is pressed and the revision in force is not the one the mark is for, and after a
+    // revision was written; never for each state. The mark and its condition are set together, so that a composite never takes the mark of
+    // one revision for another.
+    void RefreshMark(std::string_view condition_sha256) {
         mark_ = RecalibrationMarkState::unknown;
+        mark_condition_sha256_.assign(condition_sha256);
         if (!boundaries_.read_mark) return;
         try { mark_ = boundaries_.read_mark(); }
         catch (...) { mark_ = RecalibrationMarkState::unknown; }
+    }
+    // The mark that a pair capture pressed now carries (the window's RecalibrationComposeMarkOfWindow: the mark of the condition in force, which
+    // the window reads again whenever its session reads another one). The condition in force is read from the settings (the reader that the
+    // decided composite uses). When it is not the one the mark was read for, the mark is read again for it, as the window does at a session
+    // start; so a pair capture pressed after Live was restarted under another revision, with no `calibration` asked in between, carries that
+    // revision's mark and not the earlier one's. When the settings give no condition, the condition that the session last gave
+    // (`session_condition_sha256`) stands in for it, and the mark is that of a condition the mark was read for or `unknown`. The shot's own
+    // condition is not known here (the capture's job does not hand it over), so this is the revision in force at the press.
+    [[nodiscard]] RecalibrationMarkState MarkForPair(std::string_view session_condition_sha256) {
+        std::string in_force;
+        if (boundaries_.read_condition) {
+            try {
+                const auto loaded = boundaries_.read_condition();
+                if (loaded) in_force = loaded->file_sha256;
+            } catch (...) { in_force.clear(); }
+        }
+        if (!in_force.empty()) {
+            if (in_force != mark_condition_sha256_) RefreshMark(in_force);
+            return mark_;
+        }
+        if (!session_condition_sha256.empty() && session_condition_sha256 == mark_condition_sha256_) return mark_;
+        return RecalibrationMarkState::unknown;
     }
     // The Agent ends: asks the job to stop.
     void RequestStop() noexcept { stop_.request_stop(); }
@@ -905,6 +935,7 @@ private:
     bool StartCompose(WpdAgentCapturePurpose purpose, const WpdAgentRecalibrationFacts& facts) {
         compose_purpose_ = purpose;
         compose_mark_ = mark_;
+        compose_mark_condition_sha256_ = mark_condition_sha256_;
         if (!drawing_shot_ || !drawing_shot_->run || drawing_shot_->end == WpdAgentCalibrationShotEnd::failed) {
             Log("recalibration_composed=0");
             return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Composed(), facts.flow), facts, nullptr);
@@ -913,14 +944,14 @@ private:
         StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
             deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark_read = compose_mark_,
             written_revision_sha256 = written_revision_sha256_, compose_pair = boundaries_.compose_pair,
-            mark_condition_sha256 = facts.flow.condition_sha256](Work& work) {
+            mark_condition_sha256 = compose_mark_condition_sha256_](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
             if (read_condition) {
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
             // The mark is the one of the condition that the composite is made with (`used`, or the shot's own when `used` is empty), and
-            // the mark read is that one only when it was read for that condition (the condition that the session had read at the press).
+            // the mark read is that one only when it was read for that condition (the condition that the desk kept with the mark).
             const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(
                 mark_read, use_written, used, written_revision_sha256, shot.condition_sha256, mark_condition_sha256);
             work.after_writing = use_written;
@@ -1079,6 +1110,7 @@ private:
     WpdAgentRecalibrationBoundaries boundaries_;
     RecalibrationFlowState state_;
     RecalibrationMarkState mark_{RecalibrationMarkState::unknown};
+    std::string mark_condition_sha256_;   // the condition that `mark_` was read for (empty: not known); set only with `mark_`
     std::optional<WpdAgentCalibrationShot> mat_shot_;
     std::optional<WpdAgentCalibrationShot> drawing_shot_;
     std::string shot_requested_utc_, mat_measured_utc_, drawing_measured_utc_, mat_registration_;
@@ -1086,6 +1118,7 @@ private:
     std::vector<WpdAgentV3CalibrationImage> outcome_images_;
     WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
     RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};
+    std::string compose_mark_condition_sha256_;   // `mark_condition_sha256_` when the composing began
     // The revision that the last confirmation wrote (its SHA-256 and number); empty and 0 when the last one wrote nothing.
     std::string written_revision_sha256_;
     std::uint32_t written_sequence_{};
