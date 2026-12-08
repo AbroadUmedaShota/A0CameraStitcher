@@ -371,6 +371,7 @@ struct CaptureTaken {
     std::optional<m2::SavedFixedCompositeRegistration> verified;   // what the host is given when the review is verified
     std::optional<m2::SavedStillReview> saved;                     // the report of a composite, read back from its file
     std::string run_id;
+    std::string log;                                               // the capture's own log lines in order, for the message of a check that fails
 };
 struct WindowMade {
     std::string jpeg_sha256;
@@ -433,6 +434,11 @@ public:
         CaptureTaken taken;
         taken.run_id = id.Str();
         taken.completion = Run(id, setup, purpose, true, &taken.verified, std::move(at_shutter));
+        {
+            std::lock_guard<std::mutex> lock(log_mutex_);
+            taken.log = std::move(capture_log_);
+            capture_log_.clear();
+        }
         if (purpose == WpdAgentCapturePurpose::pair && taken.completion.result.kind == WpdAgentV3ResultKind::Composite) {
             const auto report = root_.Path() / "pairs" / id.Str() / "review" / "uncalibrated-review.json";
             taken.saved = m2::LoadSavedStillReview(report);
@@ -513,6 +519,10 @@ private:
 
     WpdAgentStillCaptureCompletion Run(const records::RunId& id, const WpdAgentStillCaptureSetup& setup, WpdAgentCapturePurpose purpose, bool approved,
         std::optional<m2::SavedFixedCompositeRegistration>* verified, AtShutter at_shutter) {
+        {
+            std::lock_guard<std::mutex> lock(log_mutex_);
+            capture_log_.clear();
+        }
         WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, digest_, WpdAgentStillClock::now() + std::chrono::seconds{180}, setup, purpose};
         WpdAgentStillCaptureControl control;
         std::array<Fake, 2> body;
@@ -536,6 +546,11 @@ private:
         WpdAgentStillCaptureBoundaries io;
         io.current_registration_digest = [this] { return digest_; };
         io.settings_write_hold = [] { return false; };
+        io.log = [this](std::string_view line) {
+            std::lock_guard<std::mutex> lock(log_mutex_);
+            capture_log_.append(line);
+            capture_log_ += " | ";
+        };
         if (verified) io.verified_review = [verified](const m2::SavedFixedCompositeRegistration& report) { verified->emplace(report); };
         io.open = [&](std::string_view alias, ProductCaptureSession phase) {
             Must(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
@@ -569,6 +584,8 @@ private:
     Originals originals_;
     int run_serial_{1};
     int window_serial_{0};
+    std::mutex log_mutex_;
+    std::string capture_log_;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -665,8 +682,11 @@ PairFacts CheckPairShot(CaptureHouse& house, const LiveShot& shot, const std::st
     Expect(shot.ok, label + ": the shot was taken");
     if (!shot.ok) return facts;
     const auto& result = shot.taken.completion.result;
-    Expect(result.kind == WpdAgentV3ResultKind::Composite && shot.taken.verified.has_value() && shot.taken.completion.may_restart && shot.taken.saved.has_value(),
-        label + ": the capture ended in a verified composite");
+    const bool composed = result.kind == WpdAgentV3ResultKind::Composite && shot.taken.verified.has_value() && shot.taken.completion.may_restart &&
+        shot.taken.saved.has_value();
+    Expect(composed, label + ": the capture ended in a verified composite" +
+        (composed ? std::string{} : " (result kind " + std::to_string(static_cast<int>(result.kind)) + ", camera side " + std::to_string(static_cast<int>(result.camera_side)) +
+            ", past deadline " + (result.record.past_deadline ? "1" : "0") + ", capture log: " + shot.taken.log + ")"));
     if (!shot.taken.saved || !shot.taken.saved->fixed_composite_registration) return facts;
     const auto& saved = *shot.taken.saved;
     const auto& registration = saved.fixed_composite_registration->registration;
@@ -1258,6 +1278,12 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
         Expect(SameSnapshot(mat.given, drawing.given) && drawing.given.source == LivePlacementSource::manual,
             label + ": both shots were taken at the same hand position");
         auto shot = *drawing.taken.completion.calibration;
+        // The shot is the capture's own (a whole one, with its run and the SHA-256 of both originals); the end that the deadline round gives it
+        // below is set on a copy of this one. When it is not whole, the message says how it ended.
+        Expect(shot.end == WpdAgentCalibrationShotEnd::complete && shot.run.has_value() && !shot.originals[0].sha256.empty() && !shot.originals[1].sha256.empty(),
+            label + ": the second shot ended whole, with its run and both originals (end " + std::to_string(static_cast<int>(shot.end)) + ", run kept " +
+                (shot.run ? "1" : "0") + ", past deadline " + (shot.past_deadline ? "1" : "0") + ", hold up " + (shot.hold_up ? "1" : "0") + ", camera side " +
+                std::to_string(static_cast<int>(drawing.taken.completion.result.camera_side)) + ", capture log: " + drawing.taken.log + ")");
         Expect(shot.setup.position.has_value() && SameMappingBits(shot.setup.position->mapping, drawing.given.mapping), label + ": the frozen view of the shot carries the hand position");
         if (round.way == Way::deadline) {
             shot.end = WpdAgentCalibrationShotEnd::stopped_after_originals;
@@ -1411,7 +1437,10 @@ void TestAnUnusableResult(const Cases& cases, const std::string& name, DeskSinks
         name + ": neither use nor use unchecked is taken");
     if (the_sample_was_made && drawing_run) {
         const auto review = drawing_run->Path() / "recalibration" / "review";
-        Expect(Exists(review / "uncalibrated-review.jpg") && !Exists(review / "uncalibrated-review.json"), name + ": the sample was made, and its report cannot be read back");
+        const bool jpeg_there = Exists(review / "uncalibrated-review.jpg");
+        const bool report_there = Exists(review / "uncalibrated-review.json");
+        Expect(jpeg_there && !report_there, name + ": the sample was made, and its report cannot be read back (JPEG there " + (jpeg_there ? "1" : "0") +
+            ", report there " + (report_there ? "1" : "0") + ", review folder there " + (Exists(review) ? "1" : "0") + ")");
     }
     Expect(world.SettingsUntouched(), name + ": the settings are as they were at the result");
     Expect(host.PressDecide(RecalibrationDecision::quit), name + ": quit is taken");
