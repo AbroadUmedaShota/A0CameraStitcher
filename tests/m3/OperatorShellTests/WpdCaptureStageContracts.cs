@@ -30,6 +30,7 @@ internal static partial class WpdCaptureStageContracts
         SeamReviewShowsNothingThatCannotBeCut();
         SeamReviewLineSwitch();
         SeamReviewLineIsAtThePixelCentre();
+        SeamReviewLineIsAtTheColumnOfThePicture();
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
         await SeamReviewLineStaysOffTheExportAsync();

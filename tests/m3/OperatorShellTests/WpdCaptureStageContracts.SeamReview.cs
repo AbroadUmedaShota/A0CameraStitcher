@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Xml.Linq;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
@@ -539,6 +540,80 @@ internal static partial class WpdCaptureStageContracts
         var moved = available with { Seam = available.Seam with { Column = column + 7 } };
         var movedModel = WpdSeamReviewViewModel.TryCreate(moved, available.RunId, available.JpegSha256, picture)!;
         Check.True(Near(column + 7.5, movedModel.SeamLineX), "A column the Agent moved moves the line by the same amount.");
+    }
+
+    // Where the line is on the picture, stated against the picture and not against the model's own formula. The line crosses the picture at
+    // the fraction of its width that is the middle of the Agent's column, so the pixel under it is that column at every DPI scale (also when
+    // the two axes differ, where an x taken from the wrong axis shows at once), at 100%, 200% and the fit. A crop is the same: the crop's own
+    // column of the crop's own width, and that column is the same column of the picture. The development window's line is not asked here:
+    // it is a pen placed with a rounding of its own, and docs/OPERATOR_UI_SPEC.md says where the two differ.
+    private static void SeamReviewLineIsAtTheColumnOfThePicture()
+    {
+        var available = SeamAnswer("seam-view-available");
+        var picture = SeamPicture(available.Width, available.Height);
+        var scales = new[] { (1.0, 1.0), (1.25, 1.25), (1.5, 1.5), (2.0, 2.0), (1.25, 1.5), (1.5, 1.25) };
+        foreach (var column in new[] { 0, 1, available.Seam.Column, available.Width - 1 })
+        {
+            var answer = available with { Seam = available.Seam with { Column = column } };
+            var model = WpdSeamReviewViewModel.TryCreate(answer, answer.RunId, answer.JpegSha256, picture)!;
+            foreach (var (dpiX, dpiY) in scales)
+            {
+                model.SetDpi(dpiX, dpiY);
+                model.SetViewport(1000, 700);
+                foreach (var command in new[] { model.ActualCommand, model.TwiceCommand, model.FitCommand })
+                {
+                    command.Execute(null);
+                    var at = $"column {column}, scale {dpiX} x {dpiY}, {model.Mode}";
+                    Check.True(Near((column + 0.5) / answer.Width, model.SeamLineX / model.ImageWidth),
+                        $"The line crosses the picture at the middle of the Agent's column, as a fraction of its width, {at}.");
+                    // The device pixels of the picture's own pixel row: pixel c lies from c times the zoom to (c + 1) times the zoom.
+                    var deviceX = model.SeamLineX * dpiX * model.Zoom;
+                    Check.True((int)Math.Floor(deviceX / model.Zoom) == column, $"The pixel under the line is the Agent's column {at}.");
+                }
+            }
+        }
+
+        // The crops: the crop's own column of the crop's own width, and the column of the picture it cuts out is the Agent's column.
+        var cropModel = WpdSeamReviewViewModel.TryCreate(available, available.RunId, available.JpegSha256, picture)!;
+        foreach (var (dpiX, dpiY) in scales)
+        {
+            cropModel.SetDpi(dpiX, dpiY);
+            for (var index = 0; index < cropModel.Crops.Count; index++)
+            {
+                var crop = cropModel.Crops[index];
+                var cut = available.Seam.Crops[index];
+                var at = $"crop {index}, scale {dpiX} x {dpiY}";
+                Check.True(Near((cut.SeamIndex + 0.5) / cut.Width, crop.SeamLineX / crop.WidthUnits),
+                    $"The line crosses the crop at the middle of the crop's own column, as a fraction of its width, {at}.");
+                Check.True((int)Math.Floor(crop.SeamLineX * dpiX) == cut.SeamIndex, $"The pixel under the line is the crop's own column {at}.");
+                Check.Equal(available.Seam.Column, cut.Left + cut.SeamIndex);
+            }
+        }
+
+        // The structure that carries it: the line is a child of the layer that holds the picture and takes the scale, so a scale moves the
+        // picture and the line together, and nothing else scales either of them.
+        var window = XDocument.Load(RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"));
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var layer = window.Descendants(presentation + "Grid").Single(element => (string?)element.Attribute(xaml + "Name") == "SeamReview_PictureLayer");
+        var line = window.Descendants(presentation + "Line").Single(element => (string?)element.Attribute(xaml + "Name") == "SeamReview_Line");
+        var layerPicture = window.Descendants(presentation + "Image").Single(element => (string?)element.Attribute(xaml + "Name") == "SeamReview_Picture");
+        Check.True(ReferenceEquals(line.Parent, layer) && ReferenceEquals(layerPicture.Parent, layer),
+            "The line and the picture are both children of the picture layer.");
+        Check.True((string?)layer.Attribute("Width") == "{Binding ImageWidth}" && (string?)layer.Attribute("Height") == "{Binding ImageHeight}",
+            "The layer is the size of the picture at 100%.");
+        Check.True(layer.Element(presentation + "Grid.LayoutTransform")?.Element(presentation + "ScaleTransform") is { } scale &&
+                   (string?)scale.Attribute("ScaleX") == "{Binding Zoom}" && (string?)scale.Attribute("ScaleY") == "{Binding Zoom}",
+            "The layer takes the zoom.");
+        Check.False(window.Descendants().Any(element => element.Name.LocalName is "Image.LayoutTransform" or "Image.RenderTransform" or
+                        "Line.LayoutTransform" or "Line.RenderTransform"),
+            "Neither the picture nor the line has a scale of its own.");
+        Check.True((string?)line.Attribute("X1") == "{Binding SeamLineX}" && (string?)line.Attribute("X2") == "{Binding SeamLineX}",
+            "The line's x is the model's.");
+        var cropLine = window.Descendants(presentation + "Line").Single(element => !ReferenceEquals(element, line));
+        Check.True(cropLine.Parent is { } cell && cell.Name == presentation + "Grid" && (string?)cell.Attribute("Width") == "{Binding WidthUnits}" &&
+                   cell.Element(presentation + "Grid.LayoutTransform") is null && (string?)cropLine.Attribute("X1") == "{Binding SeamLineX}",
+            "The line of a crop is in the grid of the crop's own width, at native size.");
     }
 
     // The line is on the screen only. A result whose line is shown is exported as the bytes the Agent's record names: the stage hands the
