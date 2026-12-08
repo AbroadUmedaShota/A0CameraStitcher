@@ -560,18 +560,28 @@ internal static partial class WpdCaptureStageContracts
             await stage.ApplyStateAsync(ended);
             stage.OpenSeamReviewCommand.Execute(null);
             var model = shown.Single();
-            model.Reset();
+
+            // The test never calls Reset itself: what puts the line away when a window is opened again is the stage's own opening.
+            Check.True(!model.IsSeamLineVisible, "A window opens without the line.");
+            model.ToggleSeamLineCommand.Execute(null);
+            Check.True(model.IsSeamLineVisible, "A press shows the line.");
+            stage.OpenSeamReviewCommand.Execute(null);
+            Check.True(shown.Count == 2 && ReferenceEquals(shown[1], model) && !model.IsSeamLineVisible && model.Mode == WpdSeamReviewMode.Fit,
+                "A window opened again for the same result starts without the line.");
+
+            // Line on, then the crops and a scale: the crops are left by the scale and the line stays (the scale never touches it).
             model.ToggleSeamLineCommand.Execute(null);
             model.ToggleCropsCommand.Execute(null);
             model.TwiceCommand.Execute(null);
-            model.ToggleSeamLineCommand.Execute(null);
-            Check.True(model.IsSeamLineVisible, "The line is shown while the result is output and exported.");
+            Check.True(model.IsSeamLineVisible && model.Mode == WpdSeamReviewMode.Twice, "The line is shown, at 200%, while the result is output and exported.");
             Check.True(ReferenceEquals(model.Image, stage.ResultImage) && ReferenceEquals(model.Image, picture),
                 "The line did not replace the picture: the window still holds the one the screen holds.");
 
+            Check.True(model.IsSeamLineVisible, "The line is shown when the result is output.");
             await ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
             var destination = Path.Combine(root.FullName, "line-shown-copy.jpg");
             stage.ChooseExportFile = () => destination;
+            Check.True(model.IsSeamLineVisible, "The line is shown when the result is exported.");
             await ((AsyncRelayCommand)stage.ExportCommand).ExecuteAsync(null);
             Check.True(File.Exists(destination), "The result is exported while the line is shown.");
             var composite = result.Images.Single(image => image.Role == WpdV3ImageRole.Composite);
