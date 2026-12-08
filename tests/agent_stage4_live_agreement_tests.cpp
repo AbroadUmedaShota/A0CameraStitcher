@@ -33,6 +33,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -265,9 +266,11 @@ void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
     const auto setup = SetupWithCondition(scratch / "settings");
     std::map<WpdAgentCapturePurpose, RunOutcome> outcomes;
     const std::array<WpdAgentCapturePurpose, 3> purposes{WpdAgentCapturePurpose::pair, WpdAgentCapturePurpose::calibration_mat, WpdAgentCapturePurpose::calibration_drawing};
+    // A rig removes its folder when it goes, and the originals that the shots name are read below, so the rigs stay until the end of the scene.
+    std::vector<std::unique_ptr<CaptureRig>> rigs;
     for (const auto purpose : purposes) {
-        CaptureRig rig(PurposeName(purpose), true, originals);
-        outcomes[purpose] = rig.Capture(setup, purpose);
+        rigs.push_back(std::make_unique<CaptureRig>(PurposeName(purpose), true, originals));
+        outcomes[purpose] = rigs.back()->Capture(setup, purpose);
         const auto& run = outcomes[purpose];
         // The two originals; a pair capture that composes names the composite as well (tests/agent_stage3_capture_tests.cpp: three images, 5c88bc2a).
         const std::size_t expected_images = purpose == WpdAgentCapturePurpose::pair ? 3 : 2;
