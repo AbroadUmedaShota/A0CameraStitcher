@@ -789,6 +789,12 @@ public:
         if (Busy()) return L"設定の書き込み・読み直しの途中です。終わるまで撮影はできません。";
         return BlockText();
     }
+    // The reason the press rows of the pipe that are not a capture give while a read or a write runs (the capture row says
+    // CaptureRefusalText, which speaks of capture only). Nothing else is pressed until the screen ends.
+    std::wstring BusyPressRefusalText() const {
+        if (Busy()) return L"設定の書き込み・読み直しの途中です。終わるまで、ほかの操作はできません。";
+        return BlockText();
+    }
     // A Live restart or a new stage A read: the confirmation and the last result go.
     void ClearView() {
         if (step_ == D810WriteScreenStep::Confirming) {

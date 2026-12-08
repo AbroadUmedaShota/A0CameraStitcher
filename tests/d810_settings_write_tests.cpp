@@ -4994,6 +4994,13 @@ void ScreenCancelAndStop() {
         }
         check(s.screen->Busy() && !s.screen->AdmitCapture() && !s.screen->CopyOffered(true) && !s.screen->RereadOffered(true), "screen: busy: nothing else");
         check(!s.screen->CaptureRefusalText().empty(), "screen: busy: the capture refusal says why");
+        {
+            // The press rows that are not a capture say a sentence of their own: the capture refusal speaks of capture only.
+            const auto others = s.screen->BusyPressRefusalText();
+            check(!others.empty() && others != s.screen->CaptureRefusalText() && others.find(L"ほかの操作はできません") != std::wstring::npos &&
+                    others.find(L"撮影") == std::wstring::npos && others.find(L"CAM-") == std::wstring::npos,
+                "screen: busy: the other presses say that nothing else can be done, without naming capture or a camera");
+        }
         s.screen->Stop();
         {
             std::lock_guard lock(mutex);

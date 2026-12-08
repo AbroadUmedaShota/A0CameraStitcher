@@ -421,8 +421,9 @@ public:
     bool CloseFailed() const {
         return screen_->CloseFailed() || (extras_.camera_close_unconfirmed && extras_.camera_close_unconfirmed());
     }
-    // The screen's own sentence for a read or a write that runs (it names no camera, as a reason of the press table may not).
-    std::string BusyText() const { return Utf8(screen_->CaptureRefusalText()); }
+    // The screen's own sentence for the presses that are not a capture while a read or a write runs (it names no camera, as a reason of the
+    // press table may not; the capture row has its own sentence in the table).
+    std::string BusyText() const { return Utf8(screen_->BusyPressRefusalText()); }
     void Stop() { screen_->Stop(); }
 
     bool WaitClosed(std::chrono::milliseconds budget) {
