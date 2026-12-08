@@ -6,6 +6,8 @@
 //  - what the confirmation sink writes: the mark of the candidate's profile only, the copy of the profile, the revision, the record of the
 //    confirmation; the names are the ones of the condition writer's and of the mark
 //  - the header of the product's boundaries reads on its own (its function is declared; it is not called: it needs a camera's lease)
+//  - the places that the product's boundaries read are the root that their confirmation writes into (the one maker of the header,
+//    SettingsRootOf) and the window's earlier records beside it; a root that cannot be made is nothing to read
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_recalibration.hpp"
@@ -326,6 +328,50 @@ void TestNamesAgree() {
         "under the name that the mark gives itself");
 }
 
+// The places that the product's boundaries read (#439) come from the root that their confirmation writes into: the same function
+// (SettingsRootOf) and the same type, on the test's known folder only. A root that cannot be made is nothing to read, and no other place.
+void TestReadPlacesAreTheWrittenRoot() {
+    namespace product = a0::phase0::experimental::wpd_agent_product_recalibration_detail;
+    Sandbox sandbox;
+    fs::create_directories(sandbox.Base());
+    const rs::TrustedRecordRoot root = rs::TrustedRecordRoot::ForKnownFolder();
+    const fs::path phase0 = sandbox.Base() / "phase0";
+
+    Check(Throws([&] { (void)product::SettingsRootOf(root); }), "with no settings folder there is no root to write into");
+    Check(!product::ReadPlacesOf(root).has_value(), "and no place to read");
+    PlaceFile(phase0, "not a folder");
+    Check(!product::ReadPlacesOf(root).has_value(), "a settings place that is a file is not read");
+    std::error_code removed;
+    (void)fs::remove(phase0, removed);
+    Check(!removed && !Exists(phase0), "the file is taken away again");
+
+    fs::create_directories(phase0);
+    const auto places = product::ReadPlacesOf(root);
+    Check(places.has_value(), "with the settings folder there, the places are found");
+    if (!places) return;
+    const rs::TrustedSettingsRoot written = product::SettingsRootOf(root);
+    Check(places->settings == written.Path(), "the folder that is read is the root that the confirmation writes into");
+    Check(places->settings == rs::TrustedSettingsRoot::ForSameKnownFolder(root).Path(), "which is the store's own root of the settings");
+    Check(places->settings == phase0, "phase0 beside the records root, in the known folder");
+    Check(places->earlier_records == sandbox.Base() / "wpd-pair-reviews", "the window's earlier records are wpd-pair-reviews in the same folder");
+    Check(places->settings.parent_path() == root.Path().parent_path() && places->earlier_records.parent_path() == root.Path().parent_path(),
+        "both places are in the folder that holds the records root");
+
+    // What is written through that root is under the folder that is read.
+    const std::string profile_sha(64, 'c');
+    const auto profile = *rs::ProfileSha256::Check(profile_sha);
+    const std::vector<unsigned char> mark = Bytes(FormatRecalibrationMark(profile_sha, RecalibrationUnverifiedKind::unchecked));
+    Check(rs::PublishRecalibrationMarkExclusive(written, profile, mark) == rs::SettingsPublished::placed, "a mark is placed through the root");
+    Check(ReadAll(places->settings / std::string(kRecalibrationMarkFolderName) / *RecalibrationMarkFileName(profile_sha)) == mark,
+        "and it is under the folder that the desk reads");
+
+    // A drive that is not a fixed one: the root is refused, so there is nothing to read either.
+    seam::SetDriveType(4);
+    Check(!product::ReadPlacesOf(root).has_value(), "a settings root on a drive that is not fixed is not read");
+    seam::SetDriveType(3);
+    Check(product::ReadPlacesOf(root).has_value(), "and is read again on a fixed drive");
+}
+
 }   // namespace
 
 int main() {
@@ -335,6 +381,7 @@ int main() {
         {"TestConfirmSink", TestConfirmSink},
         {"TestFollowsRevisionInForce", TestFollowsRevisionInForce},
         {"TestNamesAgree", TestNamesAgree},
+        {"TestReadPlacesAreTheWrittenRoot", TestReadPlacesAreTheWrittenRoot},
     };
     for (const auto& [name, test] : tests) {
         try {
