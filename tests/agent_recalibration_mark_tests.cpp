@@ -41,6 +41,7 @@
 #include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/agent_settings.hpp"
+#include "agent_recalibration_compose.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -516,6 +517,7 @@ public:
             }
             return std::nullopt;
         };
+        b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
         b.settings_read_folder = settings_;
         b.hash = ps::Hash();
         b.computation = ReadyComputation();
@@ -647,6 +649,19 @@ void SceneDecidedComposeMarkOf() {
         "judge: a revision read again that is not the one written is unknown");
     Check(same(judge(RecalibrationMarkState::checked, true, loaded, ""), RecalibrationMarkState::unknown, true, false),
         "judge: a revision read again when nothing says which was written is unknown");
+    // Nothing was written and the condition in force is read as well (every decision reads it): the mark read belongs to the condition of the shot,
+    // so a revision in force that is another one has a mark that this desk did not read.
+    const auto judge_shot = [&](RecalibrationMarkState mark, const std::optional<m2e::LoadedFixedCompositeConditionV3>& used, std::string_view shot) {
+        return wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark, false, used, "", shot);
+    };
+    Check(same(judge_shot(RecalibrationMarkState::unchecked, loaded, loaded->file_sha256), RecalibrationMarkState::unchecked, true, true),
+        "judge: nothing written, the revision in force is the one of the shot: the mark read stays");
+    Check(same(judge_shot(RecalibrationMarkState::checked, loaded, std::string(64, 'f')), RecalibrationMarkState::unknown, true, false),
+        "judge: nothing written, the revision in force is not the one of the shot: unknown");
+    Check(same(judge_shot(RecalibrationMarkState::unchecked, std::nullopt, std::string(64, 'f')), RecalibrationMarkState::unchecked, true, true),
+        "judge: nothing written and nothing read: the mark read stays (the composite is made with the shot's own condition)");
+    Check(same(judge_shot(RecalibrationMarkState::not_calibrated, loaded, ""), RecalibrationMarkState::not_calibrated, true, true),
+        "judge: nothing written and the shot does not say its condition: the mark read stays");
 }
 
 // The sentence of the row `calibration` when the revision could not be read again.
@@ -820,18 +835,18 @@ MarkSays AgentSays(DeskWorld& world) {
 }
 
 // The agent's judgement with the inputs that the desk gives it (StartCompose of the desk, then the compose branch of Advance): the mark that
-// its reader gives, the condition that its reader gives when a revision was written, and the sha of the revision that was written.
-MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_records, bool revision_written, std::string_view written_sha) {
+// its reader gives, the condition that its reader gives (the desk reads it for every decision), the sha of the revision that was written, and the
+// sha of the condition that the drawing's shot was taken under.
+MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_records, bool revision_written, std::string_view written_sha,
+    std::string_view shot_sha = {}) {
     const auto mark_read = ReadRecalibrationMarkFromFolders(settings, earlier_records, ps::Hash());
     std::optional<m2e::LoadedFixedCompositeConditionV3> used;
-    if (revision_written) {
-        try {
-            used = Active(settings);
-        } catch (...) {
-            used.reset();
-        }
+    try {
+        used = Active(settings);
+    } catch (...) {
+        used.reset();
     }
-    const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, revision_written, used, written_sha);
+    const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, revision_written, used, written_sha, shot_sha);
     MarkSays says;
     says.composed = true;
     says.unchecked_row = RecalibrationComposedOnUncheckedRow(decided.mark);
@@ -955,8 +970,15 @@ void ScenePreviousRevisionInForce(unsigned run_number) {
         // Reported as written, another revision is in force: the intended difference.
         CheckSays(label + ", agent, write reported but another revision in force", AgentSaysByJudgement(settings, earlier_records, true, not_in_force),
             Want(true, "unknown"));
-        // Refused: the two agree.
-        CheckSays(label + ", agent, write refused", AgentSaysByJudgement(settings, earlier_records, false, ""), window);
+        // Refused, and the revision in force is the one that the shot was taken under (the ordinary refusal): the two agree.
+        const auto in_force = Active(settings);
+        Must(in_force.has_value(), "a revision is in force");
+        CheckSays(label + ", agent, write refused", AgentSaysByJudgement(settings, earlier_records, false, "", in_force->file_sha256), window);
+        // Refused, but the revision in force is not the one that the shot was taken under (a revision was placed whose read-back failed, or another
+        // tool wrote one): the mark that the desk read belongs to the revision of the shot, so the agent says `unknown`, as it does for a written
+        // revision that is not the one in force. The window says the mark of the revision in force. The difference is intended.
+        CheckSays(label + ", agent, write refused but the shot was taken under another revision",
+            AgentSaysByJudgement(settings, earlier_records, false, "", not_in_force), Want(true, "unknown"));
     }
 }
 

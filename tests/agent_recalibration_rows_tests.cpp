@@ -45,7 +45,8 @@ void RowsCheck(bool condition, const char* message) {
 }
 
 // Every boundary the desk needs is there (WpdAgentRecalibrationConnected), and none of them is reached: the sinks, the condition and the
-// hash are for a job, a commit or a composite, which no scene here starts.
+// hash and the compose are for a job, a commit or a composite, which no scene here starts (the compose is a stand-in that throws, so that
+// the desk is connected without the capture header).
 WpdAgentRecalibrationBoundaries RowsBoundaries(std::vector<std::string>& log) {
     WpdAgentRecalibrationBoundaries boundaries;
     boundaries.job_sink = [](const records::RecordRun&) -> std::unique_ptr<RecalibrationRecordSink> {
@@ -56,6 +57,10 @@ WpdAgentRecalibrationBoundaries RowsBoundaries(std::vector<std::string>& log) {
     };
     boundaries.read_mark = [] { return RecalibrationMarkState::not_calibrated; };
     boundaries.read_condition = [] { return std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>{}; };
+    boundaries.compose_pair = [](const WpdAgentCalibrationShot&, const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>&,
+                                  WpdAgentStillClock::time_point, std::optional<WpdAgentV3SeamView>&) -> WpdAgentV3Result {
+        throw std::logic_error("no composite is made in these scenes");
+    };
     boundaries.settings_read_folder = std::filesystem::path("unread-settings-folder");
     boundaries.hash = [](const std::vector<unsigned char>&) -> std::string { throw std::logic_error("nothing is hashed in these scenes"); };
     boundaries.lifetime_permits = [] { return true; };

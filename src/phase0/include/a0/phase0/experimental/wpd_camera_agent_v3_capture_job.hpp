@@ -4,11 +4,11 @@
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/experimental/mat_tilt_board.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
-#include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -23,8 +23,13 @@ namespace a0::phase0::experimental {
 
 using WpdAgentStillClock = std::chrono::steady_clock;
 inline constexpr std::chrono::seconds kWpdAgentStillCloseBudget{45};
+// The number of capture properties that a pair capture reads from each body: the rows of kProductCaptureProperties
+// (wpd_product_capture_gate.hpp), in its order. This header does not read the capture gate: the boundary of the recalibration
+// (wpd_agent_recalibration.hpp) reads this header, and no translation unit of the Agent but its main may hold the gate.
+// wpd_camera_agent_v3_capture.hpp reads both and holds the two equal.
+inline constexpr std::size_t kWpdAgentCaptureSettingsCount = 11;
 using WpdAgentCaptureSettingsValues =
-    std::array<std::vector<unsigned char>, kProductCaptureProperties.size()>;
+    std::array<std::vector<unsigned char>, kWpdAgentCaptureSettingsCount>;
 
 // Capture diagnostics consist of fixed state tokens and registered aliases.
 // A logger failure may never interrupt the camera transaction or its cleanup.
@@ -43,25 +48,7 @@ inline void LogWpdCapture(const std::function<void(std::string_view)>& log,
     } catch (...) {}
 }
 
-[[nodiscard]] inline bool WpdAgentCaptureSettingsPairAllowed(
-    const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
-    for (std::size_t i = 0; i < kProductCaptureProperties.size(); ++i) {
-        const auto code = kProductCaptureProperties[i].code;
-        if (!ProductCapturePropertyDataAllowed(code, left[i]) || !ProductCapturePropertyDataAllowed(code, right[i])) return false;
-        if (left[i] == right[i]) continue;
-        switch (code) {
-        case 0x500fu: // ISO
-        case 0x500du: // Shutter speed
-        case 0x5007u: // Aperture
-        case 0x5005u: // White balance
-        case 0x500bu: // Metering
-            break;
-        default:
-            return false;
-        }
-    }
-    return true;
-}
+// WpdAgentCaptureSettingsPairAllowed, which reads the capture gate's table, is in wpd_camera_agent_v3_capture.hpp.
 
 namespace wpd_agent_capture_approval_detail {
 

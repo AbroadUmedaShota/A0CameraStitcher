@@ -8,6 +8,7 @@
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 

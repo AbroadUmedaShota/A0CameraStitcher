@@ -35,6 +35,9 @@ cmake_minimum_required(VERSION 3.25)
 #        unit alone and included by the main file alone, and the main's ProductBoundaries is a fixed text (see "The estimate of the live C").
 #   The stage 3 main uses the v3 dispatcher/session and the trusted capture boundary. It gives the inner Live View session its folder
 #        and encoder. The Live View lanes still contain no direct camera send. The repository headers of the main are listed below.
+#   The compose of the calibration's drawing pair  the main gives MakeWpdAgentRecalibration the named function ComposeDecidedCalibrationPair of the
+#        capture header as its last argument (and names it once, and holds no copy of its body), and the source of the recalibration unit
+#        (read as a file in both builds) hands that compose to its desk. The tests of the desk give the same function.
 #   Blindness  each check is run again on copies with one change made on purpose (a word, a second send, a gate by pointer ...) and must
 #        fail on every copy; copies of the preprocessed files and of the header are written to a temporary folder and removed afterwards.
 #
@@ -1505,6 +1508,43 @@ function(a0_check_stage3_main text out)
     if(NOT estimate_includes EQUAL 1 OR computed_includes GREATER 0)
         list(APPEND violations "the main includes the estimate header ${estimate_includes} times and ${computed_includes} computed names (once and none)")
     endif()
+    # The compose of the calibration's drawing pair: the main gives MakeWpdAgentRecalibration the one named function of the capture header
+    # (ComposeDecidedCalibrationPair) as its last argument and holds no copy of what that function does. The tests of the desk give the same
+    # function, so the compose they run is the compose the Agent runs.
+    a0_count("${text}" "${a0_name_boundary_start}MakeWpdAgentRecalibration[ \t\n]*[(]" recalibration_calls)
+    if(NOT recalibration_calls EQUAL 1)
+        list(APPEND violations "the main calls MakeWpdAgentRecalibration ${recalibration_calls} times (once)")
+    else()
+        string(REGEX MATCH "MakeWpdAgentRecalibration[ \t\n]*[(]" recalibration_open "${text}")
+        string(FIND "${text}" "${recalibration_open}" recalibration_at)
+        string(LENGTH "${recalibration_open}" recalibration_open_length)
+        math(EXPR recalibration_args_start "${recalibration_at}+${recalibration_open_length}")
+        a0_balanced("${text}" ${recalibration_args_start} "(" ")" recalibration_args)
+        if(NOT "${recalibration_args}" MATCHES ",[ \t\n]*ComposeDecidedCalibrationPair[ \t\n]*$")
+            list(APPEND violations "the main does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument")
+        endif()
+    endif()
+    a0_count("${text}" "${a0_name_boundary_start}ComposeDecidedCalibrationPair${a0_name_boundary_end}" compose_named)
+    if(NOT compose_named EQUAL 1)
+        list(APPEND violations "the main names ComposeDecidedCalibrationPair ${compose_named} times (once)")
+    endif()
+    foreach(copy_word ComposeCalibrationPair DecidedComposeSetup)
+        a0_count("${text}" "${a0_name_boundary_start}${copy_word}${a0_name_boundary_end}" copy_hits)
+        if(copy_hits GREATER 0)
+            list(APPEND violations "the main names ${copy_word}: a copy of the compose of the drawing's pair stands in the main")
+        endif()
+    endforeach()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+# The violations of the source of the recalibration unit: it gives its desk the compose that it was given (the one place where the desk gets
+# it in the Agent). The source is read as a file in both builds; the standard build compiles the disabled unit instead and this file stays
+# in the tree.
+function(a0_check_recalibration_unit_compose text out)
+    set(violations "")
+    a0_count("${text}" "[.]compose_pair[ \t\n]*=[ \t\n]*std::move[ \t\n]*[(][ \t\n]*compose_pair[ \t\n]*[)][ \t\n]*;" compose_assigned)
+    if(NOT compose_assigned EQUAL 1)
+        list(APPEND violations "the unit of the recalibration gives its desk the compose it was given ${compose_assigned} times (once)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 # The violations of the text of one part of the stage 2 lanes.
@@ -1888,6 +1928,13 @@ a0_strip_comments("${main_raw}" main_text)
 a0_check_stage3_main("${main_text}" main_violations)
 foreach(violation IN LISTS main_violations)
     list(APPEND failures "[main] ${violation}")
+endforeach()
+# The source of the recalibration unit, read as a file in both builds: it gives its desk the compose that the main passes.
+file(READ "${root_path}/src/phase0/wpd_agent_recalibration.cpp" recalibration_unit_raw)
+a0_strip_comments("${recalibration_unit_raw}" recalibration_unit_text)
+a0_check_recalibration_unit_compose("${recalibration_unit_text}" recalibration_unit_violations)
+foreach(violation IN LISTS recalibration_unit_violations)
+    list(APPEND failures "[recalibration unit] ${violation}")
 endforeach()
 # The camera settings write, read as files in both builds: the one statement of the main that builds its boundary, the files of the unit of
 # the option (their call expressions, #define lines and the whole functions of its source), the disabled unit and the boundary header.
@@ -2616,7 +2663,17 @@ foreach(change
         "detail_named_with_a_prefix|return boundaries@SC@|(void)&XLiveEstimateDetail@SC@\n    return boundaries@SC@|names LiveEstimateDetail 0 times and 1 other"
         "second_boundaries_function|WpdAgentStage2Boundaries ProductBoundaries() {|WpdAgentStage2Boundaries ProductBoundaries() {}\nWpdAgentStage2Boundaries ProductBoundaries() {|defines ProductBoundaries 2 times"
         "estimate_header_twice|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"\n#include <a0/phase0/experimental/live_registration_estimate.hpp>|includes the estimate header 2 times"
-        "estimate_header_computed|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"|#define A0_INJECTED_HEADER \"a0/phase0/experimental/live_registration_estimate.hpp\"\n#include A0_INJECTED_HEADER|includes the estimate header 0 times and 1 computed")
+        "estimate_header_computed|#include \"a0/phase0/experimental/live_registration_estimate.hpp\"|#define A0_INJECTED_HEADER \"a0/phase0/experimental/live_registration_estimate.hpp\"\n#include A0_INJECTED_HEADER|includes the estimate header 0 times and 1 computed"
+        "compose_lambda|ComposeDecidedCalibrationPair|[](const WpdAgentCalibrationShot& shot, const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, WpdAgentStillClock::time_point deadline, std::optional<WpdAgentV3SeamView>& seam_view) { WpdAgentStillCaptureBoundaries io@SC@ return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, seam_view)@SC@ }|does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument"
+        "compose_lambda_copy|ComposeDecidedCalibrationPair|[](const WpdAgentCalibrationShot& shot, const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, WpdAgentStillClock::time_point deadline, std::optional<WpdAgentV3SeamView>& seam_view) { WpdAgentStillCaptureBoundaries io@SC@ return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, seam_view)@SC@ }|names ComposeCalibrationPair: a copy"
+        "compose_setup_copy|return boundaries@SC@|(void)&DecidedComposeSetup@SC@\n    return boundaries@SC@|names DecidedComposeSetup: a copy"
+        "compose_dropped|ComposeDecidedCalibrationPair|WpdAgentRecalibrationCompose{}|names ComposeDecidedCalibrationPair 0 times"
+        "compose_dropped_last|ComposeDecidedCalibrationPair|WpdAgentRecalibrationCompose{}|does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument"
+        "compose_wrapped|ComposeDecidedCalibrationPair|WrapCompose(ComposeDecidedCalibrationPair)|does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument"
+        "compose_not_last|ComposeDecidedCalibrationPair|ComposeDecidedCalibrationPair, WpdAgentRecalibrationCompose{}|does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument"
+        "compose_named_again|return boundaries@SC@|(void)&ComposeDecidedCalibrationPair@SC@\n    return boundaries@SC@|names ComposeDecidedCalibrationPair 2 times"
+        "recalibration_twice|boundaries.recalibration = MakeWpdAgentRecalibration(|boundaries.recalibration = MakeWpdAgentRecalibration(lease, root, start, parent_alive, nullptr, ComposeDecidedCalibrationPair)@SC@\n    boundaries.recalibration = MakeWpdAgentRecalibration(|calls MakeWpdAgentRecalibration 2 times"
+        "recalibration_dropped|MakeWpdAgentRecalibration(|MakeWpdAgentRecalibrationX(|calls MakeWpdAgentRecalibration 0 times")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)
@@ -2631,6 +2688,26 @@ foreach(change
     endif()
     a0_check_stage3_main("${changed}" changed_violations)
     a0_expect("main: ${name}" changed_violations "${expected}")
+endforeach()
+# The source of the recalibration unit with one change made on purpose: the desk is not given the compose, is given another, or is given it twice.
+foreach(change
+        "compose_unassigned|boundaries.compose_pair = std::move(compose_pair)@SC@|(void)0@SC@|gives its desk the compose it was given 0 times"
+        "compose_replaced|boundaries.compose_pair = std::move(compose_pair)@SC@|boundaries.compose_pair = WpdAgentRecalibrationCompose{}@SC@|gives its desk the compose it was given 0 times"
+        "compose_assigned_twice|boundaries.compose_pair = std::move(compose_pair)@SC@|boundaries.compose_pair = std::move(compose_pair)@SC@\n    boundaries.compose_pair = std::move(compose_pair)@SC@|gives its desk the compose it was given 2 times")
+    string(REPLACE "|" ";" fields "${change}")
+    list(GET fields 0 name)
+    list(GET fields 1 from)
+    list(GET fields 2 to)
+    list(GET fields 3 expected)
+    string(REPLACE "@SC@" ";" from "${from}")
+    string(REPLACE "@SC@" ";" to "${to}")
+    string(REPLACE "\\n" "\n" to "${to}")
+    string(REPLACE "${from}" "${to}" changed "${recalibration_unit_text}")
+    if(changed STREQUAL recalibration_unit_text)
+        list(APPEND failures "the recalibration unit change '${name}' did not apply: the check of it is not exercised")
+    endif()
+    a0_check_recalibration_unit_compose("${changed}" changed_violations)
+    a0_expect("recalibration unit: ${name}" changed_violations "${expected}")
 endforeach()
 foreach(word ProductLiveCamera WpdProductLiveGate IPortableDevice CoInitialize SendCommand ApplyCapture BeginCapture)
     a0_check_stage2_part("void injected(){${word}(0)@SC@}" part_copy)

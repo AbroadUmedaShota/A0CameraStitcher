@@ -60,6 +60,11 @@ struct RecalibrationCaptureRecord {
     // with when the shot was asked for (pending_confirmed; none when no position is drawn).
     std::optional<ReviewGeometry> geometry;
     std::optional<a0::m2::experimental::ConfirmedPosition> position;
+    // The condition (its file's SHA-256) that C was drawn with when the shot was asked for: the selection of the shot, the same as the camera
+    // program's shot.condition_sha256; empty only when no condition v3 was in force. It is taken from the selection and not from the position, so a
+    // pair shot with no position drawn has it too. The revision that the decided pair is expected to be made with, unless the decision wrote one (a
+    // pair made with another revision says which).
+    std::string condition_sha256;
     // How the shot ended, for the judgement that the two screens share (RecalibrationCaptureEndOf): `drawing` is set on the UI thread when the
     // shot is asked for (RecalibrationCaptureFor), the facts of the capture by the worker (SaveRecalibrationPair), `stopped` by the UI thread
     // when the outcome is taken (RecalibrationTakeCapture).
@@ -671,7 +676,9 @@ void StartRecalibrationJob(const std::shared_ptr<RecalibrationCaptureRecord>& re
     });
 }
 void RecalibrationResumeLive();
-void RecalibrationStartDecidedComposite();
+// `written_revision_sha256`: the revision that the decision wrote (empty: nothing was written), the revision that the composite is expected to be
+// made with (otherwise the condition that the drawing's shot was taken under).
+void RecalibrationStartDecidedComposite(std::string written_revision_sha256=std::string{});
 // Called from AdvanceCapture when a capture ended. Returns true when it was the calibration's capture and the job was started (or, for the first
 // shot of the mat's calibration, kept and the guide is back; or, for a drawing pair that only the deadline or a hold stopped, its composite was
 // started); false leaves the capture to the code of the pair capture (a failure keeps its handling: no retry, no restart).
@@ -887,17 +894,16 @@ std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDeci
     return std::nullopt;
 }
 // ---- The decided pair (the flow's compose_pair, ADR-0050 (d)) ----
-// The position that the decided pair is given, by the rule of a pair capture: the position that C was drawn with when the pair of the drawing was
-// asked for, as long as the condition in force is the one that position belongs to (the writer of the composite takes a position of another
-// condition as not given). A condition that was replaced meanwhile, which is a calibration that was used, drops the position, a position set by
-// hand with it, and the pair is made with the condition's own position, as the camera program makes it. "Quit", a result that cannot be used and
-// a confirmation that wrote nothing leave the condition as it was: the position is given as it was.
+// The position that the decided pair is given: the one rule that the camera program's decided composite uses (DecidedPairPosition). The position that
+// C was drawn with when the pair of the drawing was asked for, as long as the condition in force is the one it was drawn under; a condition that was
+// replaced meanwhile, which is a calibration that was used, drops that position, a position set by hand with it, and the pair is made with the new
+// condition's own position, as a capture made right after the condition changed is. "Quit", a result that cannot be used and a confirmation that
+// wrote nothing leave the condition as it was: the position is given as it was.
 std::optional<a0::m2::experimental::ConfirmedPosition> RecalibrationDecidedPosition(const RecalibrationCaptureRecord& record,
     const a0::m2::experimental::FixedCompositeSelection& selection){
     namespace m2e=a0::m2::experimental;
     const auto* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr;
-    if(!record.position || !condition || record.position->condition_sha256!=condition->file_sha256)return std::nullopt;
-    return record.position;
+    return a0::phase0::experimental::DecidedPairPosition(record.condition_sha256,record.position,condition);
 }
 // After a decision to use the calibration, and after "quit", the pair of the drawing is composed with the condition in force, the way a pair
 // capture composes its pair (ComposeWindowPair), and shown as a capture's result. The condition is the one the settings folder holds when the
@@ -905,7 +911,7 @@ std::optional<a0::m2::experimental::ConfirmedPosition> RecalibrationDecidedPosit
 // asked for with and the position is RecalibrationDecidedPosition's. No camera is asked and nothing is written but the composite and its report
 // under the run of the pair.
 CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecord& record,const std::filesystem::path& condition_file,
-    const std::optional<ComposeMark>& compose_mark=std::nullopt){
+    const std::optional<ComposeMark>& compose_mark=std::nullopt,const std::string& written_revision_sha256=std::string{}){
     namespace m2e=a0::m2::experimental;
     CaptureUiOutcome result;
     result.originals=record.originals;
@@ -934,6 +940,16 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
             return result;
         }
         result.pair_originals_published=true;
+        // A pair made with a revision other than the one this flow expected (the one the decision wrote, otherwise the one C was drawn with)
+        // names the revision it was made with. The Agent's decided composite says the same sentence (RecalibrationDecidedRevisionRow).
+        if(const auto* in_force=survives_deadline?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr){
+            const std::string& expected_revision=written_revision_sha256.empty()?record.condition_sha256:written_revision_sha256;
+            if(const auto revision_line=a0::phase0::experimental::RecalibrationDecidedRevisionRow(expected_revision,in_force->file_sha256,
+                in_force->condition.revision.sequence)){
+                if(!result.calibration_note.empty())result.calibration_note+="\n";
+                result.calibration_note+=*revision_line;
+            }
+        }
         result.capture={true,true,result.review->jpeg,std::filesystem::file_size(result.review->jpeg),result.review->sha256,{}};
         // A composite made on an unchecked calibration says so: on the row of its result, in the record of its run (the same state as a pair
         // capture's, ComposedOnUncheckedCalibration with the state's code) and in the log.
@@ -955,7 +971,7 @@ CaptureUiOutcome ComposeDecidedRecalibrationPair(const RecalibrationCaptureRecor
     }
     return result;
 }
-void RecalibrationStartDecidedComposite(){
+void RecalibrationStartDecidedComposite(std::string written_revision_sha256){
     auto& r=recal_ui;
     if(!r.drawing)return;
     const auto record=r.drawing;r.drawing.reset();
@@ -963,10 +979,10 @@ void RecalibrationStartDecidedComposite(){
     const auto compose_mark=RecalibrationComposeMarkRead();   // fixed here, with the condition's place: the revision in force when the composing begins
     r.decided_mark=compose_mark;
     ++r.decided_composites;
-    r.composing=std::async(std::launch::async,[record,condition_file,compose_mark,composer=r.decided_composer]{
+    r.composing=std::async(std::launch::async,[record,condition_file,compose_mark,written_revision_sha256,composer=r.decided_composer]{
         try{
             ComScope com;
-            return composer?composer(*record):ComposeDecidedRecalibrationPair(*record,condition_file,compose_mark);
+            return composer?composer(*record):ComposeDecidedRecalibrationPair(*record,condition_file,compose_mark,written_revision_sha256);
         }catch(const std::exception& error){CaptureUiOutcome result;result.capture.error=ErrorSummary(error);return result;}
     });
 }
@@ -1020,7 +1036,7 @@ void RecalibrationDecide(){
         const bool written=confirmed.written && !state_unknown;
         if(written)++r.confirmations_written;
         r.outcome.reset();r.thumbnail={};r.crops={};r.phase=rest;
-        if(plan.compose_pair)RecalibrationStartDecidedComposite();   // the pair of the drawing, with the condition in force now
+        if(plan.compose_pair)RecalibrationStartDecidedComposite(written?confirmed.revision_sha256:std::string{});   // the pair of the drawing, with the condition in force now
         if(plan.resume_live)RecalibrationResumeLive();   // a new session reads the condition again: the screen then shows what is really in force
         message+=L" "+WidenUtf8(RecalibrationLiveResumedText());
         if(!written){

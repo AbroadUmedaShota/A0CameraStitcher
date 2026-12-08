@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -20,6 +22,31 @@
 #include <vector>
 
 namespace a0::phase0::experimental {
+
+// The values of a capture are read in the order of the capture gate's table (wpd_camera_agent_v3_capture_job.hpp keeps the count without
+// reading the gate).
+static_assert(kWpdAgentCaptureSettingsCount == kProductCaptureProperties.size(),
+    "the capture settings of a body have one entry for each row of the capture gate's table");
+
+[[nodiscard]] inline bool WpdAgentCaptureSettingsPairAllowed(
+    const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
+    for (std::size_t i = 0; i < kProductCaptureProperties.size(); ++i) {
+        const auto code = kProductCaptureProperties[i].code;
+        if (!ProductCapturePropertyDataAllowed(code, left[i]) || !ProductCapturePropertyDataAllowed(code, right[i])) return false;
+        if (left[i] == right[i]) continue;
+        switch (code) {
+        case 0x500fu: // ISO
+        case 0x500du: // Shutter speed
+        case 0x5007u: // Aperture
+        case 0x5005u: // White balance
+        case 0x500bu: // Metering
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
 
 struct WpdAgentStillPort {
     WpdProductStillChannel::Send exchange;
@@ -328,20 +355,8 @@ inline WpdAgentV3Measure Measure(double value) {
 // Said in place of a sentence that the pipe's rules do not let through (a camera name, a time of day, a path in it).
 inline constexpr std::string_view kUnshowableText = "この文は表示できませんでした。記録を確かめてください";
 
-// A sentence fitted to the pipe's rule for a text (kWpdAgentMaxTextBytes, UTF-8): cut at a character boundary with "…" when longer.
-// A sentence that the rules for a displayed text still refuse is empty.
-[[nodiscard]] inline std::string FitPipeTextOrEmpty(std::string text) {
-    constexpr std::string_view ellipsis = "\xE2\x80\xA6";
-    if (text.size() > kWpdAgentMaxTextBytes) {
-        auto cut = kWpdAgentMaxTextBytes - ellipsis.size();
-        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) --cut;
-        text.resize(cut);
-        text += ellipsis;
-    }
-    return IsWpdAgentV3DisplayText(text) ? text : std::string{};
-}
-
-// The same, and a fixed sentence in place of one the rules refuse, so that a warning is never lost.
+// FitPipeTextOrEmpty (a sentence fitted to the pipe's rule for a text, or empty) is in wpd_camera_agent_v3_text.hpp, in this namespace.
+// FitPipeText is the same with a fixed sentence in place of one the rules refuse, so that a warning is never lost.
 [[nodiscard]] inline std::string FitPipeText(std::string text) {
     auto fitted = FitPipeTextOrEmpty(std::move(text));
     return fitted.empty() ? std::string(kUnshowableText) : fitted;
@@ -739,15 +754,23 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     return completion;
 }
 
-// The setup of the composite of a calibration's drawing pair. `used_condition`: the person used the calibration and the new revision was written
-// and read again; the composite is then made with that condition and the condition's own position (no position given: the hand position is
-// dropped, AGENTS.md 43 and the stage 4 design 2.3). Otherwise the frozen view of the shot as it is (the condition and P of that moment).
+// The setup of the composite of a calibration's drawing pair. `used_condition`: the condition v3 that the desk read when the composing began,
+// whichever way the person decided (use, quit, a confirmation that wrote nothing, a drawing shot that a deadline stopped); the composite is
+// made with that condition, the way the development window makes it (it reads the settings folder when the composing starts). Its position is
+// DecidedPairPosition's: the position of the shot while the condition in force is the one the shot was taken under, and the new condition's own
+// position when the condition was replaced meanwhile (a calibration that was used, or a revision that another tool wrote: the hand position is
+// dropped with the condition it belonged to). When nothing could be read, the frozen view of the shot as it is (the condition and P of that
+// moment).
 [[nodiscard]] inline WpdAgentStillCaptureSetup DecidedComposeSetup(const WpdAgentStillCaptureSetup& at_shot,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition) {
     if (!used_condition) return at_shot;
+    // The condition that the shot was taken under: the one that its setup holds.
+    const auto* shot_condition = at_shot.selection.loaded
+        ? std::get_if<a0::m2::experimental::LoadedFixedCompositeConditionV3>(&*at_shot.selection.loaded) : nullptr;
+    const std::string_view shot_condition_sha256 = shot_condition ? std::string_view(shot_condition->file_sha256) : std::string_view{};
     auto setup = at_shot;
     setup.selection.loaded = *used_condition;
-    setup.position.reset();
+    setup.position = DecidedPairPosition(shot_condition_sha256, at_shot.position, &*used_condition);
     return setup;
 }
 
@@ -794,6 +817,17 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     }
     if (shot.hold_up) AppendRows(result, ResultReason::HoldNotice);
     return result;
+}
+
+// The compose of the drawing's pair that the Agent's main gives the calibration desk (WpdAgentRecalibrationCompose): the composite of the
+// decided calibration, made with the setup of DecidedComposeSetup and with no verified_review (the decided composite is not given to the live
+// view, ShouldApplyVerifiedReview). The main and the tests of the desk both give this one function, so that the compose the tests run is the
+// compose the Agent runs.
+[[nodiscard]] inline WpdAgentV3Result ComposeDecidedCalibrationPair(const WpdAgentCalibrationShot& shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
+    std::optional<WpdAgentV3SeamView>& seam_view) {
+    WpdAgentStillCaptureBoundaries io;
+    return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used_condition), deadline, io, seam_view);
 }
 
 } // namespace a0::phase0::experimental
