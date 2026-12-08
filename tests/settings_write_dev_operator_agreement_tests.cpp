@@ -1442,10 +1442,12 @@ Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame,
     said.controls.push_back("label discard " + button(Control::DiscardPlan).label);
     said.controls.push_back("label panel_open " + button(Control::OpenPanel).label);
     said.controls.push_back("label panel_cancel " + button(Control::CancelPicks).label);
-    // The operator app puts one sentence of its own in front of the offer while the panel stands and can be closed: the reason that the control
-    // 「撮影の準備に戻る」 gives (the development window has no such control). It is written out here by hand; the comparison with the window
-    // reads the offer without it, and it must stand exactly then and in no other frame.
-    const bool leave_expected = settings.panel && !settings.busy && settings.step == WpdAgentV3CameraSettingsStep::Idle && button(Control::ClosePanel).state.enabled;
+    // The operator app puts one sentence of its own in front of the offer exactly when the control that closes the panel is sent as pressable (shown
+    // and enabled, as the operator app reads a control): the reason that the control 「撮影の準備に戻る」 gives (the development window has no such
+    // control). It is written out here by hand; the comparison with the window reads the offer without it, and it must stand exactly then and in no
+    // other frame. LeaveHoldFollowsTheControl asks the boundary for the frames that no scene reaches (a control that is hidden or disabled).
+    const bool leave_expected = settings.panel && !settings.busy && settings.step == WpdAgentV3CameraSettingsStep::Idle &&
+        button(Control::ClosePanel).state.shown && button(Control::ClosePanel).state.enabled;
     const std::string leave = "撮影の準備に戻るには、先に「" + button(Control::ClosePanel).label + "」を押してください。 ";
     said.offer = settings.offer;
     if (leave_expected) {
@@ -2695,7 +2697,10 @@ int main(int argc, char** argv) {
             DevTickRefresh();
         }
         if (agreement) Agreement();
-        if (pipe) PipeChecks();
+        if (pipe) {
+            PipeChecks();
+            LeaveHoldFollowsTheControl();
+        }
     } catch (const std::exception& error) {
         std::cerr << "FAILED with an exception: " << error.what() << "\n";
         return 1;
@@ -2703,3 +2708,57 @@ int main(int argc, char** argv) {
     std::cout << "settings write dev/operator agreement (" << mode << "): " << checks << " checks, " << failures << " failures\n";
     return failures == 0 ? 0 : 1;
 }
+// The sentence in front of the offer follows the control that closes the panel, as the Agent sends it: the boundary is asked directly with the
+// conditions the session gives it, because the scenes cannot put the session in these states by presses (a recording destination preparation is not
+// started by a scene, and the state of Live is always readable there). The control is shown and enabled with the host showing the controls and
+// nothing running (the sentence leads the offer); not enabled while a capture or a preparation runs (the session marks both as a running capture:
+// every settings press is refused then); not shown when the host does not show the controls (the state of Live cannot be read). No sentence names a
+// control that is hidden or disabled, and the offer is then the plain one.
+void LeaveHoldFollowsTheControl() {
+    using Control = WpdAgentV3CameraSettingsControl;
+    World world;
+    auto boundary = MakeOperatorBoundary(world);
+    WpdAgentSettingsWriteConditions cond;
+    cond.ready = cond.shown = cond.live_stopped_and_closed = true;
+    WpdAgentV3Request open;
+    open.operation = WpdAgentV3Operation::Press;
+    open.press = WpdAgentV3Press::CameraSettings;
+    open.settings_action = WpdAgentV3CameraSettingsAction::OpenPanel;
+    const auto taken = boundary.press(open, cond, std::chrono::steady_clock::now());
+    Expect(!taken.refusal && taken.live == WpdAgentSettingsWriteLive::None, "leave hold: the panel is opened with Live stopped and closed");
+    for (int i = 0; i < 4000 && boundary.busy(); ++i) {
+        boundary.advance(cond, std::chrono::steady_clock::now());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    Expect(!boundary.busy() && boundary.panel_open(), "leave hold: the panel stands and nothing runs");
+
+    const auto close_of = [](const WpdAgentV3CameraSettings& settings) -> const WpdAgentV3CameraSettingsButton& {
+        return settings.controls.at(static_cast<std::size_t>(Control::ClosePanel));
+    };
+    const auto lead = [](const WpdAgentV3CameraSettings& settings) {
+        return "撮影の準備に戻るには、先に「" + settings.controls.at(static_cast<std::size_t>(Control::ClosePanel)).label + "」を押してください。 ";
+    };
+    const auto plain = boundary.state(cond);
+    Expect(close_of(plain).state.shown && close_of(plain).state.enabled, "leave hold: the close control is shown and enabled while the panel stands idle");
+    Expect(plain.offer.rfind(lead(plain), 0) == 0, "leave hold: the offer is led by the way out while the control can be pressed");
+    const auto offer_alone = plain.offer.substr(std::min(plain.offer.size(), lead(plain).size()));
+    Expect(!offer_alone.empty() && !Has(offer_alone, "撮影の準備に戻る"), "leave hold: what follows the sentence is the screen's offer");
+
+    auto running = cond;
+    running.capture_running = true;
+    const auto held = boundary.state(running);
+    Expect(close_of(held).state.shown && !close_of(held).state.enabled, "leave hold: the close control is shown and not enabled while a capture or a preparation runs");
+    Expect(held.offer == offer_alone, "leave hold: the offer is then the screen's offer alone, with no sentence that names the control");
+    Expect(close_of(held).label == close_of(plain).label, "leave hold: the control keeps its name");
+
+    auto hidden = cond;
+    hidden.shown = false;
+    const auto unseen = boundary.state(hidden);
+    Expect(!close_of(unseen).state.shown, "leave hold: the close control is not shown when the host does not show the controls");
+    Expect(unseen.offer == offer_alone, "leave hold: the offer is then the screen's offer alone");
+
+    const auto again = boundary.state(cond);
+    Expect(again.offer == plain.offer && close_of(again).state.enabled, "leave hold: the sentence comes back with the control, nothing is kept");
+    (void)boundary.wait_closed(std::chrono::seconds(30));
+}
+

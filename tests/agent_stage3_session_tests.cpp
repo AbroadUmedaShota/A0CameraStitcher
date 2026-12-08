@@ -1643,9 +1643,10 @@ void TestCameraSettingsConditions() {
     focus_reserved = false;
     CheckConditions(conditions(), "RS-C---", "the focus press ended");
 
-    // A recording destination preparation that holds both cameras: not ready, and a press of the screen is refused without being given to it.
+    // A recording destination preparation that holds both cameras: not ready, the screen is told a capture-like operation runs (it takes no
+    // press, so the control that closes its panel is not offered), and a press of the screen is refused without being given to it.
     Check(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, ++sequence).success, "the preparation starts");
-    CheckConditions(conditions(), "-S-C---", "a recording destination preparation runs");
+    CheckConditions(conditions(), "-S-CK--", "a recording destination preparation runs");
     const auto given_before = probe.pressed.size();
     Refused(SendSettingsPress(dispatcher, WpdAgentV3CameraSettingsAction::OpenPanel, ++sequence), Code::LiveRunning);
     Check(probe.pressed.size() == given_before, "a press of the screen is not given to the screen while a preparation runs");

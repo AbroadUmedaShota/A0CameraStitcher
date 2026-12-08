@@ -167,7 +167,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `step` | `idle`・`readingForPlan`・`confirming`・`writing`・`rereading`・`readingForPanel`・`readingForChosen` |
 | `busy` | カメラを読む・書く仕事が走っている。`step` が `idle`・`confirming` 以外の時だけ真 |
 | `captureHeld` | 設定の書き込みの記録が撮影を止めている（開発用の画面が橙で描く時） |
-| `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない。設定の画面（`panel`）が開いていて閉じられる間（`closePanel` が押せる間）は、先頭に「撮影の準備に戻るには、先に「<`closePanel` の `label`>」を押してください。」と空白 1 つが付く（撮影用アプリの［撮影の準備に戻る］が押せない理由。WPF の `HoldReason` はこの `offer` をそのまま出す）。付けた形でも 512 バイトに収まる（共有の部品の最長の申し出が 384 バイトで、先頭の文は 99 バイト）。開発用の画面にこの先頭の文は無い（戻るボタンが無いため）。合意の試験は、この先頭の文を除いた `offer` を開発用の画面のものと比べる |
+| `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない。設定の画面（`panel`）が開いていて閉じられる間（`closePanel` が `shown` と `enabled` の両方真の間。撮影・記録先の準備の最中は Agent が `enabled` を偽にし、ライブの状態を読めない間は `shown` が偽なので、付かない）は、先頭に「撮影の準備に戻るには、先に「<`closePanel` の `label`>」を押してください。」と空白 1 つが付く（撮影用アプリの［撮影の準備に戻る］が押せない理由。WPF の `HoldReason` はこの `offer` をそのまま出す）。付けた形でも 512 バイトに収まる（共有の部品の最長の申し出が 384 バイトで、先頭の文は 99 バイト）。開発用の画面にこの先頭の文は無い（戻るボタンが無いため）。合意の試験は、この先頭の文を除いた `offer` を開発用の画面のものと比べる |
 | `notice` | 最後の押下か、読み・書きの終わりの後に言う行。空でもよい |
 | `stopNotice` | `notice` に続く止めの文（撮影を止めている理由。記録が傷んでいる時はその助言を含む）。設定の画面を開いた直後に、撮影が止まっている時だけ入る。ほかの行（押下の返事・申し出・まとめなど）では空の文字列。空でもよい |
 | `controls` | 8 つのボタンを決まった順に: `openPanel`・`closePanel`・`cancelPicks`・`planPicks`・`copyAToB`・`reread`・`confirmWrite`・`discardPlan`。各 `label`（今の名前）・`shown`・`enabled`。ボタンの名前が押下の `action` |

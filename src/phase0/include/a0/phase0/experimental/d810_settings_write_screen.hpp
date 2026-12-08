@@ -1500,11 +1500,12 @@ inline std::wstring D810StatusOrOfferText(const D810SettingsWriteScreen& screen,
 inline std::wstring D810LeaveHoldText(const std::wstring& close_label) {
     return L"撮影の準備に戻るには、先に「" + close_label + L"」を押してください。";
 }
-// The offer line as the operator app carries it: while the panel stands and can be closed, led by the way out (the reason the return to the
-// preparation gives); in every other state the offer alone, which already says what is running or what to press.
-inline std::wstring D810OfferWithLeaveHold(const D810SettingsWriteScreen& screen, bool ready, const std::wstring& close_label) {
-    const auto offer = screen.OfferText(ready);
-    return screen.PanelCloseOffered() ? D810LeaveHoldText(close_label) + std::wstring(1, L' ') + offer : offer;
+// The offer line as the operator app carries it: led by the way out (the reason the return to the preparation gives) exactly when the control
+// that closes the panel can be pressed (`close_pressable`: it stands and is enabled, as the host reads the control); in every other state the offer
+// alone, which already says what is running or what to press. The caller decides from the control it sends, so the sentence never names a
+// control that cannot be pressed.
+inline std::wstring D810OfferWithLeaveHold(const std::wstring& offer, bool close_pressable, const std::wstring& close_label) {
+    return close_pressable ? D810LeaveHoldText(close_label) + std::wstring(1, L' ') + offer : offer;
 }
 inline std::string D810PanelPickLog(D810Camera camera, D810ChoiceItem item, bool accepted) {
     return std::string("settings_write_ui_pick item=") + D810WriteItemOf(D810ChoiceWriteItem(item)).name + " camera=" + D810CameraAlias(camera) +

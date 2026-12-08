@@ -4504,21 +4504,44 @@ void ScreenChosenFlow() {
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "chosen: a pick");
         {
-            // The operator app's offer line: while the panel stands and can be closed it is led by the way out (the reason of the control that
-            // returns to the preparation), with either name of the close control; while a read runs it is the plain offer.
+            // The operator app's offer line: it is led by the way out (the reason of the control that returns to the preparation), with either name
+            // of the close control, exactly when the control that closes the panel is pressable (the control the host reads, shown and enabled);
+            // otherwise it is the plain offer.
             const std::wstring label = kD810PanelCloseLabel, restart_label = kD810PanelCloseRestartLabel;
             check(screen.PanelCloseOffered() && D810LeaveHoldText(label) == L"撮影の準備に戻るには、先に「設定の画面を閉じる」を押してください。" &&
                     D810LeaveHoldText(restart_label) == L"撮影の準備に戻るには、先に「閉じてライブに戻る」を押してください。",
                 "leave hold: the sentence names the close control");
-            check(D810OfferWithLeaveHold(screen, true, label) == D810LeaveHoldText(label) + L" " + screen.OfferText(true) &&
-                    D810OfferWithLeaveHold(screen, false, restart_label) == D810LeaveHoldText(restart_label) + L" " + screen.OfferText(false),
-                "leave hold: the offer is led by the way out while the panel stands and can be closed");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), true, label) == D810LeaveHoldText(label) + L" " + screen.OfferText(true) &&
+                    D810OfferWithLeaveHold(screen.OfferText(false), true, restart_label) == D810LeaveHoldText(restart_label) + L" " + screen.OfferText(false),
+                "leave hold: the offer is led by the way out when the control that closes the panel is pressable");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), false, label) == screen.OfferText(true),
+                "leave hold: the offer stays plain when the control is not pressable, whatever the screen itself would do");
+            // The control as the host reads it: shown and enabled with the host showing the controls; not shown when it does not (the host cannot
+            // read the state of Live), so that no sentence names a control that is not there.
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto shown_controls = D810SettingsControls(screen, hold, host, true);
+            check(shown_controls.panel_close.Pressable() && shown_controls.panel_close_label == label,
+                "leave hold: the close control stands and can be pressed while the panel stands idle and the host shows the controls");
+            host.shown = false;
+            const auto hidden_controls = D810SettingsControls(screen, hold, host, true);
+            check(screen.PanelCloseOffered() && !hidden_controls.panel_close.shown && !hidden_controls.panel_close.Pressable(),
+                "leave hold: with the host not showing the controls the panel could be closed by the screen, but the control is not pressable");
         }
         check(!screen.ChosenOffered(false) && screen.ChosenOffered(true) && screen.ChosenOfferText(true).find(L"1 件を書き込む…") != std::wstring::npos, "chosen: offered when ready, and the text says what it does");
         const int opens_a = s.bench.access.opens[0];
         check(screen.RequestChosen(true) && screen.Busy() && !screen.ChosenOffered(true) && !screen.PanelEditable(), "chosen: the read runs");
         check(screen.OfferText(true).find(L"もう一度読んでいます") != std::wstring::npos, "chosen: the offer says it reads again");
-        check(!screen.PanelCloseOffered() && D810OfferWithLeaveHold(screen, true, kD810PanelCloseLabel) == screen.OfferText(true), "leave hold: a running read keeps the plain offer");
+        {
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto running = D810SettingsControls(screen, hold, host, true);
+            check(!screen.PanelCloseOffered() && !running.panel_close.Pressable() &&
+                    D810OfferWithLeaveHold(screen.OfferText(true), running.panel_close.Pressable(), running.panel_close_label) == screen.OfferText(true),
+                "leave hold: a running read keeps the plain offer");
+        }
         check(s.WaitIdle() && screen.Step() == D810WriteScreenStep::Confirming && screen.ConfirmationShown(), "chosen: the confirmation is up");
         check(s.bench.access.opens[0] == opens_a + 1 && s.bench.Writes() == 0 && !s.bench.access.overlap && screen.Status().plan_pending && !screen.Status().plan_confirmed, "chosen: a new read, nothing written, not confirmed");
         const auto* view = screen.View();
