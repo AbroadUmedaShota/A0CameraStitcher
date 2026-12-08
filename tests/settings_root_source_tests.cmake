@@ -287,7 +287,23 @@ set(decided_dual_statements
     "autocomposed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction)@SC@"
     "inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
     "std::optional<a0::m2::experimental::ConfirmedPosition>confirmed=index==2?pending_confirmed:std::nullopt@SC@"
-    "calibration_record->geometry=pending_geometry@SC@calibration_record->position=confirmed@SC@")
+    "calibration_record->geometry=pending_geometry@SC@calibration_record->position=confirmed@SC@"
+    "pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{}@SC@"
+    "calibration_record->condition_sha256=pending_condition_sha256@SC@")
+# The line that names the revision a decided pair was made with: how the window decides which revision it expected and when the line is made (the
+# window's block, and the same statements in the copy of tests/agent_stage4_recalibration_tests.cpp, each exactly once), and how the window hands
+# the revision that a decision wrote on to its composing and adds the line to its words (the window alone).
+set(decided_revision_shared_statements
+    "if(constauto*in_force=survives_deadline?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr){"
+    "conststd::string&expected_revision=written_revision_sha256.empty()?record.condition_sha256:written_revision_sha256@SC@"
+    "RecalibrationDecidedRevisionRow(expected_revision,in_force->file_sha256,in_force->condition.revision.sequence)")
+set(decided_revision_window_statements
+    "result.calibration_note+=*revision_line@SC@"
+    "ComposeDecidedRecalibrationPair(*record,condition_file,compose_mark,written_revision_sha256)@SC@"
+    "if(plan.compose_pair)RecalibrationStartDecidedComposite(written?confirmed.revision_sha256:std::string{})@SC@")
+# Where a copy takes the condition of the shot: the selection of the shot, as the window does (not the position), one statement in each copy.
+set(decided_recalibration_copy_condition_statement "record.condition_sha256=world.ConditionAtShot()@SC@")
+set(decided_calibrated_copy_condition_statement "record.condition_sha256=shot.condition_sha256@SC@")
 # The one call that a copy makes in place of the window's two (ComposeWindowPair and the call inside it): the same arguments, with the merge policy
 # left out and the declaration given.
 set(decided_copy_call "ComposePairWithSelection(selection,request,std::nullopt,RecalibrationDecidedPosition(record,selection),survives_deadline,true)")
@@ -323,11 +339,19 @@ a0_check_decided_statements("${decided_window_only_statements}" "${decided_windo
 a0_read_source("src/phase0/experimental/wpd_dual_preview_ui.hpp" decided_dual_raw)
 a0_squeeze("${decided_dual_raw}" decided_dual_text)
 a0_check_decided_statements("${decided_dual_statements}" "${decided_dual_text}" "wpd_dual_preview_ui.hpp" violations)
+a0_check_decided_statements("${decided_revision_shared_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_check_decided_statements("${decided_revision_window_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
 foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_live_agreement_calibrated_tests.cpp)
     a0_read_source("${relative}" decided_copy_raw)
     a0_squeeze("${decided_copy_raw}" decided_copy_text)
     a0_check_decided_statements("${decided_shared_statements}" "${decided_copy_text}" "${relative}" violations)
     a0_check_decided_statements("${decided_copy_call}" "${decided_copy_text}" "${relative}" violations)
+    if(relative STREQUAL "tests/agent_stage4_recalibration_tests.cpp")
+        a0_check_decided_statements("${decided_revision_shared_statements}" "${decided_copy_text}" "${relative}" violations)
+        a0_check_decided_statements("${decided_recalibration_copy_condition_statement}" "${decided_copy_text}" "${relative}" violations)
+    else()
+        a0_check_decided_statements("${decided_calibrated_copy_condition_statement}" "${decided_copy_text}" "${relative}" violations)
+    endif()
 endforeach()
 # The mark of the decided pair: the window's statements stand once in the window, the shared ones once in the window and once in the side-by-side
 # scenes of the mark tests (the window's side of WindowSays).
@@ -364,6 +388,23 @@ a0_count_text("x=${decided_copy_call}@SC@y=${decided_copy_call}@SC@" "${decided_
 if(NOT blind_decided_whole EQUAL 1 OR NOT blind_decided_no_position EQUAL 0 OR NOT blind_decided_any_condition EQUAL 0 OR
         NOT blind_decided_policy_call EQUAL 0 OR NOT blind_decided_twice EQUAL 2)
     list(APPEND violations "blindness: the check of the decided pair does not tell the statements from changed ones (${blind_decided_whole} ${blind_decided_no_position} ${blind_decided_any_condition} ${blind_decided_policy_call} ${blind_decided_twice})")
+endif()
+# The condition of the shot and the line that names the revision: a window that takes the condition from the position (the old assignment), a
+# revision that is expected from the position, a revision that is handed on as nothing, and a copy that takes the condition from the position are each
+# seen; the texts as they are pass (twice when the text is written twice).
+a0_count_text("calibration_record->condition_sha256=confirmed?confirmed->condition_sha256:std::string{}@SC@"
+    "calibration_record->condition_sha256=pending_condition_sha256@SC@" blind_condition_from_position)
+a0_count_text("calibration_record->condition_sha256=pending_condition_sha256@SC@x@SC@calibration_record->condition_sha256=pending_condition_sha256@SC@"
+    "calibration_record->condition_sha256=pending_condition_sha256@SC@" blind_condition_twice)
+a0_count_text("conststd::string&expected_revision=written_revision_sha256.empty()?position_condition_sha256:written_revision_sha256@SC@"
+    "conststd::string&expected_revision=written_revision_sha256.empty()?record.condition_sha256:written_revision_sha256@SC@" blind_expected_from_position)
+a0_count_text("if(plan.compose_pair)RecalibrationStartDecidedComposite(std::string{})@SC@"
+    "if(plan.compose_pair)RecalibrationStartDecidedComposite(written?confirmed.revision_sha256:std::string{})@SC@" blind_written_not_handed_on)
+a0_count_text("record.condition_sha256=position_at_shot?position_at_shot->condition_sha256:std::string{}@SC@"
+    "record.condition_sha256=shot.condition_sha256@SC@" blind_copy_from_position)
+if(NOT blind_condition_from_position EQUAL 0 OR NOT blind_condition_twice EQUAL 2 OR NOT blind_expected_from_position EQUAL 0 OR
+        NOT blind_written_not_handed_on EQUAL 0 OR NOT blind_copy_from_position EQUAL 0)
+    list(APPEND violations "blindness: the check of the condition of the shot and of the line that names the revision does not tell the statements from changed ones (${blind_condition_from_position} ${blind_condition_twice} ${blind_expected_from_position} ${blind_written_not_handed_on} ${blind_copy_from_position})")
 endif()
 a0_count_text("if(survives_deadline&&compose_mark)@SC@" "if(survives_deadline&&compose_mark&&compose_mark->row){" blind_mark_without_row)
 a0_count_text("if(survives_deadline&&compose_mark&&compose_mark->row){a@SC@}if(survives_deadline&&compose_mark&&compose_mark->row){b@SC@}"
