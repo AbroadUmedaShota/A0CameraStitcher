@@ -214,4 +214,19 @@ struct AgentCondition {
     return result;
 }
 
+// The condition v3 in force in the settings `folder`, as the Agent's own capture and the development window read the settings (LoadFixedPreviewSource,
+// which is SelectFixedComposite): the revision with the highest number of an unbroken chain, held to the range of its own envelope, and refused when
+// the settings hold a condition file beside the revisions (two sources). What that reader refuses, what is not a v3 and what cannot be read are all
+// "nothing". A caller that makes a composite after the condition may have changed reads it with this, so that it composes with the condition that
+// the window composes with. Never throws.
+[[nodiscard]] inline std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> ReadConditionV3InForce(
+    const std::filesystem::path& folder, const a0::m2::experimental::FixedCompositeSha256& hash) noexcept {
+    try {
+        auto source = LoadFixedPreviewSource(AgentConditionFile(folder), hash);
+        return std::move(source.loaded_v3);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 } // namespace a0::phase0::experimental

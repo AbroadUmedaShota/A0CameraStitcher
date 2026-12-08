@@ -1707,7 +1707,7 @@ public:
         }
         if (options.first_mark) b.read_mark = [mark = *options.first_mark] { return mark; };
         else b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
-        b.read_condition = [this] { return Active(settings_); };
+        b.read_condition = [this] { return ReadConditionV3InForce(settings_, ps::Hash()); };
         b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
         b.settings_read_folder = settings_;
         b.hash = ps::Hash();
@@ -2345,6 +2345,86 @@ void TestDeskDecidedAfterTheConditionMoved(std::vector<std::string>& summary) {
     }
 }
 
+// A revision that another tool wrote beyond the range of the condition's envelope, on top of the one in force: a hand adjustment may be written
+// beyond the range (the writer does not hold it there), but no reader that draws with the condition uses it.
+void AddOutOfRangeRevisionOnTopOfTheOneInForce(const fs::path& settings) {
+    const auto base = Active(settings);
+    if (!base) throw std::runtime_error("the settings hold a revision in force");
+    auto next = base->condition;
+    next.revision.sequence = base->condition.revision.sequence + 1;
+    next.revision.parent_sha256 = base->file_sha256;
+    next.revision.change = {};
+    next.revision.change.kind = m2e::FixedCompositeRevisionKind::manual_adjustment;
+    next.revision.change.entered = m2e::FixedCompositeRevisionChangeV3::Entered{1, 0, 0};
+    next.revision.change.maximum_seam_displacement_px = 1;
+    next.base_pose.tx_mm = std::abs(base->condition.base_pose.tx_mm) + base->condition.registration.envelope.position_mm + 10.0;
+    m2e::WriteFixedCompositeConditionV3(settings / std::string(m2e::kFixedCompositeRevisionFolderName), next);
+}
+
+// A condition that the window's reader refuses is not the condition that the desk composes with either. The desk reads the condition in force with
+// the reader of the Agent's own capture and of the window (ReadConditionV3InForce, which is SelectFixedComposite), so what that reader refuses is
+// "could not be read" for the desk as well: the pair is made with the condition of the shot, and the result names no revision that the reader
+// refused. Two scenes, each with no position drawn at the shot and "quit" as the decision, while another tool changes the settings:
+//  - a revision written beyond the range of the envelope (the window refuses the condition: pose_outside_envelope);
+//  - a condition file placed beside the revisions, which makes two sources (the window refuses it: condition_invalid).
+// The desk used to read the revision in force alone (LoadActiveFixedCompositeRevisionV3): it composed with either of these and named the revision.
+// Where the two screens still differ is the pair that cannot be composed at all: the window composes none, and the desk's pair is made on the
+// condition of the shot (as for a condition that cannot be read).
+void TestDeskDecidedWithARefusedCondition(std::vector<std::string>& summary) {
+    struct Scene {
+        const char* slug;
+        const char* words;
+        bool two_sources;                    // a condition file beside the revisions; otherwise a revision beyond the range
+        m2e::FixedCompositeSkip skip;        // why the window's reader refuses the settings
+    };
+    const std::array<Scene, 2> scenes{{
+        {"refused-out-of-range", "quit after a revision beyond the range was written", false, m2e::FixedCompositeSkip::pose_outside_envelope},
+        {"refused-two-sources", "quit after a condition file was placed beside the revisions", true, m2e::FixedCompositeSkip::condition_invalid},
+    }};
+    unsigned number = 1700;
+    for (const auto& scene : scenes) {
+        const std::string label = scene.words;
+        DriveWorld world(number);
+        number += 2;
+        Check(world.ToResult(), label + ": the result is reached");
+        Check(!world.PositionAtShot().has_value(), label + ": no position was drawn at the shot");
+        const std::string at_shot = world.ConditionAtShot();
+        try {
+            if (scene.two_sources) {
+                std::ofstream placed(world.Settings() / m2e::kFixedCompositeConditionName, std::ios::binary | std::ios::trunc);
+                placed << "{}";
+            } else {
+                AddOutOfRangeRevisionOnTopOfTheOneInForce(world.Settings());
+            }
+        } catch (const std::exception& error) {
+            Check(false, label + ": the settings could not be changed: " + error.what());
+        }
+        // The two readers: the window's (SelectFixedComposite) and the desk's refuse the settings alike.
+        const auto selection = m2e::SelectFixedComposite(world.Settings() / m2e::kFixedCompositeConditionName, ps::Hash());
+        Check(!selection.loaded.has_value() && selection.reason == scene.skip, label + ": the window's reader refuses the condition in force");
+        Check(!ReadConditionV3InForce(world.Settings(), ps::Hash()).has_value(), label + ": the desk's reader refuses it as well");
+        Check(world.PressDecide(RecalibrationDecision::quit), label + ": quit is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends after the composite");
+        Check(!world.ticks.condition_written, label + ": the desk says that it wrote no revision");
+        // The window composes nothing with a condition that it refuses, and says why.
+        const auto window = ComposePairWithSelection(selection, m2e::StillReviewRequest{}, std::nullopt, std::nullopt, false, true);
+        Check(!window.review.has_value() && window.skip == scene.skip, label + ": the window's assembly composes nothing and says why");
+        // The desk made its pair with the condition of the shot, and the result names no revision that the reader refused.
+        std::size_t revision_lines = 0;
+        if (world.ticks.composed)
+            for (const auto& row : world.ticks.composed->first.rows)
+                if (row.kind == "calibrationRevision") ++revision_lines;
+        Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided &&
+                world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite && revision_lines == 0,
+            label + ": the desk's composite names no revision that the reader refused");
+        const auto agent = AgentCompositeReview(world);
+        Check(agent.has_value() && agent->fixed_composite_registration.has_value() && agent->fixed_composite_registration->condition_sha256 == at_shot &&
+                agent->fixed_composite_registration->condition_sequence == 1,
+            label + ": the desk's composite was made with the condition of the shot, not with the revision that the reader refused");
+        summary.push_back(std::string("desk decided with a refused condition ") + scene.slug + " composite=" + (agent ? agent->jpeg_sha256 : std::string{}));
+    }
+}
+
 // The one rule of the position of the decided pair (DecidedPairPosition, which the Agent's desk and the window both call), written out case by case:
 // the position of the shot while the condition in force is the one the shot was taken under; the condition in force's own position when that condition
 // was replaced; none when nothing was drawn or no condition is in force. The sentence of the line that names the revision is made once and says
@@ -2845,6 +2925,7 @@ int main(int argc, char* argv[]) {
         TestDeskQuit(summary);
         TestDeskDecidedAtAHandPosition(summary);
         TestDeskDecidedAfterTheConditionMoved(summary);
+        TestDeskDecidedWithARefusedCondition(summary);
         TestDeskRetake();
         TestDeskAbort();
         TestDeskStoppedDrawing(summary);

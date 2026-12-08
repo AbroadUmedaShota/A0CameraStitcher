@@ -7,7 +7,8 @@
 //  settings root     TrustedSettingsRoot::ForSameKnownFolder(records), asked when a confirmation is made (so a settings folder that is not
 //                    there stops only the confirmation, as a write that failed)
 //  read_mark         ReadRecalibrationMarkFromFolders over AgentSettingsFolder() and the window's earlier records: the code that the window reads with
-//  read_condition    LoadActiveFixedCompositeRevisionV3 over AgentSettingsFolder(): the folder that the stage 2 session reads
+//  read_condition    ReadConditionV3InForce over AgentSettingsFolder(): the reader that the Agent's own capture and the development window use
+//                    (LoadFixedPreviewSource, which is SelectFixedComposite), so a revision that they refuse is refused here as well
 //  measure_grid      the mat grid reading of the library
 //  lifetime          the Agent must still live for two shots, the sample and the decided composite
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
@@ -96,10 +97,12 @@ inline void RunBelowNormal(const std::function<void()>& body) {
     boundaries.read_mark = [hash]() -> RecalibrationMarkState {
         return ReadRecalibrationMarkFromFolders(AgentSettingsFolder(), WpdAppDataFolder() / L"wpd-pair-reviews", hash);
     };
+    // The condition in force that a decided composite is made with. The reader is the one that the Agent's own capture and the window read the
+    // settings with (SelectFixedComposite): it also refuses a revision whose base pose is beyond the envelope and a settings folder that holds a
+    // condition file beside the revisions (two sources). What it refuses is "could not be read", as when nothing is there or the folder cannot be read.
     boundaries.read_condition = [hash]() -> std::optional<m2e::LoadedFixedCompositeConditionV3> {
         try {
-            return m2e::LoadActiveFixedCompositeRevisionV3(
-                AgentSettingsFolder() / std::string(m2e::kFixedCompositeRevisionFolderName), hash);
+            return ReadConditionV3InForce(AgentSettingsFolder(), hash);
         } catch (const std::exception&) {
             return std::nullopt;
         }
