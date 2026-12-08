@@ -269,7 +269,9 @@ void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
         CaptureRig rig(PurposeName(purpose), true, originals);
         outcomes[purpose] = rig.Capture(setup, purpose);
         const auto& run = outcomes[purpose];
-        Check(run.completion.result.camera_side == WpdAgentV3CameraSide::Complete && run.completion.result.images.size() == 2,
+        // The two originals; a pair capture that composes names the composite as well (tests/agent_stage3_capture_tests.cpp: three images, 5c88bc2a).
+        const std::size_t expected_images = purpose == WpdAgentCapturePurpose::pair ? 3 : 2;
+        Check(run.completion.result.camera_side == WpdAgentV3CameraSide::Complete && run.completion.result.images.size() == expected_images,
             std::string(PurposeName(purpose)) + ": both bodies shot, and both originals are kept");
         Check(!run.operations.empty(), std::string(PurposeName(purpose)) + ": the capture sent commands to the bodies");
     }
