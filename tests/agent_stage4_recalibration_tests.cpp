@@ -1478,6 +1478,7 @@ void TestMarkReader(const RecalibrationJobOutcome& base) {
         Check(ReadAll(file) == good_mark, "the mark that the confirmation placed is the format's bytes");
         const auto variant = [&](const std::string& label, RecalibrationMarkState expected, const std::function<void(const fs::path& settings, const fs::path& earlier)>& change) {
             const auto copy_root = unchecked.sandbox->Root() / ("variant-" + std::to_string(++number));
+            fs::create_directories(copy_root);   // the copy of a folder makes its last folder only, so the one above it has to be there
             World copy;
             copy.settings = copy_root / "phase0";
             copy.earlier = copy_root / "earlier";
