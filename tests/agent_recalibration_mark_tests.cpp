@@ -630,11 +630,13 @@ void SceneDecidedComposeMarkOf() {
     const auto same = [](const Judged& d, RecalibrationMarkState mark, bool reread, bool matches) {
         return d.mark == mark && d.condition_reread == reread && d.revision_matches == matches;
     };
-    // Nothing was written: the mark read stays, whatever was read.
-    Check(same(judge(RecalibrationMarkState::unchecked, false, std::nullopt, ""), RecalibrationMarkState::unchecked, true, true),
-        "judge: without a revision written, the mark read stays");
-    Check(same(judge(RecalibrationMarkState::not_calibrated, false, loaded, ""), RecalibrationMarkState::not_calibrated, true, true),
-        "judge: without a revision written, what was read does not count");
+    // Nothing was written, and nothing says which condition the mark was read for: the mark read is not known to be the composite's mark, so it
+    // is unknown, whatever was read (the earlier tests of this function took it as it stood: that is how a mark was taken for a condition that it
+    // was not read for). With the condition that it was read for given, see below.
+    Check(same(judge(RecalibrationMarkState::unchecked, false, std::nullopt, ""), RecalibrationMarkState::unknown, false, false),
+        "judge: without a revision written and with no condition that the mark was read for, the mark is unknown");
+    Check(same(judge(RecalibrationMarkState::not_calibrated, false, loaded, ""), RecalibrationMarkState::unknown, true, false),
+        "judge: without a revision written and with no condition that the mark was read for, what was read does not count");
     // Written, and read again as that revision: the mark read after the write is the composite's.
     Check(same(judge(RecalibrationMarkState::checked, true, loaded, loaded->file_sha256), RecalibrationMarkState::checked, true, true),
         "judge: the revision written and read again keeps the mark read after the write");
@@ -649,19 +651,37 @@ void SceneDecidedComposeMarkOf() {
         "judge: a revision read again that is not the one written is unknown");
     Check(same(judge(RecalibrationMarkState::checked, true, loaded, ""), RecalibrationMarkState::unknown, true, false),
         "judge: a revision read again when nothing says which was written is unknown");
-    // Nothing was written and the condition in force is read as well (every decision reads it): the mark read belongs to the condition of the shot,
-    // so a revision in force that is another one has a mark that this desk did not read.
-    const auto judge_shot = [&](RecalibrationMarkState mark, const std::optional<m2e::LoadedFixedCompositeConditionV3>& used, std::string_view shot) {
-        return wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark, false, used, "", shot);
+    // Nothing was written. The composite is made with the condition in force when the composing began (every decision reads it), or with the
+    // shot's own condition when that could not be read. The mark read stands only when it was read for that condition (`mark_for`: the condition
+    // that the session had read when the desk's mark was last read); a revision in force that is another one than the shot's (written by another
+    // tool while the result was on the screen) has a mark that this desk did not read.
+    const std::string at_shot(64, 'f');
+    const std::string elsewhere(64, 'e');
+    const auto judge_unwritten = [&](RecalibrationMarkState mark, const std::optional<m2e::LoadedFixedCompositeConditionV3>& used,
+                                     std::string_view shot, std::string_view mark_for) {
+        return wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark, false, used, "", shot, mark_for);
     };
-    Check(same(judge_shot(RecalibrationMarkState::unchecked, loaded, loaded->file_sha256), RecalibrationMarkState::unchecked, true, true),
-        "judge: nothing written, the revision in force is the one of the shot: the mark read stays");
-    Check(same(judge_shot(RecalibrationMarkState::checked, loaded, std::string(64, 'f')), RecalibrationMarkState::unknown, true, false),
+    // The condition in force was read.
+    Check(same(judge_unwritten(RecalibrationMarkState::unchecked, loaded, loaded->file_sha256, loaded->file_sha256), RecalibrationMarkState::unchecked, true, true),
+        "judge: nothing written, the revision in force is the one of the shot and the mark was read for it: the mark read stays");
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, at_shot, at_shot), RecalibrationMarkState::unknown, true, false),
         "judge: nothing written, the revision in force is not the one of the shot: unknown");
-    Check(same(judge_shot(RecalibrationMarkState::unchecked, std::nullopt, std::string(64, 'f')), RecalibrationMarkState::unchecked, true, true),
-        "judge: nothing written and nothing read: the mark read stays (the composite is made with the shot's own condition)");
-    Check(same(judge_shot(RecalibrationMarkState::not_calibrated, loaded, ""), RecalibrationMarkState::not_calibrated, true, true),
-        "judge: nothing written and the shot does not say its condition: the mark read stays");
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, loaded->file_sha256, elsewhere), RecalibrationMarkState::unknown, true, false),
+        "judge: nothing written, the mark was read for another condition than the one the composite is made with: unknown");
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, loaded, loaded->file_sha256, ""), RecalibrationMarkState::unknown, true, false),
+        "judge: nothing written, nothing says which condition the mark was read for: unknown");
+    Check(same(judge_unwritten(RecalibrationMarkState::not_calibrated, loaded, "", loaded->file_sha256), RecalibrationMarkState::not_calibrated, true, true),
+        "judge: nothing written and the shot does not say its condition: the mark read for the condition in force stays");
+    // The condition in force could not be read (no reader, an empty answer or a throw): the composite is made with the condition of the shot.
+    Check(same(judge_unwritten(RecalibrationMarkState::unchecked, std::nullopt, at_shot, at_shot), RecalibrationMarkState::unchecked, false, true),
+        "judge: nothing written and nothing read, the mark was read for the shot's condition: the mark read stays, and the log says that nothing was read");
+    for (const auto mark : {RecalibrationMarkState::checked, RecalibrationMarkState::not_calibrated, RecalibrationMarkState::unchecked})
+        Check(same(judge_unwritten(mark, std::nullopt, at_shot, elsewhere), RecalibrationMarkState::unknown, false, false),
+            "judge: nothing written and nothing read, the mark was read for another condition than the shot's: unknown (" + std::string(RecalibrationMarkStateCode(mark)) + " read)");
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, std::nullopt, at_shot, ""), RecalibrationMarkState::unknown, false, false),
+        "judge: nothing written and nothing read, nothing says which condition the mark was read for: unknown");
+    Check(same(judge_unwritten(RecalibrationMarkState::checked, std::nullopt, "", at_shot), RecalibrationMarkState::unknown, false, false),
+        "judge: nothing written and nothing read, the shot does not say its condition either: unknown");
 }
 
 // The sentence of the row `calibration` when the revision could not be read again.
@@ -837,8 +857,10 @@ MarkSays AgentSays(DeskWorld& world) {
 // The agent's judgement with the inputs that the desk gives it (StartCompose of the desk, then the compose branch of Advance): the mark that
 // its reader gives, the condition that its reader gives (the desk reads it for every decision), the sha of the revision that was written, and the
 // sha of the condition that the drawing's shot was taken under.
+// `mark_for`: the condition that the mark was read for (the condition that the session had read at the press). In the ordinary flow it is the
+// condition of the shot (the flow refuses a shot under another condition), so it is that unless a scene says otherwise.
 MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_records, bool revision_written, std::string_view written_sha,
-    std::string_view shot_sha = {}) {
+    std::string_view shot_sha = {}, std::string_view mark_for = {}) {
     const auto mark_read = ReadRecalibrationMarkFromFolders(settings, earlier_records, ps::Hash());
     std::optional<m2e::LoadedFixedCompositeConditionV3> used;
     try {
@@ -846,7 +868,8 @@ MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_
     } catch (...) {
         used.reset();
     }
-    const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, revision_written, used, written_sha, shot_sha);
+    const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, revision_written, used, written_sha, shot_sha,
+        mark_for.empty() ? shot_sha : mark_for);
     MarkSays says;
     says.composed = true;
     says.unchecked_row = RecalibrationComposedOnUncheckedRow(decided.mark);
