@@ -225,6 +225,8 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         };
         // A fresh scenario: a copy of the base settings, Live "running" with fresh frames, every state of the button at rest.
         const auto scenario=[&](const std::string& name){
+            // The timer of the window reads both cameras, and wait_until sends it before anything else: the first scenario has no cameras yet.
+            if(!cameras[0] || !cameras[1])make_cameras();
             wait_until([&]{return !recal_ui.composing.valid();},5000);   // the decided pair of the scenario before is shown first
             const auto folder=work/name;
             fs::copy(base_settings,folder,fs::copy_options::recursive);
