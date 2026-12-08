@@ -134,9 +134,10 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         std::optional<ReviewGeometry> composer_geometry;
         std::optional<m2e::ConfirmedPosition> composer_position;
         std::string composer_condition_sha256;   // the condition that the record says C was drawn with when the shot was asked for
+        std::optional<RecalibrationCaptureRecord> composer_record;   // the whole record that the flow kept for the last decided pair
         bool composer_stopped{},composer_past_deadline{};   // the last decided pair was a drawing pair that only the deadline or a hold stopped
         recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
-            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;composer_condition_sha256=record.condition_sha256;
+            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;composer_condition_sha256=record.condition_sha256;composer_record=record;
                 composer_stopped=record.stopped_after_originals;composer_past_deadline=record.shot_end.past_deadline;}
             ++composer_calls;
             CaptureUiOutcome outcome;
@@ -467,6 +468,17 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 const auto* loaded=now_in_force;
                 check(loaded!=nullptr,"decided position: the condition in force is a v3");
                 if(loaded){
+                    {   // The record that the real flow kept for this shot (no position was drawn at it, the condition was replaced by this confirmation): the
+                        // window gives its decided pair the new condition's own position, as the camera program does.
+                        check(composer_record.has_value(),"decided position: the composing was given the record of the shot");
+                        if(composer_record){
+                            const auto from_flow=RecalibrationDecidedPosition(*composer_record,in_force);
+                            check(from_flow && from_flow->source==m2e::ConfirmedPositionSource::fixed_condition && !from_flow->manual_entered && !from_flow->base_source &&
+                                from_flow->condition_sha256==loaded->file_sha256 && from_flow->mapping.surface.IsZero() && !from_flow->mapping.parallax &&
+                                from_flow->mapping.pose.tx_mm==loaded->condition.base_pose.tx_mm && from_flow->mapping.pose.rz_deg==loaded->condition.base_pose.rz_deg,
+                                "decided position: the record that the flow kept (no position drawn, the condition replaced) gives the new condition's own position");
+                        }
+                    }
                     RecalibrationCaptureRecord held;
                     m2e::ConfirmedPosition given;given.source=m2e::ConfirmedPositionSource::fixed_condition;given.serial=7;given.condition_sha256=loaded->file_sha256;
                     held.position=given;

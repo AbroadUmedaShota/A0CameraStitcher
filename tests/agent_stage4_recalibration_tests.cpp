@@ -1626,6 +1626,14 @@ m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3
     return position;
 }
 
+// The condition's own position as a shot carries it when nothing was moved by hand: the base pose of the condition, no paper surface, the source
+// `fixed_condition`, the serial of the grant (any number here), and the hash of the condition file it was made under.
+m2e::ConfirmedPosition OwnPositionAtShotOf(const m2e::LoadedFixedCompositeConditionV3& loaded) {
+    auto position = ConditionOwnConfirmedPosition(loaded);
+    position.serial = 7;
+    return position;
+}
+
 // What a world of the desk is made with, besides its run numbers.
 //  - hand_position: C was drawn at a position set by hand when the two shots were asked for (the frozen view of each shot carries it).
 //  - first_mark: the mark of the calibration in force from the start. The reader of the mark is then a stand-in that answers this state every
@@ -1635,11 +1643,15 @@ m2e::ConfirmedPosition HandPositionOf(const m2e::LoadedFixedCompositeConditionV3
 //  - confirm_sink_fails: the sink of the confirmation cannot be made (it answers nothing), so a decision to use writes nothing.
 //  - read_back_fails: the sink of the confirmation places the revision and then cannot read it back (its second reading of the revision in
 //    force answers nothing), which the confirmation reports as a stop (readback-failed) with the new revision already in force.
+//  - own_position: C was drawn at the condition's own position when the two shots were asked for (what the Agent's shot carries when no hand
+//    position is set: CaptureSetupFromFrozenView gives a registered capture the position of the grant, never none). With neither this nor
+//    hand_position no position is drawn, which only the development window reaches (a pair shot while no picture of C is drawn).
 struct DriveOptions {
     bool hand_position = false;
     std::optional<RecalibrationMarkState> first_mark;
     bool confirm_sink_fails = false;
     bool read_back_fails = false;
+    bool own_position = false;
 };
 
 // The sink of the confirmation of the agent with one fault: its second reading of the revision in force (the read-back, step 5 of
@@ -1679,6 +1691,10 @@ public:
             const auto* loaded = setup_.selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*setup_.selection.loaded) : nullptr;
             if (!loaded) throw std::runtime_error("the settings hold a condition v3");
             setup_.position = HandPositionOf(*loaded);
+        } else if (options.own_position) {
+            const auto* loaded = setup_.selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*setup_.selection.loaded) : nullptr;
+            if (!loaded) throw std::runtime_error("the settings hold a condition v3");
+            setup_.position = OwnPositionAtShotOf(*loaded);
         }
         facts.flow = GoodHostFacts();
         facts.flow.condition_sha256 = condition_sha_;
@@ -2170,8 +2186,9 @@ void TestDeskUse(std::vector<std::string>& summary) {
         Check(std::count(log.begin(), log.end(), std::string("recalibration_decided_composite composed_on_unchecked=1 mark_state=unchecked camera_operations=0")) == 1,
             "use: the log says it once, in the window's line");
     }
-    // No position was drawn when the shots were asked for, but the calibration was used: the condition was replaced, and both composites are given the
-    // new revision's own position, the way a capture made right after the condition changed is.
+    // No position was drawn when the shots were asked for (only the window reaches that: a pair shot while no picture of C is drawn; the Agent's usual
+    // shot carries the condition's own position, TestDeskDecidedAtTheConditionsOwnPosition), but the calibration was used: the condition was replaced,
+    // and both composites are given the new revision's own position, the way a capture made right after the condition changed is.
     std::string agent_sha;
     CheckDecidedAgainstWindow(world, "use", true, &agent_sha, true);
     const auto state_after = world.desk->StateOf(world.facts);
@@ -2241,6 +2258,40 @@ void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
     }
 }
 
+// The usual flow of the camera program: nothing was moved by hand, so the shots carry the condition's own position (CaptureSetupFromFrozenView gives a
+// registered capture the position of its grant, never none). "Quit" leaves the condition as it was, so the position of the shot (the condition's own
+// base pose) reaches the composites of both screens; "use unchecked" writes a revision, so the position of the shot is dropped with the condition that
+// it belongs to and both screens give the new revision's own position. The window and the Agent give the same position either way.
+void TestDeskDecidedAtTheConditionsOwnPosition(std::vector<std::string>& summary) {
+    {
+        DriveOptions options;
+        options.own_position = true;
+        DriveWorld world(1100, options);
+        Check(world.PositionAtShot().has_value() && world.PositionAtShot()->source == m2e::ConfirmedPositionSource::fixed_condition,
+            "quit at the condition's own position: the shots were asked for at the condition's own position");
+        Check(world.ToResult(), "quit at the condition's own position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::quit), "quit at the condition's own position: quit is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit at the condition's own position: the flow ends after the composite");
+        Check(Snapshot(world.Settings()) == world.Initial() && !world.ticks.condition_written, "quit at the condition's own position: the settings folder is as it was");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "quit-at-the-conditions-own-position", true, &agent_sha, true);
+        summary.push_back("desk quit at the condition's own position composite=" + agent_sha);
+    }
+    {
+        DriveOptions options;
+        options.own_position = true;
+        DriveWorld world(1200, options);
+        Check(world.ToResult(), "use at the condition's own position: the result is reached");
+        Check(world.PressDecide(RecalibrationDecision::use_unchecked), "use at the condition's own position: use unchecked is taken");
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "use at the condition's own position: the flow ends after the writing and the composite");
+        Check(world.ticks.condition_written, "use at the condition's own position: a revision was written");
+        Check(Active(world.Settings()).has_value() && Active(world.Settings())->file_sha256 != world.ConditionSha(), "use at the condition's own position: the condition in force is not the one that the position belongs to");
+        std::string agent_sha;
+        CheckDecidedAgainstWindow(world, "use-at-the-conditions-own-position", true, &agent_sha, true);
+        summary.push_back("desk use at the condition's own position composite=" + agent_sha);
+    }
+}
+
 // One more revision on top of the one in force, as another tool leaves it while a result is on the screen: a hand adjustment, written the way the
 // scene of the mark tests writes it (a revision of the kind manual_adjustment carries the entered values and the largest seam displacement and no
 // member of another kind).
@@ -2259,8 +2310,9 @@ void AddRevisionOnTopOfTheOneInForce(const fs::path& settings) {
 
 // The composite after a decision is made with the condition in force when the composing starts, whichever way the person decided (the window reads the
 // settings folder then too), and a pair made with a revision other than the one the flow went by says which. Three scenes, each at a position set by
-// hand and each again with no position drawn at the shot (the window's record carries the condition that C was drawn with, the selection of the
-// shot, either way: the line that names the revision does not depend on the position):
+// hand, each again at the condition's own position (what the Agent's shot carries when nothing was moved), and each again with no position drawn
+// at the shot (only the window reaches that: a pair shot while no picture of C is drawn). The window's record carries the condition that C was
+// drawn with, the selection of the shot, in all three: the line that names the revision does not depend on the position:
 //  - "quit" after another revision was written meanwhile (a tool wrote it while the result was on the screen);
 //  - "use unchecked" in the same case, which the confirmation refuses (the revision in force is not the candidate's parent);
 //  - "use unchecked" whose read-back fails: the revision is placed, the confirmation says it wrote nothing, and the condition in force is the new one.
@@ -2275,22 +2327,29 @@ void TestDeskDecidedAfterTheConditionMoved(std::vector<std::string>& summary) {
         RecalibrationDecision decision;
         bool read_back_fails;
         const char* reason;   // the confirmation's reason of the sentence on the `calibration` row; empty for quit
-        bool hand_position;   // C was drawn at a position set by hand when the shots were asked for; otherwise no position was drawn
+        enum class AtShot { hand, own, none } at_shot;   // the position that C was drawn at when the shots were asked for: by hand, the condition's own, or none
     };
-    const std::array<Scene, 6> scenes{{
-        {"quit-after-a-revision", "quit after another revision was written", RecalibrationDecision::quit, false, "", true},
-        {"use-refused-by-a-revision", "use unchecked after another revision was written", RecalibrationDecision::use_unchecked, false, "condition-changed", true},
-        {"use-readback-fails", "use unchecked whose read-back fails", RecalibrationDecision::use_unchecked, true, "readback-failed", true},
-        {"quit-after-a-revision-no-position", "quit after another revision was written, no position drawn", RecalibrationDecision::quit, false, "", false},
+    using A = Scene::AtShot;
+    const std::array<Scene, 9> scenes{{
+        {"quit-after-a-revision", "quit after another revision was written", RecalibrationDecision::quit, false, "", A::hand},
+        {"use-refused-by-a-revision", "use unchecked after another revision was written", RecalibrationDecision::use_unchecked, false, "condition-changed", A::hand},
+        {"use-readback-fails", "use unchecked whose read-back fails", RecalibrationDecision::use_unchecked, true, "readback-failed", A::hand},
+        {"quit-after-a-revision-own-position", "quit after another revision was written, the condition's own position drawn", RecalibrationDecision::quit, false, "", A::own},
+        {"use-refused-by-a-revision-own-position", "use unchecked after another revision was written, the condition's own position drawn",
+            RecalibrationDecision::use_unchecked, false, "condition-changed", A::own},
+        {"use-readback-fails-own-position", "use unchecked whose read-back fails, the condition's own position drawn", RecalibrationDecision::use_unchecked, true,
+            "readback-failed", A::own},
+        {"quit-after-a-revision-no-position", "quit after another revision was written, no position drawn", RecalibrationDecision::quit, false, "", A::none},
         {"use-refused-by-a-revision-no-position", "use unchecked after another revision was written, no position drawn", RecalibrationDecision::use_unchecked, false,
-            "condition-changed", false},
-        {"use-readback-fails-no-position", "use unchecked whose read-back fails, no position drawn", RecalibrationDecision::use_unchecked, true, "readback-failed", false},
+            "condition-changed", A::none},
+        {"use-readback-fails-no-position", "use unchecked whose read-back fails, no position drawn", RecalibrationDecision::use_unchecked, true, "readback-failed", A::none},
     }};
     unsigned number = 1500;
     for (const auto& scene : scenes) {
         const std::string label = scene.words;
         DriveOptions options;
-        options.hand_position = scene.hand_position;
+        options.hand_position = scene.at_shot == A::hand;
+        options.own_position = scene.at_shot == A::own;
         options.read_back_fails = scene.read_back_fails;
         DriveWorld world(number, options);
         number += 2;
@@ -2298,7 +2357,7 @@ void TestDeskDecidedAfterTheConditionMoved(std::vector<std::string>& summary) {
         const std::string at_shot = world.ConditionSha();
         // The window and the agent name the same condition as the one of the shot, with a position drawn or none: the window's record takes it from the
         // selection of the shot, the agent's shot names it from its setup's selection.
-        Check(world.PositionAtShot().has_value() == scene.hand_position, label + ": the shots were asked for " + (scene.hand_position ? "with" : "with no") + " position drawn");
+        Check(world.PositionAtShot().has_value() == (scene.at_shot != A::none), label + ": the shots were asked for with the position that the scene names");
         Check(!world.ConditionAtShot().empty() && world.ConditionAtShot() == at_shot &&
                 world.Shot(WpdAgentCapturePurpose::calibration_drawing).condition_sha256 == world.ConditionAtShot(),
             label + ": the condition of the shot is the same for the window's record and the agent's shot");
@@ -2924,6 +2983,7 @@ int main(int argc, char* argv[]) {
         TestDeskUse(summary);
         TestDeskQuit(summary);
         TestDeskDecidedAtAHandPosition(summary);
+        TestDeskDecidedAtTheConditionsOwnPosition(summary);
         TestDeskDecidedAfterTheConditionMoved(summary);
         TestDeskDecidedWithARefusedCondition(summary);
         TestDeskRetake();
