@@ -981,6 +981,20 @@ struct RecalibrationRow {
 [[nodiscard]] inline std::string RecalibrationComposedOnEarlierConditionText(std::uint32_t sequence){
     return "校正を更新しました（改訂 "+std::to_string(sequence)+"）。新しい校正を読み直せなかったため、図面の写真は前の校正で合成しました。";
 }
+// The picture of the drawing was made with the revision that was in force when it was made, and that is not the revision that the flow went
+// by (the revision of the shot, or the one that the flow wrote): another tool wrote a revision while the result was on the screen, or the
+// read-back of the confirmation failed after its revision was placed. Said by the camera program (the row `calibrationRevision`) and by the
+// development window, in these words.
+[[nodiscard]] inline std::string RecalibrationComposedOnInForceRevisionText(std::uint32_t sequence){
+    return "図面の写真は、いま有効な校正（改訂 "+std::to_string(sequence)+"）で合成しました。";
+}
+// The sentence above for a picture made with the revision `in_force_sha256` (its number `in_force_sequence`) when the flow went by
+// `expected_sha256`; none when the two are the same revision, or when either is not known (nothing to compare).
+[[nodiscard]] inline std::optional<std::string> RecalibrationDecidedRevisionRow(std::string_view expected_sha256,std::string_view in_force_sha256,
+    std::uint32_t in_force_sequence){
+    if(expected_sha256.empty() || in_force_sha256.empty() || expected_sha256==in_force_sha256)return std::nullopt;
+    return RecalibrationComposedOnInForceRevisionText(in_force_sequence);
+}
 // The revision that is in force after a writing that did not happen or whose result is not known.
 [[nodiscard]] inline std::string RecalibrationInForceSequenceText(std::uint32_t sequence){
     return "いま有効な校正は改訂 "+std::to_string(sequence)+" です。";
