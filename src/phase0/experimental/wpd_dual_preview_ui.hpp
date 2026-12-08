@@ -2137,6 +2137,8 @@ void StartCaptureWorker(int index){
         // the geometry and the position that C was drawn with when this shot was asked for: both are kept with the pair (ComposeDecidedRecalibrationPair).
         calibration_record->geometry=pending_geometry;
         calibration_record->position=confirmed;
+        // The condition that this position belongs to is the one C was drawn with (empty when no position was given).
+        calibration_record->condition_sha256=confirmed?confirmed->condition_sha256:std::string{};
     }
     if(calibration_record)confirmed.reset();
     if(calibration_record || index!=2)EndLiveCaptureHold();

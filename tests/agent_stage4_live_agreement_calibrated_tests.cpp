@@ -963,9 +963,19 @@ void ObserveTheTwoForms(const std::string& label, const std::optional<m2::SavedS
     }
     const auto& without = not_given->fixed_composite_registration->registration.level;
     const auto& with = given->fixed_composite_registration->registration.level;
+    // The difference of the seam that the report of the pair with a position records (confirmedPositionCheck.seamDifferencePx), in output pixels
+    // and in millimetres at the raster's density: how far the two forms are apart at the seam.
+    std::string seam_difference = "no seam difference recorded";
+    {
+        const auto& registered = *given->fixed_composite_registration;
+        if (registered.registration.confirmed_check && registered.registration.confirmed_check->seam_difference_px && registered.raster.dpi > 0) {
+            const double px = *registered.registration.confirmed_check->seam_difference_px;
+            seam_difference = "seam difference " + std::to_string(px) + " px = " + std::to_string(px * 25.4 / static_cast<double>(registered.raster.dpi)) + " mm";
+        }
+    }
     if (not_given->jpeg_sha256 == given->jpeg_sha256) {
         std::cerr << head << "the same JPEG (level " << m2::GeometryLevelCode(without.level) << " without a position, " << m2::GeometryLevelCode(with.level)
-                  << " with the condition's own)" << std::endl;
+                  << " with the condition's own; " << seam_difference << ")" << std::endl;
         return;
     }
     const auto& p = without.mapping.pose;
@@ -976,7 +986,8 @@ void ObserveTheTwoForms(const std::string& label, const std::optional<m2::SavedS
     const auto& t = with.mapping.surface;
     const double surface_largest = std::max({std::abs(s.h0_mm - t.h0_mm), std::abs(s.slope_x - t.slope_x), std::abs(s.slope_y - t.slope_y)});
     std::cerr << head << "different JPEG (level " << m2::GeometryLevelCode(without.level) << " without a position, " << m2::GeometryLevelCode(with.level)
-              << " with the condition's own; largest pose difference " << pose_largest << ", largest surface difference " << surface_largest << ")" << std::endl;
+              << " with the condition's own; largest pose difference " << pose_largest << ", largest surface difference " << surface_largest << "; "
+              << seam_difference << ")" << std::endl;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

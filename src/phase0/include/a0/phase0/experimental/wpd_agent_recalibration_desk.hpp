@@ -302,18 +302,27 @@ inline constexpr std::string_view kComposedOnUncheckedRecordStem = "composed-on-
 // before the record is written). The mark read after the revision was written belongs to that revision; it is used only when the composite
 // was made with that revision. When the revision that was written could not be read again (no reader, an empty answer or a throw), the
 // composite is made with the condition of the shot, and when what was read is not the revision that was written, the mark read after the
-// write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked".
+// write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked". When nothing was written, the mark
+// read belongs to the condition of the shot (`shot_condition_sha256`); a revision in force that is another one (written by another tool while
+// the result was on the screen) has a mark that this desk did not read, so that is `unknown` too.
 struct DecidedComposeMark {
     RecalibrationMarkState mark{RecalibrationMarkState::unknown};
     bool condition_reread{true};     // false: the revision that was written could not be read again
-    bool revision_matches{true};     // false: what was read again is not the revision that was written
+    bool revision_matches{true};     // false: what was read again is not the revision that the mark was read for
 };
 
 [[nodiscard]] inline DecidedComposeMark DecidedComposeMarkOf(RecalibrationMarkState mark_read, bool use_written,
-    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, std::string_view written_revision_sha256) {
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, std::string_view written_revision_sha256,
+    std::string_view shot_condition_sha256 = {}) {
     DecidedComposeMark decided;
     decided.mark = mark_read;
-    if (!use_written) return decided;
+    if (!use_written) {
+        if (used && !shot_condition_sha256.empty() && used->file_sha256 != shot_condition_sha256) {
+            decided.mark = RecalibrationMarkState::unknown;
+            decided.revision_matches = false;
+        }
+        return decided;
+    }
     if (!used) {
         decided.mark = RecalibrationMarkState::unknown;
         decided.condition_reread = false;
@@ -570,6 +579,12 @@ public:
                 // revision that was written, or that nothing was written). No sentence is made here.
                 else if (!next_notice_.empty())
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", next_notice_.front().text);
+                // A composite made with a revision that is not the one the flow went by (another tool wrote a revision while the result was on
+                // the screen, or the read-back of the confirmation failed after its revision was placed) says which revision it was made with.
+                if (work.revision_row) {
+                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibrationRevision", std::move(*work.revision_row));
+                    Log("recalibration_decided_composite composed_on_another_revision=1");
+                }
                 // Only a composite that was made carries the mark (the window's judgement), judged by the condition it was made with; the
                 // worker wrote its record in the run.
                 if (wpd_agent_recalibration_desk_detail::AddComposedOnUncheckedRow(result, work.mark)) {
@@ -656,6 +671,8 @@ private:
         RecalibrationMarkState mark{RecalibrationMarkState::unknown};
         bool condition_reread{true};
         bool revision_matches{true};
+        // The sentence that says which revision a composite was made with, when that is not the one the flow went by (made on the worker).
+        std::optional<std::string> revision_row;
     };
 
     void Log(std::string_view line) const {
@@ -860,7 +877,8 @@ private:
         return false;
     }
 
-    // The composite of the drawing's pair: with the condition written and read again after `use`, else with the frozen view of the shot.
+    // The composite of the drawing's pair: with the condition in force when the composing starts, whichever way the person decided (the
+    // development window reads the settings folder then too). When nothing could be read, with the frozen view of the shot.
     bool StartCompose(WpdAgentCapturePurpose purpose, const WpdAgentRecalibrationFacts& facts) {
         compose_purpose_ = purpose;
         compose_mark_ = mark_;
@@ -873,18 +891,25 @@ private:
             deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark_read = compose_mark_,
             written_revision_sha256 = written_revision_sha256_, compose_pair = boundaries_.compose_pair](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
-            if (use_written && read_condition) {
+            if (read_condition) {
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
             // The mark is the one of the condition that the composite is made with (`used`, or the shot's own when `used` is empty).
-            const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, use_written, used, written_revision_sha256);
+            const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(
+                mark_read, use_written, used, written_revision_sha256, shot.condition_sha256);
             work.mark = decided.mark;
             work.condition_reread = decided.condition_reread;
             work.revision_matches = decided.revision_matches;
             // The compose gives no verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
             if (!compose_pair) throw std::logic_error("the desk has no compose of the drawing's pair");
             work.composed = compose_pair(shot, used, deadline, work.seam_view);
+            // The revision that the flow went by: the one it wrote, or the one the drawing's shot was taken under. A composite that was made with
+            // another revision says which (the development window says it too).
+            if (used && work.composed->kind == WpdAgentV3ResultKind::Composite) {
+                const std::string_view expected = use_written ? std::string_view(written_revision_sha256) : std::string_view(shot.condition_sha256);
+                work.revision_row = RecalibrationDecidedRevisionRow(expected, used->file_sha256, used->condition.revision.sequence);
+            }
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
             if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(work.mark) && shot.run)
                 work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, work.mark);

@@ -754,15 +754,18 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     return completion;
 }
 
-// The setup of the composite of a calibration's drawing pair. `used_condition`: the person used the calibration and the new revision was written
-// and read again; the composite is then made with that condition and the condition's own position (no position given: the hand position is
-// dropped, AGENTS.md 43 and the stage 4 design 2.3). Otherwise the frozen view of the shot as it is (the condition and P of that moment).
+// The setup of the composite of a calibration's drawing pair. `used_condition`: the condition v3 that the desk read when the composing began,
+// whichever way the person decided (use, quit, a confirmation that wrote nothing, a drawing shot that a deadline stopped); the composite is
+// made with that condition, the way the development window makes it (it reads the settings folder when the composing starts). Its position is
+// DecidedPairPosition's: the position of the shot while the condition in force is the one it belongs to, otherwise none (a calibration that was
+// used, or a revision that another tool wrote meanwhile: the hand position is dropped, the pair is made with the existing geometry levels). When
+// nothing could be read, the frozen view of the shot as it is (the condition and P of that moment).
 [[nodiscard]] inline WpdAgentStillCaptureSetup DecidedComposeSetup(const WpdAgentStillCaptureSetup& at_shot,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition) {
     if (!used_condition) return at_shot;
     auto setup = at_shot;
     setup.selection.loaded = *used_condition;
-    setup.position.reset();
+    setup.position = DecidedPairPosition(at_shot.position, &*used_condition);
     return setup;
 }
 

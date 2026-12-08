@@ -87,6 +87,23 @@ struct PairCompositeOutcome {
     return outcome;
 }
 
+// ---- The position of the pair of a calibration's drawing, composed after a decision (#351, #439; ADR-0050 (d)) ----
+// The pair of the drawing is composed with the condition in force when the composing starts, whichever way the person decided (use, quit, a
+// confirmation that wrote nothing, a drawing shot that only a deadline stopped) and whatever another tool wrote while the result was on the
+// screen. The camera agent's desk (DecidedComposeSetup) and the development window (RecalibrationDecidedPosition) both give it the position by
+// this rule; a test holds the window's text to it (tests/agent_stage4_live_agreement_calibrated_tests.cpp).
+//  - `position_at_shot`: the position that the live view was drawn with when the drawing's shot was asked for (none when no position was drawn);
+//  - `in_force`: the condition v3 read when the composing starts (null: none could be read).
+// The position at the shot is given while the condition in force is the one it belongs to. Otherwise (no condition, or another revision: a
+// calibration that was used, or a revision that another tool wrote) none is given: the position, a hand position with it, belonged to a
+// condition that is no longer in force, and the pair is made with the existing geometry levels.
+[[nodiscard]] inline std::optional<a0::m2::experimental::ConfirmedPosition> DecidedPairPosition(
+    const std::optional<a0::m2::experimental::ConfirmedPosition>& position_at_shot,
+    const a0::m2::experimental::LoadedFixedCompositeConditionV3* in_force){
+    if(!position_at_shot || !in_force || position_at_shot->condition_sha256!=in_force->file_sha256)return std::nullopt;
+    return position_at_shot;
+}
+
 // ---- A composite that threw after both originals were saved ----
 // Every failure other than FixedCompositeUnavailable (the 180-second window of a composite that it stops, a size mismatch, the gate, memory)
 // leaves the originals on disk. The window turns this into "originals saved, no composite" the way a skip does, with the reason in a few words.
