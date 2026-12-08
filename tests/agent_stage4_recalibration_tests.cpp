@@ -2345,7 +2345,8 @@ void TestShotEndIsJudgedAlike() {
                                 " stopped=" + (stopped ? "1" : "0") + " hold=" + (hold ? "1" : "0") + " side=" + std::to_string(static_cast<int>(side)));
                         ++compared;
                     }
-    Check(compared == 160, "shot end: every combination was compared");
+    // The shot (2) x the originals (2) x the stop (2) x the hold (2) x the camera side (5) of the loops above.
+    Check(compared == 2U * 2U * 2U * 2U * 5U, "shot end: every combination was compared");
     // The three ends that the design names, by their facts.
     Check(RecalibrationCaptureEndOf({true, true, false, false, false, true}) == RecalibrationCaptureEnd::complete, "shot end: a whole drawing pair is calibrated from");
     Check(RecalibrationCaptureEndOf({true, true, false, false, true, false}) == RecalibrationCaptureEnd::stopped_after_originals,
