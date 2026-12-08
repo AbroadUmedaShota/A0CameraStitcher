@@ -1461,7 +1461,12 @@ void TestMarkReader(const RecalibrationJobOutcome& base) {
                 auto adjusted = world.outcome->candidate->condition;
                 adjusted.revision.sequence = 3;
                 adjusted.revision.parent_sha256 = world.outcome->candidate->sha256;
+                // A revision of the kind manual_adjustment carries the entered values and the largest seam displacement, and no member of
+                // another kind (fixed_composite_condition_v3.cpp, ValidateChange); the members of the recalibration that it was copied from go.
+                adjusted.revision.change = {};
                 adjusted.revision.change.kind = m2e::FixedCompositeRevisionKind::manual_adjustment;
+                adjusted.revision.change.entered = m2e::FixedCompositeRevisionChangeV3::Entered{1, 0, 0};
+                adjusted.revision.change.maximum_seam_displacement_px = 1;
                 m2e::WriteFixedCompositeConditionV3(world.settings / std::string(m2e::kFixedCompositeRevisionFolderName), adjusted);
                 Check(Active(world.settings) && Active(world.settings)->condition.revision.sequence == 3, "the hand adjustment is the revision in force");
                 ExpectMark(line ? "3: a hand adjustment after a line not met" : "1: a hand adjustment after an unchecked calibration",
