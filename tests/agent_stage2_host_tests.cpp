@@ -1451,6 +1451,7 @@ void PressesSendNothingToABody(const fs::path& folder) {
         }, 10000), "after the presses C is drawn again from new frames with P unchanged (the live view goes on)");
         Expect(State(agent).placement.serial == *last, "P did not change while C was drawn again");
     }
+    CHECK(State(agent).presses[1].allowed);  // StopLive is still allowed after the presses
     watch.Verify(agent, "the presses");
     StopAndWait(agent);
     for (const auto& line : LogCopy()) {
