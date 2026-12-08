@@ -43,6 +43,7 @@
 #include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/agent_settings.hpp"
+#include "agent_recalibration_compose.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -753,6 +754,7 @@ public:
         };
         b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(house_.Settings(), house_.Folder() / "earlier-records", kHash); };
         b.read_condition = [this] { return ActiveRevision(house_.Settings()); };
+        b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
         b.settings_read_folder = house.Settings();
         b.hash = kHash;
         b.computation = std::move(computation);
