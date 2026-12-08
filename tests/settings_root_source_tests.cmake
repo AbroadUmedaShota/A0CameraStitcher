@@ -14,7 +14,9 @@
 #   6. The development window's decided pair (the composite that a decision makes of the pair of the drawing): its statements, held as text,
 #      and the copies of it that the two tests of the agent make, which repeat the same statements; and the writer's entrance, whose branch of
 #      a condition v3 does not read the merge policy that the copies leave out. The same holds for the mark that the window gives that
-#      composite (the window's reads of the mark and of the condition, and the statements that WindowSays of the mark tests repeats).
+#      composite (the window's reads of the mark and of the condition, and the statements that WindowSays of the mark tests repeats), and for
+#      the mark that it gives an ordinary pair capture (the window's two functions that keep and say the mark of the condition its session reads,
+#      which WindowSession of the mark tests writes out again in the same words, and the places where the dual window calls them).
 #   7. The places that the product's boundaries read: the root that their confirmation writes into (their one call of the maker, counted in
 #      4) and the window's earlier records beside it. The header names no function of wpd_agent_paths.hpp and no phase0 of its own. The wrapper
 #      is named three times in the header (its definition and its two uses), so a third use is seen.
@@ -352,6 +354,22 @@ set(decided_mark_shared_statements
     "mark.state_code=std::string(a0::phase0::experimental::RecalibrationMarkStateCode(state))@SC@"
     "mark.row=a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(state)@SC@")
 
+# The mark of an ordinary pair capture (the reading 50, H3): the window keeps the mark of the condition that its session reads (once per
+# revision, `mark_sha` with `mark_state`) and says it for a pair capture only while the two are the same condition, `unknown` otherwise, and no mark
+# without a condition v3. WindowSession of tests/agent_recalibration_mark_tests.cpp writes those functions out again in the window's names, so the
+# statements are the same text, each exactly once in the window and once in that file: the no-condition branch of the session start, the read
+# once per revision, and the pair capture's answer. The dual window calls them (and nothing else gives a pair capture its mark): its session
+# start reads the mark where the condition is read, and its pair capture takes the mark that its session holds; each stands once.
+set(pair_mark_shared_statements
+    "if(!fixed_source.loaded_v3){r.mark_sha.clear()@SC@r.mark_state=RecalibrationMarkState::not_calibrated@SC@return@SC@}"
+    "constauto&sha=fixed_source.loaded_v3->file_sha256@SC@if(sha==r.mark_sha)return@SC@r.mark_sha=sha@SC@r.mark_state=RecalibrationReadMarkNow()@SC@"
+    "if(!fixed_source.loaded_v3)returnstd::nullopt@SC@returnRecalibrationComposeMarkOf(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256?recal_ui.mark_state:a0::phase0::experimental::RecalibrationMarkState::unknown)@SC@")
+set(pair_mark_dual_statements
+    "#ifdefined(A0_ENABLE_WPD_RECALIBRATION)RecalibrationRefreshUncheckedMark()@SC@note=RecalibrationTitleNote()@SC@#endif"
+    "Log(line.str())@SC@ApplyCalibrationTexts()@SC@}"
+    "if(!cleanup_only){LoadFixedSource()@SC@PrepareLiveRuntime()@SC@}"
+    "if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@")
+
 function(a0_check_decided_statements statements text where_label violations_name)
     foreach(statement IN LISTS statements)
         a0_count_text("${text}" "${statement}" times)
@@ -391,6 +409,11 @@ a0_check_decided_statements("${decided_mark_shared_statements}" "${decided_windo
 a0_read_source("tests/agent_recalibration_mark_tests.cpp" decided_mark_copy_raw)
 a0_squeeze("${decided_mark_copy_raw}" decided_mark_copy_text)
 a0_check_decided_statements("${decided_mark_shared_statements}" "${decided_mark_copy_text}" "tests/agent_recalibration_mark_tests.cpp" violations)
+# The mark of an ordinary pair capture: the shared statements once in the window and once in WindowSession of the mark tests, and the places of
+# the dual window that call the window's functions once each (the dual window's text is read and squeezed above).
+a0_check_decided_statements("${pair_mark_shared_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_check_decided_statements("${pair_mark_shared_statements}" "${decided_mark_copy_text}" "tests/agent_recalibration_mark_tests.cpp" violations)
+a0_check_decided_statements("${pair_mark_dual_statements}" "${decided_dual_text}" "wpd_dual_preview_ui.hpp" violations)
 # The merge policy: only the branches of a condition v1 and v2 read it, so a copy that gives none makes the picture that the window makes of a v3.
 a0_read_source("src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp" decided_pair_raw)
 a0_squeeze("${decided_pair_raw}" decided_pair_text)
@@ -459,6 +482,21 @@ a0_count_text("if(survives_deadline&&compose_mark&&compose_mark->row){a@SC@}if(s
     "if(survives_deadline&&compose_mark&&compose_mark->row){" blind_mark_twice)
 if(NOT blind_mark_without_row EQUAL 0 OR NOT blind_mark_twice EQUAL 2)
     list(APPEND violations "blindness: the check of the mark of the decided pair does not tell the statements from changed ones (${blind_mark_without_row} ${blind_mark_twice})")
+endif()
+# The mark of an ordinary pair capture: an answer that takes the mark whatever the condition (the session's check left out), a start that keeps the
+# mark of a session without a condition, and a call of the window's two functions that moved are each seen; the statements as they are pass, and
+# a statement written twice is counted twice.
+a0_count_text("if(!fixed_source.loaded_v3)returnstd::nullopt@SC@returnRecalibrationComposeMarkOf(recal_ui.mark_state)@SC@"
+    "if(!fixed_source.loaded_v3)returnstd::nullopt@SC@returnRecalibrationComposeMarkOf(recal_ui.mark_sha==fixed_source.loaded_v3->file_sha256?recal_ui.mark_state:a0::phase0::experimental::RecalibrationMarkState::unknown)@SC@"
+    blind_pair_mark_any_condition)
+a0_count_text("if(!fixed_source.loaded_v3){r.mark_state=RecalibrationMarkState::not_calibrated@SC@return@SC@}"
+    "if(!fixed_source.loaded_v3){r.mark_sha.clear()@SC@r.mark_state=RecalibrationMarkState::not_calibrated@SC@return@SC@}" blind_pair_mark_kept)
+a0_count_text("x@SC@if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@y@SC@if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@"
+    "if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@" blind_pair_mark_twice)
+a0_count_text("if(index==2)compose_mark=RecalibrationComposeMarkOfWindow()@SC@"
+    "if(index==2&&!calibration_record)compose_mark=RecalibrationComposeMarkOfWindow()@SC@" blind_pair_mark_calibration_pair)
+if(NOT blind_pair_mark_any_condition EQUAL 0 OR NOT blind_pair_mark_kept EQUAL 0 OR NOT blind_pair_mark_twice EQUAL 2 OR NOT blind_pair_mark_calibration_pair EQUAL 0)
+    list(APPEND violations "blindness: the check of the mark of an ordinary pair capture does not tell the statements from changed ones (${blind_pair_mark_any_condition} ${blind_pair_mark_kept} ${blind_pair_mark_twice} ${blind_pair_mark_calibration_pair})")
 endif()
 set(blind_v3_branch "}elseif(condition_v3){request.x=policy_scale@SC@}else{outcome.skip=selection.reason@SC@")
 string(FIND "${blind_v3_branch}" "}elseif(condition_v3){" blind_v3_start)
