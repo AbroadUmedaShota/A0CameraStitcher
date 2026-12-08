@@ -4503,10 +4503,22 @@ void ScreenChosenFlow() {
         ScreenBench s(kChosenTable);
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "chosen: a pick");
+        {
+            // The operator app's offer line: while the panel stands and can be closed it is led by the way out (the reason of the control that
+            // returns to the preparation), with either name of the close control; while a read runs it is the plain offer.
+            const std::wstring label = kD810PanelCloseLabel, restart_label = kD810PanelCloseRestartLabel;
+            check(screen.PanelCloseOffered() && D810LeaveHoldText(label) == L"撮影の準備に戻るには、先に「設定の画面を閉じる」を押してください。" &&
+                    D810LeaveHoldText(restart_label) == L"撮影の準備に戻るには、先に「閉じてライブに戻る」を押してください。",
+                "leave hold: the sentence names the close control");
+            check(D810OfferWithLeaveHold(screen, true, label) == D810LeaveHoldText(label) + L" " + screen.OfferText(true) &&
+                    D810OfferWithLeaveHold(screen, false, restart_label) == D810LeaveHoldText(restart_label) + L" " + screen.OfferText(false),
+                "leave hold: the offer is led by the way out while the panel stands and can be closed");
+        }
         check(!screen.ChosenOffered(false) && screen.ChosenOffered(true) && screen.ChosenOfferText(true).find(L"1 件を書き込む…") != std::wstring::npos, "chosen: offered when ready, and the text says what it does");
         const int opens_a = s.bench.access.opens[0];
         check(screen.RequestChosen(true) && screen.Busy() && !screen.ChosenOffered(true) && !screen.PanelEditable(), "chosen: the read runs");
         check(screen.OfferText(true).find(L"もう一度読んでいます") != std::wstring::npos, "chosen: the offer says it reads again");
+        check(!screen.PanelCloseOffered() && D810OfferWithLeaveHold(screen, true, kD810PanelCloseLabel) == screen.OfferText(true), "leave hold: a running read keeps the plain offer");
         check(s.WaitIdle() && screen.Step() == D810WriteScreenStep::Confirming && screen.ConfirmationShown(), "chosen: the confirmation is up");
         check(s.bench.access.opens[0] == opens_a + 1 && s.bench.Writes() == 0 && !s.bench.access.overlap && screen.Status().plan_pending && !screen.Status().plan_confirmed, "chosen: a new read, nothing written, not confirmed");
         const auto* view = screen.View();

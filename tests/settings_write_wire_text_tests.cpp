@@ -295,7 +295,24 @@ void CheckMembers(const std::vector<std::string>& literals) {
     // OfferText: what a copy writes, every item named.
     std::wstring every;
     for (const auto item : kItems) every += (every.empty() ? L"" : L"・") + std::wstring(D810WriteItemLabel(item));
-    Sentence(Part(literals, "「A の設定を B に写す」: 両台の露出の 5 項目") + every + Part(literals, " だけで、ほかは読むだけです。"), "copy offer");
+    const auto copy_offer = Part(literals, "「A の設定を B に写す」: 両台の露出の 5 項目") + every + Part(literals, " だけで、ほかは読むだけです。");
+    Sentence(copy_offer, "copy offer");
+
+    // D810OfferWithLeaveHold: the offer of the operator app while the panel stands and can be closed is led by the way out (the reason of the
+    // control that returns to the preparation) and a space. The offers that the screen can have then are every one of OfferText that is not a
+    // running step: the close failure, no enabled row, a hold of the record (a mismatch alone is not one: it lets a plan through, so its
+    // text is never the offer), the table that is not valid, the screen that is not ready, and the copy. Both names of the close control.
+    std::vector<std::wstring> idle_offers{Part(literals, "カメラとの接続を閉じられませんでした。この画面を閉じて、本体・USB接続を確認してください。"),
+        Part(literals, "「A の設定を B に写す」は押せません") + Part(literals, "書く相手の本体（機種・版）も確かめていないため"),
+        Part(literals, "「A の設定を B に写す」は今は押せません"), Part(literals, "「A の設定を B に写す」は、両台のライブを止めて切断を確かめた後に"), copy_offer};
+    for (const auto block : {D810CaptureBlock::Unknown, D810CaptureBlock::Unconfirmed, D810CaptureBlock::Unreadable})
+        for (const bool damaged : {false, true}) idle_offers.push_back(D810CaptureBlockText(block, false, damaged));
+    for (const auto& label : {std::wstring(kD810PanelCloseLabel), std::wstring(kD810PanelCloseRestartLabel)}) {
+        const auto leave = Part(literals, "撮影の準備に戻るには、先に「") + label + Part(literals, "」を押してください。");
+        Expect(leave == D810LeaveHoldText(label), "the way out that the members put together is the one the shared function makes");
+        Sentence(leave, "way out of the settings screen");
+        for (const auto& offer : idle_offers) Sentence(leave + L" " + offer, "offer led by the way out: " + Utf8(offer).substr(0, 60));
+    }
 
     // ApplyRun: the titles (the most steps a plan of picked values has: five items on two cameras) and the lines of a copy.
     const std::wstring counted = L"5" + Part(literals, " 項目・") + L"10" + Exact(literals, " 件");

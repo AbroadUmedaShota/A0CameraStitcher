@@ -1442,7 +1442,19 @@ Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame,
     said.controls.push_back("label discard " + button(Control::DiscardPlan).label);
     said.controls.push_back("label panel_open " + button(Control::OpenPanel).label);
     said.controls.push_back("label panel_cancel " + button(Control::CancelPicks).label);
+    // The operator app puts one sentence of its own in front of the offer while the panel stands and can be closed: the reason that the control
+    // 「撮影の準備に戻る」 gives (the development window has no such control). It is written out here by hand; the comparison with the window
+    // reads the offer without it, and it must stand exactly then and in no other frame.
+    const bool leave_expected = settings.panel && !settings.busy && settings.step == WpdAgentV3CameraSettingsStep::Idle && button(Control::ClosePanel).state.enabled;
+    const std::string leave = "撮影の準備に戻るには、先に「" + button(Control::ClosePanel).label + "」を押してください。 ";
     said.offer = settings.offer;
+    if (leave_expected) {
+        const bool led = settings.offer.rfind(leave, 0) == 0;
+        Expect(led, "the offer of frame [" + frame + "] starts with the sentence of the control that returns to the preparation (the panel stands and can be closed)");
+        if (led) said.offer = settings.offer.substr(leave.size());
+    } else {
+        Expect(!Has(settings.offer, "撮影の準備に戻る"), "the offer of frame [" + frame + "] does not speak of the return to the preparation (the panel cannot be closed there)");
+    }
     said.notice = NoticeOf(settings);
     if (settings.panel) {
         const auto& panel = *settings.panel;
