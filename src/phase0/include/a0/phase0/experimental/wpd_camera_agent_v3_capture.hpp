@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -20,6 +22,31 @@
 #include <vector>
 
 namespace a0::phase0::experimental {
+
+// The values of a capture are read in the order of the capture gate's table (wpd_camera_agent_v3_capture_job.hpp keeps the count without
+// reading the gate).
+static_assert(kWpdAgentCaptureSettingsCount == kProductCaptureProperties.size(),
+    "the capture settings of a body have one entry for each row of the capture gate's table");
+
+[[nodiscard]] inline bool WpdAgentCaptureSettingsPairAllowed(
+    const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
+    for (std::size_t i = 0; i < kProductCaptureProperties.size(); ++i) {
+        const auto code = kProductCaptureProperties[i].code;
+        if (!ProductCapturePropertyDataAllowed(code, left[i]) || !ProductCapturePropertyDataAllowed(code, right[i])) return false;
+        if (left[i] == right[i]) continue;
+        switch (code) {
+        case 0x500fu: // ISO
+        case 0x500du: // Shutter speed
+        case 0x5007u: // Aperture
+        case 0x5005u: // White balance
+        case 0x500bu: // Metering
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
 
 struct WpdAgentStillPort {
     WpdProductStillChannel::Send exchange;
