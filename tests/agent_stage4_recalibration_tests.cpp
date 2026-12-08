@@ -1111,6 +1111,25 @@ bool SameFindings(const std::vector<RecalibrationFinding>& a, const std::vector<
     return true;
 }
 
+// A log line with the number of each clock value (at_s=, total_s= and name_ms=, the way the job and the review report the time of a stage) replaced by
+// T. A value is a word of the line, cut at the next space.
+std::string MaskClockValues(const std::string& line) {
+    std::string masked;
+    std::size_t begin = 0;
+    while (begin <= line.size()) {
+        auto end = line.find(' ', begin);
+        if (end == std::string::npos) end = line.size();
+        const auto word = line.substr(begin, end - begin);
+        const auto equals = word.find('=');
+        const auto key = equals == std::string::npos ? std::string{} : word.substr(0, equals);
+        const bool clock = key == "at_s" || key == "total_s" || (key.size() > 3 && key.ends_with("_ms"));
+        masked += clock ? key + "=T" : word;
+        if (end < line.size()) masked += ' ';
+        begin = end + 1;
+    }
+    return masked;
+}
+
 void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun& agent) {
     const auto& w = window.outcome;
     const auto& a = agent.outcome;
@@ -1125,9 +1144,12 @@ void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun
     }
     Check(w.thumbnail.width == a.thumbnail.width && w.thumbnail.height == a.thumbnail.height && w.thumbnail.bgr == a.thumbnail.bgr, label + ": the same thumbnail, pixel for pixel");
     // The log: the agent's sink cuts a SHA-256 to its first 8 digits (the window's sink does not), so the window's lines are cut by the same function.
-    std::vector<std::string> window_log;
-    for (const auto& line : window.log) window_log.push_back(wpd_agent_recalibration_desk_detail::TagHashes(line));
-    Check(window_log == agent.log, label + ": the same log lines, with a hash given as 8 digits in the agent's");
+    // The lines say how long a stage took (at_s, total_s and every name_ms: the clock of each run); the number of such a value is not compared, and
+    // the rest of the line is.
+    std::vector<std::string> window_log, agent_log;
+    for (const auto& line : window.log) window_log.push_back(MaskClockValues(wpd_agent_recalibration_desk_detail::TagHashes(line)));
+    for (const auto& line : agent.log) agent_log.push_back(MaskClockValues(line));
+    Check(window_log == agent_log, label + ": the same log lines, with a hash given as 8 digits in the agent's");
     for (const auto& line : agent.log) Check(line.find(agent.staging.string()) == std::string::npos, label + ": a log line names no path");
     // The record on disk: the same names, and the same bytes of every file that holds no place; the sample composite as the review writer made it.
     const auto window_files = Files(window.staging);
