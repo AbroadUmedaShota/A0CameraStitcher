@@ -892,17 +892,16 @@ std::optional<a0::phase0::experimental::RecalibrationDecision> RecalibrationDeci
     return std::nullopt;
 }
 // ---- The decided pair (the flow's compose_pair, ADR-0050 (d)) ----
-// The position that the decided pair is given, by the rule of a pair capture: the position that C was drawn with when the pair of the drawing was
-// asked for, as long as the condition in force is the one that position belongs to (the writer of the composite takes a position of another
-// condition as not given). A condition that was replaced meanwhile, which is a calibration that was used, drops the position, a position set by
-// hand with it, and the pair is made with the condition's own position, as the camera program makes it. "Quit", a result that cannot be used and
-// a confirmation that wrote nothing leave the condition as it was: the position is given as it was.
+// The position that the decided pair is given: the one rule that the camera program's decided composite uses (DecidedPairPosition). The position that
+// C was drawn with when the pair of the drawing was asked for, as long as the condition in force is the one it was drawn under; a condition that was
+// replaced meanwhile, which is a calibration that was used, drops that position, a position set by hand with it, and the pair is made with the new
+// condition's own position, as a capture made right after the condition changed is. "Quit", a result that cannot be used and a confirmation that
+// wrote nothing leave the condition as it was: the position is given as it was.
 std::optional<a0::m2::experimental::ConfirmedPosition> RecalibrationDecidedPosition(const RecalibrationCaptureRecord& record,
     const a0::m2::experimental::FixedCompositeSelection& selection){
     namespace m2e=a0::m2::experimental;
     const auto* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr;
-    if(!record.position || !condition || record.position->condition_sha256!=condition->file_sha256)return std::nullopt;
-    return record.position;
+    return a0::phase0::experimental::DecidedPairPosition(record.condition_sha256,record.position,condition);
 }
 // After a decision to use the calibration, and after "quit", the pair of the drawing is composed with the condition in force, the way a pair
 // capture composes its pair (ComposeWindowPair), and shown as a capture's result. The condition is the one the settings folder holds when the

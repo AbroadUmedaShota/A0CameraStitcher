@@ -458,7 +458,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 check(composer_geometry && same_geometry(*composer_geometry,shot_geometry),"confirm: the decided pair is given the geometry that its shot was asked for with");
                 check(!composer_position,"confirm: no position was drawn at the shot, so the record holds none");
             }
-            {   // The position of the decided pair: kept while the condition in force is the one it belongs to, dropped when the condition was replaced.
+            {   // The position of the decided pair: kept while the condition in force is the one the shot was taken under, replaced by the new condition's own position when the condition was replaced.
                 const auto& in_force=selection;   // the selection of the condition in force that the capture's reader made above
                 const auto* loaded=now_in_force;
                 check(loaded!=nullptr,"decided position: the condition in force is a v3");
@@ -476,9 +476,17 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                     check(by_hand && by_hand->source==m2e::ConfirmedPositionSource::manual && by_hand->manual_entered && *by_hand->manual_entered==m2e::HandCounts{1,0,0},
                         "decided position: a position set by hand is given as it was while the condition is the same");
                     held.position->condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
-                    check(!RecalibrationDecidedPosition(held,in_force),"decided position: a position of another condition (the condition was replaced) is dropped, a hand position with it");
+                    const auto by_replaced=RecalibrationDecidedPosition(held,in_force);
+                    check(by_replaced && by_replaced->source==m2e::ConfirmedPositionSource::fixed_condition && !by_replaced->manual_entered && !by_replaced->base_source &&
+                        by_replaced->condition_sha256==loaded->file_sha256 && by_replaced->mapping.surface.IsZero() && !by_replaced->mapping.parallax &&
+                        by_replaced->mapping.pose.tx_mm==loaded->condition.base_pose.tx_mm && by_replaced->mapping.pose.rz_deg==loaded->condition.base_pose.rz_deg,
+                        "decided position: a position of another condition (the condition was replaced) is dropped, a hand position with it, for the condition's own position");
                     held.position.reset();
                     check(!RecalibrationDecidedPosition(held,in_force),"decided position: no position at the shot, none is given");
+                    held.condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
+                    const auto without_position=RecalibrationDecidedPosition(held,in_force);
+                    check(without_position && without_position->condition_sha256==loaded->file_sha256 && without_position->source==m2e::ConfirmedPositionSource::fixed_condition,
+                        "decided position: no position at the shot but the condition was replaced, the condition's own position is given");
                     held.position=given;
                     check(!RecalibrationDecidedPosition(held,m2e::FixedCompositeSelection{}),"decided position: no condition in force, no position");
                 }

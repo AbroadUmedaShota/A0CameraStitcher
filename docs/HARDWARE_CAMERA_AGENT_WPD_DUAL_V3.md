@@ -424,7 +424,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 成功した撮影の後: `status` は `none`、`result` は無し。成功した 1/2 と 2/2 の組は `capture.result` に出さない（校正が持つ）
 - 失敗した撮影の後: `status` は `none`、`result` は無し。失敗の中身（原画像が確かめられない・撮影の前の確かめで止まった・1/2 で期限か止めだけが立った）の文は `calibration.rows` の `warning` 行（「校正用の撮影ができませんでした」と、v3 の失敗の結果の行と同じ理由の文）で言う。止めが立てば `state.holds` に出る。`retake` が必ず入る（v3）という決まりと `ended` ⇔ `result`（検証 9）は変わらない
 - 2/2 で原画像が両台とも確かめられ、立ったのが期限か止めだけの時: 校正は計算せず、`composing` を経て `ended`・`kind` は `composite`。v3 の合成の結果の決まりのまま（`output`・`retake`、期限なら `capture-deadline` の警告）。結果の行に `calibration`（「校正はしませんでした」）を置く。戻すのはライブではなく人の `StartLive`
-- 決めた後（`use`・`useUnchecked`・`quit`）の合成: `composing` を経て `ended`・`kind` は `composite`（`output`・`retake`）。結果の行に `calibration`（どの決めの後の合成か）を置き、印が `unchecked`・`lineNotMet`・`unknown` の時は `calibrationMark` も置く。この合成は、ライブの位置には当てない（開発用の画面と同じ）。合成に使う校正は、どの決めでも合成を始めた時に有効な改訂（開発用の画面と同じ）
+- 決めた後（`use`・`useUnchecked`・`quit`）の合成: `composing` を経て `ended`・`kind` は `composite`（`output`・`retake`）。結果の行に `calibration`（どの決めの後の合成か）を置き、印が `unchecked`・`lineNotMet`・`unknown` の時は `calibrationMark` も置く。この合成は、ライブの位置には当てない（開発用の画面と同じ）。合成に使う校正は、どの決めでも合成を始めた時に有効な改訂（開発用の画面と同じ）。図面を撮った時の改訂のままなら撮った時の位置、校正を使って改訂が替わった時は新しい校正の位置（基準の姿勢・紙の面なし。手で直した位置は捨てる）を渡して作る（開発用の画面と同じ）
 - 校正の元の組（マットの組）のメモリの札（`runId`・原画像の SHA-256・撮った時の条件と登録の地図の SHA-256）は、`state` に出さない
 
 結果の行の `calibration`・`calibrationMark` の順と、16 行の上限で落とさない扱いは、下の「結果の行」。

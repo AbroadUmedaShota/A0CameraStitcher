@@ -91,17 +91,34 @@ struct PairCompositeOutcome {
 // The pair of the drawing is composed with the condition in force when the composing starts, whichever way the person decided (use, quit, a
 // confirmation that wrote nothing, a drawing shot that only a deadline stopped) and whatever another tool wrote while the result was on the
 // screen. The camera agent's desk (DecidedComposeSetup) and the development window (RecalibrationDecidedPosition) both give it the position by
-// this rule; a test holds the window's text to it (tests/agent_stage4_live_agreement_calibrated_tests.cpp).
-//  - `position_at_shot`: the position that the live view was drawn with when the drawing's shot was asked for (none when no position was drawn);
+// this one function; the tests hold the two to it (tests/agent_stage4_recalibration_tests.cpp, agent_stage4_live_agreement_calibrated_tests.cpp).
+//  - `shot_condition_sha256`: the condition (its file's SHA-256) that C was drawn with when the drawing's shot was asked for; empty when it is not
+//    known, then the condition that `position_at_shot` belongs to stands for it;
+//  - `position_at_shot`: the position that the live view was drawn with at that moment (none when no position was drawn);
 //  - `in_force`: the condition v3 read when the composing starts (null: none could be read).
-// The position at the shot is given while the condition in force is the one it belongs to. Otherwise (no condition, or another revision: a
-// calibration that was used, or a revision that another tool wrote) none is given: the position, a hand position with it, belonged to a
-// condition that is no longer in force, and the pair is made with the existing geometry levels.
-[[nodiscard]] inline std::optional<a0::m2::experimental::ConfirmedPosition> DecidedPairPosition(
+// The condition is the same one that the shot was taken under: the position at the shot is given while it is the one it belongs to (nothing is
+// given when none was drawn). The condition was replaced (a calibration that was used, or a revision that another tool wrote meanwhile): the
+// position at the shot, a hand position with it, belonged to the condition that is no longer in force, and the pair is made with the new
+// condition's own position, as an ordinary capture made right after the condition changed is (the live view returns to the condition's position
+// when the condition changes, ADR-0046 decision 6). No condition in force: none.
+[[nodiscard]] inline a0::m2::experimental::ConfirmedPosition ConditionOwnConfirmedPosition(
+    const a0::m2::experimental::LoadedFixedCompositeConditionV3& condition){
+    a0::m2::experimental::ConfirmedPosition position;
+    position.mapping=a0::m2::experimental::RegisteredMapping{condition.condition.base_pose,a0::m2::experimental::SurfacePlane{},std::nullopt};
+    position.source=a0::m2::experimental::ConfirmedPositionSource::fixed_condition;
+    position.serial=0;
+    position.condition_sha256=condition.file_sha256;
+    return position;
+}
+[[nodiscard]] inline std::optional<a0::m2::experimental::ConfirmedPosition> DecidedPairPosition(std::string_view shot_condition_sha256,
     const std::optional<a0::m2::experimental::ConfirmedPosition>& position_at_shot,
     const a0::m2::experimental::LoadedFixedCompositeConditionV3* in_force){
-    if(!position_at_shot || !in_force || position_at_shot->condition_sha256!=in_force->file_sha256)return std::nullopt;
-    return position_at_shot;
+    if(!in_force)return std::nullopt;
+    const std::string_view at_shot=!shot_condition_sha256.empty()?shot_condition_sha256:
+        (position_at_shot?std::string_view(position_at_shot->condition_sha256):std::string_view{});
+    if(!at_shot.empty() && at_shot!=in_force->file_sha256)return ConditionOwnConfirmedPosition(*in_force);
+    if(position_at_shot && position_at_shot->condition_sha256==in_force->file_sha256)return position_at_shot;
+    return std::nullopt;
 }
 
 // ---- A composite that threw after both originals were saved ----

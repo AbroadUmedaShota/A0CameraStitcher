@@ -18,10 +18,12 @@
 //    window, a record that cannot be read), and the fields that the new revision carries over from the one it was made from.
 //  - The desk through its whole way, on the agent's sinks, with stand-in pictures: nothing is written before a person decides; only the
 //    decision to use writes, once; the composite after the decision is the composite that the development window's assembly makes of the
-//    same originals, with the geometry of the shot, the condition then in force and the position that C was drawn with at the shot (given
-//    only while that condition is the one it belongs to: a calibration that was used drops it, a position set by hand with it); a flow
-//    that ends without a decision to use leaves the settings as they were. The window's assembly is a copy in this file
-//    (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake holds that copy against the window's own text.
+//    same originals, with the geometry of the shot, the condition in force when the composing starts (whichever way the person decided) and
+//    the position that C was drawn with at the shot (given while that condition is the one the shot was taken under; a calibration that was used
+//    replaces the condition, and both screens then give the new revision's own position, a position set by hand dropped with the old one); a
+//    pair made with another revision than the flow went by says which; a flow that ends without a decision to use leaves the settings as they
+//    were. The window's assembly is a copy in this file (RecalibrationDecidedPosition, WindowDecidedComposite); settings_root_source_tests.cmake
+//    holds that copy against the window's own text.
 //    A drawing shot that only a deadline stopped is composed by both screens through the same assembly, and compared the same way.
 //  - The mark that the desk's composites carry: after "quit" and for a drawing shot that only a deadline stopped, under each of the marks
 //    unchecked, lineNotMet, unknown and checked in force (a stand-in reader of the mark), and after a decision to use that could not write:
@@ -1828,17 +1830,17 @@ struct WindowRecord {
     std::string pair_id;
     std::optional<m2e::PreviewReviewGeometry> geometry;
     std::optional<m2e::ConfirmedPosition> position;
-    // The condition that the position belongs to: the one C was drawn with when the shot was asked for (empty when no position was drawn).
+    // The condition that C was drawn with when the shot was asked for (the window takes it from the position that it keeps: a drawn pair always has one).
     std::string condition_sha256;
 };
 
-// The position that the window gives its decided pair: the position of the shot, as long as the condition in force is the one that position belongs
-// to. A condition that was replaced meanwhile (a calibration that was used) drops it, a position set by hand with it; "quit", a result that cannot
-// be used and a confirmation that wrote nothing leave the condition as it was, so the position is given as it was.
+// The position that the window gives its decided pair: the one rule of DecidedPairPosition, which the Agent's desk uses too. The position of the shot,
+// as long as the condition in force is the one the shot was taken under; a condition that was replaced meanwhile (a calibration that was used) drops
+// it, a position set by hand with it, for the new condition's own position; "quit", a result that cannot be used and a confirmation that wrote
+// nothing leave the condition as it was, so the position is given as it was.
 std::optional<m2e::ConfirmedPosition> RecalibrationDecidedPosition(const WindowRecord& record, const m2e::FixedCompositeSelection& selection) {
     const auto* condition = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
-    if (!record.position || !condition || record.position->condition_sha256 != condition->file_sha256) return std::nullopt;
-    return record.position;
+    return DecidedPairPosition(record.condition_sha256, record.position, condition);
 }
 
 struct DecidedMade {
@@ -1860,7 +1862,9 @@ DecidedMade WindowDecidedComposite(DriveWorld& world, const std::string& name, c
     record.pair_id = "window-" + name;
     record.geometry = world.ShotGeometry();
     record.position = world.PositionAtShot();
-    record.condition_sha256 = record.position ? record.position->condition_sha256 : std::string{};
+    // The scenes without a hand position draw none in the Agent's shot; the window's record of a drawn pair always holds the position of the
+    // condition that C was drawn under, so the condition of the shot stands for it here.
+    record.condition_sha256 = world.ConditionSha();
     const auto review_directory = world.Box().Folder("window-composite-" + name) / "review";
     fs::create_directories(review_directory);
     const auto selection = m2e::SelectFixedComposite(world.Settings() / m2e::kFixedCompositeConditionName, ps::Hash());
@@ -1915,10 +1919,18 @@ bool SameRecordedPosition(const std::optional<m2e::ConfirmedPosition>& a, const 
         a->condition_sha256 == b->condition_sha256 && a->base_source == b->base_source && a->manual_entered == b->manual_entered;
 }
 
+// A position that is the condition's own: from the condition (fixed-condition), with no hand amounts, the base pose, no paper surface.
+bool IsOwnPositionOf(const std::optional<m2e::ConfirmedPosition>& position, const m2e::LoadedFixedCompositeConditionV3& loaded) {
+    return position.has_value() && position->source == m2e::ConfirmedPositionSource::fixed_condition && position->condition_sha256 == loaded.file_sha256 &&
+        !position->manual_entered.has_value() && !position->base_source.has_value() && m2e::IsConditionPosition(*position, loaded.condition.base_pose);
+}
+
 // The composite after a decision, as the agent made it (the desk's own composing) and as the window's assembly makes it of the same pair: the same
-// JPEG, and the same position in the report. `position_expected`: the position of the shot reaches both composites (a calibration that was not
-// used and a shot that was taken at a hand position); otherwise neither report names a position (none was drawn, or the condition was replaced).
-void CheckDecidedAgainstWindow(DriveWorld& world, const std::string& name, bool position_expected, std::string* agent_sha_out = nullptr) {
+// JPEG, and the same position in the report. `position_expected`: both composites are given a position (the position of the shot, for a calibration
+// that was not used and a shot taken at a hand position; or the new condition's own position when the condition was replaced); otherwise neither
+// report names a position (none was drawn). `own_position`: that position is the condition in force's own, the base pose with no paper surface.
+void CheckDecidedAgainstWindow(DriveWorld& world, const std::string& name, bool position_expected, std::string* agent_sha_out = nullptr,
+    bool own_position = false) {
     const auto agent = AgentCompositeReview(world);
     // The revision that the decision wrote is the one in force when the desk says it wrote one (the window hands it to its composing the same way).
     const auto in_force_now = Active(world.Settings());
@@ -1944,7 +1956,11 @@ void CheckDecidedAgainstWindow(DriveWorld& world, const std::string& name, bool 
             window.jpeg_sha256.substr(0, 8) + ")");
     Check(SameRecordedPosition(RecordedPosition(*agent), RecordedPosition(*window.saved)), name + ": both reports record the same position (or none)");
     Check(NamesAPosition(*agent) == position_expected && NamesAPosition(*window.saved) == position_expected,
-        name + (position_expected ? ": the position of the shot reached both composites" : ": no position reached either composite"));
+        name + (position_expected ? ": a position reached both composites" : ": no position reached either composite"));
+    if (own_position) {
+        Check(in_force_now.has_value() && IsOwnPositionOf(RecordedPosition(*agent), *in_force_now) && IsOwnPositionOf(RecordedPosition(*window.saved), *in_force_now),
+            name + ": the position that both composites were given is the condition in force's own (the hand position of the shot was dropped with its condition)");
+    }
 }
 
 // Presses that have to be refused in the stage that the desk is in: an old serial, another outcome id, a press that does not fit the stage.
@@ -2147,9 +2163,10 @@ void TestDeskUse(std::vector<std::string>& summary) {
         Check(std::count(log.begin(), log.end(), std::string("recalibration_decided_composite composed_on_unchecked=1 mark_state=unchecked camera_operations=0")) == 1,
             "use: the log says it once, in the window's line");
     }
-    // No position was drawn when the shots were asked for, so none reaches either composite.
+    // No position was drawn when the shots were asked for, but the calibration was used: the condition was replaced, and both composites are given the
+    // new revision's own position, the way a capture made right after the condition changed is.
     std::string agent_sha;
-    CheckDecidedAgainstWindow(world, "use", false, &agent_sha);
+    CheckDecidedAgainstWindow(world, "use", true, &agent_sha, true);
     const auto state_after = world.desk->StateOf(world.facts);
     Check(state_after.phase == WpdAgentV3CalibrationPhase::Idle && state_after.in_force.mark == WpdAgentV3Mark::Unchecked &&
         state_after.in_force.chip == RecalibrationUncheckedChipText(), "use: back to idle, with the chip of an unchecked calibration");
@@ -2183,7 +2200,8 @@ void TestDeskQuit(std::vector<std::string>& summary) {
 
 // The same two decisions with C drawn at a position set by hand when the shots were asked for. "Quit" leaves the condition as it was, so the
 // position of the shot reaches the composite of both screens; "use unchecked" writes a new revision, so the condition that the position belongs to is
-// replaced and neither screen gives it (the hand position is dropped with it). A drawing shot that only a deadline stopped is
+// replaced and neither screen gives the hand position (it is dropped with the condition it belonged to); both give the new revision's own position
+// instead. A drawing shot that only a deadline stopped is
 // TestDeskStoppedDrawing (no hand position) and, at a hand position, agent_stage4_live_agreement_calibrated_tests.cpp.
 void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
     {
@@ -2211,7 +2229,7 @@ void TestDeskDecidedAtAHandPosition(std::vector<std::string>& summary) {
         Check(world.ticks.condition_written, "use at a hand position: a revision was written");
         Check(Active(world.Settings()).has_value() && Active(world.Settings())->file_sha256 != world.ConditionSha(), "use at a hand position: the condition in force is not the one that the position belongs to");
         std::string agent_sha;
-        CheckDecidedAgainstWindow(world, "use-at-a-hand-position", false, &agent_sha);
+        CheckDecidedAgainstWindow(world, "use-at-a-hand-position", true, &agent_sha, true);
         summary.push_back("desk use at a hand position composite=" + agent_sha);
     }
 }
@@ -2298,17 +2316,18 @@ void TestDeskDecidedAfterTheConditionMoved(std::vector<std::string>& summary) {
         }
         Check(lines == 1 && line_text == RecalibrationComposedOnInForceRevisionText(2), label + ": the result says once which revision the pair was made with");
         if (scene.reason[0] != '\0') Check(calibration_text == RecalibrationNotConfirmedText(scene.reason), label + ": the row `calibration` says why nothing was written");
-        // The composite is the window's of the same pair: the same JPEG, the same revision in the report, the same line, and no position of the shot
-        // (the condition that the hand position belongs to is not in force any more).
+        // The composite is the window's of the same pair: the same JPEG, the same revision in the report, the same line, and the new revision's own
+        // position in place of the hand position of the shot (the condition that it belongs to is not in force any more).
         std::string agent_sha;
-        CheckDecidedAgainstWindow(world, scene.slug, false, &agent_sha);
+        CheckDecidedAgainstWindow(world, scene.slug, true, &agent_sha, true);
         summary.push_back(std::string("desk decided after the condition moved ") + scene.slug + " composite=" + agent_sha + " revision=" + (in_force ? in_force->file_sha256 : std::string{}));
     }
 }
 
-// The one rule of the position of the decided pair (DecidedPairPosition, the Agent's) is the window's (RecalibrationDecidedPosition): the position of
-// the shot, as long as the condition in force is the one that position belongs to, otherwise none. The sentence of the line that names the revision
-// is made once and says nothing when nothing differs.
+// The one rule of the position of the decided pair (DecidedPairPosition, which the Agent's desk and the window both call), written out case by case:
+// the position of the shot while the condition in force is the one the shot was taken under; the condition in force's own position when that condition
+// was replaced; none when nothing was drawn or no condition is in force. The sentence of the line that names the revision is made once and says
+// nothing when nothing differs.
 void TestDecidedPairPositionAndRevisionLine() {
     Sandbox sandbox;
     const auto settings = MakeSettingsIn(sandbox.Settings(), false);
@@ -2316,19 +2335,56 @@ void TestDecidedPairPositionAndRevisionLine() {
     const auto* loaded = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
     Check(loaded != nullptr, "the position rule: the settings hold a condition v3");
     if (!loaded) return;
-    const auto own = HandPositionOf(*loaded);
-    auto other = own;
-    other.condition_sha256 = std::string(64, 'e');
-    const std::array<std::pair<const char*, std::optional<m2e::ConfirmedPosition>>, 3> positions{{
-        {"no position", std::nullopt}, {"the position of the condition in force", own}, {"the position of another condition", other}}};
-    for (const auto& [name, position] : positions) {
+    const std::string in_force_sha = loaded->file_sha256;
+    const std::string other_sha(64, 'e');
+    const auto hand = HandPositionOf(*loaded);
+    auto hand_of_other = hand;
+    hand_of_other.condition_sha256 = other_sha;
+    enum class Gives { none, the_position_of_the_shot, the_conditions_own };
+    struct Case {
+        const char* name;
+        std::string shot_sha;
+        std::optional<m2e::ConfirmedPosition> position;
+        Gives gives;
+    };
+    const std::array<Case, 8> cases{{
+        {"the shot under the condition in force, with its position", in_force_sha, hand, Gives::the_position_of_the_shot},
+        {"the shot under the condition in force, no position drawn", in_force_sha, std::nullopt, Gives::none},
+        {"the shot under another condition, with its position (the condition was replaced)", other_sha, hand_of_other, Gives::the_conditions_own},
+        {"the shot under another condition, no position drawn (the condition was replaced)", other_sha, std::nullopt, Gives::the_conditions_own},
+        {"the shot's condition not known, the position is of the condition in force", "", hand, Gives::the_position_of_the_shot},
+        {"the shot's condition not known, the position is of another condition", "", hand_of_other, Gives::the_conditions_own},
+        {"the shot's condition not known, no position", "", std::nullopt, Gives::none},
+        {"the shot under the condition in force, a position of another condition", in_force_sha, hand_of_other, Gives::none},
+    }};
+    for (const auto& c : cases) {
+        const auto given = DecidedPairPosition(c.shot_sha, c.position, loaded);
+        const std::string label = std::string("the position rule: ") + c.name;
+        switch (c.gives) {
+        case Gives::none:
+            Check(!given.has_value(), label + ": none is given");
+            break;
+        case Gives::the_position_of_the_shot:
+            Check(given.has_value() && SameRecordedPosition(given, c.position), label + ": the position of the shot is given as it was");
+            break;
+        case Gives::the_conditions_own:
+            Check(IsOwnPositionOf(given, *loaded), label + ": the condition in force's own position is given");
+            break;
+        }
         WindowRecord record;
-        record.position = position;
-        const auto window = RecalibrationDecidedPosition(record, selection);
-        const auto shared = DecidedPairPosition(position, loaded);
-        Check(SameRecordedPosition(window, shared), std::string("the position rule: the Agent's function gives what the window gives for ") + name);
-        Check(shared.has_value() == (position && position->condition_sha256 == loaded->file_sha256), std::string("the position rule: given exactly when the condition is the one it belongs to: ") + name);
-        Check(!DecidedPairPosition(position, nullptr).has_value(), std::string("the position rule: no condition in force gives none: ") + name);
+        record.position = c.position;
+        record.condition_sha256 = c.shot_sha;
+        Check(SameRecordedPosition(RecalibrationDecidedPosition(record, selection), given), label + ": the window's function gives the same");
+        Check(!DecidedPairPosition(c.shot_sha, c.position, nullptr).has_value(), label + ": no condition in force gives none");
+    }
+    {
+        const auto own = ConditionOwnConfirmedPosition(*loaded);
+        Check(IsOwnPositionOf(own, *loaded) && own.mapping.surface.IsZero() && !own.mapping.parallax.has_value(), "the position rule: the condition's own position is the base pose, with no surface and no layer two");
+        try {
+            m2e::ValidateConfirmedPosition(own);
+        } catch (const std::exception& error) {
+            Check(false, std::string("the position rule: a report can carry the condition's own position: ") + error.what());
+        }
     }
     const std::string first(64, '1');
     const std::string second(64, '2');

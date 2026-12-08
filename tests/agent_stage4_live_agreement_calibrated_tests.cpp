@@ -18,11 +18,13 @@
 //    written, a drawing shot that only a deadline stopped), and with the new revision's own position when it is used. It is also the JPEG of
 //    the development window's decided pair of the same originals (a copy of the window's assembly in this file, held to the window's text by
 //    settings_root_source_tests.cmake): the same JPEG and the same position in the report, with the hand position of the shots when the
-//    calibration is not used and with none when it is used. A drawing shot that only a deadline stopped is judged the same way by the two screens
-//    (RecalibrationCaptureEndOf) and the window composes it through the same decided pair, so that way is compared with the window too.
-//  - Whether the composite after a calibration that was used must be made with no position or with the condition's own position (what an ordinary
-//    capture right after the condition changed is given) is the design's open point: the scenes print, for the same originals, whether the two
-//    forms give the same JPEG and how they differ (a line that starts with NOTE), and the check that holds them equal stays as it was.
+//    calibration is not used and with the new revision's own position when it is used. A drawing shot that only a deadline stopped is judged the
+//    same way by the two screens (RecalibrationCaptureEndOf) and the window composes it through the same decided pair, so that way is compared
+//    with the window too.
+//  - The composite after a calibration that was used is made with the new revision's own position, what an ordinary capture right after the
+//    condition changed is given: the report names the new revision, records that position, and its mapping is the one of the first picture of
+//    Live at the new revision. The scenes also print, for the same originals, how far the sample of the result screen (made with no position) is
+//    from it at the seam (a line that starts with NOTE).
 //  - A shot that fails (a stop of the capture), a result whose sample cannot be read back, a sink that throws, a job that has no place for its record:
 //    nothing is written to the settings folder (its bytes are the same after), and the flow goes where its table says.
 //  - The mark of a calibration that is read through a junction in the place of its folder is "unknown", and the same folder as a plain folder is read.
@@ -390,15 +392,17 @@ struct WindowRecord {
     std::string pair_id;
     std::optional<m2e::PreviewReviewGeometry> geometry;
     std::optional<m2e::ConfirmedPosition> position;
+    // The condition that C was drawn with when the shot was asked for (the window takes it from the position that it keeps).
+    std::string condition_sha256;
 };
 
-// The position that the window gives its decided pair: the position of the shot, as long as the condition in force is the one that position belongs
-// to. A condition that was replaced meanwhile (a calibration that was used) drops it, a position set by hand with it; "quit", a result that cannot be
-// used and a confirmation that wrote nothing leave the condition as it was, so the position is given as it was.
+// The position that the window gives its decided pair: the one rule of DecidedPairPosition, which the Agent's desk uses too. The position of the shot,
+// as long as the condition in force is the one the shot was taken under; a condition that was replaced meanwhile (a calibration that was used) drops
+// it, a position set by hand with it, for the new condition's own position; "quit", a result that cannot be used and a confirmation that wrote
+// nothing leave the condition as it was, so the position is given as it was.
 std::optional<m2e::ConfirmedPosition> RecalibrationDecidedPosition(const WindowRecord& record, const m2e::FixedCompositeSelection& selection) {
     const auto* condition = selection.loaded ? std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) : nullptr;
-    if (!record.position || !condition || record.position->condition_sha256 != condition->file_sha256) return std::nullopt;
-    return record.position;
+    return DecidedPairPosition(record.condition_sha256, record.position, condition);
 }
 
 class CaptureHouse {
@@ -486,6 +490,7 @@ public:
         record.pair_id = "window-decided-" + std::to_string(++window_serial_);
         record.geometry = shot.setup.geometry;
         record.position = position_at_shot;
+        record.condition_sha256 = position_at_shot ? position_at_shot->condition_sha256 : std::string{};
         const auto review_directory = folder_ / record.pair_id / "review";
         fs::create_directories(review_directory);
         const auto selection = m2::SelectFixedComposite(Settings() / m2::kFixedCompositeConditionName, kHash);
@@ -934,11 +939,18 @@ bool SameRecordedPosition(const std::optional<m2::ConfirmedPosition>& a, const s
         a->base_source == b->base_source && a->manual_entered == b->manual_entered;
 }
 
+// A position that is the condition's own: from the condition (fixed-condition), with no hand amounts, the base pose, no paper surface.
+bool IsOwnPositionOf(const std::optional<m2::ConfirmedPosition>& position, const m2::LoadedFixedCompositeConditionV3& loaded) {
+    return position.has_value() && position->source == m2::ConfirmedPositionSource::fixed_condition && position->condition_sha256 == loaded.file_sha256 &&
+        !position->manual_entered.has_value() && !position->base_source.has_value() && m2::IsConditionPosition(*position, loaded.condition.base_pose);
+}
+
 // The composite that the desk made after a decision, against the window's decided pair of the same originals (CaptureHouse::ComposeAsTheWindowDecided):
-// the same JPEG, and the same position in the report. `position_expected`: the position of the shot reached both composites (a calibration that was
-// not used); otherwise neither report names a position (the condition that the position belongs to was replaced by a calibration that was used).
+// the same JPEG, and the same position in the report. `position_expected`: a position reached both composites (the position of the shot for a
+// calibration that was not used; the new condition's own position when a calibration was used and replaced the condition the position belongs to);
+// otherwise neither report names a position. `own_position`: the position that both were given is the condition in force's own.
 void CheckDecidedAgainstTheWindow(CaptureHouse& house, const WpdAgentCalibrationShot& shot, const std::optional<m2::ConfirmedPosition>& position_at_shot,
-    bool position_expected, const std::string& label) {
+    bool position_expected, const std::string& label, bool own_position = false) {
     std::optional<m2::SavedStillReview> agent;
     if (shot.run) agent = SampleReview(*shot.run);
     const auto window = house.ComposeAsTheWindowDecided(shot, position_at_shot, label + ", the window's decided pair");
@@ -948,13 +960,20 @@ void CheckDecidedAgainstTheWindow(CaptureHouse& house, const WpdAgentCalibration
         label + ": the JPEG of the composite after the decision is the JPEG of the window's decided pair of the same originals");
     Expect(SameRecordedPosition(RecordedPosition(*agent), RecordedPosition(window->saved)), label + ": both reports record the same position (or none)");
     Expect(NamesAPosition(*agent) == position_expected && NamesAPosition(window->saved) == position_expected,
-        label + (position_expected ? ": the position of the shot reached both composites" : ": no position reached either composite"));
+        label + (position_expected ? ": a position reached both composites" : ": no position reached either composite"));
+    if (own_position) {
+        const auto in_force = ReadAgentCondition(house.Settings(), kHash);
+        Expect(in_force.Read() && in_force.source.loaded_v3.has_value() && IsOwnPositionOf(RecordedPosition(*agent), *in_force.source.loaded_v3) &&
+                IsOwnPositionOf(RecordedPosition(window->saved), *in_force.source.loaded_v3),
+            label + ": the position that both composites were given is the condition in force's own (the hand position of the shots was dropped with its condition)");
+    }
 }
 
-// Not asserted. After a calibration that was used, the desk (and the window) compose the drawing's pair with no position given; an ordinary capture right
-// after the condition changed is given the position that the live view drew at the new condition, which is the condition's own position. The
-// design has not said which form the composite after "use" takes, so this prints, for the same originals on the same revision, whether the two forms
-// give the same JPEG and, when they do not, the levels and the largest differences of the mappings.
+// Not asserted: an observation. The sample of the result screen is made with no position; the composite after a calibration that was used, and an
+// ordinary capture right after the condition changed, are given the position that the live view drew at the new condition, which is the condition's
+// own position. This prints, for the same originals on the same revision, whether the two forms give the same JPEG, how far apart they are at the
+// seam (the report of the pair that was given a position records the difference as confirmedPositionCheck.seamDifferencePx, in output pixels; the
+// millimetres are at the raster's density) and, when the JPEGs differ, the levels and the largest differences of the mappings.
 void ObserveTheTwoForms(const std::string& label, const std::optional<m2::SavedStillReview>& not_given, const std::optional<m2::SavedStillReview>& given) {
     const std::string head = "  NOTE the position given or not given to one pair, " + label + ": ";
     if (!not_given || !given || !not_given->fixed_composite_registration || !given->fixed_composite_registration) {
@@ -1167,18 +1186,40 @@ void TestAfterTheCalibration(const Cases& cases, bool rendered) {
     Expect(drawing_run.has_value(), name + ": the drawing's run is known");
     if (drawing_run) {
         const auto decided = SampleJpegSha256(*drawing_run);
-        // Printed before the check that follows: that check holds the two forms of the position equal (the composite after the decision is given no
-        // position, the ordinary capture is given the condition's own), which is the design's open point; when the forms differ it fails, and this
-        // line says how they differ.
+        // Printed before the checks that follow: how far the sample of the result screen (made with no position) and the composite after the decision
+        // (given the new revision's own position) are apart at the seam, in output pixels and millimetres.
         ObserveTheTwoForms(name, SampleReview(*drawing_run), drawing_pair_shot.taken.saved);
         Expect(!decided.empty() && decided == drawing_pair.jpeg_sha256,
             name + ": the composite after the decision is the JPEG of an ordinary pair capture of the same originals at the new revision's position");
+        // The composite after the decision is given the new revision's own position, as the ordinary capture is: the same level, the position recorded
+        // is the condition's own, and the report names the new revision.
+        const auto decided_review = SampleReview(*drawing_run);
+        const auto& ordinary_review = drawing_pair_shot.taken.saved;
+        Expect(decided_review.has_value() && decided_review->fixed_composite_registration.has_value() && ordinary_review.has_value() &&
+                ordinary_review->fixed_composite_registration.has_value(),
+            name + ": both reports name their registration");
+        if (decided_review && decided_review->fixed_composite_registration && ordinary_review && ordinary_review->fixed_composite_registration) {
+            const auto& decided_registration = *decided_review->fixed_composite_registration;
+            const auto& ordinary_registration = *ordinary_review->fixed_composite_registration;
+            Expect(decided_registration.condition_sha256 == after.sha256 && decided_registration.condition_sequence == 2,
+                name + ": the composite after the decision names the new revision");
+            Expect(decided_registration.registration.level.level == ordinary_registration.registration.level.level &&
+                    (decided_registration.registration.level.level == m2::GeometryLevel::g4 ||
+                        decided_registration.registration.level.level == m2::GeometryLevel::photo_corrected),
+                name + ": the composite after the decision has the level of the ordinary capture, made with a given position (G4, or the photo-corrected level of it)");
+            Expect(IsOwnPositionOf(RecordedPosition(*decided_review), *after.source.loaded_v3),
+                name + ": the position recorded in the composite after the decision is the new revision's own");
+            // ADR-0046 requirement 2: the photo and the first picture of Live at the new revision are drawn with the same mapping.
+            const auto recorded = RecordedPosition(*decided_review);
+            Expect(recorded.has_value() && SameMappingValue(recorded->mapping, now.mapping),
+                name + ": the mapping that the composite after the decision was made with is the mapping of the first picture of Live at the new revision");
+        }
     }
     // The window's decided pair of the same originals, after a calibration that was used: the hand position of the shots is dropped with the condition
-    // that it belonged to, so no position reaches either composite and the JPEG is the desk's.
+    // that it belonged to, and both composites are given the new revision's own position, so the JPEG is the desk's.
     if (drawing.taken.completion.calibration && drawing.grant)
-        CheckDecidedAgainstTheWindow(house, *drawing.taken.completion.calibration, ConfirmedPositionOfGrant(*drawing.grant), false,
-            name + ", after the calibration was used");
+        CheckDecidedAgainstTheWindow(house, *drawing.taken.completion.calibration, ConfirmedPositionOfGrant(*drawing.grant), true,
+            name + ", after the calibration was used", true);
 
     // 6. The same hand steps on the new revision: the JPEG follows the picture there too, and it is not the JPEG of the hand position before.
     house.SetOriginals(cases.block);
