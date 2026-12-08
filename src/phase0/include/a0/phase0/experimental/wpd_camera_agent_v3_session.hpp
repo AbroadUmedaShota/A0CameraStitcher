@@ -1207,6 +1207,19 @@ private:
         return facts;
     }
 
+    // The SHA-256 of the condition v3 that the live session draws with now (empty: no condition was read, or the one read is not a v3 one). The
+    // frozen view of a pair capture holds a copy of the same condition (FreezeStillView), taken under the same lock just before, so a composite
+    // is made with this condition and its calibration mark is this condition's mark.
+    std::string DrawnConditionSha256() {
+        if constexpr (requires(Stage2Session& stage) { stage.ConditionInForce(); }) {
+            try {
+                const auto condition = stage2_.ConditionInForce();
+                if (condition && condition->Read()) return condition->sha256;
+            } catch (...) {}
+        }
+        return {};
+    }
+
     // A Recalibration press. The prefix first (R0 §3.2, §4.2-6): a recording destination preparation and a pair capture refuse it with
     // captureRunning, a settings screen that reads or writes with settingsWriteHold; then the flow. A shot that the flow asks for is begun
     // through BeginCalibrationCapture (the gate, holds, settings check and deadline of a pair capture).
@@ -1357,9 +1370,10 @@ private:
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "freeze_failed"}});
             return Code::CompositeNotReady;
         }
-        // A pair capture is given the mark of the calibration in force now, at its press, for the composite it makes (R0 §3.4). An Agent
-        // without the recalibration leaves the job as it is.
-        if (purpose == WpdAgentCapturePurpose::pair && CalibrationConnected()) job = boundaries_.recalibration.mark_pair_job(std::move(*job));
+        // A pair capture is given the mark of the calibration of the condition that the live session draws with, at its press, for the composite
+        // it makes (R0 §3.4). An Agent without the recalibration leaves the job as it is.
+        if (purpose == WpdAgentCapturePurpose::pair && CalibrationConnected())
+            job = boundaries_.recalibration.mark_pair_job(std::move(*job), DrawnConditionSha256());
         capture_.emplace(ActiveCapture{*id, deadline, WpdAgentStillClock::now() + kWpdAgentStillCloseBudget, std::move(*job)});
         capture_->purpose = purpose;
         // A new capture has begun: the answer of the last one is gone, whatever this one comes to.

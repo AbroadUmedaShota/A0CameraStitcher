@@ -2105,7 +2105,7 @@ struct RecalibrationProbe {
         };
         boundary.holds_live = [] { return false; };
         boundary.composing = [] { return false; };
-        boundary.mark_pair_job = [](WpdAgentStillCaptureJob job) { return job; };
+        boundary.mark_pair_job = [](WpdAgentStillCaptureJob job, std::string_view) { return job; };
         boundary.stop = [] {};
         boundary.wait = [] {};
         return boundary;
