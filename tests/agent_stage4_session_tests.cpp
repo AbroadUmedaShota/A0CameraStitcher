@@ -24,6 +24,7 @@
 #include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "agent_recalibration_compose.hpp"
 #include "record_root_test_seam.hpp"
 
 #include <algorithm>
@@ -304,6 +305,7 @@ WpdAgentRecalibrationBoundaries DeskBoundaries(DeskFakes& fakes, const fs::path&
         return RecalibrationMarkState::unchecked;
     };
     boundaries.read_condition = [] { return std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>{}; };
+    boundaries.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
     boundaries.settings_read_folder = settings;
     boundaries.hash = [](const std::vector<unsigned char>&) { return std::string(64, 'e'); };
     boundaries.lifetime_permits = [&fakes] { return fakes.lifetime_ok; };

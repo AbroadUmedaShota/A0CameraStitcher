@@ -10,6 +10,7 @@
 // gives what it knows of itself (WpdAgentRecalibrationSessionFacts) and begins the shots itself, through its own capture path; the boundary
 // answers in the pipe's types and in the capture's. Every sentence comes from the calibration's own texts (recalibration_text.hpp): the
 // session makes none.
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -76,6 +77,14 @@ struct WpdAgentRecalibrationPressEnd {
 // Empty: begun. Otherwise the refusal, and nothing was begun.
 using WpdAgentRecalibrationBeginShot = std::function<std::optional<WpdAgentV3PressCode>(WpdAgentCapturePurpose)>;
 
+// Makes the composite of the drawing's pair after the decision: the same compose as a pair capture, on the two verified originals of the
+// shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the
+// shot). `seam_view`: the answer to seamView of the composite (empty when no composite was saved). Given by the Agent's main, which holds the
+// capture's code; the calibration's parts do not read it. Called on the calibration's worker; it never uses a camera.
+using WpdAgentRecalibrationCompose = std::function<WpdAgentV3Result(const WpdAgentCalibrationShot& shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
+    std::optional<WpdAgentV3SeamView>& seam_view)>;
+
 // What a tick of the calibration gives the session.
 struct WpdAgentRecalibrationAdvance {
     bool resume_live{};
@@ -122,11 +131,12 @@ struct WpdAgentRecalibrationBoundary {
 };
 
 // The build selects the implementation of this factory. The standard Agent receives an empty boundary and links none of the calibration's
-// parts. A lease that this process does not hold gives an empty boundary as well. `records` is the root of the capture records; the settings
-// folder of the calibration is the one of the same known folder.
+// parts. A lease that this process does not hold gives an empty boundary as well, and so does an empty `parent_alive`, `log` or `compose_pair`.
+// `records` is the root of the capture records; the settings folder of the calibration is the one of the same known folder. `compose_pair` is
+// the compose of the drawing's pair (WpdAgentRecalibrationCompose); the standard Agent ignores it.
 WpdAgentRecalibrationBoundary MakeWpdAgentRecalibration(
     const HardwareProcessLease& lease, const record_store::TrustedRecordRoot& records, std::chrono::steady_clock::time_point expires,
-    std::function<bool()> parent_alive, std::function<void(std::string_view)> log);
+    std::function<bool()> parent_alive, std::function<void(std::string_view)> log, WpdAgentRecalibrationCompose compose_pair);
 
 } // namespace experimental
 } // namespace a0::phase0

@@ -9,12 +9,15 @@
 // What the desk writes goes through the sinks of its boundaries (the job's record, the confirmation with the mark, the profile copy and the
 // revision); what it reads of the settings comes from its boundaries (the mark, the condition in force). Every sentence it shows is a function
 // of recalibration_text.hpp; the desk makes none. The job, the confirmation and the composite run one at a time on the desk's one worker.
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/recalibration_confirm_core.hpp"
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/recalibration_mark.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 
 #include <algorithm>
@@ -30,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -58,6 +62,9 @@ struct WpdAgentRecalibrationBoundaries {
     std::function<RecalibrationMarkState()> read_mark;                    // the one shared reader (ReadRecalibrationMark)
     // The condition in force now, read from the settings folder (after a commit, for the decided composite).
     std::function<std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>()> read_condition;
+    // The composite of the drawing's pair after the decision (the same compose as a pair capture). Given by the Agent's main, which holds the
+    // capture's code: the desk does not read it. The product's boundaries do not set it; a desk without it is not connected and never opens.
+    WpdAgentRecalibrationCompose compose_pair;
     std::filesystem::path settings_read_folder;                         // RecalibrationJobRequest::settings_folder (read only)
     a0::m2::experimental::FixedCompositeSha256 hash;
     RecalibrationComputation computation;                               // the product sets measure_grid; a test gives a fake
@@ -76,7 +83,7 @@ inline constexpr std::chrono::seconds kWpdAgentRecalibrationLifetimeNeed =
 // True when every boundary that the calibration needs is there. A desk without them never opens: the session says the lifetime is short.
 [[nodiscard]] inline bool WpdAgentRecalibrationConnected(const WpdAgentRecalibrationBoundaries& boundaries) {
     return boundaries.job_sink && boundaries.confirm_sink && boundaries.read_mark && boundaries.read_condition && boundaries.hash &&
-        boundaries.lifetime_permits && boundaries.utc_now && !boundaries.settings_read_folder.empty();
+        boundaries.lifetime_permits && boundaries.utc_now && boundaries.compose_pair && !boundaries.settings_read_folder.empty();
 }
 
 struct WpdAgentRecalibrationTick {
@@ -864,7 +871,7 @@ private:
         const bool use_written = purpose == WpdAgentCapturePurpose::calibration_decided && state_.commit_written;
         StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
             deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark_read = compose_mark_,
-            written_revision_sha256 = written_revision_sha256_](Work& work) {
+            written_revision_sha256 = written_revision_sha256_, compose_pair = boundaries_.compose_pair](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
             if (use_written && read_condition) {
                 try { used = read_condition(); }
@@ -875,9 +882,9 @@ private:
             work.mark = decided.mark;
             work.condition_reread = decided.condition_reread;
             work.revision_matches = decided.revision_matches;
-            // No verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
-            WpdAgentStillCaptureBoundaries io;
-            work.composed = ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used), deadline, io, work.seam_view);
+            // The compose gives no verified_review: the decided composite is not given to the live view (ShouldApplyVerifiedReview).
+            if (!compose_pair) throw std::logic_error("the desk has no compose of the drawing's pair");
+            work.composed = compose_pair(shot, used, deadline, work.seam_view);
             // The record of a composite made on an unchecked calibration, in the run of the drawing's pair (the row is given on the host thread).
             if (work.composed->kind == WpdAgentV3ResultKind::Composite && RecalibrationComposedOnUncheckedRow(work.mark) && shot.run)
                 work.mark_recorded = wpd_agent_recalibration_desk_detail::WriteComposedOnUncheckedRecord(*shot.run, work.mark);

@@ -41,6 +41,7 @@
 #include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/agent_settings.hpp"
+#include "agent_recalibration_compose.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
@@ -516,6 +517,7 @@ public:
             }
             return std::nullopt;
         };
+        b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
         b.settings_read_folder = settings_;
         b.hash = ps::Hash();
         b.computation = ReadyComputation();

@@ -364,8 +364,11 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
         },
         [](std::string_view line) { Log(line); });
     // The one-button recalibration (an empty boundary in the standard build, and for a lease this process does not hold): the operation
-    // `calibration` and the press `Recalibration` exist only when it is there.
-    boundaries.recalibration = MakeWpdAgentRecalibration(lease, root, start + budget, parent_alive, [](std::string_view line) { Log(line); });
+    // `calibration` and the press `Recalibration` exist only when it is there. The compose of the drawing's pair is the capture's: the main
+    // gives it, so that the calibration's parts do not read the capture's code (and with it the capture gate and the send port). It is the
+    // one named function of the capture header that the tests of the desk give too (ComposeDecidedCalibrationPair).
+    boundaries.recalibration = MakeWpdAgentRecalibration(
+        lease, root, start + budget, parent_alive, [](std::string_view line) { Log(line); }, ComposeDecidedCalibrationPair);
     // The focus entrance (nothing in the standard build). The settings write of the development window runs only under the lease this
     // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
     // (the invariant of HeldByThisProcess, not a lookup at the time of the press).

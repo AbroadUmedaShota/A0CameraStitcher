@@ -51,6 +51,7 @@
 #include "a0/phase0/record_store/agent_records.hpp"
 #include "a0/phase0/record_store/agent_settings.hpp"
 #include "a0/phase0/sha256_hex.hpp"
+#include "agent_recalibration_compose.hpp"
 #include "record_root_test_seam.hpp"
 
 #include <algorithm>
@@ -1626,6 +1627,7 @@ public:
         if (options.first_mark) b.read_mark = [mark = *options.first_mark] { return mark; };
         else b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
         b.read_condition = [this] { return Active(settings_); };
+        b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
         b.settings_read_folder = settings_;
         b.hash = ps::Hash();
         b.computation = FakeComputation(Fake::ready);
