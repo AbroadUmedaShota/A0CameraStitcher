@@ -9,11 +9,15 @@
 #      folder and no other.
 #   4. A TrustedSettingsRoot is made in one place (settings_root.cpp, from a TrustedRecordRoot), and the one caller of that maker is the
 #      product's boundaries of the recalibration.
+#      The product's wrapper of that call (SettingsRootOf) is named in no other source file.
 #   5. The names that make the places (the records root, the settings root and phase0).
 #   6. The development window's decided pair (the composite that a decision makes of the pair of the drawing): its statements, held as text,
 #      and the copies of it that the two tests of the agent make, which repeat the same statements; and the writer's entrance, whose branch of
 #      a condition v3 does not read the merge policy that the copies leave out. The same holds for the mark that the window gives that
 #      composite (the window's reads of the mark and of the condition, and the statements that WindowSays of the mark tests repeats).
+#   7. The places that the product's boundaries read: the root that their confirmation writes into (their one call of the maker, counted in
+#      4) and the window's earlier records beside it. The header names no function of wpd_agent_paths.hpp and no phase0 of its own. The wrapper
+#      is named three times in the header (its definition and its two uses), so a third use is seen.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -164,8 +168,16 @@ foreach(absolute IN LISTS found_sources)
 endforeach()
 set(maker_total 0)
 set(maker_caller_total 0)
+# SettingsRootOf is the product's wrapper of the one call of ForSameKnownFolder. A file other than the product's header that names it gets a
+# settings root without being counted as a caller of the maker, so it is named in no other file of src (a file with no TrustedSettingsRoot in it
+# included, which the loop below skips). The tests are not in this walk: the store's contract test has a function of the same name of its own.
+set(settings_root_of_regex "SettingsRootOf")
 foreach(relative IN LISTS src_files)
     a0_read_source("${relative}" source)
+    a0_count("${source}" "${settings_root_of_regex}" root_of_named)
+    if(NOT root_of_named EQUAL 0 AND NOT relative STREQUAL "src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp")
+        list(APPEND violations "${relative}: SettingsRootOf is named here (${root_of_named}), and only the product's boundaries header may name it")
+    endif()
     if(NOT source MATCHES "TrustedSettingsRoot")
         continue()
     endif()
@@ -231,8 +243,9 @@ foreach(relative IN LISTS place_files)
         endif()
     endif()
 endforeach()
-# The tests of the one-button recalibration do not call the product's boundaries of the desk: they work out the known folder and so read the
-# real settings folder. They may name the function (the sinks test checks its type).
+# The tests of the one-button recalibration do not call the product's boundaries of the desk: the host that they take holds the camera's
+# lease of the real Agent. They may name the function (the sinks test checks its type), and the sinks test runs the places that the
+# boundaries read (ReadPlacesOf, 7 below) on the test's known folder.
 foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_live_agreement_tests.cpp tests/agent_stage4_session_tests.cpp
         tests/agent_recalibration_sinks_tests.cpp tests/agent_recalibration_mark_tests.cpp)
     if(EXISTS "${root_path}/${relative}")
@@ -457,6 +470,72 @@ if(NOT blind_v3_text MATCHES "policy|merge")
 endif()
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# 7. The places that the product's boundaries read (#439). Every place of the settings in the header is the root that SettingsRootOf makes
+# (its one call of ForSameKnownFolder, counted in 4) or the folder beside it: the confirmation writes under that root, the mark, the condition
+# and the job's folder are read under it, and the window's earlier records are wpd-pair-reviews in the folder above it. So the Agent's
+# calibration reads the folder that it writes, by the same function, and its unit asks the system for no known folder.
+a0_read_source("src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp" product_boundaries_raw)
+set(product_own_place_regex "WpdAppDataFolder|WpdPhase0Folder|AgentSettingsFolder|AgentIdentityMapPath|\"phase0\"")
+a0_count("${product_boundaries_raw}" "${product_own_place_regex}" product_own_places)
+if(NOT product_own_places EQUAL 0)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: a place of the settings is worked out here (${product_own_places}), not taken from SettingsRootOf")
+endif()
+a0_count("${product_boundaries_raw}" "wpd-pair-reviews" product_review_names)
+if(NOT product_review_names EQUAL 1)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: wpd-pair-reviews is named ${product_review_names} times (expected 1, beside the settings root)")
+endif()
+a0_squeeze("${product_boundaries_raw}" product_boundaries_text)
+set(product_place_statements
+    "returnrecord_store::TrustedSettingsRoot::ForSameKnownFolder(records)@SC@"
+    "constautoroot=SettingsRootOf(records)@SC@"
+    "places.settings=root.Path()@SC@"
+    "places.earlier_records=root.Path().parent_path()/L\"wpd-pair-reviews\"@SC@"
+    "std::make_unique<WpdAgentRecalibrationConfirmSink>(product::SettingsRootOf(records),drawing_run,*profile,hash)@SC@"
+    "returnReadRecalibrationMarkFromFolders(places->settings,places->earlier_records,hash)@SC@"
+    "returnReadConditionV3InForce(places->settings,hash)@SC@"
+    "boundaries.settings_read_folder=places->settings@SC@")
+foreach(statement IN LISTS product_place_statements)
+    a0_count_text("${product_boundaries_text}" "${statement}" times)
+    if(NOT times EQUAL 1)
+        list(APPEND violations "wpd_agent_product_recalibration.hpp: a statement of the places stands ${times} times (expected 1): ${statement}")
+    endif()
+endforeach()
+a0_count_text("${product_boundaries_text}" "ReadPlacesOf(records)" product_read_places)
+if(NOT product_read_places EQUAL 3)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: the places to read are asked ${product_read_places} times (expected 3: the mark, the condition, the job's folder)")
+endif()
+# The wrapper of the settings root is named three times: its definition, its use in ReadPlacesOf and its use in the confirmation. Another use in
+# this header would write or read under a root that the statements above do not hold.
+a0_count_text("${product_boundaries_text}" "SettingsRootOf(" product_root_of_names)
+if(NOT product_root_of_names EQUAL 3)
+    list(APPEND violations "wpd_agent_product_recalibration.hpp: SettingsRootOf( stands ${product_root_of_names} times (expected 3: the definition, ReadPlacesOf, the confirmation)")
+endif()
+# Blindness of this section: a known-folder function and a phase0 of the header's own are seen; the earlier records worked out from the
+# records root, and a condition read from another folder, are not the statements; the statements as they are pass.
+a0_count("x = AgentSettingsFolder()@SC@" "${product_own_place_regex}" blind_own_function)
+a0_count("x = parent / L\"phase0\"@SC@" "${product_own_place_regex}" blind_own_phase0)
+a0_count_text("places.earlier_records=records.Path().parent_path()/L\"wpd-pair-reviews\"@SC@"
+    "places.earlier_records=root.Path().parent_path()/L\"wpd-pair-reviews\"@SC@" blind_reviews_from_records)
+a0_count_text("returnReadConditionV3InForce(folder,hash)@SC@" "returnReadConditionV3InForce(places->settings,hash)@SC@" blind_other_folder)
+a0_count_text("returnReadConditionV3InForce(places->settings,hash)@SC@" "returnReadConditionV3InForce(places->settings,hash)@SC@" blind_places_whole)
+if(NOT blind_own_function EQUAL 1 OR NOT blind_own_phase0 EQUAL 1 OR NOT blind_reviews_from_records EQUAL 0 OR NOT blind_other_folder EQUAL 0 OR
+        NOT blind_places_whole EQUAL 1)
+    list(APPEND violations "blindness: the check of the places that the product's boundaries read does not tell the statements from changed ones (${blind_own_function} ${blind_own_phase0} ${blind_reviews_from_records} ${blind_other_folder} ${blind_places_whole})")
+endif()
+# The count of the wrapper: the three names as they are give 3, and a fourth use (here, in a call of the sink's writer) gives 4.
+set(blind_root_of_three
+    "inlinerecord_store::TrustedSettingsRootSettingsRootOf(constrecord_store::TrustedRecordRoot&records){returnX@SC@}"
+    "constautoroot=SettingsRootOf(records)@SC@"
+    "std::make_unique<Sink>(product::SettingsRootOf(records),run)@SC@")
+string(REPLACE ";" "" blind_root_of_three "${blind_root_of_three}")
+set(blind_root_of_four "${blind_root_of_three}record_store::PublishRecalibrationMarkExclusive(product::SettingsRootOf(records),x)@SC@")
+a0_count_text("${blind_root_of_three}" "SettingsRootOf(" blind_root_of_three_count)
+a0_count_text("${blind_root_of_four}" "SettingsRootOf(" blind_root_of_four_count)
+if(NOT blind_root_of_three_count EQUAL 3 OR NOT blind_root_of_four_count EQUAL 4)
+    list(APPEND violations "blindness: the check of the count of SettingsRootOf does not tell a fourth use from the three names (${blind_root_of_three_count} ${blind_root_of_four_count})")
+endif()
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Blindness: the same checks, on a text changed on purpose, must see the change.
 a0_count("auto b = MakeWpdAgentProductRecalibrationBoundaries(root, host)@SC@" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" blind_product)
 a0_count("static_assert(std::is_same_v<decltype(&MakeWpdAgentProductRecalibrationBoundaries), X>)@SC@" "MakeWpdAgentProductRecalibrationBoundaries[ \t\n]*[(]" blind_product_named)
@@ -490,6 +569,12 @@ endif()
 a0_count("auto root = TrustedSettingsRoot::ForSameKnownFolder(records)@SC@" "TrustedSettingsRoot[ \t\n]*::[ \t\n]*ForSameKnownFolder[ \t\n]*[(]" blind_caller)
 if(NOT blind_caller EQUAL 1)
     list(APPEND violations "blindness: the check of the caller of the maker does not see a call")
+endif()
+# A call of the wrapper in another file, with no TrustedSettingsRoot in that file, is seen; a file with no such name is not.
+a0_count("auto root = product::SettingsRootOf(records)@SC@" "${settings_root_of_regex}" blind_root_of_named)
+a0_count("auto root = other::MakeRoot(records)@SC@" "${settings_root_of_regex}" blind_root_of_absent)
+if(NOT blind_root_of_named EQUAL 1 OR NOT blind_root_of_absent EQUAL 0)
+    list(APPEND violations "blindness: the check of a use of SettingsRootOf in another file does not tell it from a file without it (${blind_root_of_named} ${blind_root_of_absent})")
 endif()
 a0_count("void f(){SHGetKnownFolderPath(0)@SC@}" "SHGetKnownFolderPath" blind_ask)
 if(NOT blind_ask EQUAL 1)
