@@ -2618,7 +2618,7 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/live_frame_record_source_tests.cmake")
         set_tests_properties(preview_live_frame_record_source_contracts PROPERTIES TIMEOUT 30)
         if(MSVC)
-            target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8)
+            target_compile_options(A0CameraStitcher.WpdDualPreview PRIVATE /W4 /permissive- /EHsc /utf-8 /bigobj)
         endif()
     endif()
     # The stage 2 Camera Agent's tests (#351) are built in the development preview's build folder and in the Agent's own build folder (which
