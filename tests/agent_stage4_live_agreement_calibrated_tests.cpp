@@ -392,7 +392,8 @@ struct WindowRecord {
     std::string pair_id;
     std::optional<m2e::PreviewReviewGeometry> geometry;
     std::optional<m2e::ConfirmedPosition> position;
-    // The condition that C was drawn with when the shot was asked for (the window takes it from the position that it keeps).
+    // The condition that C was drawn with when the shot was asked for: the selection of the shot, which the Agent's shot names as its own
+    // condition_sha256 (the window keeps it beside the position, but does not take it from the position: a pair shot with no position drawn has it too).
     std::string condition_sha256;
 };
 
@@ -490,7 +491,7 @@ public:
         record.pair_id = "window-decided-" + std::to_string(++window_serial_);
         record.geometry = shot.setup.geometry;
         record.position = position_at_shot;
-        record.condition_sha256 = position_at_shot ? position_at_shot->condition_sha256 : std::string{};
+        record.condition_sha256 = shot.condition_sha256;
         const auto review_directory = folder_ / record.pair_id / "review";
         fs::create_directories(review_directory);
         const auto selection = m2::SelectFixedComposite(Settings() / m2::kFixedCompositeConditionName, kHash);

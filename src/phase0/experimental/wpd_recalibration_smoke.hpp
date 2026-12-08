@@ -133,9 +133,10 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
         std::mutex composer_mutex;
         std::optional<ReviewGeometry> composer_geometry;
         std::optional<m2e::ConfirmedPosition> composer_position;
+        std::string composer_condition_sha256;   // the condition that the record says C was drawn with when the shot was asked for
         bool composer_stopped{},composer_past_deadline{};   // the last decided pair was a drawing pair that only the deadline or a hold stopped
         recal_ui.decided_composer=[&](const RecalibrationCaptureRecord& record){
-            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;
+            {std::lock_guard lock(composer_mutex);composer_geometry=record.geometry;composer_position=record.position;composer_condition_sha256=record.condition_sha256;
                 composer_stopped=record.stopped_after_originals;composer_past_deadline=record.shot_end.past_deadline;}
             ++composer_calls;
             CaptureUiOutcome outcome;
@@ -363,6 +364,7 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
             const auto before=snapshot(settings);
             click(kRecalEnterId,recal_enter_button);tick();
             set_gate(false);                                   // the job waits, so that the screen of the computation can be looked at
+            const std::string shot_condition_sha=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};   // the condition that the live view has loaded when the shot is asked for
             fresh();press(kRecalStart);
             check(phase()==RecalPhase::capturing && capture_pending.has_value() && *capture_pending==2 && stopping,"shot: the same request as the pair capture, Live is asked to stop");
             const auto shot_geometry=pending_geometry;   // what the pair capture of this shot is given as its geometry
@@ -457,6 +459,8 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                 std::lock_guard lock(composer_mutex);
                 check(composer_geometry && same_geometry(*composer_geometry,shot_geometry),"confirm: the decided pair is given the geometry that its shot was asked for with");
                 check(!composer_position,"confirm: no position was drawn at the shot, so the record holds none");
+                check(!shot_condition_sha.empty() && composer_condition_sha256==shot_condition_sha,
+                    "confirm: the record holds the condition that the shot was asked for under, though no position was drawn (it is the selection, not the position)");
             }
             {   // The position of the decided pair: kept while the condition in force is the one the shot was taken under, replaced by the new condition's own position when the condition was replaced.
                 const auto& in_force=selection;   // the selection of the condition in force that the capture's reader made above
@@ -483,7 +487,10 @@ int RunRecalibrationUiSmoke(const std::filesystem::path& fixtures,const std::fil
                         "decided position: a position of another condition (the condition was replaced) is dropped, a hand position with it, for the condition's own position");
                     held.position.reset();
                     check(!RecalibrationDecidedPosition(held,in_force),"decided position: no position at the shot, none is given");
-                    held.condition_sha256=std::string(64,'f')==loaded->file_sha256?std::string(64,'e'):std::string(64,'f');
+                    // The record of a shot with no position drawn, as the flow above made it: the condition of the shot and no position (the condition
+                    // that this confirmation then replaced).
+                    held.condition_sha256=composer_condition_sha256;
+                    check(held.condition_sha256!=loaded->file_sha256,"decided position: the condition of the shot is not the one in force after the confirmation");
                     const auto without_position=RecalibrationDecidedPosition(held,in_force);
                     check(without_position && without_position->condition_sha256==loaded->file_sha256 && without_position->source==m2e::ConfirmedPositionSource::fixed_condition,
                         "decided position: no position at the shot but the condition was replaced, the condition's own position is given");

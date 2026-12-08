@@ -60,8 +60,10 @@ struct RecalibrationCaptureRecord {
     // with when the shot was asked for (pending_confirmed; none when no position is drawn).
     std::optional<ReviewGeometry> geometry;
     std::optional<a0::m2::experimental::ConfirmedPosition> position;
-    // The condition (its file's SHA-256) that C was drawn with when the shot was asked for; empty when none was in force. The revision that the
-    // decided pair is expected to be made with, unless the decision wrote one (a pair made with another revision says which).
+    // The condition (its file's SHA-256) that C was drawn with when the shot was asked for: the selection of the shot, the same as the camera
+    // program's shot.condition_sha256; empty only when no condition v3 was in force. It is taken from the selection and not from the position, so a
+    // pair shot with no position drawn has it too. The revision that the decided pair is expected to be made with, unless the decision wrote one (a
+    // pair made with another revision says which).
     std::string condition_sha256;
     // How the shot ended, for the judgement that the two screens share (RecalibrationCaptureEndOf): `drawing` is set on the UI thread when the
     // shot is asked for (RecalibrationCaptureFor), the facts of the capture by the worker (SaveRecalibrationPair), `stopped` by the UI thread

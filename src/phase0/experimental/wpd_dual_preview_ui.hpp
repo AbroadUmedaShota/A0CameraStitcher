@@ -72,6 +72,10 @@ struct ComposeMark {std::string state_code;std::optional<std::string> row;};
 std::future<CaptureUiOutcome> capture_future;
 using ReviewGeometry=a0::m2::experimental::PreviewReviewGeometry;
 ReviewGeometry pending_geometry;
+// The condition (the file's SHA-256) that C was drawn with when the pair capture was asked for (RequestCapture, UI thread): the condition that the
+// window had loaded, which is the selection of the shot (empty when no condition v3 was in force). A calibration's pair keeps it for the composite
+// that a decision makes of it; it does not depend on whether a position was drawn.
+std::string pending_condition_sha256;
 #if defined(A0_ENABLE_WPD_LIVE_FRAME_RECORD)
 // #309 stage 1a: the last Live View frame of each body, taken when the pair capture was pressed (RequestCapture) and handed to the capture's
 // worker (StartCaptureWorker), which writes it after the originals are saved. Measurement data only; nothing in the window reads it back.
@@ -1828,6 +1832,7 @@ void RequestCapture(int index,std::wstring* hold_refusal=nullptr){
         const bool no_picture_by_condition=merged.decided && merged.mode==PreviewCMode::unavailable;
         if((merged.pixels.bytes.empty() && !no_picture_by_condition) || merged.rendered_revision!=merged.revision || !PreviewPairFresh(Clock::now(),merged.source_a,merged.source_b))return;
         pending_geometry={merged.source_width,merged.source_height,merged.overlap_pixels,merged.vertical_pixels,merged.revision,mount_orientation};
+        pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
         // The position that C is drawn with goes to the capture (#437): it is taken here, under the same lock that the picture's plan is read under, and
         // only when the screen is drawn with it. A screen that is not drawn with it yet starts nothing and says what to do. A condition that C cannot be
         // drawn with (no picture) has no position to give.
@@ -2137,8 +2142,9 @@ void StartCaptureWorker(int index){
         // the geometry and the position that C was drawn with when this shot was asked for: both are kept with the pair (ComposeDecidedRecalibrationPair).
         calibration_record->geometry=pending_geometry;
         calibration_record->position=confirmed;
-        // The condition that this position belongs to is the one C was drawn with (empty when no position was given).
-        calibration_record->condition_sha256=confirmed?confirmed->condition_sha256:std::string{};
+        // The condition of the shot is the one that C was drawn with when the shot was asked for (the selection), whether or not a position was
+        // given: the revision that the decided pair is expected to be made with does not depend on the position.
+        calibration_record->condition_sha256=pending_condition_sha256;
     }
     if(calibration_record)confirmed.reset();
     if(calibration_record || index!=2)EndLiveCaptureHold();
