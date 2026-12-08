@@ -11,6 +11,11 @@
 //    "unchecked"): the row `calibrationMark` and the record stay, the row `calibration` says that the picture was made with the earlier
 //    calibration (RecalibrationComposedOnEarlierConditionText), and the log says condition_reread=0. A revision read again that is not the
 //    one written gives `unknown` too (condition_revision_matches=0). When it is read again, everything is as it was.
+//  - The mark of the composite after a decision, the development window and the agent's desk side by side (#439, the reading L7, LOW-2): the
+//    same files in a temporary settings folder (unchecked, checked, the written revision damaged or with a gap in the chain, no record of the
+//    mark, a write that did not hold), and what each of the two says about the composite that follows. They agree except where the file
+//    says so: when a revision was reported written and another one is in force, the agent says `unknown` and the window says the mark of
+//    the revision in force. Neither shows a composite that claims a checked calibration when the revision written cannot be read.
 //  - The state of the session while the calibration holds the cameras (MEDIUM-1): in the stages computing, result and committing, with the
 //    holds unreadable or a hold up, State() answers a state that CheckWpdAgentV3State accepts, with the code of the holds and the calibration's
 //    sentence. While the desk composes the capture is shown as running, with the calibration's code.
@@ -457,10 +462,13 @@ const char* AnswerName(ConditionAnswer answer) {
 }
 
 // The desk on the agent's sinks, from the first shot to the composite after the decision (a short form of DriveWorld of
-// agent_stage4_recalibration_tests.cpp). The reader of the condition is the only boundary that the scene changes.
+// agent_stage4_recalibration_tests.cpp). The reader of the condition is the only boundary that the scene changes, and, for the scenes that
+// set the window beside the agent, `after_write`: it is called once, on the host thread, at the first read of the mark after the revision
+// r000002 was written, with the settings folder of the scene (a temporary folder), and changes what the disk holds from then on.
 class DeskWorld {
 public:
-    DeskWorld(unsigned first_run_number, ConditionAnswer answer) : sandbox_("desk"), answer_(answer) {
+    DeskWorld(unsigned first_run_number, ConditionAnswer answer, std::function<void(const fs::path&)> after_write = {})
+        : sandbox_("desk"), answer_(answer), after_write_(std::move(after_write)) {
         settings_ = MakeSettingsIn(sandbox_.Settings());
         const auto first = Active(settings_);
         Must(first.has_value() && first->condition.revision.sequence == 1, "the settings hold the revision r000001");
@@ -486,7 +494,18 @@ public:
             return std::make_unique<WpdAgentRecalibrationConfirmSink>(rs::TrustedSettingsRoot::ForSameKnownFolder(records), run,
                 *rs::ProfileSha256::Check(profile), ps::Hash());
         };
-        b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
+        b.read_mark = [this] {
+            if (after_write_ && !after_write_done_ &&
+                Exists(settings_ / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(2))) {
+                after_write_done_ = true;
+                try {
+                    after_write_(settings_);
+                } catch (const std::exception& error) {
+                    after_write_error_ = error.what();
+                }
+            }
+            return ReadRecalibrationMarkFromFolders(settings_, EarlierRecords(), ps::Hash());
+        };
         b.read_condition = [this]() -> std::optional<m2e::LoadedFixedCompositeConditionV3> {
             ++condition_reads_;
             switch (answer_) {
@@ -564,6 +583,10 @@ public:
         return log_;
     }
     [[nodiscard]] const fs::path& Settings() const { return settings_; }
+    // The folder of the earlier records of the window's calibration, which does not exist: a mark that is not found stays `unknown`.
+    [[nodiscard]] fs::path EarlierRecords() const { return sandbox_.Root() / "earlier-records"; }
+    [[nodiscard]] bool AfterWriteDone() const { return after_write_done_; }
+    [[nodiscard]] const std::string& AfterWriteError() const { return after_write_error_; }
     [[nodiscard]] const rs::RecordRun& DrawingRun() const { return *drawing_run_; }
     [[nodiscard]] int ConditionReads() const { return condition_reads_.load(); }
     [[nodiscard]] const std::optional<m2e::LoadedFixedCompositeConditionV3>& Earlier() const { return earlier_; }
@@ -580,6 +603,9 @@ private:
     }
     Sandbox sandbox_;
     ConditionAnswer answer_;
+    std::function<void(const fs::path&)> after_write_;
+    bool after_write_done_{};
+    std::string after_write_error_;
     fs::path settings_;
     std::optional<m2e::LoadedFixedCompositeConditionV3> earlier_;
     ps::Frames mat_frames_, drawing_frames_;
@@ -679,6 +705,258 @@ void SceneDecidedComposite(ConditionAnswer answer, unsigned first_run_number) {
         if (!Has(line, "condition_reread") && !Has(line, "condition_revision_matches")) continue;
         Check(std::ranges::all_of(line, [](char c) { return static_cast<unsigned char>(c) < 0x80; }) && !Has(line, ":\\") && !Has(line, "/") &&
             !Has(line, "cannot be read in this scene"), label + ": the line of the log holds ASCII words only");
+    }
+}
+
+// =========================================================================================================================================
+// The window and the agent side by side: what the composite after a decision says about the mark (the reading L7, LOW-2)
+// =========================================================================================================================================
+// ADR-0050 (b): a composite made on a calibration that is not checked says so, on the screen and in the record. (d): after a decision the
+// composite is made with the condition in force then. Two programs do this: the development window (wpd_recalibration_ui.hpp) and the agent's
+// desk (wpd_agent_recalibration_desk.hpp). Each scene below leaves the same files in a temporary settings folder and sets down what each of
+// the two says about the composite that follows.
+//
+//  - The agent's side is the desk itself, driven as in SceneDecidedComposite, over the files that the scene leaves (its readers of the mark
+//    and of the condition are the product's, over the temporary folder). Two scenes (ScenePreviousRevisionInForce) give the desk's judgement
+//    function the inputs that the desk gives it, because the files they need (a checked calibration in force) are not one that the desk's
+//    own flow can make.
+//  - The window's side is not run: its header holds the window's own types. WindowSays calls the shared functions that the window calls,
+//    in the order in which the window calls them (RecalibrationStartDecidedComposite, then ComposeDecidedRecalibrationPair of
+//    wpd_recalibration_ui.hpp), over the same files. The few statements that are written out again here are the ones that
+//    settings_root_source_tests.cmake (section 6) holds in the window and in this file, so that a change of the window is seen there.
+//
+// What the files are: the desk's own flow leaves the revision r000001 (a technician's) and the revision r000002 (the calibration that was
+// decided, with an unchecked mark). A scene then changes them once, at the first read of the mark after r000002 was written, which is the
+// moment at which the desk reads the mark and the window reads it. Both programs read after the change, as they would if it had happened
+// before the decision; the gap between the window's two reads (the mark on the UI thread, the condition on its worker) is the reading's
+// LOW-1 and is not covered here.
+struct MarkSays {
+    bool composed{};                           // a composite was made and is shown
+    std::optional<std::string> unchecked_row;  // the sentence of the row calibrationMark; none: nothing is said about the mark
+    std::string state_code{"-"};               // the code of the state that the row carries; "-": no row
+    bool earlier_sentence{};                   // the row calibration says that the picture was made with the earlier calibration
+
+    bool operator==(const MarkSays&) const = default;
+};
+
+MarkSays Want(bool composed, std::string_view state, bool earlier = false) {
+    MarkSays says;
+    says.composed = composed;
+    if (state != "-") {
+        says.unchecked_row = RecalibrationComposedOnUncheckedRow(RecalibrationMarkState::unchecked);
+        says.state_code = std::string(state);
+    }
+    says.earlier_sentence = earlier;
+    return says;
+}
+
+// A composite that is shown and says nothing about the mark claims that the calibration was checked (or that it is not ours).
+bool ClaimsChecked(const MarkSays& says) { return says.composed && !says.unchecked_row; }
+
+void CheckSays(const std::string& label, const MarkSays& got, const MarkSays& want) {
+    Check(got.composed == want.composed, label + ": a composite is " + (want.composed ? "made" : "not made"));
+    Check(got.unchecked_row == want.unchecked_row, label + ": the row calibrationMark is " + (want.unchecked_row ? "the shared sentence" : "absent"));
+    Check(got.state_code == want.state_code, label + ": the state of the mark that the row carries is " + want.state_code + " (got " + got.state_code + ")");
+    Check(got.earlier_sentence == want.earlier_sentence,
+        label + (want.earlier_sentence ? ": the row calibration says that the earlier calibration was used" : ": the row calibration does not say that the earlier calibration was used"));
+}
+
+// What the window's helpers make of a state (RecalibrationComposeMarkOf of wpd_recalibration_ui.hpp), written out again.
+struct WindowComposeMark {
+    std::string state_code;
+    std::optional<std::string> row;
+};
+WindowComposeMark WindowComposeMarkOf(RecalibrationMarkState state) {
+    WindowComposeMark mark;
+    mark.state_code = std::string(a0::phase0::experimental::RecalibrationMarkStateCode(state));
+    mark.row = a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(state);
+    return mark;
+}
+
+// The window after a decision: the mark is read first, at the press (RecalibrationComposeMarkRead, by RecalibrationReadMarkNow, which asks
+// ReadRecalibrationMarkFromFolders of the settings folder and of the review root); then the composing reads the condition
+// (SelectFixedComposite of the condition file) and makes the composite only when a condition v3 loaded, and says the mark only then.
+// `review_root` stands for the window's folder of the earlier records of the calibration. `mark_read` gives the state that was read.
+MarkSays WindowSays(const fs::path& settings, const fs::path& review_root, RecalibrationMarkState& mark_read) {
+    mark_read = ReadRecalibrationMarkFromFolders(settings, review_root, ps::Hash());
+    const std::optional<WindowComposeMark> compose_mark = WindowComposeMarkOf(mark_read);
+    const auto selection = m2e::SelectFixedComposite(settings / m2e::kFixedCompositeConditionName, ps::Hash());
+    const bool survives_deadline = selection.loaded && std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded) != nullptr;
+    MarkSays says;
+    // The window makes no composite when no condition v3 loaded (ComposeWindowPair skips). The scenes below leave a v3 or nothing at all.
+    says.composed = survives_deadline;
+    if (survives_deadline && compose_mark && compose_mark->row) {
+        says.unchecked_row = *compose_mark->row;
+        says.state_code = compose_mark->state_code;
+    }
+    // The window has no sentence for the earlier calibration: it never composes with a condition that it did not read.
+    return says;
+}
+
+// The state that the agent's log names for a composite made on an unchecked calibration; "-" when it names none.
+std::string LoggedMarkState(const std::vector<std::string>& log) {
+    constexpr std::string_view head = "recalibration_decided_composite composed_on_unchecked=1 mark_state=";
+    for (const auto& line : log) {
+        if (!line.starts_with(head)) continue;
+        const std::string_view rest = std::string_view(line).substr(head.size());
+        return std::string(rest.substr(0, rest.find(' ')));
+    }
+    return "-";
+}
+
+// The agent after a decision, as the real desk made it in `world`.
+MarkSays AgentSays(DeskWorld& world) {
+    MarkSays says;
+    if (!world.composed) return says;
+    const auto& result = world.composed->first;
+    says.composed = result.kind == WpdAgentV3ResultKind::Composite;
+    const auto row = RowText(result, "calibrationMark");
+    if (!row.empty()) {
+        says.unchecked_row = row;
+        says.state_code = LoggedMarkState(world.LogCopy());
+    }
+    says.earlier_sentence = RowText(result, "calibration") == RecalibrationComposedOnEarlierConditionText(2);
+    return says;
+}
+
+// The agent's judgement with the inputs that the desk gives it (StartCompose of the desk, then the compose branch of Advance): the mark that
+// its reader gives, the condition that its reader gives when a revision was written, and the sha of the revision that was written.
+MarkSays AgentSaysByJudgement(const fs::path& settings, const fs::path& earlier_records, bool revision_written, std::string_view written_sha) {
+    const auto mark_read = ReadRecalibrationMarkFromFolders(settings, earlier_records, ps::Hash());
+    std::optional<m2e::LoadedFixedCompositeConditionV3> used;
+    if (revision_written) {
+        try {
+            used = Active(settings);
+        } catch (...) {
+            used.reset();
+        }
+    }
+    const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(mark_read, revision_written, used, written_sha);
+    MarkSays says;
+    says.composed = true;
+    says.unchecked_row = RecalibrationComposedOnUncheckedRow(decided.mark);
+    if (says.unchecked_row) says.state_code = std::string(RecalibrationMarkStateCode(decided.mark));
+    says.earlier_sentence = !decided.condition_reread;
+    return says;
+}
+
+// Test data in the scene's own temporary folder: the mark of the profile of the revision in force, and the files of the revisions.
+fs::path MarkFileOfRevisionInForce(const fs::path& settings, std::string& profile_sha) {
+    const auto active = Active(settings);
+    Must(active.has_value(), "a revision is in force");
+    profile_sha = active->condition.source.profile_file_sha256;
+    const auto name = RecalibrationMarkFileName(profile_sha);
+    Must(name.has_value(), "the profile has a SHA-256 for the name of its mark");
+    return settings / std::string(kRecalibrationMarkFolderName) / *name;
+}
+void SetMarkOfRevisionInForce(const fs::path& settings, RecalibrationUnverifiedKind kind) {
+    std::string profile_sha;
+    const auto file = MarkFileOfRevisionInForce(settings, profile_sha);
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << FormatRecalibrationMark(profile_sha, kind);
+    out.close();
+    Must(!out.fail(), "the mark was written");
+}
+void RemoveMarkOfRevisionInForce(const fs::path& settings) {
+    std::string profile_sha;
+    Must(fs::remove(MarkFileOfRevisionInForce(settings, profile_sha)), "the mark was there");
+}
+fs::path RevisionFile(const fs::path& settings, std::uint32_t sequence) {
+    return settings / std::string(m2e::kFixedCompositeRevisionFolderName) / m2e::FixedCompositeRevisionFileName(sequence);
+}
+
+struct SideBySideScene {
+    std::string name;
+    std::function<void(const fs::path&)> change;   // empty: the files stay as the desk left them
+    std::optional<RecalibrationMarkState> window_mark;
+    MarkSays window;
+    MarkSays agent;
+    bool never_checked_picture{};                   // neither of the two may show a composite that says nothing about the mark
+};
+
+std::vector<SideBySideScene> SideBySideScenes() {
+    std::vector<SideBySideScene> scenes;
+    // 1. The calibration that was decided is unchecked: both say so, with the state `unchecked`.
+    scenes.push_back({"unchecked mark", {}, RecalibrationMarkState::unchecked, Want(true, "unchecked"), Want(true, "unchecked"), false});
+    // 2. The mark of the revision in force is `checked`: both make the composite and say nothing.
+    scenes.push_back({"checked mark",
+        [](const fs::path& settings) { SetMarkOfRevisionInForce(settings, RecalibrationUnverifiedKind::none); },
+        RecalibrationMarkState::checked, Want(true, "-"), Want(true, "-"), false});
+    // 3. The revision that was written cannot be read (the file is damaged, or the chain has a gap). The window's mark is `unknown`, and it
+    // makes no composite (no condition loads, and it never composes with another one). The agent makes the composite with the condition of
+    // the shot, says `unknown` and says that the earlier calibration was used. Neither shows a composite that claims a checked calibration.
+    scenes.push_back({"revision damaged",
+        [](const fs::path& settings) {
+            std::ofstream out(RevisionFile(settings, 2), std::ios::binary | std::ios::trunc);
+            out << "{";
+            out.close();
+            Must(!out.fail(), "the revision was damaged");
+        },
+        RecalibrationMarkState::unknown, Want(false, "-"), Want(true, "unknown", true), true});
+    scenes.push_back({"chain with a gap",
+        [](const fs::path& settings) { fs::rename(RevisionFile(settings, 2), RevisionFile(settings, 3)); },
+        RecalibrationMarkState::unknown, Want(false, "-"), Want(true, "unknown", true), true});
+    // 4. A revision was written and there is no record of its mark: `unknown`, which is the side of "unchecked", for both.
+    scenes.push_back({"no record of the mark", [](const fs::path& settings) { RemoveMarkOfRevisionInForce(settings); },
+        RecalibrationMarkState::unknown, Want(true, "unknown"), Want(true, "unknown"), false});
+    // 5. The write is reported but does not hold: the revision in force is the earlier one, which is a technician's (no mark of ours, so the
+    // window says nothing). The difference is intended: the agent does not know the mark of a condition that it could not read as the one
+    // that was written, so it falls to the cautious side and says `unknown`; the window says the mark of the revision in force.
+    scenes.push_back({"write without effect, the earlier revision is a technician's",
+        [](const fs::path& settings) { Must(fs::remove(RevisionFile(settings, 2)), "the revision r000002 was there"); },
+        RecalibrationMarkState::not_calibrated, Want(true, "-"), Want(true, "unknown"), false});
+    return scenes;
+}
+
+void RunSideBySide(const SideBySideScene& scene, unsigned run_number) {
+    const std::string label = "window and agent, " + scene.name;
+    DeskWorld world(run_number, ConditionAnswer::as_is, scene.change);
+    Must(world.ToResult(), "the result is reached");
+    Must(world.DecideUseUnchecked(), "use unchecked is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends");
+    Check(world.condition_written, label + ": the revision r000002 was written");
+    Check(static_cast<bool>(scene.change) == world.AfterWriteDone() && world.AfterWriteError().empty(),
+        label + ": the files were changed once, after the revision was written, without an error (" + world.AfterWriteError() + ")");
+    Check(world.composed.has_value() && world.composed->second == WpdAgentCapturePurpose::calibration_decided, label + ": the agent's composite after the decision came");
+    RecalibrationMarkState window_mark = RecalibrationMarkState::not_calibrated;
+    const auto window = WindowSays(world.Settings(), world.EarlierRecords(), window_mark);
+    const auto agent = AgentSays(world);
+    if (scene.window_mark) Check(window_mark == *scene.window_mark, label + ": the mark that the window reads is " + std::string(RecalibrationMarkStateCode(*scene.window_mark)));
+    CheckSays(label + ", window", window, scene.window);
+    CheckSays(label + ", agent", agent, scene.agent);
+    if (scene.never_checked_picture)
+        Check(!ClaimsChecked(window) && !ClaimsChecked(agent), label + ": neither the window nor the agent shows a composite that claims a checked calibration");
+}
+
+// The decision's write does not hold and the revision in force is a calibration of ours with a mark: the desk's flow leaves r000002 with an
+// unchecked mark, and the mark is then set to `checked` for the second round.
+//  - The write is reported as written but the revision in force is another (a writer in between): the agent does not know the mark of the
+//    condition that it read, so it says `unknown`; the window says the mark of the revision in force (nothing when it is checked). The
+//    difference is intended: the agent falls to the cautious side, and neither of them says "checked" about a revision that was not the
+//    one the picture was meant to be made with.
+//  - The write is refused (nothing was written, the ordinary case: the confirmation's own read-back failed and the desk is told so): the
+//    agent keeps the mark that it read, and the two agree.
+void ScenePreviousRevisionInForce(unsigned run_number) {
+    DeskWorld world(run_number, ConditionAnswer::as_is);
+    Must(world.ToResult(), "the result is reached");
+    Must(world.DecideUseUnchecked(), "use unchecked is taken");
+    Must(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "the flow ends");
+    const auto& settings = world.Settings();
+    const auto earlier_records = world.EarlierRecords();
+    const std::string not_in_force(64, 'f');   // the sha of a revision that was reported written and is not the one in force
+    for (const bool checked : {false, true}) {
+        if (checked) SetMarkOfRevisionInForce(settings, RecalibrationUnverifiedKind::none);
+        const std::string label = std::string("window and agent, the revision in force before the decision is ") + (checked ? "checked" : "unchecked");
+        RecalibrationMarkState window_mark = RecalibrationMarkState::not_calibrated;
+        const auto window = WindowSays(settings, earlier_records, window_mark);
+        Check(window_mark == (checked ? RecalibrationMarkState::checked : RecalibrationMarkState::unchecked), label + ": the mark that the window reads");
+        CheckSays(label + ", window", window, checked ? Want(true, "-") : Want(true, "unchecked"));
+        // Reported as written, another revision is in force: the intended difference.
+        CheckSays(label + ", agent, write reported but another revision in force", AgentSaysByJudgement(settings, earlier_records, true, not_in_force),
+            Want(true, "unknown"));
+        // Refused: the two agree.
+        CheckSays(label + ", agent, write refused", AgentSaysByJudgement(settings, earlier_records, false, ""), window);
     }
 }
 
@@ -895,6 +1173,13 @@ int RunRecalibrationMarkScenes(const std::filesystem::path& fixtures, int& check
         run(AnswerName(answer), [answer, run_number] { SceneDecidedComposite(answer, run_number); });
         run_number += 10;
     }
+    // The window and the agent side by side, over the same files (run numbers 1000 and up).
+    run_number = 1000;
+    for (const auto& scene : SideBySideScenes()) {
+        run(scene.name.c_str(), [&scene, run_number] { RunSideBySide(scene, run_number); });
+        run_number += 10;
+    }
+    run("ScenePreviousRevisionInForce", [run_number] { ScenePreviousRevisionInForce(run_number); });
     for (const auto stage : {FlowStage::computing, FlowStage::result, FlowStage::committing, FlowStage::composing})
         for (const auto holds : {HoldsAre::none, HoldsAre::up, HoldsAre::unreadable})
             run(StageName(stage), [stage, holds] { SceneSessionState(stage, holds); });

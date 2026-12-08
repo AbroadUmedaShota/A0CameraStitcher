@@ -12,7 +12,8 @@
 #   5. The names that make the places (the records root, the settings root and phase0).
 #   6. The development window's decided pair (the composite that a decision makes of the pair of the drawing): its statements, held as text,
 #      and the copies of it that the two tests of the agent make, which repeat the same statements; and the writer's entrance, whose branch of
-#      a condition v3 does not read the merge policy that the copies leave out.
+#      a condition v3 does not read the merge policy that the copies leave out. The same holds for the mark that the window gives that
+#      composite (the window's reads of the mark and of the condition, and the statements that WindowSays of the mark tests repeats).
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -292,6 +293,21 @@ set(decided_dual_statements
 # left out and the declaration given.
 set(decided_copy_call "ComposePairWithSelection(selection,request,std::nullopt,RecalibrationDecidedPosition(record,selection),survives_deadline,true)")
 
+# The mark of the decided pair (#439, the reading L7): how the window takes the mark of the composite that follows a decision, and the
+# statements that the side-by-side scenes of tests/agent_recalibration_mark_tests.cpp (WindowSays) repeat. The window's own statements are held
+# so that a change of the window (the mark read in another place, or bound to the revision that the composite is made with) is seen here and
+# the copy is read again; the shared statements are the ones that the copy writes out in the same words, each exactly once.
+set(decided_mark_window_statements
+    "returnRecalibrationComposeMarkOf(RecalibrationReadMarkNow())@SC@"
+    "returna0::phase0::experimental::ReadRecalibrationMarkFromFolders(RecalibrationSettingsFolder(),RecalibrationReviewRoot(),"
+    "constautocompose_mark=RecalibrationComposeMarkRead()@SC@"
+    "constautoselection=m2e::SelectFixedComposite(condition_file,")
+set(decided_mark_shared_statements
+    "constboolsurvives_deadline=selection.loaded&&std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded)!=nullptr@SC@"
+    "if(survives_deadline&&compose_mark&&compose_mark->row){"
+    "mark.state_code=std::string(a0::phase0::experimental::RecalibrationMarkStateCode(state))@SC@"
+    "mark.row=a0::phase0::experimental::RecalibrationComposedOnUncheckedRow(state)@SC@")
+
 function(a0_check_decided_statements statements text where_label violations_name)
     foreach(statement IN LISTS statements)
         a0_count_text("${text}" "${statement}" times)
@@ -314,6 +330,13 @@ foreach(relative tests/agent_stage4_recalibration_tests.cpp tests/agent_stage4_l
     a0_check_decided_statements("${decided_shared_statements}" "${decided_copy_text}" "${relative}" violations)
     a0_check_decided_statements("${decided_copy_call}" "${decided_copy_text}" "${relative}" violations)
 endforeach()
+# The mark of the decided pair: the window's statements stand once in the window, the shared ones once in the window and once in the side-by-side
+# scenes of the mark tests (the window's side of WindowSays).
+a0_check_decided_statements("${decided_mark_window_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_check_decided_statements("${decided_mark_shared_statements}" "${decided_window_text}" "wpd_recalibration_ui.hpp" violations)
+a0_read_source("tests/agent_recalibration_mark_tests.cpp" decided_mark_copy_raw)
+a0_squeeze("${decided_mark_copy_raw}" decided_mark_copy_text)
+a0_check_decided_statements("${decided_mark_shared_statements}" "${decided_mark_copy_text}" "tests/agent_recalibration_mark_tests.cpp" violations)
 # The merge policy: only the branches of a condition v1 and v2 read it, so a copy that gives none makes the picture that the window makes of a v3.
 a0_read_source("src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp" decided_pair_raw)
 a0_squeeze("${decided_pair_raw}" decided_pair_text)
@@ -342,6 +365,12 @@ a0_count_text("x=${decided_copy_call}@SC@y=${decided_copy_call}@SC@" "${decided_
 if(NOT blind_decided_whole EQUAL 1 OR NOT blind_decided_no_position EQUAL 0 OR NOT blind_decided_any_condition EQUAL 0 OR
         NOT blind_decided_policy_call EQUAL 0 OR NOT blind_decided_twice EQUAL 2)
     list(APPEND violations "blindness: the check of the decided pair does not tell the statements from changed ones (${blind_decided_whole} ${blind_decided_no_position} ${blind_decided_any_condition} ${blind_decided_policy_call} ${blind_decided_twice})")
+endif()
+a0_count_text("if(survives_deadline&&compose_mark)@SC@" "if(survives_deadline&&compose_mark&&compose_mark->row){" blind_mark_without_row)
+a0_count_text("if(survives_deadline&&compose_mark&&compose_mark->row){a@SC@}if(survives_deadline&&compose_mark&&compose_mark->row){b@SC@}"
+    "if(survives_deadline&&compose_mark&&compose_mark->row){" blind_mark_twice)
+if(NOT blind_mark_without_row EQUAL 0 OR NOT blind_mark_twice EQUAL 2)
+    list(APPEND violations "blindness: the check of the mark of the decided pair does not tell the statements from changed ones (${blind_mark_without_row} ${blind_mark_twice})")
 endif()
 set(blind_v3_branch "}elseif(condition_v3){request.x=policy_scale@SC@}else{outcome.skip=selection.reason@SC@")
 string(FIND "${blind_v3_branch}" "}elseif(condition_v3){" blind_v3_start)
