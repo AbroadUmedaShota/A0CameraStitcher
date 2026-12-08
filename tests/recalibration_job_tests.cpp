@@ -3128,8 +3128,7 @@ int main(int argc, char** argv) {
             ConfirmCore(confirm_pair); lap("the confirmation core");
             std::error_code ignored_confirm;
             fs::remove_all(root, ignored_confirm);
-            std::cout << "recalibration job (the confirmation core and the mark): " << checks << " checks, " << failures << " failures
-";
+            std::cout << "recalibration job (the confirmation core and the mark): " << checks << " checks, " << failures << " failures\n";
             return failures == 0 ? 0 : 1;
         }
         PlainRecordSelfTest(); lap("check of a record's text");
