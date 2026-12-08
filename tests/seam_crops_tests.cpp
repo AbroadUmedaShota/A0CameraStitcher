@@ -510,6 +510,7 @@ void CheckWindowIsTheSeamView(const std::string& out,const SavedStillReview& rec
     // `seam.column`; the app never works it out). The inspector's PaintSeam draws the saved blend's seam_x row by row. The two are the same
     // line exactly when seam_x is that one column in every row, which a fixed seam writes (seam_blend.hpp, RenderPairFixedSeam; the registered
     // reports the seam view is made for are all of that kind). The crops' line is the same column, read from the crop's own seam_column above.
+    Check(record.blend.has_value());
     if(record.blend){
         bool straight=!record.blend->seam_x.empty();
         for(const auto x:record.blend->seam_x)straight=straight && static_cast<long long>(x)==static_cast<long long>(view.column);
