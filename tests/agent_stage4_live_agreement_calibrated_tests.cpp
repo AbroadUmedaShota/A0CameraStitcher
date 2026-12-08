@@ -822,6 +822,32 @@ public:
         return Pump([&] { return desk->Phase() == phase; }, std::chrono::seconds(900));
     }
 
+    // The lines of this host's log that begin with "recalibration_" (the desk's own lines and those of the job, such as recalibration_sample_failure
+    // and recalibration_crops_failure), joined with " | " the way the capture log is, for the message of a check. Empty when `wanted` is false, so that a
+    // check that passed builds no text. The log is written from the worker threads of the desk, so it is read under the mutex that guards it. A host is
+    // made for one scene, so these are the lines of that scene; past kMostLines they are counted and not shown.
+    [[nodiscard]] std::string RecalibrationLog(bool wanted = true) {
+        if (!wanted) return {};
+        constexpr std::size_t kMostLines = 100;
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        std::string text;
+        std::size_t shown = 0;
+        std::size_t omitted = 0;
+        for (const auto& line : log_) {
+            if (!line.starts_with("recalibration_")) continue;
+            if (shown == kMostLines) {
+                ++omitted;
+                continue;
+            }
+            text += line;
+            text += " | ";
+            ++shown;
+        }
+        if (omitted != 0) text += "(" + std::to_string(omitted) + " more lines)";
+        if (text.empty()) text = "no recalibration_ line";
+        return text;
+    }
+
     WpdAgentRecalibrationFacts facts;
     std::unique_ptr<WpdAgentRecalibrationDesk> desk;
     Ticks ticks;
@@ -1291,7 +1317,8 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
         }
         host.EndShot(shot);
         if (round.way == Way::deadline) {
-            Expect(host.desk->Phase() == RecalibrationPhase::composing, label + ": a drawing shot that a deadline stopped is composed, not calibrated");
+            const bool composing = host.desk->Phase() == RecalibrationPhase::composing;
+            Expect(composing, label + ": a drawing shot that a deadline stopped is composed, not calibrated (recalibration log: " + host.RecalibrationLog(!composing) + ")");
         } else {
             Expect(host.PumpTo(RecalibrationPhase::result), label + ": the job ends in a result");
             auto decision = RecalibrationDecision::quit;
@@ -1310,8 +1337,9 @@ void TestDecidedCompositeAtAHandPosition(const Cases& cases) {
         Expect(!host.ticks.condition_written && FolderBytes(house.Settings()) == settings_at_start, label + ": no revision was written, and the settings are as they were");
         Expect(host.ticks.resume_live == (round.way == Way::deadline ? 1 : 2), label + ": Live is asked for when the flow says so");
         const auto expected_purpose = round.way == Way::deadline ? WpdAgentCapturePurpose::calibration_drawing : WpdAgentCapturePurpose::calibration_decided;
-        Expect(host.ticks.composed.has_value() && host.ticks.composed->second == expected_purpose && host.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite,
-            label + ": a composite was made of the drawing's pair");
+        const bool composite_made = host.ticks.composed.has_value() && host.ticks.composed->second == expected_purpose &&
+            host.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite;
+        Expect(composite_made, label + ": a composite was made of the drawing's pair (recalibration log: " + host.RecalibrationLog(!composite_made) + ")");
         // Its rows (R0 5.2): the calibration row is the first line of the notice that the end of the calibration left on the idle screen (the
         // quit, the reason that nothing was written, or that nothing was calibrated), and the mark of revision 1 (not calibrated) adds no row.
         {
@@ -1439,8 +1467,10 @@ void TestAnUnusableResult(const Cases& cases, const std::string& name, DeskSinks
         const auto review = drawing_run->Path() / "recalibration" / "review";
         const bool jpeg_there = Exists(review / "uncalibrated-review.jpg");
         const bool report_there = Exists(review / "uncalibrated-review.json");
-        Expect(jpeg_there && !report_there, name + ": the sample was made, and its report cannot be read back (JPEG there " + (jpeg_there ? "1" : "0") +
-            ", report there " + (report_there ? "1" : "0") + ", review folder there " + (Exists(review) ? "1" : "0") + ")");
+        const bool sample_as_expected = jpeg_there && !report_there;
+        Expect(sample_as_expected, name + ": the sample was made, and its report cannot be read back (JPEG there " + (jpeg_there ? "1" : "0") +
+            ", report there " + (report_there ? "1" : "0") + ", review folder there " + (Exists(review) ? "1" : "0") +
+            ", recalibration log: " + host.RecalibrationLog(!sample_as_expected) + ")");
     }
     Expect(world.SettingsUntouched(), name + ": the settings are as they were at the result");
     Expect(host.PressDecide(RecalibrationDecision::quit), name + ": quit is taken");
