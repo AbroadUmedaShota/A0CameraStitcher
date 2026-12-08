@@ -506,6 +506,15 @@ void CheckWindowIsTheSeamView(const std::string& out,const SavedStillReview& rec
     Check(helps.size()==1 && !view.help.empty() && helps[0]==view.help[0]);
     const auto panel=LinesAfter(out,"panel_line=");
     Check(panel.size()>view.lines.size() && std::equal(view.lines.begin(),view.lines.end(),panel.begin()));
+    // The seam line over the whole picture. The operator app draws one vertical line through the middle of the view's column (the Agent's
+    // `seam.column`; the app never works it out). The inspector's PaintSeam draws the saved blend's seam_x row by row. The two are the same
+    // line exactly when seam_x is that one column in every row, which a fixed seam writes (seam_blend.hpp, RenderPairFixedSeam; the registered
+    // reports the seam view is made for are all of that kind). The crops' line is the same column, read from the crop's own seam_column above.
+    if(record.blend){
+        bool straight=!record.blend->seam_x.empty();
+        for(const auto x:record.blend->seam_x)straight=straight && static_cast<long long>(x)==static_cast<long long>(view.column);
+        Check(straight);
+    }
     if(!with_crops)return;
     const auto rows=LinesAfter(out,"seam_crop ");
     Check(rows.size()==3);

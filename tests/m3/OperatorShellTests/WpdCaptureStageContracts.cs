@@ -28,8 +28,11 @@ internal static partial class WpdCaptureStageContracts
         SeamReviewModel();
         SeamReviewScaleIsPhysicalPixels();
         SeamReviewShowsNothingThatCannotBeCut();
+        SeamReviewLineSwitch();
+        SeamReviewLineIsAtThePixelCentre();
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
+        await SeamReviewLineStaysOffTheExportAsync();
         var root = Directory.CreateTempSubdirectory("a0-wpd-capture-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ =>

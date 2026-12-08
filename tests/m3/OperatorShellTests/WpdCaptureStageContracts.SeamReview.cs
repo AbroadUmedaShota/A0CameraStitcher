@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation.Hardware;
@@ -366,6 +367,223 @@ internal static partial class WpdCaptureStageContracts
         Check.True(Make(WithCrops(available.Seam.Crops.Take(2).ToArray())) is null, "Two crops show nothing.");
         Check.True(Make(WithCrops(available.Seam.Crops.Concat(available.Seam.Crops.Take(1)).ToArray())) is null, "Four crops show nothing.");
         Check.True(Make(available with { Seam = available.Seam with { Point = null } }) is null, "An available seam with no point shows nothing.");
+    }
+
+    // ---- The seam line over the picture (#351, #418; ADR-0050, the owner's requirements and decisions, item 12) ----
+
+    // The line is the window's own and goes on the screen only. Basis for each rule below: the development review window,
+    // still_review_main.cpp, Command (id 130 switches show_seam and nothing else; only ids 130, 131 and the crops button keep the crops),
+    // PaintSeam (a pen of one device pixel through (column + 0.5) times the scale) and PaintSeamCrops (the crop's own column, one pixel).
+    private static void SeamReviewLineSwitch()
+    {
+        var available = SeamAnswer("seam-view-available");
+        var picture = SeamPicture(available.Width, available.Height);
+        var model = WpdSeamReviewViewModel.TryCreate(available, available.RunId, available.JpegSha256, picture)!;
+        var labels = available.Labels!;
+        var notices = available.Notices!;
+        var seen = new List<string?>();
+        model.PropertyChanged += (_, e) => seen.Add(e.PropertyName);
+
+        // A window opens without the line, with the Agent's word for showing it.
+        model.Reset();
+        Check.True(!model.IsSeamLineVisible && model.SeamLineLabel == labels.SeamShow && model.Notice == notices.Initial,
+            "The line is not drawn when the window opens.");
+        Check.True(model.Crops.All(crop => !crop.IsSeamLineVisible), "No crop carries the line when the window opens.");
+        Check.True(model.ToggleSeamLineCommand.CanExecute(null), "The line can be switched when the Agent gives a seam column.");
+
+        // One press shows it, with the Agent's words for the button and the notice; the second hides it.
+        model.ToggleSeamLineCommand.Execute(null);
+        Check.True(model.IsSeamLineVisible && model.SeamLineLabel == labels.SeamHide && model.Notice == notices.SeamShown,
+            "A press shows the line, and the button and the notice say so in the Agent's words.");
+        Check.True(model.Crops.All(crop => crop.IsSeamLineVisible), "The line is on every crop as well.");
+        Check.True(seen.Contains(nameof(WpdSeamReviewViewModel.IsSeamLineVisible)) || seen.Contains(string.Empty) || seen.Contains(null),
+            "The change is announced to the window.");
+        model.ToggleSeamLineCommand.Execute(null);
+        Check.True(!model.IsSeamLineVisible && model.SeamLineLabel == labels.SeamShow && model.Notice == notices.SeamHidden,
+            "A second press hides the line, and the button and the notice say so in the Agent's words.");
+        Check.True(model.Crops.All(crop => !crop.IsSeamLineVisible), "No crop keeps the line after it is hidden.");
+
+        // The line is only a line: the scale and the view are kept while it is switched, and it stays while they change.
+        model.SetViewport(1000, 700);
+        model.TwiceCommand.Execute(null);
+        model.ToggleSeamLineCommand.Execute(null);
+        Check.True(model.Mode == WpdSeamReviewMode.Twice && model.IsSeamLineVisible, "Switching the line keeps the scale.");
+        model.FitCommand.Execute(null);
+        model.ActualCommand.Execute(null);
+        model.ToSeamCommand.Execute(null);
+        Check.True(model.IsSeamLineVisible && model.Mode == WpdSeamReviewMode.Actual, "The line stays on while the scale changes and when going to the seam.");
+
+        // As in the development window, the crops stay when the line is switched, and the line stays when the crops come and go.
+        model.ToggleCropsCommand.Execute(null);
+        Check.True(model.IsCropsShown && model.IsSeamLineVisible && model.Crops.All(crop => crop.IsSeamLineVisible),
+            "The crops open with the line that was on.");
+        model.ToggleSeamLineCommand.Execute(null);
+        Check.True(model.IsCropsShown && model.Mode == WpdSeamReviewMode.Crops && !model.IsSeamLineVisible && model.Notice == notices.SeamHidden,
+            "Hiding the line over the crops keeps the crops.");
+        model.ToggleSeamLineCommand.Execute(null);
+        Check.True(model.IsCropsShown && model.Mode == WpdSeamReviewMode.Crops && model.IsSeamLineVisible && model.Notice == notices.SeamShown &&
+                   model.SeamLineLabel == labels.SeamHide, "Showing the line over the crops keeps the crops.");
+        model.ToggleCropsCommand.Execute(null);
+        Check.True(!model.IsCropsShown && model.IsSeamLineVisible, "Leaving the crops keeps the line.");
+
+        // A window that is opened again, or a result that changes (the model is made again), starts without the line.
+        model.Reset();
+        Check.True(!model.IsSeamLineVisible && model.SeamLineLabel == labels.SeamShow && model.Notice == notices.Initial &&
+                   model.Crops.All(crop => !crop.IsSeamLineVisible), "Reset puts the line away.");
+        var fresh = WpdSeamReviewViewModel.TryCreate(available, available.RunId, available.JpegSha256, picture)!;
+        Check.True(!fresh.IsSeamLineVisible, "A model made again has no line.");
+
+        // A seam that cannot be looked at has no line to switch: the command is off, does nothing, and the words stay.
+        var unavailable = SeamAnswer("seam-view-unavailable");
+        var plain = WpdSeamReviewViewModel.TryCreate(unavailable, unavailable.RunId, unavailable.JpegSha256, picture)!;
+        Check.False(plain.ToggleSeamLineCommand.CanExecute(null), "The line command is off without a seam column.");
+        plain.ToggleSeamLineCommand.Execute(null);
+        Check.True(!plain.IsSeamLineVisible && plain.SeamLineLabel == unavailable.Labels!.SeamShow && plain.Notice == unavailable.Notices!.Initial,
+            "An off command shows no line and says nothing.");
+
+        // The button's own words are the Agent's, and the window carries the line only on the screen.
+        var xaml = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"));
+        Check.True(xaml.Contains("Content=\"{Binding SeamLineLabel}\"", StringComparison.Ordinal) &&
+                   xaml.Contains("Command=\"{Binding ToggleSeamLineCommand}\"", StringComparison.Ordinal) &&
+                   xaml.Contains("AutomationProperties.AutomationId=\"SeamReviewSeamLine\"", StringComparison.Ordinal),
+            "The button takes its word and its command from the model and has an automation id like the other buttons.");
+        Check.Equal(2, CountOf(xaml, "Visibility=\"{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}\""));
+        Check.Equal(2, CountOf(xaml, "Stroke=\"#FF00FF\""));
+        Check.Equal(2, CountOf(xaml, "IsHitTestVisible=\"False\""));
+        Check.True(xaml.Contains("<Grid.LayoutTransform>", StringComparison.Ordinal) && !xaml.Contains("<Image.LayoutTransform>", StringComparison.Ordinal),
+            "The scale is on the layer that holds the picture and the line, so they scale together.");
+        foreach (var source in new[]
+        {
+            RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdSeamReviewViewModel.cs"),
+            RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"),
+            RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml.cs"),
+        })
+        {
+            var text = File.ReadAllText(source);
+            Check.False(text.Contains("RenderTargetBitmap", StringComparison.Ordinal) || text.Contains("BitmapEncoder", StringComparison.Ordinal) ||
+                        text.Contains("DrawingVisual", StringComparison.Ordinal),
+                $"{Path.GetFileName(source)} makes no picture: the line is drawn on the screen, never into an image.");
+        }
+    }
+
+    private static int CountOf(string text, string literal)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(literal, StringComparison.Ordinal); at >= 0; at = text.IndexOf(literal, at + literal.Length, StringComparison.Ordinal))
+            count++;
+        return count;
+    }
+
+    // Where the line is: the middle of the Agent's seam column (a crop: the crop's own column), one device pixel wide, at every DPI scale and
+    // zoom. The numbers are the Agent's; only the arithmetic of the screen is here.
+    private static void SeamReviewLineIsAtThePixelCentre()
+    {
+        var available = SeamAnswer("seam-view-available");
+        var picture = SeamPicture(available.Width, available.Height);
+        var model = WpdSeamReviewViewModel.TryCreate(available, available.RunId, available.JpegSha256, picture)!;
+        var column = available.Seam.Column;
+
+        // The pure functions, over columns near both edges and the middle and every scale of the screen.
+        foreach (var (dpiX, dpiY) in new[] { (1.0, 1.0), (1.25, 1.25), (1.5, 1.5), (1.75, 1.75), (2.0, 2.0), (1.25, 1.5) })
+        {
+            foreach (var pixelColumn in new[] { 0, 1, 240, column, available.Width - 1 })
+            {
+                Check.True(Near(pixelColumn + 0.5, WpdSeamReviewScale.SeamLineCenter(pixelColumn, dpiX) * dpiX),
+                    $"Column {pixelColumn} is crossed in the middle of its pixel at {dpiX}.");
+            }
+
+            foreach (var zoom in new[] { 0.25, 0.4, 1.0, 2.0 })
+            {
+                Check.True(Near(1, WpdSeamReviewScale.LineThickness(dpiX, zoom) * dpiX * zoom),
+                    $"The line is one device pixel wide at {dpiX}, zoom {zoom}.");
+            }
+        }
+
+        // The model, at 100%, 200% and the fit, on each DPI scale.
+        foreach (var dpi in new[] { 1.0, 1.25, 1.5 })
+        {
+            model.SetDpi(dpi, dpi);
+            model.SetViewport(1000, 700);
+            foreach (var command in new[] { model.ActualCommand, model.TwiceCommand, model.FitCommand })
+            {
+                command.Execute(null);
+                var at = $"at {dpi}, {model.Mode}";
+                // The line's device x in the picture's own pixels is the Agent's column plus a half: the zoom takes both sides to the screen.
+                Check.True(Near(column + 0.5, model.SeamLineX * dpi), $"The line crosses the middle of the Agent's seam column {at}.");
+                Check.True(Near((column + 0.5) * model.Zoom, model.SeamLineX * dpi * model.Zoom),
+                    $"On the screen the line is at the zoomed middle of that pixel {at}.");
+                Check.True(Near(1, model.SeamLineThickness * dpi * model.Zoom), $"The line is one device pixel wide {at}.");
+                Check.True(model.SeamLineX > 0 && model.SeamLineX < model.ImageWidth, $"The line is inside the picture {at}.");
+            }
+
+            for (var index = 0; index < model.Crops.Count; index++)
+            {
+                var crop = model.Crops[index];
+                Check.True(Near(available.Seam.Crops[index].SeamIndex + 0.5, crop.SeamLineX * dpi),
+                    $"The line of crop {index} crosses the middle of the crop's own seam column at {dpi}.");
+                Check.True(Near(1, crop.SeamLineThickness * dpi), $"The line of crop {index} is one device pixel wide at {dpi}.");
+                Check.True(crop.SeamLineX > 0 && crop.SeamLineX < crop.WidthUnits, $"The line of crop {index} is inside the crop at {dpi}.");
+            }
+        }
+
+        // The thickness follows the fit factor when the viewport changes, so the window is told.
+        model.SetDpi(1, 1);
+        model.FitCommand.Execute(null);
+        var told = new List<string?>();
+        model.PropertyChanged += (_, e) => told.Add(e.PropertyName);
+        model.SetViewport(800, 500);
+        Check.True(told.Contains(nameof(WpdSeamReviewViewModel.SeamLineThickness)), "A new viewport tells the window the line's thickness.");
+        Check.True(Near(1, model.SeamLineThickness * model.Zoom), "The fitted line is still one device pixel wide.");
+
+        // The window never works the column out: it is read from the answer.
+        var moved = available with { Seam = available.Seam with { Column = column + 7 } };
+        var movedModel = WpdSeamReviewViewModel.TryCreate(moved, available.RunId, available.JpegSha256, picture)!;
+        Check.True(Near(column + 7.5, movedModel.SeamLineX), "A column the Agent moved moves the line by the same amount.");
+    }
+
+    // The line is on the screen only. A result whose line is shown is exported as the bytes the Agent's record names: the stage hands the
+    // model the picture it already holds and exports the verified file, so nothing the window draws can reach either.
+    private static async Task SeamReviewLineStaysOffTheExportAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-seam-line-export-");
+        var client = new FakeClient();
+        var template = SeamAnswer("seam-view-available");
+        var picture = SeamPicture(template.Width, template.Height);
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, _ => picture);
+        try
+        {
+            client.AcceptHello();
+            var shown = new List<WpdSeamReviewViewModel>();
+            stage.ShowSeamReview = shown.Add;
+            var ended = EndedWithRun(root.FullName, "run-111-5", out var result);
+            client.SeamViewAnswer = SeamAnswerFor(template, result);
+            await stage.ApplyStateAsync(ended);
+            stage.OpenSeamReviewCommand.Execute(null);
+            var model = shown.Single();
+            model.Reset();
+            model.ToggleSeamLineCommand.Execute(null);
+            model.ToggleCropsCommand.Execute(null);
+            model.TwiceCommand.Execute(null);
+            model.ToggleSeamLineCommand.Execute(null);
+            Check.True(model.IsSeamLineVisible, "The line is shown while the result is output and exported.");
+            Check.True(ReferenceEquals(model.Image, stage.ResultImage) && ReferenceEquals(model.Image, picture),
+                "The line did not replace the picture: the window still holds the one the screen holds.");
+
+            await ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
+            var destination = Path.Combine(root.FullName, "line-shown-copy.jpg");
+            stage.ChooseExportFile = () => destination;
+            await ((AsyncRelayCommand)stage.ExportCommand).ExecuteAsync(null);
+            Check.True(File.Exists(destination), "The result is exported while the line is shown.");
+            var composite = result.Images.Single(image => image.Role == WpdV3ImageRole.Composite);
+            Check.True(string.Equals(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(destination))), composite.Sha256, StringComparison.OrdinalIgnoreCase),
+                "The exported bytes are the verified composite's: the digest the record names, with the line shown.");
+            Check.True(model.IsSeamLineVisible, "Exporting does not touch the line.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
     }
 
     // ---- The eight shapes of the client the Agent talks through ----
