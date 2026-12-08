@@ -283,7 +283,15 @@ void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
         const auto& run = outcomes[purpose];
         const std::string label = PurposeName(purpose);
         Check(run.operations == pair.operations, label + ": the same commands reach the same bodies in the same order as in a pair capture");
-        Check(WithoutReview(run.record_names) == WithoutReview(pair.record_names), label + ": the capture keeps the same records, by name, as a pair capture");
+        const auto kept_here = WithoutReview(run.record_names);
+        const auto kept_by_pair = WithoutReview(pair.record_names);
+        // When the sets differ, the failure names the records: '+' is kept by this purpose only, '-' by the pair capture only.
+        std::string difference;
+        for (const auto& kept : kept_here)
+            if (!kept_by_pair.contains(kept)) difference += " +" + kept;
+        for (const auto& kept : kept_by_pair)
+            if (!kept_here.contains(kept)) difference += " -" + kept;
+        Check(kept_here == kept_by_pair, label + ": the capture keeps the same records, by name, as a pair capture" + difference);
         Check(run.completion.result.record.past_deadline == pair.completion.result.record.past_deadline, label + ": the deadline is the same");
 
         // What the purpose changes.
