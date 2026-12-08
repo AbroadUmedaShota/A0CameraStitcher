@@ -95,6 +95,11 @@ std::string Utf8(const std::wstring& text) {
     return out;
 }
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+std::string JoinLines(const std::vector<std::string>& lines) {
+    std::string text;
+    for (const auto& line : lines) text += line + "\n";
+    return text;
+}
 std::string Hex4(unsigned value) {
     char text[16];
     std::snprintf(text, sizeof text, "%04x", value);
@@ -439,6 +444,8 @@ struct Wanted {
     // The state of the Live of the cameras, whether the panel stands, and whether a confirmation or a result stands.
     std::vector<std::pair<std::size_t, std::string>> live_at;
     std::vector<std::pair<std::size_t, bool>> panel_at, view_at;
+    // A part the confirmation or the result at that frame has, or does not have (its title and lines, whole lines or a part of one).
+    std::vector<std::pair<std::size_t, std::string>> view_has_at, view_lacks_at;
     // The development side only: a part of the window's whole status line (the Live button's own line comes first, the settings write's after it).
     std::vector<std::pair<std::size_t, std::string>> window_has_at;
     // What was sent to Live, in order ("StopLive", "StartLive"), by each side.
@@ -583,6 +590,18 @@ std::vector<Scenario> Scenarios() {
         s.wanted.close_failed = true;
         s.wanted.b_values = {{0x500f, 100}};
         s.wanted.a_values = {{0x500f, 64}};
+        // What the result says (act 4, the confirm press): that nothing was written, why it stopped, the close failure and what follows (Live and
+        // capture do not come back; the body and the USB connection are to be checked), and not that capture is free. Both sides say the same
+        // (the frames are compared); the sentences are the screen's own (d810_settings_write_screen.hpp, ApplyRun).
+        s.wanted.notice_has_at = {{Settled(4), "何も書いていません。"}, {Settled(4), "カメラとの接続を閉じられなかったため、ライブは再開できません。"},
+            {Settled(6), "カメラとの接続を閉じられなかったため、ライブは再開できません。"}};
+        s.wanted.view_at = {{Settled(4), true}};
+        s.wanted.view_has_at = {{Settled(4), "止めた理由: "}, {Settled(4), "再送も、前の値への書き戻しもしていません。"},
+            {Settled(4), "撮影もできません。この画面を閉じて、本体・USB接続を確認してください。"}};
+        s.wanted.view_lacks_at = {{Settled(4), "撮影の止めはありません。"}};
+        // Live was stopped when the panel opened and is not restarted by the close: nothing was sent to Live.
+        s.wanted.live_at = {{Settled(4), "stopped"}, {Settled(6), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
         all.push_back(std::move(s));
     }
     {
@@ -1866,6 +1885,15 @@ void CheckWantedFrames(const Scenario& scene, const Outcome& out) {
     for (const auto& [number, part] : want.notice_has_at) {
         const auto* frame = frame_of(number);
         Expect(frame && Has(frame->notice, part), where + ": the sentence at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "] (is [" + (frame ? frame->notice : std::string("no such frame")) + "])");
+    }
+    for (const auto& [number, part] : want.view_has_at) {
+        const auto* frame = frame_of(number);
+        const bool there = frame && Has(JoinLines(frame->view), part);
+        Expect(there, where + ": the confirmation or result at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "]");
+    }
+    for (const auto& [number, part] : want.view_lacks_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && !Has(JoinLines(frame->view), part), where + ": the confirmation or result at frame " + std::to_string(number) + " (" + name_of(number) + ") does not have [" + part + "]");
     }
     for (const auto& [number, state] : want.live_at) {
         const auto* frame = frame_of(number);

@@ -884,11 +884,15 @@ private:
                 return outcome;
             });
     }
-    void Finish(std::wstring title, std::vector<std::wstring> lines) {
+    // `close_line`: said where the line about the record's capture stop would be, when a camera could not be closed (Live and capture do
+    // not come back, whatever the record says).
+    void Finish(std::wstring title, std::vector<std::wstring> lines, std::wstring close_line = {}) {
         step_ = D810WriteScreenStep::Idle;
         Refresh();
+        const bool closing_said = !close_line.empty();
+        if (closing_said) lines.push_back(std::move(close_line));
         if (!status_.capture_allowed) lines.push_back(BlockText());
-        else lines.push_back(L"撮影の止めはありません。");
+        else if (!closing_said) lines.push_back(L"撮影の止めはありません。");
         SetStatusLine(title);
         SetView(D810WriteScreenView{std::move(title), std::move(lines), false});
     }
@@ -1068,6 +1072,9 @@ private:
             lines.push_back(L"止めた理由: " + (chosen_text ? std::wstring(chosen_text) + L"（" + D810WidenAscii(run.reason) + L"）" : D810WriteReasonText(run.reason)));
         }
         lines.push_back(L"再送も、前の値への書き戻しもしていません。");
+        // The read that every run makes before it sends ended without a clean close: nothing was sent, and the screen holds as stage A does.
+        const bool close_failed_before_send =
+            run.verdict == D810WriteVerdict::NotSent && run.sent == 0 && close_failed_ && run.reason.starts_with("reread_incomplete");
         if (dropped_picks && !chosen) lines.push_back(L"設定の画面で選んでいた、書いていない変更 " + std::to_wstring(dropped_picks) + L" 件は捨てました。");
         std::wstring title;
         const std::wstring who = chosen ? L"選んだ値" : L"CAM-B";
@@ -1083,9 +1090,12 @@ private:
         case D810WriteVerdict::Match: title = (chosen ? L"選んだ値を書きました" : L"CAM-B に書きました") + std::wstring(L": 一致（") + (chosen ? counted : std::to_wstring(run.sent) + L" 項目") + L"、読み戻した値が書いた値と同じ）"; break;
         case D810WriteVerdict::Mismatch: title = who + (chosen ? L"の書き込み" : L"への書き込み") + L": 不一致（送った" + (chosen ? L" " + counted : L"項目 " + std::to_wstring(run.sent)) + L"）"; break;
         case D810WriteVerdict::Unknown: title = who + (chosen ? L"の書き込み" : L"への書き込み") + L": 不明（結果を確かめられません。送った" + (chosen ? L" " + counted : L"項目 " + std::to_wstring(run.sent)) + L"）"; break;
-        case D810WriteVerdict::NotSent: title = L"何も書いていません"; break;
+        case D810WriteVerdict::NotSent:
+            title = close_failed_before_send ? L"何も書いていません。書く前に読んだあと、カメラとの接続を閉じられなかったため、ライブは再開できません。" :
+                                               L"何も書いていません";
+            break;
         }
-        Finish(std::move(title), std::move(lines));
+        Finish(std::move(title), std::move(lines), close_failed_before_send ? L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。" : L"");
     }
     // `panel_read`: the read for the panel that followed the reread (null when the panel is not open).
     void ApplyReread(const D810RereadResult& reread, const D810PlanRead* panel_read = nullptr) {

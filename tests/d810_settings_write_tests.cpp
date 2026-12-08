@@ -4528,6 +4528,25 @@ void ScreenChosenFlow() {
         check(screen.RequestPanelReread(true) && s.WaitIdle() && !screen.PanelStale() && screen.Panel()->At(B, Item::Iso).current == 200, "chosen: a reread shows the written value");
     }
     {
+        // CAM-B cannot be closed after the read that the run makes before it sends: nothing is sent, and the result names the close failure and
+        // what follows (Live and capture do not come back; look at the body and the USB connection), as stage A does.
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && screen.ConfirmationShown(), "close fails before the write: the confirmation is up");
+        s.bench.access.close_ok[1] = false;
+        check(s.Confirm() && screen.Step() == D810WriteScreenStep::Idle && s.bench.Writes() == 0 && screen.CloseFailed() && screen.Status().capture_allowed,
+            "close fails before the write: nothing was written, the screen holds, the record holds no capture stop");
+        const auto* view = screen.View();
+        const std::wstring closed_text = L"カメラとの接続を閉じられなかったため、ライブは再開できません";
+        check(view && !view->confirmation && view->title.find(L"何も書いていません") == 0 && view->title.find(closed_text) != std::wstring::npos,
+            "close fails before the write: the title says nothing was written, the close failure and that Live does not come back");
+        check(view && screen.StatusLine() == view->title, "close fails before the write: the status line (the Agent's notice) is the title");
+        check(Shows(view, L"止めた理由: ") && Shows(view, L"再送も、前の値への書き戻しもしていません。") &&
+                Shows(view, L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。") && !Shows(view, L"撮影の止めはありません。"),
+            "close fails before the write: the lines say the reason, no resend, that capture does not come back and what to check, and not that capture is free");
+        check(view && view->lines.size() <= D810WriteViewMaxLines(), "close fails before the write: within the window's line limit");
+    }
+    {
         // Both cameras: the rows follow the steps (CAM-B's shutter speed first, then CAM-A's ISO), the writes go B then A.
         ScreenBench s(kChosenTable);
         auto& screen = *s.screen;
