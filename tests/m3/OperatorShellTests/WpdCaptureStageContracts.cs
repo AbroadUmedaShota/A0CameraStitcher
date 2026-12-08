@@ -28,8 +28,12 @@ internal static partial class WpdCaptureStageContracts
         SeamReviewModel();
         SeamReviewScaleIsPhysicalPixels();
         SeamReviewShowsNothingThatCannotBeCut();
+        SeamReviewLineSwitch();
+        SeamReviewLineIsAtThePixelCentre();
+        SeamReviewLineIsAtTheColumnOfThePicture();
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
+        await SeamReviewLineStaysOffTheExportAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
         await CalibrationFlowAndLostStateAsync();

@@ -95,6 +95,11 @@ std::string Utf8(const std::wstring& text) {
     return out;
 }
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+std::string JoinLines(const std::vector<std::string>& lines) {
+    std::string text;
+    for (const auto& line : lines) text += line + "\n";
+    return text;
+}
 std::string Hex4(unsigned value) {
     char text[16];
     std::snprintf(text, sizeof text, "%04x", value);
@@ -439,6 +444,8 @@ struct Wanted {
     // The state of the Live of the cameras, whether the panel stands, and whether a confirmation or a result stands.
     std::vector<std::pair<std::size_t, std::string>> live_at;
     std::vector<std::pair<std::size_t, bool>> panel_at, view_at;
+    // A part the confirmation or the result at that frame has, or does not have (its title and lines, whole lines or a part of one).
+    std::vector<std::pair<std::size_t, std::string>> view_has_at, view_lacks_at;
     // The development side only: a part of the window's whole status line (the Live button's own line comes first, the settings write's after it).
     std::vector<std::pair<std::size_t, std::string>> window_has_at;
     // What was sent to Live, in order ("StopLive", "StartLive"), by each side.
@@ -473,6 +480,10 @@ const std::string kWindowStopLine = "両台のライブビューを停止・切�
 const std::string kWindowRestartLine = "ライブビューを再開しています。撮影・AFの自動実行はありません。";
 // D810SettingsWriteScreen: the status line after the read for the panel ended (a capture block adds its own sentence after it).
 const std::string kPanelReadSaid = "両台の設定を読みました（読み取りのみ）。値を選ぶだけでは、カメラには何も送りません。";
+// D810SettingsWriteScreen::Finish: the last line of every result when a camera could not be closed, and the line about Live that the read for the panel
+// gives when the cameras are fine (it is not said then).
+const std::string kCloseFailedLastLine = "カメラとの接続を閉じられなかったため、ライブは再開できません。撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+const std::string kPanelReadLiveLine = "ライブは止まっています。「ライブ再開」で再開できます。";
 // D810SettingsPanelLiveHold::PressOpen, capture held: the panel does not stop Live by itself.
 const std::string kHeldRefusalSaid = "撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。";
 // D810SettingsPanelLiveHold::PressOpen, Live runs, nothing holds capture: but the screen is not ready.
@@ -583,6 +594,86 @@ std::vector<Scenario> Scenarios() {
         s.wanted.close_failed = true;
         s.wanted.b_values = {{0x500f, 100}};
         s.wanted.a_values = {{0x500f, 64}};
+        // What the result says (act 4, the confirm press): that nothing was written, why it stopped, the close failure and what follows (Live and
+        // capture do not come back; the body and the USB connection are to be checked), and not that capture is free. Both sides say the same
+        // (the frames are compared); the sentences are the screen's own (d810_settings_write_screen.hpp, ApplyRun).
+        s.wanted.notice_has_at = {{Settled(4), "何も書いていません。"}, {Settled(4), "カメラとの接続を閉じられなかったため、ライブは再開できません。"},
+            {Settled(6), "カメラとの接続を閉じられなかったため、ライブは再開できません。"}};
+        s.wanted.view_at = {{Settled(4), true}};
+        s.wanted.view_has_at = {{Settled(4), "止めた理由: "}, {Settled(4), "再送も、前の値への書き戻しもしていません。"},
+            {Settled(4), "撮影もできません。この画面を閉じて、本体・USB接続を確認してください。"}};
+        s.wanted.view_lacks_at = {{Settled(4), "撮影の止めはありません。"}};
+        // Live was stopped when the panel opened and is not restarted by the close: nothing was sent to Live.
+        s.wanted.live_at = {{Settled(4), "stopped"}, {Settled(6), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read made for "N 件を書き込む…" (the usual path of every write of picked values): the read does not
+        // complete and no confirmation comes. A camera that cannot be closed ends every result the same way (the last line of Finish): Live and
+        // capture do not come back, whatever the record says, so the result does not say that capture is free.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_the_picks";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200),
+            OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::WriteChosen, "write the picks"),
+            Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(3), true}};
+        s.wanted.view_has_at = {{Settled(3), "書く前の読み取りを最後まで終えられませんでした。何も書いていません。"}, {Settled(3), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(3), "撮影の止めはありません。"}};
+        s.wanted.live_at = {{Settled(3), "stopped"}, {Settled(4), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read that opens the panel: the panel does not open, and the result does not say that Live can be
+        // restarted by the control for it (the host refuses the restart) nor that capture is free.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_the_panel";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::OpenPanel, "open the panel")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.panel_at = {{Settled(1), false}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "設定の画面は開きません。何も書いていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}, {Settled(1), kPanelReadLiveLine}};
+        s.wanted.live_at = {{Settled(1), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read of a copy.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_a_copy";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Copy, "copy A to B")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "両台の設定を読めませんでした。何も書いていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the reread.
+        Scenario s;
+        s.name = "close_fails_in_the_reread";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Reread, "reread")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "読み直しを最後まで終えられませんでした。撮影の止めは変えていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}};
+        s.wanted.live_calls = std::vector<std::string>{};
         all.push_back(std::move(s));
     }
     {
@@ -1423,7 +1514,21 @@ Said FrameOf(const WpdAgentV3CameraSettings& settings, const std::string& frame,
     said.controls.push_back("label discard " + button(Control::DiscardPlan).label);
     said.controls.push_back("label panel_open " + button(Control::OpenPanel).label);
     said.controls.push_back("label panel_cancel " + button(Control::CancelPicks).label);
+    // The operator app puts one sentence of its own in front of the offer exactly when the control that closes the panel is sent as pressable (shown
+    // and enabled, as the operator app reads a control): the reason that the control 「撮影の準備に戻る」 gives (the development window has no such
+    // control). It is written out here by hand; the comparison with the window reads the offer without it, and it must stand exactly then and in no
+    // other frame. LeaveHoldFollowsTheControl asks the boundary for the frames that no scene reaches (a control that is hidden or disabled).
+    const bool leave_expected = settings.panel && !settings.busy && settings.step == WpdAgentV3CameraSettingsStep::Idle &&
+        button(Control::ClosePanel).state.shown && button(Control::ClosePanel).state.enabled;
+    const std::string leave = "撮影の準備に戻るには、先に「" + button(Control::ClosePanel).label + "」を押してください。 ";
     said.offer = settings.offer;
+    if (leave_expected) {
+        const bool led = settings.offer.rfind(leave, 0) == 0;
+        Expect(led, "the offer of frame [" + frame + "] starts with the sentence of the control that returns to the preparation (the panel stands and can be closed)");
+        if (led) said.offer = settings.offer.substr(leave.size());
+    } else {
+        Expect(!Has(settings.offer, "撮影の準備に戻る"), "the offer of frame [" + frame + "] does not speak of the return to the preparation (the panel cannot be closed there)");
+    }
     said.notice = NoticeOf(settings);
     if (settings.panel) {
         const auto& panel = *settings.panel;
@@ -1866,6 +1971,15 @@ void CheckWantedFrames(const Scenario& scene, const Outcome& out) {
     for (const auto& [number, part] : want.notice_has_at) {
         const auto* frame = frame_of(number);
         Expect(frame && Has(frame->notice, part), where + ": the sentence at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "] (is [" + (frame ? frame->notice : std::string("no such frame")) + "])");
+    }
+    for (const auto& [number, part] : want.view_has_at) {
+        const auto* frame = frame_of(number);
+        const bool there = frame && Has(JoinLines(frame->view), part);
+        Expect(there, where + ": the confirmation or result at frame " + std::to_string(number) + " (" + name_of(number) + ") has [" + part + "]");
+    }
+    for (const auto& [number, part] : want.view_lacks_at) {
+        const auto* frame = frame_of(number);
+        Expect(frame && !Has(JoinLines(frame->view), part), where + ": the confirmation or result at frame " + std::to_string(number) + " (" + name_of(number) + ") does not have [" + part + "]");
     }
     for (const auto& [number, state] : want.live_at) {
         const auto* frame = frame_of(number);
@@ -2626,6 +2740,60 @@ void PipeChecks() {
     }
 }
 
+// The sentence in front of the offer follows the control that closes the panel, as the Agent sends it: the boundary is asked directly with the
+// conditions the session gives it, because the scenes cannot put the session in these states by presses (a recording destination preparation is not
+// started by a scene, and the state of Live is always readable there). The control is shown and enabled with the host showing the controls and
+// nothing running (the sentence leads the offer); not enabled while a capture or a preparation runs (the session marks both as a running capture:
+// every settings press is refused then); not shown when the host does not show the controls (the state of Live cannot be read). No sentence names a
+// control that is hidden or disabled, and the offer is then the plain one.
+void LeaveHoldFollowsTheControl() {
+    using Control = WpdAgentV3CameraSettingsControl;
+    World world;
+    auto boundary = MakeOperatorBoundary(world);
+    WpdAgentSettingsWriteConditions cond;
+    cond.ready = cond.shown = cond.live_stopped_and_closed = true;
+    WpdAgentV3Request open;
+    open.operation = WpdAgentV3Operation::Press;
+    open.press = WpdAgentV3Press::CameraSettings;
+    open.settings_action = WpdAgentV3CameraSettingsAction::OpenPanel;
+    const auto taken = boundary.press(open, cond, std::chrono::steady_clock::now());
+    Expect(!taken.refusal && taken.live == WpdAgentSettingsWriteLive::None, "leave hold: the panel is opened with Live stopped and closed");
+    for (int i = 0; i < 4000 && boundary.busy(); ++i) {
+        boundary.advance(cond, std::chrono::steady_clock::now());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    Expect(!boundary.busy() && boundary.panel_open(), "leave hold: the panel stands and nothing runs");
+
+    const auto close_of = [](const WpdAgentV3CameraSettings& settings) -> const WpdAgentV3CameraSettingsButton& {
+        return settings.controls.at(static_cast<std::size_t>(Control::ClosePanel));
+    };
+    const auto lead = [](const WpdAgentV3CameraSettings& settings) {
+        return "撮影の準備に戻るには、先に「" + settings.controls.at(static_cast<std::size_t>(Control::ClosePanel)).label + "」を押してください。 ";
+    };
+    const auto plain = boundary.state(cond);
+    Expect(close_of(plain).state.shown && close_of(plain).state.enabled, "leave hold: the close control is shown and enabled while the panel stands idle");
+    Expect(plain.offer.rfind(lead(plain), 0) == 0, "leave hold: the offer is led by the way out while the control can be pressed");
+    const auto offer_alone = plain.offer.substr(std::min(plain.offer.size(), lead(plain).size()));
+    Expect(!offer_alone.empty() && !Has(offer_alone, "撮影の準備に戻る"), "leave hold: what follows the sentence is the screen's offer");
+
+    auto running = cond;
+    running.capture_running = true;
+    const auto held = boundary.state(running);
+    Expect(close_of(held).state.shown && !close_of(held).state.enabled, "leave hold: the close control is shown and not enabled while a capture or a preparation runs");
+    Expect(held.offer == offer_alone, "leave hold: the offer is then the screen's offer alone, with no sentence that names the control");
+    Expect(close_of(held).label == close_of(plain).label, "leave hold: the control keeps its name");
+
+    auto hidden = cond;
+    hidden.shown = false;
+    const auto unseen = boundary.state(hidden);
+    Expect(!close_of(unseen).state.shown, "leave hold: the close control is not shown when the host does not show the controls");
+    Expect(unseen.offer == offer_alone, "leave hold: the offer is then the screen's offer alone");
+
+    const auto again = boundary.state(cond);
+    Expect(again.offer == plain.offer && close_of(again).state.enabled, "leave hold: the sentence comes back with the control, nothing is kept");
+    (void)boundary.wait_closed(std::chrono::seconds(30));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2655,7 +2823,10 @@ int main(int argc, char** argv) {
             DevTickRefresh();
         }
         if (agreement) Agreement();
-        if (pipe) PipeChecks();
+        if (pipe) {
+            PipeChecks();
+            LeaveHoldFollowsTheControl();
+        }
     } catch (const std::exception& error) {
         std::cerr << "FAILED with an exception: " << error.what() << "\n";
         return 1;

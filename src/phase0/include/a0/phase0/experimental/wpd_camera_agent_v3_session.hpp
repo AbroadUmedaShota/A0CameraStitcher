@@ -1055,7 +1055,9 @@ private:
     WpdAgentSettingsWriteConditions SettingsConditions() {
         WpdAgentSettingsWriteConditions conditions;
         conditions.closing = settings_stopping_;
-        conditions.capture_running = capture_.has_value();
+        // A recording destination preparation holds both cameras as a capture does, and every press of the settings screen is refused meanwhile
+        // (PressCameraSettings): the screen is told the same, so that the control that closes its panel is not offered while it would be refused.
+        conditions.capture_running = capture_.has_value() || PreparationBlocksControls();
         conditions.capture_failed = LiveRestartBlocked();
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);

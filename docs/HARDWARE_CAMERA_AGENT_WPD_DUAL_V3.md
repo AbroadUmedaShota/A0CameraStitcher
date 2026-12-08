@@ -170,7 +170,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `step` | `idle`・`readingForPlan`・`confirming`・`writing`・`rereading`・`readingForPanel`・`readingForChosen` |
 | `busy` | カメラを読む・書く仕事が走っている。`step` が `idle`・`confirming` 以外の時だけ真 |
 | `captureHeld` | 設定の書き込みの記録が撮影を止めている（開発用の画面が橙で描く時） |
-| `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない |
+| `offer` | ボタンの上の行（「A の設定を B に写す」が何をするか、押せない理由）。空でない。設定の画面（`panel`）が開いていて閉じられる間（`closePanel` が `shown` と `enabled` の両方真の間。撮影・記録先の準備の最中は Agent が `enabled` を偽にし、ライブの状態を読めない間は `shown` が偽なので、付かない）は、先頭に「撮影の準備に戻るには、先に「<`closePanel` の `label`>」を押してください。」と空白 1 つが付く（撮影用アプリの［撮影の準備に戻る］が押せない理由。WPF の `HoldReason` はこの `offer` をそのまま出す）。付けた形でも 512 バイトに収まる（共有の部品の最長の申し出が 384 バイトで、先頭の文は 99 バイト）。開発用の画面にこの先頭の文は無い（戻るボタンが無いため）。合意の試験は、この先頭の文を除いた `offer` を開発用の画面のものと比べる |
 | `notice` | 最後の押下か、読み・書きの終わりの後に言う行。空でもよい |
 | `stopNotice` | `notice` に続く止めの文（撮影を止めている理由。記録が傷んでいる時はその助言を含む）。設定の画面を開いた直後に、撮影が止まっている時だけ入る。ほかの行（押下の返事・申し出・まとめなど）では空の文字列。空でもよい |
 | `controls` | 8 つのボタンを決まった順に: `openPanel`・`closePanel`・`cancelPicks`・`planPicks`・`copyAToB`・`reread`・`confirmWrite`・`discardPlan`。各 `label`（今の名前）・`shown`・`enabled`。ボタンの名前が押下の `action` |
@@ -181,6 +181,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 - 23 個の操作の内訳: `controls` の 8 つ、`pick` の 10 個（選べる行 × 2 台）、`sameAsA` の 5 個。WPF は `shown` が真の物を出し、`shown` と `enabled` が両方真の物だけ押せる
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A`・`CAM-B`）を含んでよい（止めの文と同じ決まり）。時刻・日付・パス・識別子は入れない。1 つの文は 512 バイトまで（超える文があると答え全体が書けない。共有の部品が作りうる全部の文の長さを `settings_write_wire_text_contracts` が見る）
+- 書く前の読み直しのあとにカメラとの接続を閉じられなかった時（何も送らずに止まる。記録の理由は `reread_incomplete`）は、結果の `view` の題と `notice` が「何も書いていません。書く前に読んだあと、カメラとの接続を閉じられなかったため、ライブは再開できません。」になり、最後の行は「撮影の止めはありません。」の代わりに「撮影もできません。この画面を閉じて、本体・USB接続を確認してください。」になる（記録に撮影の止めがある時は、その文がこの行の後ろに付く）。文は共有の部品（`D810SettingsWriteScreen` の `ApplyRun`）が作り、開発用の画面も同じ文を出す。コードも見本の形も足さない
+- カメラとの接続を閉じられなかった読み取りは、書く前の読み直しのほかにもある（設定の画面を開く読み取り・写す前の読み取り・「N 件を書き込む…」の前の読み取り・読み直し。理由は `read_incomplete`・`reread_incomplete`）。どの結果の `view` も、最後の行が「撮影の止めはありません。」の代わりに「カメラとの接続を閉じられなかったため、ライブは再開できません。撮影もできません。この画面を閉じて、本体・USB接続を確認してください。」になる（書く前の読み直しは題が最初の一文を言うので、2 文目から）。ライブは再開されず、撮影もライブが要るので、どちらも本当である。設定の画面を開く読み取りでは、閉じ失敗でない時に付く「ライブは止まっています。「ライブ再開」で再開できます。」の行は付かない。書き込みのあとの閉じ失敗（結果が不明）にも同じ最後の行が付き、記録に撮影の止めがある時は、その文がこの行の後ろに付く。文は共有の部品（`Finish`）が作り、開発用の画面も同じ文を出す
 - 開発用の画面の状況の行は、「両台の設定を読みました…」の後ろに空白 1 つと止めの文（と傷みの助言）をつないだ 1 行になる。記録が傷んだ写すの不一致の時は、つないだ形が 557 バイトで 512 を超える。Agent は文を切らず、選ばず、いつも 2 つの欄に分けて載せる: 前半（共有の部品の `StatusLineWithoutStop()`）を `notice`、止めの文（`StatusLineStop()`）を `stopNotice`。WPF は `notice` の下に `stopNotice` を同じ見た目で出す（空なら出さない）。2 つを空白でつなげば、開発用の画面の 1 行と同じ文になる（見本 `camera-settings-panel-opened-held`）
 - client の検証（WPF と C++ の読み手が同じ物を見る）: `busy` と `step` が合う、`step` が `confirming` なら `view.confirmation` が真、`controls` が 8 つで決まった順、`panel` があれば `serial` が 1 以上・列の名が 5 つ・行が 7 つで決まった順・`difference` が 3 つの印のどれか・各行が登録の台の数のセルを登録順に持つ・読むだけの行は値があってドロップダウンが無い・選べる行はドロップダウン（1〜1,025 個）があって値が無い・`selected` が並びの中、`view` があれば `serial` が 1 以上で行が 32 まで。1 つでも外れたら不正な応答。`stopNotice` は `notice` と同じ文の規則（空でもよい・512 バイトまで）で、欄が足りない答えも不正な応答
 - 旧い版との混在: 固定の表は変えないので、`hello` と `state` は組み込みの有無で同じ。組み込んでいない Agent に送っても、知らない操作・押下として断られるだけで、Agent を信用しない扱いにはならない
@@ -190,7 +192,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 撮影用アプリの撮影結果の［詳細確認（継ぎ目・原寸）］の窓が見る物。最後に保存した合成（保存 JPEG）の大きさ・継ぎ目の列・「継ぎ目へ」の点・原寸で並べる上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を、共有の部品 `SeamView`（`seam_view.hpp`。検査用の窓 StillReview と同じ関数）が 1 回だけ作り、Agent が載せる。WPF は渡された列・範囲・文で保存 JPEG を描くだけで、位置も文も作らない。画像は線で運ばず、結果の画像と同じく `runId` から置き場のパスを作って SHA-256 と大きさで確かめてから開く。
 
-操作 `seamView` は、その答えを持つ Agent だけが受ける。持たない Agent は `UnsupportedOperation` で断る（見本 `seam-view-unsupported`）。押下は無い（新しい押下も断りの符号も作らない）。`hello`・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個、断りの符号は 21 個のまま）。撮影結果の形も変えない。WPF は最初の `seamView` が `UnsupportedOperation` なら入口を出さない。今の製品の Agent は、この操作を `UnsupportedOperation` で断る（答えを作る session は後の票 A3 で足す ※未実装）。
+操作 `seamView` は、その答えを持つ Agent だけが受ける。持たない Agent は `UnsupportedOperation` で断る（見本 `seam-view-unsupported`）。押下は無い（新しい押下も断りの符号も作らない）。`hello`・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個、断りの符号は 21 個のまま）。撮影結果の形も変えない。WPF は最初の `seamView` が `UnsupportedOperation` なら入口を出さない。今の製品の Agent の session はこの操作を持つ（`SupportsSeamView()` は常に真で、dispatcher は `session.SeamView()` の答えをそのまま返す）。`UnsupportedOperation` で断るのは、この操作を持たない session で組んだ Agent だけ。答えは撮影が合成を保存して確かめた後に 1 回だけ作り（`MakeSeamViewAnswer`）、撮影が動いている間・結果が無い時・答えの `runId` が今の結果と合わない時は `present` 偽で返す（コードを読んだ。※未実行）。
 
 `seamView` の `payload` は `{}`。欄を足した要求は `UnexpectedField` で断る（見本 `seam-view-extra-field`）。答えの `resultCode` は `SeamView`。見る合成が無い時の `payload` は `present` 偽の 1 欄だけ（見本 `seam-view-absent`）。ある時の `payload` は次の欄（見本 `seam-view-available`・`seam-view-unavailable`）。
 
@@ -213,7 +215,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - `seam.available` が偽の時（線形 feather で継ぎ目の列の記録が無い合成、範囲を切れない合成）: `reason`（空でない文）だけ。列・点・範囲は無い。窓は開き、倍率と移動は使えて、継ぎ目へ・継ぎ目の線・上中下は押せない
 - 4 台（2×2）が決まるまでは、`seam` は 1 つ。広げる時は版を改める。撮影用アプリと Agent は一緒に出すので、版をまたぐ互換は考えない（※仮定）
 
-欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時は、`present` 偽で返す（※仮定。写す側は後の票 A3）。
+欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時、Agent は答えを作らず（`MakeSeamViewAnswer` が空を返す）、`present` 偽で返す。答えの文が決まりを外れた時と作る途中で例外が出た時も同じで、撮影の結果は変えない（写す側は `wpd_camera_agent_v3_capture.hpp` に入っている。コードを読んだ。※未実行）。
 
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり）。時刻・日付・パス・識別子・run id の形も入れない。1 つの文は 512 バイトまで、並び（`help`・`summary`・`lines`）は 16 まで、答え全体は 1 MiB まで。上限は変えない。文が決まりを外れると答え全体が書けない（Agent は `AgentFailure`）ので、Agent は文を `FitPipeText` に通してから渡す
 - `summary` の 1 行目（ADR-0050 (b)）: 見る合成は固定の合成条件で描いた未確認の合成なので、窓の上に必ず「未確認」と出す。文は新しく作らず、ライブの合成の帯と撮影結果の `unconfirmed` の行が呼ぶ `AgentUnconfirmedRowText()` を共有の `MakeSeamView` が 1 行目に置く（帯・結果・窓の 3 か所が同じ関数）。継ぎ目を見られない答え（`seam.available` 偽）にも置く。`present` が真の答えで 1 行目がこの文でない（空・2 行目以降にある・別の文）時は、Agent は答えを書かず（書く側の検査 `CheckWpdAgentV3SeamView`）、C++ の読み手も不正な応答にする。撮影用アプリ（C#）は文を知らず、見本の `summary` の 1 行目をそのまま窓の上に出す。検査用の窓 StillReview の題・文・行は変えない（開発用の窓に「未確認」を出すかは別の話）。1 行足すので `summary` は 2 行で、上限の 16 に当たらない

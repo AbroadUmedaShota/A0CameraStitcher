@@ -789,6 +789,12 @@ public:
         if (Busy()) return L"設定の書き込み・読み直しの途中です。終わるまで撮影はできません。";
         return BlockText();
     }
+    // The reason the press rows of the pipe that are not a capture give while a read or a write runs (the capture row says
+    // CaptureRefusalText, which speaks of capture only). Nothing else is pressed until the screen ends.
+    std::wstring BusyPressRefusalText() const {
+        if (Busy()) return L"設定の書き込み・読み直しの途中です。終わるまで、ほかの操作はできません。";
+        return BlockText();
+    }
     // A Live restart or a new stage A read: the confirmation and the last result go.
     void ClearView() {
         if (step_ == D810WriteScreenStep::Confirming) {
@@ -878,11 +884,17 @@ private:
                 return outcome;
             });
     }
-    void Finish(std::wstring title, std::vector<std::wstring> lines) {
+    // A camera that could not be closed ends every result in the same way, whatever the record says: Live does not start again (the host
+    // refuses it) and so no capture can be taken, so the line about the record's capture stop is not said. `close_named`: the title already says
+    // that the camera could not be closed and that Live does not come back (the read before a write), so only what follows is said.
+    static constexpr const wchar_t* kCloseFailedLive = L"カメラとの接続を閉じられなかったため、ライブは再開できません。";
+    static constexpr const wchar_t* kCloseFailedNext = L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+    void Finish(std::wstring title, std::vector<std::wstring> lines, bool close_named = false) {
         step_ = D810WriteScreenStep::Idle;
         Refresh();
+        if (close_failed_) lines.push_back(close_named ? std::wstring(kCloseFailedNext) : std::wstring(kCloseFailedLive) + kCloseFailedNext);
         if (!status_.capture_allowed) lines.push_back(BlockText());
-        else lines.push_back(L"撮影の止めはありません。");
+        else if (!close_failed_) lines.push_back(L"撮影の止めはありません。");
         SetStatusLine(title);
         SetView(D810WriteScreenView{std::move(title), std::move(lines), false});
     }
@@ -974,7 +986,10 @@ private:
     }
     void ApplyPanelRead(const D810PlanRead& read) {
         if (!read.complete) {
-            Finish(L"両台の設定を読めませんでした。設定の画面は開きません。何も書いていません。", {D810WriteReasonText(read.reason), L"ライブは止まっています。「ライブ再開」で再開できます。"});
+            // With a camera that could not be closed Live cannot be started again: Finish says so instead.
+            std::vector<std::wstring> lines{D810WriteReasonText(read.reason)};
+            if (!close_failed_) lines.push_back(L"ライブは止まっています。「ライブ再開」で再開できます。");
+            Finish(L"両台の設定を読めませんでした。設定の画面は開きません。何も書いていません。", std::move(lines));
             Say("settings_write_ui_panel_read_incomplete=1 reason=" + read.reason);
             return;
         }
@@ -1062,6 +1077,9 @@ private:
             lines.push_back(L"止めた理由: " + (chosen_text ? std::wstring(chosen_text) + L"（" + D810WidenAscii(run.reason) + L"）" : D810WriteReasonText(run.reason)));
         }
         lines.push_back(L"再送も、前の値への書き戻しもしていません。");
+        // The read that every run makes before it sends ended without a clean close: nothing was sent, and the screen holds as stage A does.
+        const bool close_failed_before_send =
+            run.verdict == D810WriteVerdict::NotSent && run.sent == 0 && close_failed_ && run.reason.starts_with("reread_incomplete");
         if (dropped_picks && !chosen) lines.push_back(L"設定の画面で選んでいた、書いていない変更 " + std::to_wstring(dropped_picks) + L" 件は捨てました。");
         std::wstring title;
         const std::wstring who = chosen ? L"選んだ値" : L"CAM-B";
@@ -1077,9 +1095,12 @@ private:
         case D810WriteVerdict::Match: title = (chosen ? L"選んだ値を書きました" : L"CAM-B に書きました") + std::wstring(L": 一致（") + (chosen ? counted : std::to_wstring(run.sent) + L" 項目") + L"、読み戻した値が書いた値と同じ）"; break;
         case D810WriteVerdict::Mismatch: title = who + (chosen ? L"の書き込み" : L"への書き込み") + L": 不一致（送った" + (chosen ? L" " + counted : L"項目 " + std::to_wstring(run.sent)) + L"）"; break;
         case D810WriteVerdict::Unknown: title = who + (chosen ? L"の書き込み" : L"への書き込み") + L": 不明（結果を確かめられません。送った" + (chosen ? L" " + counted : L"項目 " + std::to_wstring(run.sent)) + L"）"; break;
-        case D810WriteVerdict::NotSent: title = L"何も書いていません"; break;
+        case D810WriteVerdict::NotSent:
+            title = close_failed_before_send ? L"何も書いていません。書く前に読んだあと、カメラとの接続を閉じられなかったため、ライブは再開できません。" :
+                                               L"何も書いていません";
+            break;
         }
-        Finish(std::move(title), std::move(lines));
+        Finish(std::move(title), std::move(lines), close_failed_before_send);
     }
     // `panel_read`: the read for the panel that followed the reread (null when the panel is not open).
     void ApplyReread(const D810RereadResult& reread, const D810PlanRead* panel_read = nullptr) {
@@ -1477,6 +1498,19 @@ inline std::wstring D810ConfirmStartedText(const D810SettingsWriteScreen& screen
 // The screen's last event, or what the copy offers when there is none.
 inline std::wstring D810StatusOrOfferText(const D810SettingsWriteScreen& screen, bool ready) {
     return screen.StatusLine().empty() ? screen.OfferText(ready) : screen.StatusLine();
+}
+// The way out of the settings screen, said to the operator app's control that returns to the preparation: it cannot be pressed while the
+// settings panel stands, and the panel's own close control is the way back. `close_label`: the name of that control now (it says
+// whether closing also restarts Live). The development window has no control that returns to the preparation and does not say this.
+inline std::wstring D810LeaveHoldText(const std::wstring& close_label) {
+    return L"撮影の準備に戻るには、先に「" + close_label + L"」を押してください。";
+}
+// The offer line as the operator app carries it: led by the way out (the reason the return to the preparation gives) exactly when the control
+// that closes the panel can be pressed (`close_pressable`: it stands and is enabled, as the host reads the control); in every other state the offer
+// alone, which already says what is running or what to press. The caller decides from the control it sends, so the sentence never names a
+// control that cannot be pressed.
+inline std::wstring D810OfferWithLeaveHold(const std::wstring& offer, bool close_pressable, const std::wstring& close_label) {
+    return close_pressable ? D810LeaveHoldText(close_label) + std::wstring(1, L' ') + offer : offer;
 }
 inline std::string D810PanelPickLog(D810Camera camera, D810ChoiceItem item, bool accepted) {
     return std::string("settings_write_ui_pick item=") + D810WriteItemOf(D810ChoiceWriteItem(item)).name + " camera=" + D810CameraAlias(camera) +

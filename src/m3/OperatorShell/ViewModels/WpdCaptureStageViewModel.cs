@@ -911,6 +911,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         if (!CanOpenSeamReview || _seamReview is not { } review)
             return;
+        // The model is kept for as long as the result is on the screen, so a window that is opened again starts from what a new window
+        // shows (no seam line, the whole picture) whatever the window itself does.
+        review.Reset();
         ShowSeamReview!(review);
     }
 
