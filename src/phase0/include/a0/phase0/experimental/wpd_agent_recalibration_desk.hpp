@@ -63,7 +63,7 @@ struct WpdAgentRecalibrationBoundaries {
     // The condition in force now, read from the settings folder (after a commit, for the decided composite).
     std::function<std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>()> read_condition;
     // The composite of the drawing's pair after the decision (the same compose as a pair capture). Given by the Agent's main, which holds the
-    // capture's code: the desk does not read it. The product's boundaries do not set it; a desk without it makes no composite.
+    // capture's code: the desk does not read it. The product's boundaries do not set it; a desk without it is not connected and never opens.
     WpdAgentRecalibrationCompose compose_pair;
     std::filesystem::path settings_read_folder;                         // RecalibrationJobRequest::settings_folder (read only)
     a0::m2::experimental::FixedCompositeSha256 hash;
@@ -83,7 +83,7 @@ inline constexpr std::chrono::seconds kWpdAgentRecalibrationLifetimeNeed =
 // True when every boundary that the calibration needs is there. A desk without them never opens: the session says the lifetime is short.
 [[nodiscard]] inline bool WpdAgentRecalibrationConnected(const WpdAgentRecalibrationBoundaries& boundaries) {
     return boundaries.job_sink && boundaries.confirm_sink && boundaries.read_mark && boundaries.read_condition && boundaries.hash &&
-        boundaries.lifetime_permits && boundaries.utc_now && !boundaries.settings_read_folder.empty();
+        boundaries.lifetime_permits && boundaries.utc_now && boundaries.compose_pair && !boundaries.settings_read_folder.empty();
 }
 
 struct WpdAgentRecalibrationTick {
