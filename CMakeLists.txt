@@ -3626,9 +3626,9 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"
             -P "${CMAKE_SOURCE_DIR}/tests/wpd_camera_agent_map_tests.cmake")
     # The check reads the whole map once and again for every blindness copy, so its time follows the size of the map: the map of a Debug build
-    # is about five times the size of a Release one, which takes minutes. It runs alone: the checks that configure small projects and the one
+    # is about five times the size of a Release one, which takes about an hour (one run of the Debug set took 56 minutes; four runs stopped at 30 minutes). It runs alone: the checks that configure small projects and the one
     # that reads the objects would otherwise share the time with it and reach their limits.
-    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 1800 RUN_SERIAL TRUE)
+    set_tests_properties(wpd_camera_agent_map_contracts PROPERTIES TIMEOUT 5400 RUN_SERIAL TRUE)
     get_filename_component(a0_agent_linker_directory "${CMAKE_LINKER}" DIRECTORY)
     find_program(A0_DUMPBIN_EXECUTABLE dumpbin HINTS "${a0_agent_linker_directory}" REQUIRED)
     set(a0_agent_object_targets A0CameraStitcher.WpdCameraAgent ${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES})
