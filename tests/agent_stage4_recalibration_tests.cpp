@@ -1152,6 +1152,31 @@ void CompareJobRuns(const std::string& label, const JobRun& window, const JobRun
     }
 }
 
+// The window's folder sink, with the folder of the sample made the way the Agent's sink makes it. This program links the still review writer that
+// takes a folder that is there and empty (a0_m2_still_review_folder_existing, src/m2/still_review_folder_existing.cpp, taken in by commit 5ac3b4c9),
+// as the camera program does; the window's folder sink only names the place of the sample (RecalibrationFolderSink::SampleReviewFolder) and leaves
+// the making of it to the writer that the development window links (a0_m2_still_review_folder_reserve), which cannot be linked here as well. So the
+// folder is made here, empty, where the window's writer would have made it; everything else is the window's sink.
+class WindowSinkWithReservedReview final : public RecalibrationRecordSink {
+public:
+    explicit WindowSinkWithReservedReview(fs::path staging) : inner_(std::move(staging)) {}
+    bool CreateStaging() override { return inner_.CreateStaging(); }
+    void WriteRecord(std::string_view name, const std::vector<std::uint8_t>& bytes) override { inner_.WriteRecord(name, bytes); }
+    std::optional<RecalibrationSampleOriginals> SampleOriginals(const fs::path& original_a, const fs::path& original_b) override {
+        return inner_.SampleOriginals(original_a, original_b);
+    }
+    fs::path SampleReviewFolder() override {
+        const auto folder = inner_.SampleReviewFolder();
+        if (!fs::create_directory(folder)) throw std::runtime_error("the folder of the sample is there already");
+        return folder;
+    }
+    void Log(std::string line) override { inner_.Log(std::move(line)); }
+    std::vector<std::string> TakeLog() { return inner_.TakeLog(); }
+
+private:
+    RecalibrationFolderSink inner_;
+};
+
 // Runs one scene through both sinks. Returns the agent's outcome (for the confirmation scenes) when a candidate was made.
 std::optional<RecalibrationJobOutcome> RunJobScene(const Sandbox& sandbox, const JobScene& scene, const fs::path& settings, const ps::Frames& frames, unsigned run_number,
     std::vector<std::string>& summary) {
@@ -1162,7 +1187,9 @@ std::optional<RecalibrationJobOutcome> RunJobScene(const Sandbox& sandbox, const
         window.staging = sandbox.Root() / ("window-" + std::to_string(run_number));
         std::stop_source source;
         auto request = SceneRequest(scene, settings, frames, pair_id, window.staging, source);
-        window.outcome = RunRecalibrationJob(request);
+        WindowSinkWithReservedReview sink(request.staging_folder);
+        window.outcome = RunRecalibrationJobCore(request, sink);
+        window.outcome.log_lines = sink.TakeLog();   // what RunRecalibrationJob does after the job
         window.log = window.outcome.log_lines;
     }
     Check(Snapshot(settings) == before, scene.name + ": the window's job leaves the settings folder as it was");
