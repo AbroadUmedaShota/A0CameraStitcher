@@ -1,8 +1,8 @@
 # Source checks of where the settings folder comes from. Reads files only; runs nothing.
 #
-#   1. The folder of the application data is asked of the system in one function (WpdAppDataFolder, wpd_agent_paths.hpp); the one other asker
-#      in the files of the Agent and the development window is the settings write's own (wpd_settings_write.hpp), named here so that a third
-#      one is seen. No file of the window or the Agent reads an environment variable for a place.
+#   1. The folder of the application data is asked of the system in one function (WpdAppDataFolder, wpd_agent_paths.hpp), and no other file
+#      of the Agent or the development window asks (every file not named in the table is expected to ask 0 times, so a second asker is seen).
+#      No file of the window or the Agent reads an environment variable for a place.
 #   2. The store's answer for the known folder (KnownFolderBase in record_root_system.cpp) is WpdAppDataFolder() and nothing else.
 #   3. The settings folder is WpdPhase0Folder() (WpdAppDataFolder() / "phase0"); the Agent's AgentSettingsFolder() is that function; the
 #      window's RecalibrationSettingsFolder() is that function unless a test gives another folder; the window's confirmation is given that
@@ -75,8 +75,7 @@ endif()
 # ---------------------------------------------------------------------------------------------------------------------------
 # 1. Who asks the system.
 set(known_folder_asker_expected
-    "src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp|1"
-    "src/phase0/include/a0/phase0/experimental/wpd_settings_write.hpp|1")
+    "src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp|1")
 set(environment_regex "getenv|_dupenv|GetEnvironmentVariable|ExpandEnvironmentStrings|_wenviron|_environ|LOCALAPPDATA|DefaultIdentityMapPath")
 foreach(relative IN LISTS place_files)
     if(relative MATCHES "[.](hpp|cpp|h)$")
