@@ -480,6 +480,10 @@ const std::string kWindowStopLine = "両台のライブビューを停止・切�
 const std::string kWindowRestartLine = "ライブビューを再開しています。撮影・AFの自動実行はありません。";
 // D810SettingsWriteScreen: the status line after the read for the panel ended (a capture block adds its own sentence after it).
 const std::string kPanelReadSaid = "両台の設定を読みました（読み取りのみ）。値を選ぶだけでは、カメラには何も送りません。";
+// D810SettingsWriteScreen::Finish: the last line of every result when a camera could not be closed, and the line about Live that the read for the panel
+// gives when the cameras are fine (it is not said then).
+const std::string kCloseFailedLastLine = "カメラとの接続を閉じられなかったため、ライブは再開できません。撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+const std::string kPanelReadLiveLine = "ライブは止まっています。「ライブ再開」で再開できます。";
 // D810SettingsPanelLiveHold::PressOpen, capture held: the panel does not stop Live by itself.
 const std::string kHeldRefusalSaid = "撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。";
 // D810SettingsPanelLiveHold::PressOpen, Live runs, nothing holds capture: but the screen is not ready.
@@ -601,6 +605,74 @@ std::vector<Scenario> Scenarios() {
         s.wanted.view_lacks_at = {{Settled(4), "撮影の止めはありません。"}};
         // Live was stopped when the panel opened and is not restarted by the close: nothing was sent to Live.
         s.wanted.live_at = {{Settled(4), "stopped"}, {Settled(6), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read made for "N 件を書き込む…" (the usual path of every write of picked values): the read does not
+        // complete and no confirmation comes. A camera that cannot be closed ends every result the same way (the last line of Finish): Live and
+        // capture do not come back, whatever the record says, so the result does not say that capture is free.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_the_picks";
+        s.acts = {Press(Kind::OpenPanel, "open the panel"), PickValue(B, Item::Iso, 200),
+            OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::WriteChosen, "write the picks"),
+            Press(Kind::ClosePanel, "close the panel")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(3), true}};
+        s.wanted.view_has_at = {{Settled(3), "書く前の読み取りを最後まで終えられませんでした。何も書いていません。"}, {Settled(3), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(3), "撮影の止めはありません。"}};
+        s.wanted.live_at = {{Settled(3), "stopped"}, {Settled(4), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read that opens the panel: the panel does not open, and the result does not say that Live can be
+        // restarted by the control for it (the host refuses the restart) nor that capture is free.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_the_panel";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::OpenPanel, "open the panel")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.panel_at = {{Settled(1), false}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "設定の画面は開きません。何も書いていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}, {Settled(1), kPanelReadLiveLine}};
+        s.wanted.live_at = {{Settled(1), "stopped"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the read of a copy.
+        Scenario s;
+        s.name = "close_fails_in_the_read_of_a_copy";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Copy, "copy A to B")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "両台の設定を読めませんでした。何も書いていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}};
+        s.wanted.live_calls = std::vector<std::string>{};
+        all.push_back(std::move(s));
+    }
+    {
+        // CAM-B cannot be closed after the reread.
+        Scenario s;
+        s.name = "close_fails_in_the_reread";
+        s.acts = {OnWorld("CAM-B can no longer be closed", [](World& w) { w.access.close_ok[1] = false; }), Press(Kind::Reread, "reread")};
+        s.wanted.block = "none";
+        s.wanted.close_failed = true;
+        s.wanted.b_values = {{0x500f, 100}};
+        s.wanted.a_values = {{0x500f, 64}};
+        s.wanted.view_at = {{Settled(1), true}};
+        s.wanted.view_has_at = {{Settled(1), "読み直しを最後まで終えられませんでした。撮影の止めは変えていません。"}, {Settled(1), kCloseFailedLastLine}};
+        s.wanted.view_lacks_at = {{Settled(1), "撮影の止めはありません。"}};
         s.wanted.live_calls = std::vector<std::string>{};
         all.push_back(std::move(s));
     }
@@ -2668,46 +2740,6 @@ void PipeChecks() {
     }
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::current_path();
-    const std::string mode = argc > 2 ? argv[2] : "all";
-    const bool dev = mode == "all" || mode == "dev";
-    const bool agreement = mode == "all" || mode == "agreement";
-    const bool pipe = mode == "all" || mode == "pipe";
-    if (!dev && !agreement && !pipe) {
-        std::cerr << "mode must be dev, agreement, pipe or empty\n";
-        return 2;
-    }
-    try {
-        if (dev) {
-            DevScenes();
-            DevFollowUps();
-            DevLiveScenes();
-            DevRules();
-            DevPlan();
-            DevSentences();
-            DevEntries();
-            DevOversightControl();
-            DevWindowSource(root);
-            DevLiveSessionSource(root);
-            AgentCloseWaitSource(root);
-            DevTickRefresh();
-        }
-        if (agreement) Agreement();
-        if (pipe) {
-            PipeChecks();
-            LeaveHoldFollowsTheControl();
-        }
-    } catch (const std::exception& error) {
-        std::cerr << "FAILED with an exception: " << error.what() << "\n";
-        return 1;
-    }
-    std::cout << "settings write dev/operator agreement (" << mode << "): " << checks << " checks, " << failures << " failures\n";
-    return failures == 0 ? 0 : 1;
-}
 // The sentence in front of the offer follows the control that closes the panel, as the Agent sends it: the boundary is asked directly with the
 // conditions the session gives it, because the scenes cannot put the session in these states by presses (a recording destination preparation is not
 // started by a scene, and the state of Live is always readable there). The control is shown and enabled with the host showing the controls and
@@ -2762,3 +2794,43 @@ void LeaveHoldFollowsTheControl() {
     (void)boundary.wait_closed(std::chrono::seconds(30));
 }
 
+} // namespace
+
+int main(int argc, char** argv) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::current_path();
+    const std::string mode = argc > 2 ? argv[2] : "all";
+    const bool dev = mode == "all" || mode == "dev";
+    const bool agreement = mode == "all" || mode == "agreement";
+    const bool pipe = mode == "all" || mode == "pipe";
+    if (!dev && !agreement && !pipe) {
+        std::cerr << "mode must be dev, agreement, pipe or empty\n";
+        return 2;
+    }
+    try {
+        if (dev) {
+            DevScenes();
+            DevFollowUps();
+            DevLiveScenes();
+            DevRules();
+            DevPlan();
+            DevSentences();
+            DevEntries();
+            DevOversightControl();
+            DevWindowSource(root);
+            DevLiveSessionSource(root);
+            AgentCloseWaitSource(root);
+            DevTickRefresh();
+        }
+        if (agreement) Agreement();
+        if (pipe) {
+            PipeChecks();
+            LeaveHoldFollowsTheControl();
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "FAILED with an exception: " << error.what() << "\n";
+        return 1;
+    }
+    std::cout << "settings write dev/operator agreement (" << mode << "): " << checks << " checks, " << failures << " failures\n";
+    return failures == 0 ? 0 : 1;
+}

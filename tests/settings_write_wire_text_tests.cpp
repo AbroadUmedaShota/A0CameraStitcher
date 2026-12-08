@@ -314,6 +314,14 @@ void CheckMembers(const std::vector<std::string>& literals) {
         for (const auto& offer : idle_offers) Sentence(leave + L" " + offer, "offer led by the way out: " + Utf8(offer).substr(0, 60));
     }
 
+    // Finish: the last line of a result when a camera could not be closed (every read, a run and a failure of the worker), whole, and without its
+    // first sentence where the title says it (the read before a write).
+    const auto close_live = Part(literals, "カメラとの接続を閉じられなかったため、ライブは再開できません。");
+    const auto close_next = Part(literals, "撮影もできません。この画面を閉じて、");
+    Sentence(close_live + close_next, "last line of a result: a camera could not be closed");
+    Sentence(close_next, "last line of a result: the title already says the close failure");
+    Sentence(Part(literals, "何も書いていません。書く前に読んだあと、"), "title: a camera could not be closed after the read before a write");
+
     // ApplyRun: the titles (the most steps a plan of picked values has: five items on two cameras) and the lines of a copy.
     const std::wstring counted = L"5" + Part(literals, " 項目・") + L"10" + Exact(literals, " 件");
     const auto who = Exact(literals, "選んだ値");

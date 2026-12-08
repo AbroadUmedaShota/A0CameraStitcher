@@ -884,15 +884,17 @@ private:
                 return outcome;
             });
     }
-    // `close_line`: said where the line about the record's capture stop would be, when a camera could not be closed (Live and capture do
-    // not come back, whatever the record says).
-    void Finish(std::wstring title, std::vector<std::wstring> lines, std::wstring close_line = {}) {
+    // A camera that could not be closed ends every result in the same way, whatever the record says: Live does not start again (the host
+    // refuses it) and so no capture can be taken, so the line about the record's capture stop is not said. `close_named`: the title already says
+    // that the camera could not be closed and that Live does not come back (the read before a write), so only what follows is said.
+    static constexpr const wchar_t* kCloseFailedLive = L"カメラとの接続を閉じられなかったため、ライブは再開できません。";
+    static constexpr const wchar_t* kCloseFailedNext = L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+    void Finish(std::wstring title, std::vector<std::wstring> lines, bool close_named = false) {
         step_ = D810WriteScreenStep::Idle;
         Refresh();
-        const bool closing_said = !close_line.empty();
-        if (closing_said) lines.push_back(std::move(close_line));
+        if (close_failed_) lines.push_back(close_named ? std::wstring(kCloseFailedNext) : std::wstring(kCloseFailedLive) + kCloseFailedNext);
         if (!status_.capture_allowed) lines.push_back(BlockText());
-        else if (!closing_said) lines.push_back(L"撮影の止めはありません。");
+        else if (!close_failed_) lines.push_back(L"撮影の止めはありません。");
         SetStatusLine(title);
         SetView(D810WriteScreenView{std::move(title), std::move(lines), false});
     }
@@ -984,7 +986,10 @@ private:
     }
     void ApplyPanelRead(const D810PlanRead& read) {
         if (!read.complete) {
-            Finish(L"両台の設定を読めませんでした。設定の画面は開きません。何も書いていません。", {D810WriteReasonText(read.reason), L"ライブは止まっています。「ライブ再開」で再開できます。"});
+            // With a camera that could not be closed Live cannot be started again: Finish says so instead.
+            std::vector<std::wstring> lines{D810WriteReasonText(read.reason)};
+            if (!close_failed_) lines.push_back(L"ライブは止まっています。「ライブ再開」で再開できます。");
+            Finish(L"両台の設定を読めませんでした。設定の画面は開きません。何も書いていません。", std::move(lines));
             Say("settings_write_ui_panel_read_incomplete=1 reason=" + read.reason);
             return;
         }
@@ -1095,7 +1100,7 @@ private:
                                                L"何も書いていません";
             break;
         }
-        Finish(std::move(title), std::move(lines), close_failed_before_send ? L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。" : L"");
+        Finish(std::move(title), std::move(lines), close_failed_before_send);
     }
     // `panel_read`: the read for the panel that followed the reread (null when the panel is not open).
     void ApplyReread(const D810RereadResult& reread, const D810PlanRead* panel_read = nullptr) {
