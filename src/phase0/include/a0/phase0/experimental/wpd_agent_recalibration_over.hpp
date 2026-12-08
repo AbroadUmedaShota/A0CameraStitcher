@@ -11,7 +11,8 @@
 //    desk keeps the refusal row and logs the flow's word, WpdAgentRecalibrationDesk::Refused);
 //  - the rows that say why a failed shot failed, given to the desk with the end of the shot;
 //  - the presses of the rest of the program judged in their kind (RecalibrationJudgeOtherPress);
-//  - the mark in force given to a pair capture's job at its press.
+//  - the mark of the condition that the live session draws with, given to a pair capture's job at its press, as the session passes that
+//    condition (the desk reads nothing when the mark is already that condition's: WpdAgentRecalibrationDesk::MarkForPair).
 // Every sentence comes from recalibration_text.hpp or from the rows the capture made: none is made here.
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/recalibration_mark.hpp"
@@ -105,10 +106,11 @@ namespace wpd_agent_recalibration_over_detail {
     }
 }
 
-// The job of a pair capture with the mark of the calibration in force at its press (ADR-0048, using it in the camera app, 4): a composite made
-// while that mark is on the side of "unchecked" gets the row `calibrationMark` (the shared sentence) and one record in its run when the run is
-// given to the completion, on the worker; the host's log says it once when the capture is finished, on the host thread. The line of the log is
-// the development window's for its pair capture. Any other result, or a mark that is not on that side, leaves the job as it was.
+// The job of a pair capture with the mark of the calibration of the condition that the composite is made with (ADR-0048, using it in the camera
+// app, 4): a composite made while that mark is on the side of "unchecked" gets the row `calibrationMark` (the shared sentence) and one record
+// in its run when the run is given to the completion, on the worker; the host's log says it once when the capture is finished, on the host
+// thread. The line of the log is the development window's for its pair capture. Any other result, or a mark that is not on that side, leaves
+// the job as it was.
 [[nodiscard]] inline WpdAgentStillCaptureJob WithComposedOnUncheckedMark(WpdAgentStillCaptureJob job, RecalibrationMarkState mark,
     std::function<void(std::string_view)> log) {
     if (!RecalibrationComposedOnUncheckedRow(mark) || !job.run || !job.finish) return job;
@@ -222,15 +224,24 @@ public:
     }
     [[nodiscard]] bool Composing() const noexcept { return desk_.Composing(); }
 
-    [[nodiscard]] WpdAgentStillCaptureJob MarkPairJob(WpdAgentStillCaptureJob job) const {
-        return wpd_agent_recalibration_over_detail::WithComposedOnUncheckedMark(std::move(job), desk_.MarkInForce(), log_);
+    // The mark that the job carries is the one of the condition that the live session draws the capture with (`session_condition_sha256`, given
+    // by the session at the press: the frozen view of the capture is a copy of it), judged by the desk's MarkForPair. It is not the one read at
+    // the last `calibration` (`condition_seen_`), which is not the capture's condition when the session was restarted since with nothing asked
+    // of the calibration in between. With no condition v3 drawn there is no mark and the job is returned as it was, as the window gives no mark.
+    [[nodiscard]] WpdAgentStillCaptureJob MarkPairJob(WpdAgentStillCaptureJob job, std::string_view session_condition_sha256) {
+        const auto mark = desk_.MarkForPair(session_condition_sha256);
+        if (!mark) return job;
+        return wpd_agent_recalibration_over_detail::WithComposedOnUncheckedMark(std::move(job), *mark, log_);
     }
 
     void Stop() noexcept { desk_.RequestStop(); }
     void Wait() { desk_.Wait(); }
 
 private:
-    // The facts of a step. The mark is read again when the condition that the live session read changed since the last facts.
+    // The facts of a step. The mark is read again, for the condition that the session now reads, when that condition changed since the last
+    // facts, and only if the revision in force is the session's (RefreshMarkOfSession: another tool may have written a revision since the
+    // session read its condition, and the mark that the reader gives is the revision in force's). The desk keeps the condition with the mark,
+    // so what it is used for does not depend on this being called in time.
     WpdAgentRecalibrationFacts Facts(const WpdAgentRecalibrationSessionFacts& session) {
         bool lifetime = false;
         if (connected_) {
@@ -244,7 +255,7 @@ private:
         facts.position_set_by_hand = session.position_set_by_hand;
         if (facts.flow.condition_sha256 != condition_seen_) {
             condition_seen_ = facts.flow.condition_sha256;
-            desk_.RefreshMark();
+            desk_.RefreshMarkOfSession(condition_seen_);
         }
         return facts;
     }
@@ -282,7 +293,9 @@ private:
     boundary.other_press = [over](WpdAgentRecalibrationPressKind kind) { return over->OtherPress(kind); };
     boundary.holds_live = [over] { return over->HoldsLive(); };
     boundary.composing = [over] { return over->Composing(); };
-    boundary.mark_pair_job = [over](WpdAgentStillCaptureJob job) { return over->MarkPairJob(std::move(job)); };
+    boundary.mark_pair_job = [over](WpdAgentStillCaptureJob job, std::string_view session_condition_sha256) {
+        return over->MarkPairJob(std::move(job), session_condition_sha256);
+    };
     boundary.stop = [over] { over->Stop(); };
     boundary.wait = [over] { over->Wait(); };
     return boundary;

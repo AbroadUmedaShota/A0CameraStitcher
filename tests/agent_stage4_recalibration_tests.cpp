@@ -948,7 +948,7 @@ void ApplyInForceOf(const std::string& sample_name, DeskRig& rig) {
         rig.facts.sequence_in_force = static_cast<std::uint32_t>(std::stoul(At(in_force, "sequence").string));
     }
     *rig.mark = MarkOfWord(At(in_force, "mark").string);
-    rig.desk->RefreshMark();
+    rig.desk->RefreshMark(rig.facts.flow.condition_sha256);
 }
 
 void TestDeskSentencesAgainstSamples() {
@@ -1740,6 +1740,8 @@ public:
         b.thread_count = 2;
         b.log = [this](std::string_view line) { AddLog(line); };
         desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(b));
+        // What the boundary over the desk does when the session first gives a condition (WpdAgentRecalibrationOver::Facts): the mark is read for it.
+        desk->RefreshMark(facts.flow.condition_sha256);
     }
     ~DriveWorld() {
         hold_job_ = false;
@@ -2507,12 +2509,15 @@ void TestDeskDecidedWithARefusedCondition(std::vector<std::string>& summary) {
 // A composite that the flow makes without writing a revision (quit, and a drawing pair that only the deadline stopped) takes the mark that the
 // desk read, and says it. The mark is the composite's only when it was read for the condition that the composite is made with. The composite is made
 // with the condition in force when the composing began, or with the shot's own when the reader refused or could not read it; the mark was read for
-// the condition that the session had read (the facts of the flow). When that is not known to be the same condition, the mark is `unknown`, on the
+// the condition that the desk kept with the mark (RefreshMark). When that is not known to be the same condition, the mark is `unknown`, on the
 // side of "unchecked": the row `calibrationMark`, the record in the drawing's run and the log say so with the sentences that already exist. Output
 // is never stopped: the composite is made in every scene.
 //
 // The scenes put a stand-in mark under the desk (DriveOptions::first_mark) and move the session's condition by hand: the facts' condition and a
-// new reading of the mark, the two things the host does when the session reads another condition.
+// new reading of the mark for it, the two things the host does when the session reads another condition. In the product this cannot happen while
+// a result is on the screen: the flow holds Live then and refuses a press that would read another condition, so a session condition that moves
+// under an open flow is never given to the desk. The scenes whose session moved therefore hold the desk's own guard (a mark that was not read for
+// the composite's condition is `unknown`), not a path that the product can take. The scenes that do not move it are the product's.
 void TestDeskDecidedWithAnUnreadableCondition(std::vector<std::string>& summary) {
     enum class Way { quit, stopped_drawing };
     struct Scene {
@@ -2577,7 +2582,7 @@ void TestDeskDecidedWithAnUnreadableCondition(std::vector<std::string>& summary)
         // The shot is taken: from here the session's own condition moves, as the host's facts say it.
         if (scene.session_moved) world.facts.flow.condition_sha256 = std::string(64, 'b');
         if (scene.session_condition_unknown) world.facts.flow.condition_sha256.clear();
-        if (scene.session_moved || scene.session_condition_unknown) world.desk->RefreshMark();
+        if (scene.session_moved || scene.session_condition_unknown) world.desk->RefreshMark(world.facts.flow.condition_sha256);
         if (scene.way == Way::quit) {
             Check(world.PressDecide(RecalibrationDecision::quit), label + ": quit is taken");
         } else {

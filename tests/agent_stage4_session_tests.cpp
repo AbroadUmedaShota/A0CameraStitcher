@@ -304,7 +304,13 @@ WpdAgentRecalibrationBoundaries DeskBoundaries(DeskFakes& fakes, const fs::path&
         ++fakes.mark_reads;
         return RecalibrationMarkState::unchecked;
     };
-    boundaries.read_condition = [] { return std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>{}; };
+    // The revision in force in the settings is the one that the session reads (kCondition), as when no other tool wrote since: the mark that
+    // the desk reads is then the session's. A scene that needs another answer sets its own reader.
+    boundaries.read_condition = []() -> std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> {
+        auto loaded = MadeUpLoadedCondition();
+        loaded.file_sha256 = kCondition;
+        return loaded;
+    };
     boundaries.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
     boundaries.settings_read_folder = settings;
     boundaries.hash = [](const std::vector<unsigned char>&) { return std::string(64, 'e'); };
@@ -492,6 +498,8 @@ struct PinnedCalibration {
     RecalibrationPhase phase{RecalibrationPhase::idle};
     unsigned presses{}, pair_jobs{};
     std::vector<WpdAgentRecalibrationPressKind> kinds;
+    // The condition that the session gave to the calibration with each pair capture's job (what the live session draws the capture with).
+    std::vector<std::string> pair_job_conditions;
 
     WpdAgentRecalibrationBoundary Boundary() {
         WpdAgentRecalibrationBoundary boundary;
@@ -529,8 +537,9 @@ struct PinnedCalibration {
                 phase == RecalibrationPhase::committing;
         };
         boundary.composing = [this] { return phase == RecalibrationPhase::composing; };
-        boundary.mark_pair_job = [this](WpdAgentStillCaptureJob job) {
+        boundary.mark_pair_job = [this](WpdAgentStillCaptureJob job, std::string_view condition_sha256) {
             ++pair_jobs;
+            pair_job_conditions.emplace_back(condition_sha256);
             return job;
         };
         boundary.stop = [] {};
@@ -1164,6 +1173,8 @@ void TestPairCaptureWithAndWithoutCalibration() {
         Check(!Direct(rig.on, PressOf(Press::CapturePair)) && !Direct(rig.off, PressOf(Press::CapturePair)), "both take the pair capture");
         Check(rig.on.CapturePurpose() == WpdAgentCapturePurpose::pair && rig.pinned.pair_jobs == 1,
             "the pair capture runs as a pair and its job is given the mark once");
+        Check(rig.pinned.pair_job_conditions == std::vector<std::string>{kCondition},
+            "the job is given the condition that the live session draws with, which is the one that the composite is made with");
         ComparePairStates(rig.on, rig.off, step + ", the capture runs");
         const auto running = StateOf(rig.on);
         Check(running && running->capture.status != WpdAgentV3CaptureStatus::None && running->capture.status != WpdAgentV3CaptureStatus::Ended &&

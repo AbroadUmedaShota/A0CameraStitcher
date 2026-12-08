@@ -114,9 +114,11 @@ struct WpdAgentRecalibrationBoundary {
     std::function<bool()> holds_live;
     // The flow composes the drawing's pair.
     std::function<bool()> composing;
-    // The job of a pair capture, given the mark of the calibration in force at the moment of the press: a composite made while that mark is on
-    // the side of "unchecked" carries the row `calibrationMark`. Any other job is returned as it was.
-    std::function<WpdAgentStillCaptureJob(WpdAgentStillCaptureJob)> mark_pair_job;
+    // The job of a pair capture, given the mark of the calibration of the condition that the composite is made with: a composite made while that
+    // mark is on the side of "unchecked" carries the row `calibrationMark`. The second argument is that condition, the SHA-256 of the condition
+    // that the live session draws with at the moment of the press (the frozen view of the capture is a copy of it); empty: no condition v3 is
+    // drawn, and the job is returned as it was, like any other job.
+    std::function<WpdAgentStillCaptureJob(WpdAgentStillCaptureJob, std::string_view)> mark_pair_job;
     // Asks the worker of the calibration to stop. Never blocks.
     std::function<void()> stop;
     // Waits for the worker of the calibration to end (it reads saved files and writes through its sinks; it never uses a camera).
