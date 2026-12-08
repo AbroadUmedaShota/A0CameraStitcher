@@ -306,22 +306,37 @@ inline constexpr std::string_view kComposedOnUncheckedRecordStem = "composed-on-
 // before the record is written). The mark read after the revision was written belongs to that revision; it is used only when the composite
 // was made with that revision. When the revision that was written could not be read again (no reader, an empty answer or a throw), the
 // composite is made with the condition of the shot, and when what was read is not the revision that was written, the mark read after the
-// write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked". When nothing was written, the mark
-// read belongs to the condition of the shot (`shot_condition_sha256`); a revision in force that is another one (written by another tool while
-// the result was on the screen) has a mark that this desk did not read, so that is `unknown` too.
+// write is not the mark of the composite's condition: both are `unknown`, on the side of "unchecked".
+// When nothing was written, the composite is made with the condition in force when the composing began (`used`), or with the shot's own
+// condition (`shot_condition_sha256`) when that could not be read. The mark read stands only when it is known to belong to the condition
+// the composite is made with: `mark_condition_sha256` is the condition that the mark was read for (the condition that the session had read
+// when the desk's mark was last read, WpdAgentRecalibrationFacts::flow.condition_sha256). A revision in force that is another one than the
+// shot's (written by another tool while the result was on the screen) has a mark that this desk did not read; a mark whose condition is not
+// the one that the composite is made with, or not known, is not its mark either: all of these are `unknown`, on the side of "unchecked".
 struct DecidedComposeMark {
     RecalibrationMarkState mark{RecalibrationMarkState::unknown};
-    bool condition_reread{true};     // false: the revision that was written could not be read again
-    bool revision_matches{true};     // false: what was read again is not the revision that the mark was read for
+    // false: the condition in force could not be read (when a revision was written: that revision could not be read again). The composite
+    // is then made with the condition of the shot.
+    bool condition_reread{true};
+    bool revision_matches{true};     // false: the mark read is not known to belong to the condition that the composite is made with
 };
 
 [[nodiscard]] inline DecidedComposeMark DecidedComposeMarkOf(RecalibrationMarkState mark_read, bool use_written,
     const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used, std::string_view written_revision_sha256,
-    std::string_view shot_condition_sha256 = {}) {
+    std::string_view shot_condition_sha256 = {}, std::string_view mark_condition_sha256 = {}) {
     DecidedComposeMark decided;
     decided.mark = mark_read;
     if (!use_written) {
+        decided.condition_reread = used.has_value();
         if (used && !shot_condition_sha256.empty() && used->file_sha256 != shot_condition_sha256) {
+            decided.mark = RecalibrationMarkState::unknown;
+            decided.revision_matches = false;
+            return decided;
+        }
+        // The condition that the composite is made with: the one read, else the shot's own. The mark read is its mark only when it is known
+        // for that same condition; with nothing to compare (no condition named on either side) it is not known, and that is `unknown`.
+        const std::string_view made_with = used ? std::string_view(used->file_sha256) : shot_condition_sha256;
+        if (made_with.empty() || mark_condition_sha256.empty() || mark_condition_sha256 != made_with) {
             decided.mark = RecalibrationMarkState::unknown;
             decided.revision_matches = false;
         }
@@ -575,8 +590,9 @@ public:
                 if (compose_purpose_ == WpdAgentCapturePurpose::calibration_drawing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false));
                 // The revision was written but could not be read again: the composite was made with the condition of the shot, and the
-                // row says so instead of the line of the revision.
-                else if (!work.condition_reread)
+                // row says so instead of the line of the revision. When nothing was written the notice below is the row; the condition
+                // that could not be read is said by the log and by the mark (unknown) alone, and no sentence names a revision.
+                else if (!work.condition_reread && work.after_writing)
                     wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibration",
                         RecalibrationComposedOnEarlierConditionText(written_sequence_));
                 // The composite after a decision says which decision it follows: the first line of the notice that the decision left (the
@@ -677,6 +693,7 @@ private:
         RecalibrationMarkState mark{RecalibrationMarkState::unknown};
         bool condition_reread{true};
         bool revision_matches{true};
+        bool after_writing{};   // the composite follows a revision that was written (the sentence of its row says which one)
         // The sentence that says which revision a composite was made with, when that is not the one the flow went by (made on the worker).
         std::optional<std::string> revision_row;
     };
@@ -895,15 +912,18 @@ private:
         const bool use_written = purpose == WpdAgentCapturePurpose::calibration_decided && state_.commit_written;
         StartWorker(WorkKind::compose, [shot = *drawing_shot_, use_written, read_condition = boundaries_.read_condition,
             deadline = WpdAgentStillClock::now() + kRecalibrationSampleWindow, mark_read = compose_mark_,
-            written_revision_sha256 = written_revision_sha256_, compose_pair = boundaries_.compose_pair](Work& work) {
+            written_revision_sha256 = written_revision_sha256_, compose_pair = boundaries_.compose_pair,
+            mark_condition_sha256 = facts.flow.condition_sha256](Work& work) {
             std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3> used;
             if (read_condition) {
                 try { used = read_condition(); }
                 catch (...) { used.reset(); }
             }
-            // The mark is the one of the condition that the composite is made with (`used`, or the shot's own when `used` is empty).
+            // The mark is the one of the condition that the composite is made with (`used`, or the shot's own when `used` is empty), and
+            // the mark read is that one only when it was read for that condition (the condition that the session had read at the press).
             const auto decided = wpd_agent_recalibration_desk_detail::DecidedComposeMarkOf(
-                mark_read, use_written, used, written_revision_sha256, shot.condition_sha256);
+                mark_read, use_written, used, written_revision_sha256, shot.condition_sha256, mark_condition_sha256);
+            work.after_writing = use_written;
             work.mark = decided.mark;
             work.condition_reread = decided.condition_reread;
             work.revision_matches = decided.revision_matches;

@@ -2420,6 +2420,9 @@ void AddOutOfRangeRevisionOnTopOfTheOneInForce(const fs::path& settings) {
     m2e::WriteFixedCompositeConditionV3(settings / std::string(m2e::kFixedCompositeRevisionFolderName), next);
 }
 
+// The start of the log lines that the desk writes about the composite after a decision.
+const std::string kDecidedLogPrefix = "recalibration_decided_composite ";
+
 // A condition that the window's reader refuses is not the condition that the desk composes with either. The desk reads the condition in force with
 // the reader of the Agent's own capture and of the window (ReadConditionV3InForce, which is SelectFixedComposite), so what that reader refuses is
 // "could not be read" for the desk as well: the pair is made with the condition of the shot, and the result names no revision that the reader
@@ -2480,7 +2483,168 @@ void TestDeskDecidedWithARefusedCondition(std::vector<std::string>& summary) {
         Check(agent.has_value() && agent->fixed_composite_registration.has_value() && agent->fixed_composite_registration->condition_sha256 == at_shot &&
                 agent->fixed_composite_registration->condition_sequence == 1,
             label + ": the desk's composite was made with the condition of the shot, not with the revision that the reader refused");
+        // What the desk says of the condition that it could not read, with the mark of the shot's own condition (the one that its mark was read
+        // for: the session's condition did not move here, so that mark is the composite's): the log says once that the condition in force was not
+        // read, no sentence names a revision (the row `calibration` is the quit's own), and the composite says nothing of the mark because the
+        // shot's own condition is not calibrated by us (notCalibrated). Where the mark is not the shot's, see TestDeskDecidedWithAnUnreadableCondition.
+        const auto log = world.LogCopy();
+        Check(std::count(log.begin(), log.end(), kDecidedLogPrefix + "condition_reread=0") == 1, label + ": the log says once that the condition in force was not read");
+        Check(std::count(log.begin(), log.end(), kDecidedLogPrefix + "condition_revision_matches=0") == 0, label + ": the log does not say that the mark is not the condition's");
+        std::string calibration_text;
+        std::size_t mark_rows = 0;
+        if (world.ticks.composed)
+            for (const auto& row : world.ticks.composed->first.rows) {
+                if (row.kind == "calibration") calibration_text = row.text;
+                if (row.kind == "calibrationMark") ++mark_rows;
+            }
+        Check(calibration_text == RecalibrationQuitText(), label + ": the row `calibration` is the quit's own sentence, not the one of an earlier calibration");
+        Check(mark_rows == 0 && !Exists(world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json"),
+            label + ": the mark of the shot's own condition is notCalibrated and the composite says nothing of it");
         summary.push_back(std::string("desk decided with a refused condition ") + scene.slug + " composite=" + (agent ? agent->jpeg_sha256 : std::string{}));
+    }
+}
+
+// A composite that the flow makes without writing a revision (quit, and a drawing pair that only the deadline stopped) takes the mark that the
+// desk read, and says it. The mark is the composite's only when it was read for the condition that the composite is made with. The composite is made
+// with the condition in force when the composing began, or with the shot's own when the reader refused or could not read it; the mark was read for
+// the condition that the session had read (the facts of the flow). When that is not known to be the same condition, the mark is `unknown`, on the
+// side of "unchecked": the row `calibrationMark`, the record in the drawing's run and the log say so with the sentences that already exist. Output
+// is never stopped: the composite is made in every scene.
+//
+// The scenes put a stand-in mark under the desk (DriveOptions::first_mark) and move the session's condition by hand: the facts' condition and a
+// new reading of the mark, the two things the host does when the session reads another condition.
+void TestDeskDecidedWithAnUnreadableCondition(std::vector<std::string>& summary) {
+    enum class Way { quit, stopped_drawing };
+    struct Scene {
+        const char* slug;
+        const char* words;
+        Way way;
+        bool unreadable;                              // another tool wrote a revision beyond the range: the desk's reader refuses the settings
+        bool session_moved;                           // the session had read another condition than the shot's, and the mark was read again for it
+        bool session_condition_unknown;               // the session names no condition
+        RecalibrationMarkState stand_in;              // what the desk's reader of the mark answers
+        std::optional<RecalibrationMarkState> says;   // the state that the composite carries; none: it says nothing of the mark
+        std::size_t reread_lines;                     // lines "condition_reread=0"
+        std::size_t matches_lines;                    // lines "condition_revision_matches=0"
+    };
+    using M = RecalibrationMarkState;
+    const std::array<Scene, 9> scenes{{
+        {"moved-unreadable", "quit, the session moved to another condition, the condition in force cannot be read", Way::quit, true, true, false, M::checked, M::unknown, 1, 0},
+        {"moved-unreadable-stopped", "stopped drawing, the session moved to another condition, the condition in force cannot be read", Way::stopped_drawing, true, true, false,
+            M::checked, M::unknown, 1, 0},
+        {"moved-readable", "quit, the session moved to another condition, the condition in force is read", Way::quit, false, true, false, M::checked, M::unknown, 0, 1},
+        {"unknown-session-unreadable", "quit, the session names no condition, the condition in force cannot be read", Way::quit, true, false, true, M::checked, M::unknown, 1, 0},
+        {"unmoved-unreadable-checked", "quit, the mark was read for the shot's condition (checked), the condition in force cannot be read", Way::quit, true, false, false,
+            M::checked, std::nullopt, 1, 0},
+        {"unmoved-unreadable-unchecked", "quit, the mark was read for the shot's condition (unchecked), the condition in force cannot be read", Way::quit, true, false, false,
+            M::unchecked, M::unchecked, 1, 0},
+        {"unmoved-unreadable-unchecked-stopped", "stopped drawing, the mark was read for the shot's condition (unchecked), the condition in force cannot be read",
+            Way::stopped_drawing, true, false, false, M::unchecked, M::unchecked, 1, 0},
+        {"unmoved-readable-checked", "quit, the condition in force is read and is the shot's, the mark was read for it (checked)", Way::quit, false, false, false,
+            M::checked, std::nullopt, 0, 0},
+        {"unmoved-readable-unchecked", "quit, the condition in force is read and is the shot's, the mark was read for it (unchecked)", Way::quit, false, false, false,
+            M::unchecked, M::unchecked, 0, 0},
+    }};
+    unsigned number = 1800;
+    for (const auto& scene : scenes) {
+        const std::string label = scene.words;
+        DriveOptions options;
+        options.first_mark = scene.stand_in;
+        DriveWorld world(number, options);
+        number += 2;
+        const std::string at_shot = world.ConditionAtShot();
+        Check(!at_shot.empty(), label + ": the shots are taken under a condition v3");
+        std::optional<WpdAgentCalibrationShot> deadline_shot;
+        if (scene.way == Way::quit) {
+            Check(world.ToResult(), label + ": the result is reached");
+        } else {
+            Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), label + ": the first shot is asked for");
+            world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+            Check(world.PressShoot(RecalibrationShot::drawing), label + ": the second shot is asked for");
+            deadline_shot = world.Shot(WpdAgentCapturePurpose::calibration_drawing);
+            deadline_shot->end = WpdAgentCalibrationShotEnd::stopped_after_originals;
+            deadline_shot->past_deadline = true;
+        }
+        if (scene.unreadable) {
+            try {
+                AddOutOfRangeRevisionOnTopOfTheOneInForce(world.Settings());
+            } catch (const std::exception& error) {
+                Check(false, label + ": the settings could not be changed: " + error.what());
+            }
+        }
+        Check(ReadConditionV3InForce(world.Settings(), ps::Hash()).has_value() == !scene.unreadable,
+            label + (scene.unreadable ? ": the desk's reader refuses the condition in force" : ": the desk's reader reads the condition in force"));
+        // The shot is taken: from here the session's own condition moves, as the host's facts say it.
+        if (scene.session_moved) world.facts.flow.condition_sha256 = std::string(64, 'b');
+        if (scene.session_condition_unknown) world.facts.flow.condition_sha256.clear();
+        if (scene.session_moved || scene.session_condition_unknown) world.desk->RefreshMark();
+        if (scene.way == Way::quit) {
+            Check(world.PressDecide(RecalibrationDecision::quit), label + ": quit is taken");
+        } else {
+            if (world.desk->ShotEnded(*deadline_shot, world.facts)) ++world.ticks.resume_live;
+            Check(world.desk->Phase() == RecalibrationPhase::composing, label + ": the pair is composed, not calculated");
+        }
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends after the composite");
+        Check(!world.ticks.condition_written, label + ": the desk says that it wrote no revision");
+        // Output is not stopped: the composite is made, with the condition of the shot when the reader could not read, and offered for output.
+        const auto purpose = scene.way == Way::quit ? WpdAgentCapturePurpose::calibration_decided : WpdAgentCapturePurpose::calibration_drawing;
+        Check(world.ticks.composed.has_value() && world.ticks.composed->second == purpose && world.ticks.composed->first.kind == WpdAgentV3ResultKind::Composite,
+            label + ": a composite is made, for the purpose of the flow's end");
+        if (!world.ticks.composed) continue;
+        const auto& result = world.ticks.composed->first;
+        Check(std::find(result.choices.begin(), result.choices.end(), WpdAgentV3Choice::Output) != result.choices.end(), label + ": the composite can be output");
+        const auto agent = AgentCompositeReview(world);
+        Check(agent.has_value() && agent->fixed_composite_registration.has_value() && agent->fixed_composite_registration->condition_sha256 == at_shot &&
+                agent->fixed_composite_registration->condition_sequence == 1,
+            label + ": the composite was made with the condition of the shot");
+        // The rows: the mark is the shared sentence of an unchecked calibration with no new sentence; the row `calibration` is the flow's own,
+        // never the sentence of an earlier calibration after a writing; no row names a revision.
+        std::size_t mark_rows = 0, revision_rows = 0;
+        std::string mark_text, calibration_text;
+        for (const auto& row : result.rows) {
+            if (row.kind == "calibrationMark") {
+                ++mark_rows;
+                mark_text = row.text;
+            }
+            if (row.kind == "calibration") calibration_text = row.text;
+            if (row.kind == "calibrationRevision") ++revision_rows;
+        }
+        Check(calibration_text == (scene.way == Way::quit ? RecalibrationQuitText() : RecalibrationNotCalibratedText(false)),
+            label + ": the row `calibration` is the sentence of the flow's end");
+        Check(revision_rows == 0, label + ": no row names a revision");
+        Check(mark_rows == (scene.says ? 1U : 0U), label + (scene.says ? ": the row of the mark is there, once" : ": the composite says nothing of the mark"));
+        if (scene.says) Check(mark_text == RecalibrationComposedOnUncheckedRow(*scene.says).value_or(std::string{"-"}), label + ": the row of the mark is the shared sentence");
+        // The record in the drawing's run, and the log.
+        const auto record = world.DrawingRun().Path() / "state" / "composed-on-unchecked-calibration.json";
+        if (scene.says) {
+            Check(Exists(record) && ReadAll(record) == wpd_agent_recalibration_desk_detail::ComposedOnUncheckedRecordText(*scene.says),
+                label + ": the record of the drawing's run says " + std::string(RecalibrationMarkStateCode(*scene.says)));
+        } else {
+            Check(!Exists(record), label + ": no record of an unchecked calibration is kept");
+        }
+        const auto log = world.LogCopy();
+        const std::string said = scene.says ? kDecidedLogPrefix + "composed_on_unchecked=1 mark_state=" + std::string(RecalibrationMarkStateCode(*scene.says)) +
+            " camera_operations=0" : std::string{};
+        std::size_t said_lines = 0, said_any = 0, not_recorded = 0, reread_lines = 0, matches_lines = 0;
+        for (const auto& entry : log) {
+            if (!said.empty() && entry == said) ++said_lines;
+            if (entry.starts_with(kDecidedLogPrefix + "composed_on_unchecked=1")) ++said_any;
+            if (entry == kDecidedLogPrefix + "composed_on_unchecked_record=0") ++not_recorded;
+            if (entry == kDecidedLogPrefix + "condition_reread=0") ++reread_lines;
+            if (entry == kDecidedLogPrefix + "condition_revision_matches=0") ++matches_lines;
+        }
+        Check(said_lines == (scene.says ? 1U : 0U) && said_any == said_lines, label + ": the log says the mark of the composite once, in the window's line, or not at all");
+        Check(not_recorded == 0, label + ": the record could be written");
+        Check(reread_lines == scene.reread_lines, label + ": the log says " + std::to_string(scene.reread_lines) + " time(s) that the condition in force was not read");
+        Check(matches_lines == scene.matches_lines, label + ": the log says " + std::to_string(scene.matches_lines) + " time(s) that the mark is not the condition's");
+        for (const auto& entry : log) {
+            if (!entry.starts_with(kDecidedLogPrefix + "condition_")) continue;
+            Check(std::ranges::all_of(entry, [](char c) { return static_cast<unsigned char>(c) < 0x80; }) && entry.find('/') == std::string::npos &&
+                    entry.find(":\\") == std::string::npos,
+                label + ": the line of the log about the condition holds ASCII words only");
+        }
+        summary.push_back(std::string("desk composed without a writing, ") + scene.slug + " mark=" + (scene.says ? std::string(RecalibrationMarkStateCode(*scene.says)) : std::string{"-"}) +
+            " composite=" + (agent ? agent->jpeg_sha256 : std::string{}));
     }
 }
 
@@ -2639,7 +2803,6 @@ const std::array<MarkCase, 4> kMarkCases{{
     {RecalibrationMarkState::checked, "checked", false},
 }};
 
-const std::string kDecidedLogPrefix = "recalibration_decided_composite ";
 
 // The row, the record and the log of a composite of the flow, for one mark (the rows themselves are CheckDeskCompositeRows).
 void CheckMarkOfFlowComposite(DriveWorld& world, const MarkCase& mark, const std::string& label) {
@@ -2986,6 +3149,7 @@ int main(int argc, char* argv[]) {
         TestDeskDecidedAtTheConditionsOwnPosition(summary);
         TestDeskDecidedAfterTheConditionMoved(summary);
         TestDeskDecidedWithARefusedCondition(summary);
+        TestDeskDecidedWithAnUnreadableCondition(summary);
         TestDeskRetake();
         TestDeskAbort();
         TestDeskStoppedDrawing(summary);
