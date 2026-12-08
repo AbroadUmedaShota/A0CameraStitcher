@@ -738,7 +738,7 @@ std::vector<Scenario> Scenarios() {
     return all;
 }
 
-// The scenes after the eleven, run on both sides like the eleven. The first two are design 5(b), the Agent's side of the block, written from the rules
+// The scenes after those of Scenarios(), run on both sides like them. The first two are design 5(b), the Agent's side of the block, written from the rules
 // that tests/d810_settings_write_tests.cpp holds for the controller (ChosenRelease, RereadReleases): a write that did not take blocks capture as a
 // mismatch; a reread that reads every planned value on its camera releases it; a reread that cannot read an item changes nothing; a new plan
 // may be made while a mismatch holds (only an unknown, unconfirmed or unreadable block refuses one). The other three hold what the Agent has to
@@ -2037,7 +2037,7 @@ void CheckSceneOutcome(const Scenario& scene, const Outcome& out) {
     ExplainFailedScene(out, failures_before);
 }
 
-// Design 5(b) on the development side, past the eleven: the block after the presses the scenes name (released by the planned values, kept by an
+// Design 5(b) on the development side, past the scenes of Scenarios(): the block after the presses the scenes name (released by the planned values, kept by an
 // item that cannot be read), the confirmation that a fixing plan is offered while a mismatch holds, and what the bodies were left with.
 // The expectations are in FollowUps(), written from the rules of the controller.
 void DevFollowUps() {
@@ -2061,7 +2061,7 @@ void DevLiveScenes() {
 void DevScenes() {
     const auto scenarios = Scenarios();
     const auto& outcomes = DevOutcomes();
-    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 11, "the catalog has its eleven scenes");
+    Expect(scenarios.size() == outcomes.size() && scenarios.size() == 15, "the catalog has its fifteen scenes");
     for (std::size_t i = 0; i < scenarios.size() && i < outcomes.size(); ++i) {
         const int failures_before = failures;
         const auto& want = scenarios[i].wanted;
