@@ -427,7 +427,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 決めた後（`use`・`useUnchecked`・`quit`）の合成: `composing` を経て `ended`・`kind` は `composite`（`output`・`retake`）。結果の行に `calibration`（どの決めの後の合成か）を置き、印が `unchecked`・`lineNotMet`・`unknown` の時は `calibrationMark` も置く。この合成は、ライブの位置には当てない（開発用の画面と同じ）。合成に使う校正は、どの決めでも合成を始めた時に有効な改訂（開発用の画面と同じ）。図面を撮った時の改訂のままなら撮った時の位置、校正を使って改訂が替わった時は新しい校正の位置（基準の姿勢・紙の面なし。手で直した位置は捨てる）を渡して作る（開発用の画面と同じ）
 - 校正の元の組（マットの組）のメモリの札（`runId`・原画像の SHA-256・撮った時の条件と登録の地図の SHA-256）は、`state` に出さない
 
-結果の行の `calibration`・`calibrationMark` の順と、16 行の上限で落とさない扱いは、下の「結果の行」。
+結果の行の `calibrationMark`・`calibration`・`calibrationRevision` の順と、16 行の上限で落とさない扱いは、下の「結果の行」。
 
 ### `PressNotAllowed` の `code`
 
@@ -555,12 +555,12 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 1. `result`: 結果の 1 行（写真から位置を直した時は、そう言う文）
 2. `unconfirmed`: 「未確認　この合成はまだ確かめていません（校正が正式ではありません）」。`state` の `composite.rows` の先頭の行と同じ文と種類。承認済みの rig profile ができるまで、合成の画像はいつも未確認と言う。合成の画像を持つ結果（`kind` が `composite`）に必ず 1 つあり、持たない結果（`originalsOnly`・`none`）には無い。Agent の撮影の係が書き、client は文を作らずにそのまま出す。校正の印とは別の意味（承認された profile の合成ではない事）で、校正を持つ Agent でも全部の合成に付ける
 3. `calibrationMark`: 校正（任意）を持つ Agent だけ。校正の印が `unchecked`・`lineNotMet`・`unknown` の時だけ 1 行（確かめていない校正で作った合成である事）。`kind` が `composite` の結果にだけ置く。`CapturePair` の撮影は押した時の印（押す直前に固める）、校正の流れの合成は合成を始めた時の印
-4. `calibration`: 校正（任意）を持つ Agent だけ。校正の流れの合成（決めた後の合成と、期限か止めだけが立った図面の組の合成）にだけ 1 行。校正の流れが言う一言（「校正はしませんでした」・どの決めの後の合成か）。決めた後の合成が、流れが見込んだ改訂（書いた改訂、書かなかった時は図面の撮影の時の改訂）と別の改訂で作られた時だけ、続けて `calibrationRevision` を 1 行（「図面の写真は、いま有効な校正（改訂 N）で合成しました。」）。結果の行の上限で落ちるのは `registration` 以降と同じ後ろの側（先頭の 4 行には数えない）
+4. `calibration`: 校正（任意）を持つ Agent だけ。校正の流れの合成（決めた後の合成と、期限か止めだけが立った図面の組の合成）にだけ 1 行。校正の流れが言う一言（「校正はしませんでした」・どの決めの後の合成か）。決めた後の合成が、流れが見込んだ改訂（書いた改訂、書かなかった時は図面の撮影の時の改訂）と別の改訂で作られた時だけ、続けて `calibrationRevision` を 1 行（「図面の写真は、いま有効な校正（改訂 N）で合成しました。」）。`calibrationRevision` は `calibration` と同じ順位で、`calibration` の直後に置く。上限で落ちるのは `registration` 以降と同じ後ろの側で、`calibrationRevision` は落とさない（`calibration` と同じく、入れる時に満杯なら後ろの行を 1 行落として入れる。Agent のログは、入ったかどうかを `composed_on_another_revision=1`（入らなければ続けて `row_added=0`）で言う）
 5. `registration`: 開発用の画面の「状態の行」と同じ文を 1 文ずつ（位置合わせの段、渡された位置と写真の直し、B の姿勢と紙面、ゲート、判定と警告の数、時間で省いた段）。文が取り決めの規則に合わない行は出さない
 6. `tolerance`: 警告の許容
 7. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
 
-行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）で、設定の警告の行（`settingsWarning`）が 1 行付くと 15 行。校正の 2 行（`calibrationMark`・`calibration`）が付くと 16 行、さらに `settingsWarning` で 17 行になる。上限で落ちるのは後ろに付く行（`registration` 以降と `settingsWarning`）で、先頭の 4 行（`result`・`unconfirmed`・`calibrationMark`・`calibration`。後ろの 2 つは無い事がある）は落とさない。※要確認: `unconfirmed`（「校正が正式ではありません」）と `calibrationMark`（「確かめていない校正で作った」）は、どちらも「未確認」の語を使う。言い方が重なって見えないかは、実機の前に文の表で見直す
+行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）で、設定の警告の行（`settingsWarning`）が 1 行付くと 15 行。校正の 2 行（`calibrationMark`・`calibration`）が付くと 16 行、さらに `settingsWarning` で 17 行になる。決めた後の合成が、流れの見込んだ改訂と別の改訂で作られた時は、`calibrationRevision` が 1 行付く（`calibration` の直後）ので、最も多い時は 17 行（`settingsWarning` があれば 18 行）。上限で落ちるのは後ろに付く行（`registration` 以降と `settingsWarning`）で、先頭の 5 行（`result`・`unconfirmed`・`calibrationMark`・`calibration`・`calibrationRevision`。後ろの 3 つは無い事がある）は落とさない。足りない分だけ、後ろの行から 1 行ずつ落とす（17 行なら 1 行、18 行なら 2 行）。※要確認: `unconfirmed`（「校正が正式ではありません」）と `calibrationMark`（「確かめていない校正で作った」）は、どちらも「未確認」の語を使う。言い方が重なって見えないかは、実機の前に文の表で見直す
 
 #### `record`
 

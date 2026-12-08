@@ -232,35 +232,39 @@ inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, 
     rows.push_back({std::string(RecalibrationRowKindCode(kind)), std::move(fitted)});
 }
 
-// The place of a row of a composite's result. The four rows that the limit of the rows never drops come first, in this order: result,
-// unconfirmed, calibrationMark, calibration (R0 invariant 7). Every other row comes after them.
+// The place of a row of a composite's result. The rows that the limit of the rows never drops come first, in this order: result,
+// unconfirmed, calibrationMark, calibration (R0 invariant 7), then calibrationRevision, which says which revision the composite was made
+// with and stands on the same place as calibration (after it). Every other row comes after them.
 [[nodiscard]] inline int ResultRowRank(std::string_view kind) noexcept {
     if (kind == "result") return 0;
     if (kind == "unconfirmed") return 1;
     if (kind == "calibrationMark") return 2;
-    if (kind == "calibration") return 3;
+    if (kind == "calibration" || kind == "calibrationRevision") return 3;
     return 4;
 }
 
-// A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the four kept kinds goes to its place among
+// A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the kept kinds goes to its place among
 // them; when the list is full, the last row that may be dropped makes room for it. Any other row goes at the end while there is room.
-inline void AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
+// True when the row was placed; false when the sentence was refused by the pipe's rules or the list had no room for it.
+inline bool AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
-    if (fitted.empty()) return;
+    if (fitted.empty()) return false;
     const int rank = ResultRowRank(kind);
     if (rank == 4) {
-        if (result.rows.size() < kWpdAgentV3MaxRows) result.rows.push_back({std::string(kind), std::move(fitted)});
-        return;
+        if (result.rows.size() >= kWpdAgentV3MaxRows) return false;
+        result.rows.push_back({std::string(kind), std::move(fitted)});
+        return true;
     }
     if (result.rows.size() >= kWpdAgentV3MaxRows) {
         const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
             [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4; });
-        if (droppable == result.rows.rend()) return;
+        if (droppable == result.rows.rend()) return false;
         result.rows.erase(std::next(droppable).base());
     }
     const auto place = std::find_if(result.rows.begin(), result.rows.end(),
         [rank](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) > rank; });
     result.rows.insert(place, WpdAgentV3Row{std::string(kind), std::move(fitted)});
+    return true;
 }
 
 // ---- A composite made while the calibration in force was unchecked (ADR-0048, using it in the camera app, 4) ----
@@ -582,8 +586,10 @@ public:
                 // A composite made with a revision that is not the one the flow went by (another tool wrote a revision while the result was on
                 // the screen, or the read-back of the confirmation failed after its revision was placed) says which revision it was made with.
                 if (work.revision_row) {
-                    wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibrationRevision", std::move(*work.revision_row));
-                    Log("recalibration_decided_composite composed_on_another_revision=1");
+                    const bool added =
+                        wpd_agent_recalibration_desk_detail::AddResultRow(result, "calibrationRevision", std::move(*work.revision_row));
+                    Log(added ? "recalibration_decided_composite composed_on_another_revision=1"
+                              : "recalibration_decided_composite composed_on_another_revision=1 row_added=0");
                 }
                 // Only a composite that was made carries the mark (the window's judgement), judged by the condition it was made with; the
                 // worker wrote its record in the run.

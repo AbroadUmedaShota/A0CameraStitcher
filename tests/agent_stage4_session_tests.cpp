@@ -983,7 +983,8 @@ void TestPurposeTable() {
 
 // The four rows that the limit of the rows of a result never drops (V3 document, the rows of a composite of the calibration; R0 invariant 7):
 // result, unconfirmed, calibrationMark and calibration, in this order, whatever the order they were given in; a row of any other kind makes
-// room for them and is not added to a full list.
+// room for them and is not added to a full list. The row that says which revision the composite was made with (calibrationRevision) is kept
+// the same way, right after calibration, and the answer of AddResultRow says whether a row was placed.
 void TestResultRowsKeptAtTheLimit() {
     namespace desk = wpd_agent_recalibration_desk_detail;
     const auto filler = [](std::size_t index) {
@@ -1018,6 +1019,37 @@ void TestResultRowsKeptAtTheLimit() {
         Check(stayed == others - 3, "three of the other rows made room for the three kept rows");
         for (std::size_t i = 0; i < stayed; ++i)
             Check(result.rows[kept.size() + i].text == filler(i), "the other rows that stay are the first ones, in their order");
+    }
+    // The row calibrationRevision is given after calibration and before the mark in the compose order of the desk (calibration, calibrationRevision,
+    // calibrationMark); a full list of the longest composite (result, unconfirmed and fourteen others) keeps all five kept rows and drops the
+    // last three of the others, and a row of another kind given after them is not added (its answer is false).
+    {
+        const std::vector<std::string> kept_with_revision{"result", "unconfirmed", "calibrationMark", "calibration", "calibrationRevision"};
+        const auto revision_sentence = RecalibrationComposedOnInForceRevisionText(3);
+        WpdAgentV3Result result;
+        result.kind = WpdAgentV3ResultKind::Composite;
+        result.rows.push_back({"result", "合成しました"});
+        result.rows.push_back({"unconfirmed", "位置は未確認です"});
+        for (std::size_t i = 0; result.rows.size() < kWpdAgentV3MaxRows; ++i) result.rows.push_back({"registration", filler(i)});
+        Check(result.rows.size() == kWpdAgentV3MaxRows, "the list of the longest composite is full before the rows of the calibration");
+        Check(desk::AddResultRow(result, "calibration", RecalibrationNotCalibratedText(false)), "a full list gives room to the row calibration");
+        Check(desk::AddResultRow(result, "calibrationRevision", revision_sentence), "a full list gives room to the row calibrationRevision");
+        Check(desk::AddComposedOnUncheckedRow(result, RecalibrationMarkState::unchecked), "the mark is given to the full composite");
+        Check(!desk::AddResultRow(result, "registration", "あとから足した知らせ"), "a row of another kind is not added to the full list");
+        Check(result.rows.size() == kWpdAgentV3MaxRows, "the result stays at the limit of the rows");
+        for (std::size_t i = 0; i < kept_with_revision.size(); ++i)
+            Check(result.rows[i].kind == kept_with_revision[i], "the five kept rows come first, in their order, the revision after calibration");
+        Check(result.rows[4].text == revision_sentence, "the row calibrationRevision keeps its sentence");
+        for (std::size_t i = kept_with_revision.size(); i < result.rows.size(); ++i)
+            Check(result.rows[i].text == filler(i - kept_with_revision.size()), "the other rows that stay are the first ones, in their order");
+        // The row stands after the kept rows and before the others when the list has room, too.
+        WpdAgentV3Result roomy;
+        roomy.kind = WpdAgentV3ResultKind::Composite;
+        roomy.rows.push_back({"result", "合成しました"});
+        roomy.rows.push_back({"unconfirmed", "位置は未確認です"});
+        roomy.rows.push_back({"registration", filler(0)});
+        Check(desk::AddResultRow(roomy, "calibrationRevision", revision_sentence) && roomy.rows.size() == 4 &&
+            roomy.rows[2].kind == "calibrationRevision" && roomy.rows[3].kind == "registration", "the row calibrationRevision goes before the other rows");
     }
     // The mark is given only to a composite that was made, and only on the side of unchecked.
     for (const auto mark : {RecalibrationMarkState::checked, RecalibrationMarkState::not_calibrated}) {
