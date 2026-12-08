@@ -811,4 +811,15 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     return result;
 }
 
+// The compose of the drawing's pair that the Agent's main gives the calibration desk (WpdAgentRecalibrationCompose): the composite of the
+// decided calibration, made with the setup of DecidedComposeSetup and with no verified_review (the decided composite is not given to the live
+// view, ShouldApplyVerifiedReview). The main and the tests of the desk both give this one function, so that the compose the tests run is the
+// compose the Agent runs.
+[[nodiscard]] inline WpdAgentV3Result ComposeDecidedCalibrationPair(const WpdAgentCalibrationShot& shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
+    std::optional<WpdAgentV3SeamView>& seam_view) {
+    WpdAgentStillCaptureBoundaries io;
+    return ComposeCalibrationPair(shot, DecidedComposeSetup(shot.setup, used_condition), deadline, io, seam_view);
+}
+
 } // namespace a0::phase0::experimental
