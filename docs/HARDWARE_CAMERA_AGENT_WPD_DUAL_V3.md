@@ -187,7 +187,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 撮影用アプリの撮影結果の［詳細確認（継ぎ目・原寸）］の窓が見る物。最後に保存した合成（保存 JPEG）の大きさ・継ぎ目の列・「継ぎ目へ」の点・原寸で並べる上中下の 3 つの範囲・升・題・案内・数字の行・ボタンと案内の文を、共有の部品 `SeamView`（`seam_view.hpp`。検査用の窓 StillReview と同じ関数）が 1 回だけ作り、Agent が載せる。WPF は渡された列・範囲・文で保存 JPEG を描くだけで、位置も文も作らない。画像は線で運ばず、結果の画像と同じく `runId` から置き場のパスを作って SHA-256 と大きさで確かめてから開く。
 
-操作 `seamView` は、その答えを持つ Agent だけが受ける。持たない Agent は `UnsupportedOperation` で断る（見本 `seam-view-unsupported`）。押下は無い（新しい押下も断りの符号も作らない）。`hello`・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個、断りの符号は 21 個のまま）。撮影結果の形も変えない。WPF は最初の `seamView` が `UnsupportedOperation` なら入口を出さない。今の製品の Agent は、この操作を `UnsupportedOperation` で断る（答えを作る session は後の票 A3 で足す ※未実装）。
+操作 `seamView` は、その答えを持つ Agent だけが受ける。持たない Agent は `UnsupportedOperation` で断る（見本 `seam-view-unsupported`）。押下は無い（新しい押下も断りの符号も作らない）。`hello`・断りの符号の表・`state.presses[]` に入らない（表は上の 11 個と 17 個、断りの符号は 21 個のまま）。撮影結果の形も変えない。WPF は最初の `seamView` が `UnsupportedOperation` なら入口を出さない。今の製品の Agent の session はこの操作を持つ（`SupportsSeamView()` は常に真で、dispatcher は `session.SeamView()` の答えをそのまま返す）。`UnsupportedOperation` で断るのは、この操作を持たない session で組んだ Agent だけ。答えは撮影が合成を保存して確かめた後に 1 回だけ作り（`MakeSeamViewAnswer`）、撮影が動いている間・結果が無い時・答えの `runId` が今の結果と合わない時は `present` 偽で返す（コードを読んだ。※未実行）。
 
 `seamView` の `payload` は `{}`。欄を足した要求は `UnexpectedField` で断る（見本 `seam-view-extra-field`）。答えの `resultCode` は `SeamView`。見る合成が無い時の `payload` は `present` 偽の 1 欄だけ（見本 `seam-view-absent`）。ある時の `payload` は次の欄（見本 `seam-view-available`・`seam-view-unavailable`）。
 
@@ -210,7 +210,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - `seam.available` が偽の時（線形 feather で継ぎ目の列の記録が無い合成、範囲を切れない合成）: `reason`（空でない文）だけ。列・点・範囲は無い。窓は開き、倍率と移動は使えて、継ぎ目へ・継ぎ目の線・上中下は押せない
 - 4 台（2×2）が決まるまでは、`seam` は 1 つ。広げる時は版を改める。撮影用アプリと Agent は一緒に出すので、版をまたぐ互換は考えない（※仮定）
 
-欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時は、`present` 偽で返す（※仮定。写す側は後の票 A3）。
+欄の名前と並びは、共有の `SeamView`（`usable`・`width`・`height`・`seam_available`・`unavailable_reason`・`column`・`point`・`crops`・`cell`・`title`・`help`・`summary`・`lines`・`labels`・`notices`）から機械的に写した物。`usable` が偽の時、Agent は答えを作らず（`MakeSeamViewAnswer` が空を返す）、`present` 偽で返す。答えの文が決まりを外れた時と作る途中で例外が出た時も同じで、撮影の結果は変えない（写す側は `wpd_camera_agent_v3_capture.hpp` に入っている。コードを読んだ。※未実行）。
 
 - 文は全部、共有の部品が作った物をそのまま載せる（Agent の通信の層でも WPF でも文を作らない）。文は台の名前（`CAM-A` など）を入れない（`IsWpdAgentV3DisplayText` の決まり）。時刻・日付・パス・識別子・run id の形も入れない。1 つの文は 512 バイトまで、並び（`help`・`summary`・`lines`）は 16 まで、答え全体は 1 MiB まで。上限は変えない。文が決まりを外れると答え全体が書けない（Agent は `AgentFailure`）ので、Agent は文を `FitPipeText` に通してから渡す
 - `summary` の 1 行目（ADR-0050 (b)）: 見る合成は固定の合成条件で描いた未確認の合成なので、窓の上に必ず「未確認」と出す。文は新しく作らず、ライブの合成の帯と撮影結果の `unconfirmed` の行が呼ぶ `AgentUnconfirmedRowText()` を共有の `MakeSeamView` が 1 行目に置く（帯・結果・窓の 3 か所が同じ関数）。継ぎ目を見られない答え（`seam.available` 偽）にも置く。`present` が真の答えで 1 行目がこの文でない（空・2 行目以降にある・別の文）時は、Agent は答えを書かず（書く側の検査 `CheckWpdAgentV3SeamView`）、C++ の読み手も不正な応答にする。撮影用アプリ（C#）は文を知らず、見本の `summary` の 1 行目をそのまま窓の上に出す。検査用の窓 StillReview の題・文・行は変えない（開発用の窓に「未確認」を出すかは別の話）。1 行足すので `summary` は 2 行で、上限の 16 に当たらない

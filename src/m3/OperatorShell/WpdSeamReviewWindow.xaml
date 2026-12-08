@@ -52,6 +52,9 @@
             <Button x:Name="SeamReview_ToSeam" Content="{Binding Labels.ToSeam}" Command="{Binding ToSeamCommand}"
                     Style="{StaticResource ModeButton}"
                     AutomationProperties.AutomationId="SeamReviewToSeam" />
+            <Button x:Name="SeamReview_SeamLine" Content="{Binding SeamLineLabel}" Command="{Binding ToggleSeamLineCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsSeamLineVisible}"
+                    AutomationProperties.AutomationId="SeamReviewSeamLine" />
             <Button x:Name="SeamReview_Crops" Content="{Binding CropsLabel}" Command="{Binding ToggleCropsCommand}"
                     Style="{StaticResource ModeButton}" Tag="{Binding IsCropsShown}"
                     AutomationProperties.AutomationId="SeamReviewCrops" />
@@ -83,17 +86,24 @@
                           PreviewMouseLeftButtonUp="OnDragEnd" LostMouseCapture="OnDragLost"
                           AutomationProperties.Name="{Binding Title}">
                 <Grid>
-                    <Image x:Name="SeamReview_Picture" Source="{Binding Image}" Stretch="Fill"
-                           Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                           UseLayoutRounding="True" SnapsToDevicePixels="True"
-                           RenderOptions.BitmapScalingMode="{Binding ScalingMode}"
-                           Visibility="{Binding IsPictureShown, Converter={StaticResource BoolToVisibility}}"
-                           AutomationProperties.Name="{Binding Title}">
-                        <Image.LayoutTransform>
+                    <!-- The scale is on the layer, so the seam line over the picture scales with it and cannot drift from a pixel. -->
+                    <Grid x:Name="SeamReview_PictureLayer" Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Visibility="{Binding IsPictureShown, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.LayoutTransform>
                             <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
-                        </Image.LayoutTransform>
-                    </Image>
+                        </Grid.LayoutTransform>
+                        <Image x:Name="SeamReview_Picture" Source="{Binding Image}" Stretch="Fill"
+                               UseLayoutRounding="True" SnapsToDevicePixels="True"
+                               RenderOptions.BitmapScalingMode="{Binding ScalingMode}"
+                               AutomationProperties.Name="{Binding Title}" />
+                        <!-- Drawn over the screen only: the picture, the saved file and the export never carry it. -->
+                        <Line x:Name="SeamReview_Line" X1="{Binding SeamLineX}" X2="{Binding SeamLineX}"
+                              Y1="0" Y2="{Binding ImageHeight}" Stroke="#FF00FF" StrokeThickness="{Binding SeamLineThickness}"
+                              HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                              SnapsToDevicePixels="True" UseLayoutRounding="False"
+                              Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
                     <ItemsControl x:Name="SeamReview_Crops_Sheet" ItemsSource="{Binding Crops}"
                                   HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8"
                                   Visibility="{Binding IsCropsShown, Converter={StaticResource BoolToVisibility}}">
@@ -106,11 +116,17 @@
                             <DataTemplate>
                                 <StackPanel Width="{Binding CellWidthUnits}" Margin="{Binding CellMargin}">
                                     <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <Image Source="{Binding Image}" Stretch="Fill" HorizontalAlignment="Left"
-                                           Width="{Binding WidthUnits}" Height="{Binding HeightUnits}"
-                                           UseLayoutRounding="True" SnapsToDevicePixels="True"
-                                           RenderOptions.BitmapScalingMode="NearestNeighbor"
-                                           AutomationProperties.Name="{Binding Label}" />
+                                    <Grid HorizontalAlignment="Left" Width="{Binding WidthUnits}" Height="{Binding HeightUnits}">
+                                        <Image Source="{Binding Image}" Stretch="Fill"
+                                               UseLayoutRounding="True" SnapsToDevicePixels="True"
+                                               RenderOptions.BitmapScalingMode="NearestNeighbor"
+                                               AutomationProperties.Name="{Binding Label}" />
+                                        <Line X1="{Binding SeamLineX}" X2="{Binding SeamLineX}"
+                                              Y1="0" Y2="{Binding HeightUnits}" Stroke="#FF00FF" StrokeThickness="{Binding SeamLineThickness}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                                              SnapsToDevicePixels="True" UseLayoutRounding="False"
+                                              Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
+                                    </Grid>
                                 </StackPanel>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

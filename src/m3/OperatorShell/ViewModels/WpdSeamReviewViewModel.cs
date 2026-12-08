@@ -40,6 +40,18 @@ internal static class WpdSeamReviewScale
             Math.Max(1, viewportHeight - FitMargin) / height));
     }
 
+    /// <summary>
+    /// Where the seam line is drawn across a picture of the saved composite, in the units of that picture before any scale: the middle of
+    /// the seam column's pixel, as the development review window draws it ((column + 0.5) times the scale, still_review_main.cpp, PaintSeam).
+    /// </summary>
+    internal static double SeamLineCenter(int column, double dpiScale) => ToUnits(column + 0.5, dpiScale);
+
+    /// <summary>
+    /// The stroke thickness, in the units of the picture before the zoom, that is one device pixel on the screen: the development window's
+    /// seam line is a pen of one device pixel at every zoom. The zoom is the factor the picture is drawn at (1 for 100%).
+    /// </summary>
+    internal static double LineThickness(double dpiScale, double zoom) => 1.0 / (dpiScale * zoom);
+
     /// <summary>The scroll offset that puts a point of the picture, given in picture pixels, in the middle of the viewport.</summary>
     internal static double CenteredOffset(double pointPixels, double dpiScale, double zoom, double viewport, double scrollable) =>
         Math.Clamp(ToUnits(pointPixels, dpiScale) * zoom - viewport / 2, 0, Math.Max(0, scrollable));
@@ -58,6 +70,7 @@ public sealed class WpdSeamReviewCropViewModel : ObservableObject
     private readonly int _index;
     private double _dpiX = 1;
     private double _dpiY = 1;
+    private bool _seamLineVisible;
 
     internal WpdSeamReviewCropViewModel(WpdV3SeamViewCrop crop, WpdV3SeamViewCell cell, int index, BitmapSource source)
     {
@@ -78,6 +91,15 @@ public sealed class WpdSeamReviewCropViewModel : ObservableObject
     /// <summary>The seam column inside the crop. Kept for the seam line that is drawn over a crop.</summary>
     public int SeamIndex => _crop.SeamIndex;
 
+    /// <summary>Whether the seam line is drawn over this crop; it follows the window's seam line.</summary>
+    public bool IsSeamLineVisible => _seamLineVisible;
+
+    /// <summary>Where the line crosses the crop: the middle of the seam column's pixel, in the crop's units.</summary>
+    public double SeamLineX => WpdSeamReviewScale.SeamLineCenter(_crop.SeamIndex, _dpiX);
+
+    /// <summary>One device pixel. A crop is always drawn at native size, so the zoom is 1.</summary>
+    public double SeamLineThickness => WpdSeamReviewScale.LineThickness(_dpiX, 1);
+
     public double WidthUnits => WpdSeamReviewScale.ToUnits(_crop.Width, _dpiX);
     public double HeightUnits => WpdSeamReviewScale.ToUnits(_crop.Height, _dpiY);
     public double CellWidthUnits => WpdSeamReviewScale.ToUnits(_cellWidthPixels, _dpiX);
@@ -90,6 +112,12 @@ public sealed class WpdSeamReviewCropViewModel : ObservableObject
         _dpiX = dpiScaleX;
         _dpiY = dpiScaleY;
         OnPropertyChanged(string.Empty);
+    }
+
+    internal void SetSeamLineVisible(bool visible)
+    {
+        _seamLineVisible = visible;
+        OnPropertyChanged(nameof(IsSeamLineVisible));
     }
 }
 
@@ -111,8 +139,10 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
     private readonly RelayCommand _twice;
     private readonly RelayCommand _toSeam;
     private readonly RelayCommand _toggleCrops;
+    private readonly RelayCommand _toggleSeamLine;
     private WpdSeamReviewMode _zoomMode = WpdSeamReviewMode.Fit;
     private bool _cropsShown;
+    private bool _seamLineShown;
     private string _notice;
     private double _dpiX = 1;
     private double _dpiY = 1;
@@ -133,6 +163,7 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
         _twice = new RelayCommand(() => ChooseZoom(WpdSeamReviewMode.Twice));
         _toSeam = new RelayCommand(GoToSeam, () => SeamAvailable);
         _toggleCrops = new RelayCommand(ToggleCrops, () => SeamAvailable);
+        _toggleSeamLine = new RelayCommand(ToggleSeamLine, () => SeamAvailable);
     }
 
     /// <summary>
@@ -218,6 +249,21 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
     /// <summary>Nothing is interpolated when a pixel is drawn once or twice; only a picture shrunk to fit is smoothed.</summary>
     public BitmapScalingMode ScalingMode => Zoom >= 1 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality;
 
+    /// <summary>
+    /// The seam line is drawn over the picture on the screen only while a person has asked for it and the Agent says there is a seam
+    /// column. It is never part of the saved composite or of anything exported (#351, #418; ADR-0050 owner's decision 12).
+    /// </summary>
+    public bool IsSeamLineVisible => _seamLineShown && SeamAvailable;
+
+    /// <summary>The seam line's button: the Agent's word for showing it, or for hiding it while it is shown.</summary>
+    public string SeamLineLabel => _seamLineShown ? _labels.SeamHide : _labels.SeamShow;
+
+    /// <summary>Where the line crosses the whole picture, in the picture's units before the zoom (the Agent's column, never recomputed).</summary>
+    public double SeamLineX => WpdSeamReviewScale.SeamLineCenter(_view.Seam.Column, _dpiX);
+
+    /// <summary>One device pixel at the zoom in use, in the picture's units before the zoom.</summary>
+    public double SeamLineThickness => WpdSeamReviewScale.LineThickness(_dpiX, Zoom);
+
     public double CropGapUnits => WpdSeamReviewScale.ToUnits(_view.Cell.Gap, _dpiX);
 
     public ICommand FitCommand => _fit;
@@ -225,6 +271,7 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
     public ICommand TwiceCommand => _twice;
     public ICommand ToSeamCommand => _toSeam;
     public ICommand ToggleCropsCommand => _toggleCrops;
+    public ICommand ToggleSeamLineCommand => _toggleSeamLine;
 
     private double FitFactor => _viewportWidth <= 0 || _viewportHeight <= 0
         ? 1
@@ -248,6 +295,7 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
         _viewportHeight = height;
         OnPropertyChanged(nameof(Zoom));
         OnPropertyChanged(nameof(ScalingMode));
+        OnPropertyChanged(nameof(SeamLineThickness));
     }
 
     /// <summary>Back to what the window shows when it opens.</summary>
@@ -255,6 +303,7 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
     {
         _zoomMode = WpdSeamReviewMode.Fit;
         _cropsShown = false;
+        _seamLineShown = false;
         _notice = _notices.Initial;
         Changed();
     }
@@ -305,6 +354,18 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
         Changed();
     }
 
+    // As the development review window's seam line command (still_review_main.cpp, Command, id 130): the line is switched and nothing
+    // else is. The crops stay when they are shown (only ids 130, 131 and the crops button do not leave them), the scale is kept, and the
+    // line stays on while the scale or the view changes.
+    private void ToggleSeamLine()
+    {
+        if (!SeamAvailable)
+            return;
+        _seamLineShown = !_seamLineShown;
+        _notice = _seamLineShown ? _notices.SeamShown : _notices.SeamHidden;
+        Changed();
+    }
+
     private void LeaveCrops()
     {
         if (!_cropsShown)
@@ -315,8 +376,11 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
 
     private void Changed()
     {
+        foreach (var crop in _crops)
+            crop.SetSeamLineVisible(IsSeamLineVisible);
         OnPropertyChanged(string.Empty);
         _toSeam.NotifyCanExecuteChanged();
         _toggleCrops.NotifyCanExecuteChanged();
+        _toggleSeamLine.NotifyCanExecuteChanged();
     }
 }
