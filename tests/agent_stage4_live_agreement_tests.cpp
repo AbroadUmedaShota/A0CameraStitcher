@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -261,6 +262,38 @@ std::set<std::string> WithoutReview(const std::set<std::string>& names) {
     return kept;
 }
 
+// The name of a hold record that a capture has archived, with the serial in it hidden. The serial is drawn at random by the hold session of each rig
+// (camera_hold.hpp: NewSerial gives a decimal 32-bit number from 1, NextArchiveSequence a decimal 64-bit one, and a record that cannot be read is
+// archived under "unreadable-" and the sequence), so two rigs never archive under the same name. Only that part is hidden: the folder, the alias,
+// the kind of the hold and the extension stay in the name (agent_records.cpp: HoldArchiveFile). Any other name is returned as it is.
+std::string WithoutHoldSerial(const std::string& name) {
+    static const std::regex archived_record(
+        R"(^(holds/(?:cleared|released)/(?:CAM-[A-Z]\.(?:power-cycle|card-check)|registration)\.)((?:unreadable-)?[1-9][0-9]{0,19})(\.json)$)");
+    static const std::regex archived_unknown(R"(^(holds/released/unknown-)([1-9][0-9]{0,19})()$)");
+    std::smatch parts;
+    if (std::regex_match(name, parts, archived_record) || std::regex_match(name, parts, archived_unknown))
+        return parts[1].str() + "<serial>" + parts[3].str();
+    return name;
+}
+
+// The records that a capture keeps, by name with the hold serials hidden, and how many records have each name (two holds can differ only by serial).
+std::map<std::string, std::size_t> KeptRecordCounts(const std::set<std::string>& names) {
+    std::map<std::string, std::size_t> counts;
+    for (const auto& name : WithoutReview(names)) ++counts[WithoutHoldSerial(name)];
+    return counts;
+}
+
+// The names in `from` that `other` has fewer of than `from` (once per record that is missing), each after `mark`.
+std::string MissingFrom(const std::map<std::string, std::size_t>& from, const std::map<std::string, std::size_t>& other, const char* mark) {
+    std::string missing;
+    for (const auto& [name, count] : from) {
+        const auto found = other.find(name);
+        const std::size_t have = found == other.end() ? 0 : found->second;
+        for (std::size_t i = have; i < count; ++i) missing += std::string(" ") + mark + name;
+    }
+    return missing;
+}
+
 void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
     const auto originals = MakeOriginals(scratch / "originals");
     const auto setup = SetupWithCondition(scratch / "settings");
@@ -283,15 +316,13 @@ void TestTheSameCommandsForEveryPurpose(const fs::path& scratch) {
         const auto& run = outcomes[purpose];
         const std::string label = PurposeName(purpose);
         Check(run.operations == pair.operations, label + ": the same commands reach the same bodies in the same order as in a pair capture");
-        const auto kept_here = WithoutReview(run.record_names);
-        const auto kept_by_pair = WithoutReview(pair.record_names);
-        // When the sets differ, the failure names the records: '+' is kept by this purpose only, '-' by the pair capture only.
-        std::string difference;
-        for (const auto& kept : kept_here)
-            if (!kept_by_pair.contains(kept)) difference += " +" + kept;
-        for (const auto& kept : kept_by_pair)
-            if (!kept_here.contains(kept)) difference += " -" + kept;
-        Check(kept_here == kept_by_pair, label + ": the capture keeps the same records, by name, as a pair capture" + difference);
+        // Each rig has its own hold session, which draws the serials of the holds at random: the serial in the name of an archived hold is hidden, and
+        // the number of records under each name is compared (the kind, the alias and the folder of a hold, and every name in a run, stay exact).
+        const auto kept_here = KeptRecordCounts(run.record_names);
+        const auto kept_by_pair = KeptRecordCounts(pair.record_names);
+        // When the records differ, the failure names them: '+' is kept by this purpose only, '-' by the pair capture only.
+        const std::string difference = MissingFrom(kept_here, kept_by_pair, "+") + MissingFrom(kept_by_pair, kept_here, "-");
+        Check(kept_here == kept_by_pair, label + ": the capture keeps the same records, by name, as a pair capture (the serial of a hold aside)" + difference);
         Check(run.completion.result.record.past_deadline == pair.completion.result.record.past_deadline, label + ": the deadline is the same");
 
         // What the purpose changes.
