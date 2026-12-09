@@ -321,6 +321,74 @@ set(focus_camera_admission "gate_.AdmitFocus(*focus,request,Clock::now())")
 set(focus_camera_turn "ProductLiveFocusTurn focus_turn_{gate_};")
 set(focus_camera_between "void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}")
 set(focus_camera_drive "reply=Send(request.Get(),&focus_turn_);")
+# The move of the AF frame (LIVE_AF_AREA_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA; #426). It stands on the focus build and nothing else of this
+# file is loosened for it. In every other build the AF frame's operation code stays forbidden everywhere (the list above and the literal check) and
+# tests/wpd_camera_agent_isolation_strict.cmake refuses its names. In the build with the move the code is allowed in the whole bodies of two fixed
+# functions of wpd_product_live_af_area.hpp and nowhere else, only after every part below holds:
+#   generation  BuildLiveAfAreaRequest: defined once, its whole body is the fixed text af_build_body (the code, two arguments added);
+#   comparison  WpdProductLiveGate::AdmitAfArea: defined once, its whole body is the fixed text af_admit_body (the code and two arguments, the
+#               position of the armed reservation, four fields);
+#   send port   the camera calls AdmitAfArea once, in the one statement of Send that holds the three admissions (af_camera_statement), before
+#               the send guard and the one SendCommand; the move is sent through the one statement af_camera_drive; the worker step is af_camera_between.
+# The comparison with the fixed bodies, the masks and the literal check are those of the focus press (a0_focus_canonical, a0_focus_mask): the
+# two definitions are replaced by neutral words and every other check, the literal check included, runs on what remains.
+if(NOT DEFINED LIVE_AF_AREA_ENABLED)
+    set(LIVE_AF_AREA_ENABLED OFF)
+endif()
+if(LIVE_AF_AREA_ENABLED AND NOT LIVE_FOCUS_ENABLED)
+    message(FATAL_ERROR "wpd camera agent source check: LIVE_AF_AREA_ENABLED needs LIVE_FOCUS_ENABLED")
+endif()
+set(af_build_signature "inline WpdValues BuildLiveAfAreaRequest(DWORD x, DWORD y) {")
+set(af_admit_signature "inline bool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {")
+set(af_build_body [==[
+    auto request = BuildWpdLiveViewOperation(WpdLiveViewOperation::Start);
+    if (request->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, 0x9205) != HRESULT{}) throw std::runtime_error("af area opcode");
+    Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
+    if (request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != HRESULT{}) throw std::runtime_error("af area args");
+    PROPVARIANT value{};
+    value.vt = VT_UI4;
+    value.ulVal = x;
+    if (args->Add(&value) != HRESULT{}) throw std::runtime_error("af area x");
+    value.ulVal = y;
+    if (args->Add(&value) != HRESULT{}) throw std::runtime_error("af area y");
+    return request;
+]==])
+set(af_admit_body [==[
+    const auto refuse = [this] { ++rejected_; return false; };
+    std::lock_guard lock(turn.mutex_);
+    if (&turn.gate_ != this || turn.phase_ != ProductLiveFocusTurn::Phase::ArmedAfArea ||
+        turn.worker_ != std::this_thread::get_id()) return refuse();
+    turn.phase_ = ProductLiveFocusTurn::Phase::Consumed;
+    if (state_ != State::Idle || !started_ || stopped_ || failed_ || now >= turn.deadline_ || !request) return refuse();
+    if (turn.spot_.width < 1 || turn.spot_.height < 1 || turn.spot_.x >= turn.spot_.width || turn.spot_.y >= turn.spot_.height) return refuse();
+    DWORD fields{}, id{}, opcode{}, count{};
+    GUID category{};
+    Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> args;
+    if (request->GetCount(&fields) != HRESULT{} || fields != 4 ||
+        !ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) ||
+        !ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, id) ||
+        category != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.fmtid ||
+        id != WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid ||
+        !ProductLiveUnsigned32(request, WPD_PROPERTY_MTP_EXT_OPERATION_CODE, opcode) ||
+        request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &args) != HRESULT{} ||
+        !args || args->GetCount(&count) != HRESULT{}) return refuse();
+    if (opcode != 0x9205 || count != 2) return refuse();
+    const DWORD expected[]{turn.spot_.x, turn.spot_.y};
+    for (DWORD i = 0; i < 2; ++i) {
+        PROPVARIANT arg{};
+        const bool ok = args->GetAt(i, &arg) == HRESULT{} && arg.vt == VT_UI4 && arg.ulVal == expected[i];
+        PropVariantClear(&arg);
+        if (!ok) return refuse();
+    }
+    ++admitted_;
+    state_ = State::ExecutePending;
+    return true;
+]==])
+set(af_operation_code "0x9205")
+set(af_camera_admission "gate_.AdmitAfArea(*focus,request,Clock::now())")
+set(af_camera_statement "if(drive?(af_area?!gate_.AdmitAfArea(*focus,request,Clock::now()):!gate_.AdmitFocus(*focus,request,Clock::now())):!gate_.Admit(request))")
+set(af_camera_drive "reply=Send(request,&focus_turn_,true);")
+set(af_camera_between "void AfAreaBetweenFrames(){(void)ProductLiveAfAreaStep(focus_turn_,*this);}")
 # 0x90C1 and 0x9204 (the focus codes) and 0x9205 (the move of the AF frame) as decimal numbers.
 set(focus_opcode_values 37057 37380 37381)
 # 0x1016 (SetDevicePropValue, the operation code of the camera settings write) as a decimal number. The word check sees the hexadecimal
@@ -489,6 +557,15 @@ function(a0_focus_mask text out)
     endforeach()
     string(REPLACE "${focus_camera_admission}" "permitted_focus_admission(*focus,request,Clock::now())" text "${text}")
     string(REPLACE "${focus_camera_turn}" "ProductLiveFocusTurn focus_turn_{permitted_focus_gate};" text "${text}")
+    if(LIVE_AF_AREA_ENABLED)
+        foreach(kind build admit)
+            a0_focus_definition("${text}" "${af_${kind}_signature}" "${af_${kind}_body}" definition matches)
+            if(matches)
+                string(REPLACE "${definition}" "permitted_af_${kind}_definition" text "${text}")
+            endif()
+        endforeach()
+        string(REPLACE "${af_camera_admission}" "permitted_af_admission(*focus,request,Clock::now())" text "${text}")
+    endif()
     set(${out} "${text}" PARENT_SCOPE)
 endfunction()
 
@@ -592,9 +669,59 @@ function(a0_focus_site_violations operation gate camera all out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
+# The two places and the send port of the move of the AF frame (the build with it only). afgate: the text of wpd_product_live_af_area.hpp;
+# camera: the text of the product camera; all: every repository line of the unit.
+function(a0_af_site_violations afgate camera all out)
+    set(violations "")
+    a0_body_of("${afgate}" "${af_build_signature}" build)
+    a0_body_of("${afgate}" "${af_admit_signature}" admit)
+    if("${build}" STREQUAL "" OR "${admit}" STREQUAL "")
+        list(APPEND violations "BuildLiveAfAreaRequest or WpdProductLiveGate::AdmitAfArea is not found: the check may be blind")
+    endif()
+    a0_focus_expect_count("${all}" "${af_build_signature}" 1 "the definition of BuildLiveAfAreaRequest in the unit")
+    a0_focus_expect_count("${all}" "${af_admit_signature}" 1 "the definition of WpdProductLiveGate::AdmitAfArea in the unit")
+    a0_focus_definition("${afgate}" "${af_build_signature}" "${af_build_body}" build_definition build_fixed)
+    a0_focus_definition("${afgate}" "${af_admit_signature}" "${af_admit_body}" admit_definition admit_fixed)
+    if(NOT build_fixed)
+        list(APPEND violations "the body of BuildLiveAfAreaRequest is not the fixed one (tests/wpd_camera_agent_source_tests.cmake af_build_body)")
+    endif()
+    if(NOT admit_fixed)
+        list(APPEND violations "the body of WpdProductLiveGate::AdmitAfArea is not the fixed one (tests/wpd_camera_agent_source_tests.cmake af_admit_body)")
+    endif()
+    # The operation code of the move stands twice in the unit: once in each of the two functions.
+    a0_focus_expect_count("${all}" "${af_operation_code}" 2 "the operation code of the move of the AF frame in the unit")
+    a0_focus_expect_count("${build}" "${af_operation_code}" 1 "the operation code of the move in BuildLiveAfAreaRequest")
+    a0_focus_expect_count("${admit}" "${af_operation_code}" 1 "the operation code of the move in AdmitAfArea")
+    a0_count("${build}" "args->Add[ \t\n]*[(]" added)
+    if(NOT added EQUAL 2)
+        list(APPEND violations "BuildLiveAfAreaRequest adds ${added} arguments; two are allowed")
+    endif()
+    # The request is built in one place and admitted in one place: BuildLiveAfAreaRequest stands as its definition and one call (the hook of the
+    # worker step), AdmitAfArea as its declaration, its definition and one call (the camera's Send).
+    a0_count("${all}" "BuildLiveAfAreaRequest[ \t\n]*[(]" builds)
+    if(NOT builds EQUAL 2)
+        list(APPEND violations "BuildLiveAfAreaRequest stands ${builds} times (its definition and one call)")
+    endif()
+    a0_count("${all}" "AdmitAfArea[ \t\n]*[(]" admissions)
+    if(NOT admissions EQUAL 3)
+        list(APPEND violations "AdmitAfArea stands ${admissions} times (its declaration, its definition and one call)")
+    endif()
+    a0_focus_expect_count("${camera}" "${af_camera_admission}" 1 "the camera's admission of the move")
+    a0_focus_expect_count("${all}" "${af_camera_admission}" 1 "the admission of the move in the unit")
+    a0_focus_expect_count("${camera}" "${af_camera_statement}" 1 "the camera's one statement of the three admissions")
+    a0_focus_expect_count("${camera}" "${af_camera_drive}" 1 "the move sent through the one send port")
+    a0_focus_expect_count("${camera}" "${af_camera_between}" 1 "the worker step of the move")
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+
 # Everything the focus build asks of one unit's text: the two places, then the unchanged forbidden words and the literals on what remains.
-function(a0_focus_all_violations operation gate camera all out)
+# afgate: the text of wpd_product_live_af_area.hpp (read in the build with the move of the AF frame only).
+function(a0_focus_all_violations operation gate camera all afgate out)
     a0_focus_site_violations("${operation}" "${gate}" "${camera}" "${all}" violations)
+    if(LIVE_AF_AREA_ENABLED)
+        a0_af_site_violations("${afgate}" "${camera}" "${all}" af_violations)
+        list(APPEND violations ${af_violations})
+    endif()
     a0_focus_mask("${all}" masked)
     a0_check_forbidden("${masked}" forbidden)
     a0_focus_opcode_literals("${masked}" literals)
@@ -1682,6 +1809,19 @@ if(LIVE_FOCUS_ENABLED)
         src/phase0/include/a0/phase0/experimental/wpd_product_live_focus.hpp
         src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp
         src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_session.hpp)
+    # The move of the AF frame: its camera takes the place of the focus camera, and its own headers, the writer of its answer of the protocol
+    # layer and its folder join the table. The standard build and the focus build read none of them.
+    if(LIVE_AF_AREA_ENABLED)
+        set(focus_folder on_af)
+        list(REMOVE_ITEM expected_main_headers src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp)
+        list(APPEND expected_main_headers
+            src/phase0/include/a0/phase0/experimental/live_af_area.hpp
+            src/phase0/include/a0/phase0/experimental/live_af_area_operation.hpp
+            src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_af_area.hpp
+            src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area.hpp
+            src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp
+            src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_session.hpp)
+    endif()
 else()
     set(focus_folder off)
 endif()
@@ -1719,7 +1859,10 @@ if(RECALIBRATION_ENABLED)
         REGEX "^ifstream[|]")
 endif()
 # In the focus build the one send port of the product camera stands in the camera with its turn.
-if(LIVE_FOCUS_ENABLED)
+if(LIVE_AF_AREA_ENABLED)
+    list(TRANSFORM allowed_once REPLACE "^(SendCommand[|]SendCommand[|])src/phase0/include/a0/phase0/experimental/wpd_product_live_camera[.]hpp"
+        "\\1src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp")
+elseif(LIVE_FOCUS_ENABLED)
     list(TRANSFORM allowed_once REPLACE "^(SendCommand[|]SendCommand[|])src/phase0/include/a0/phase0/experimental/wpd_product_live_camera[.]hpp"
         "\\1src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp")
 endif()
@@ -1765,7 +1908,11 @@ list(LENGTH unit_names unit_total)
 if(unit_total LESS 1)
     message(FATAL_ERROR "wpd camera agent source check: no other translation unit of the Agent is given; the check may be blind")
 endif()
-if(LIVE_FOCUS_ENABLED)
+if(LIVE_AF_AREA_ENABLED)
+    # The header of the move defines the gate's entrance of the move (WpdProductLiveGate::AdmitAfArea) as well: a part of the gate too.
+    set(gate_header "/wpd_product_live_(gate|focus|af_area)[.]hpp$")
+    set(camera_header "/wpd_product_live_af_area_camera[.]hpp$")
+elseif(LIVE_FOCUS_ENABLED)
     # The focus turn's header defines the gate's focus entrance (WpdProductLiveGate::AdmitFocus): it is read as a part of the gate.
     set(gate_header "/wpd_product_live_(gate|focus)[.]hpp$")
     set(camera_header "/wpd_product_live_focus_camera[.]hpp$")
@@ -1779,7 +1926,13 @@ a0_join_sections(agent ".*" "${still_headers}" agent_live)
 a0_join_sections(agent ".*" "${gate_header}|${still_headers}" agent_nongate)
 a0_join_sections(agent "${camera_header}" "<none>" agent_camera)
 a0_join_sections(product ".*" "<none>" product_all)
-a0_join_sections(product ".*" "${gate_header}" product_nongate)
+if(LIVE_AF_AREA_ENABLED)
+    # The scope header of the AF frame build reads the session chain, which reads the still headers: they hold the capture gate's own Admit
+    # and gate_, as in the Agent unit above. Only this build leaves them out of the product path's non-gate text; the other builds read it whole.
+    a0_join_sections(product ".*" "${gate_header}|${still_headers}" product_nongate)
+else()
+    a0_join_sections(product ".*" "${gate_header}" product_nongate)
+endif()
 a0_join_sections(product "${camera_header}" "<none>" product_camera)
 file(READ "${CAMERA_HEADER}" header_raw)
 a0_strip_comments("${header_raw}" header_text)
@@ -1794,7 +1947,18 @@ if(LIVE_FOCUS_ENABLED)
         foreach(violation IN LISTS focus_violations)
             list(APPEND failures "[${prefix} focus] ${violation}")
         endforeach()
+        if(LIVE_AF_AREA_ENABLED)
+            a0_join_sections(${prefix} "/wpd_product_live_af_area[.]hpp$" "<none>" af_gate_text)
+            a0_af_site_violations("${af_gate_text}" "${${prefix}_camera}" "${${prefix}_all}" af_violations)
+            foreach(violation IN LISTS af_violations)
+                list(APPEND failures "[${prefix} AF frame] ${violation}")
+            endforeach()
+        endif()
     endforeach()
+    set(agent_af_gate "")
+    if(LIVE_AF_AREA_ENABLED)
+        a0_join_sections(agent "/wpd_product_live_af_area[.]hpp$" "<none>" agent_af_gate)
+    endif()
     a0_join_sections(agent "/live_focus_operation[.]hpp$" "<none>" agent_focus_operation)
     a0_join_sections(agent "/wpd_product_live_focus[.]hpp$" "<none>" agent_focus_gate)
     set(agent_focus_camera "${agent_camera}")
@@ -2744,7 +2908,7 @@ a0_expect("an #if in the generated header" pragma_violations "a0_live_view_map_v
 #    elsewhere or in another spelling, the direction or the step changed, an extra argument, a second generation or comparison, the
 #    admission taken apart from the send) and must fail.
 if(LIVE_FOCUS_ENABLED)
-    a0_focus_all_violations("${agent_focus_operation}" "${agent_focus_gate}" "${agent_focus_camera}" "${agent_focus_all}" focus_clean)
+    a0_focus_all_violations("${agent_focus_operation}" "${agent_focus_gate}" "${agent_focus_camera}" "${agent_focus_all}" "${agent_af_gate}" focus_clean)
     if(focus_clean)
         list(APPEND failures "the focus check reports the unchanged unit (${focus_clean})")
     endif()
@@ -2754,6 +2918,7 @@ if(LIVE_FOCUS_ENABLED)
         set(operation "${agent_focus_operation}")
         set(gate "${agent_focus_gate}")
         set(camera "${agent_focus_camera}")
+        set(afgate "${agent_af_gate}")
         set(all "${agent_focus_all}")
         if("${from}" STREQUAL "")
             if(NOT part STREQUAL "all")
@@ -2769,15 +2934,20 @@ if(LIVE_FOCUS_ENABLED)
             endif()
             set(${part} "${changed}")
         endif()
-        a0_focus_all_violations("${operation}" "${gate}" "${camera}" "${all}" violations)
+        a0_focus_all_violations("${operation}" "${gate}" "${camera}" "${all}" "${afgate}" violations)
         if(violations)
             set(a0_focus_blind_failure "" PARENT_SCOPE)
         else()
             set(a0_focus_blind_failure "blind: the focus check does not see '${name}'" PARENT_SCOPE)
         endif()
     endfunction()
-    set(focus_send_statement "if(drive?!gate_.AdmitFocus(*focus,request,Clock::now()):!gate_.Admit(request))")
-    set(focus_split_statement "if(drive && !gate_.AdmitFocus(*focus,request,Clock::now()))Refuse(\"x\",drive);if(!drive && !gate_.Admit(request))")
+    if(LIVE_AF_AREA_ENABLED)
+        set(focus_send_statement "${af_camera_statement}")
+        set(focus_split_statement "if(drive && !(af_area?gate_.AdmitAfArea(*focus,request,Clock::now()):gate_.AdmitFocus(*focus,request,Clock::now())))Refuse(\"x\",drive);if(!drive && !gate_.Admit(request))")
+    else()
+        set(focus_send_statement "if(drive?!gate_.AdmitFocus(*focus,request,Clock::now()):!gate_.Admit(request))")
+        set(focus_split_statement "if(drive && !gate_.AdmitFocus(*focus,request,Clock::now()))Refuse(\"x\",drive);if(!drive && !gate_.Admit(request))")
+    endif()
     foreach(copy
             "a code elsewhere|all||const unsigned injected_code=0x9204@SC@"
             "a code with a leading zero and a suffix|all||const unsigned injected_code=0x09204u@SC@"
@@ -2823,6 +2993,42 @@ if(LIVE_FOCUS_ENABLED)
     a0_focus_blind("the focus admission apart from the ordinary Admit" camera "${focus_send_statement}" "${focus_split_statement}")
     if(a0_focus_blind_failure)
         list(APPEND failures "${a0_focus_blind_failure}")
+    endif()
+    # The move of the AF frame: the same kind of copies, each with one change made on purpose.
+    if(LIVE_AF_AREA_ENABLED)
+        foreach(copy
+                "the move code elsewhere|all||const unsigned injected_code=0x9205@SC@"
+                "the move code with a leading zero and a suffix|all||const unsigned injected_code=0x09205u@SC@"
+                "the move code in decimal|all||const unsigned injected_code=37381@SC@"
+                "the move code in octal|all||const unsigned injected_code=0111005@SC@"
+                "the move code in binary|all||const unsigned injected_code=0b1001001000000101@SC@"
+                "the move code with other upper 32 bits|all||const unsigned long long injected_code=0x100009205ull@SC@"
+                "the move code at a second place|camera||auto injected_choice(){return 0x9205@SC@}"
+                "the move code outside its function|afgate||inline unsigned injected_code(){return 0x9205@SC@}"
+                "the comparison with another count|afgate|opcode != 0x9205 @OR@@OR@ count != 2|opcode != 0x9205 @OR@@OR@ count != 3"
+                "the comparison switched off by a word before it|afgate|if (opcode != 0x9205|if (false && opcode != 0x9205"
+                "a code hidden right after the comparison|afgate|count != 2) return refuse()@SC@|count != 0x9205 * 0) return refuse()@SC@"
+                "the second argument changed|afgate|value.ulVal = y@SC@|value.ulVal = y + 1@SC@"
+                "an extra argument|afgate|value.ulVal = y@SC@|value.ulVal = y@SC@if (args->Add(&value) != HRESULT{}) throw std::runtime_error(\"x\")@SC@"
+                "the expected position swapped|afgate|{turn.spot_.x, turn.spot_.y}|{turn.spot_.y, turn.spot_.x}"
+                "a second request builder call|afgate||inline void injected_build(){(void)BuildLiveAfAreaRequest(1, 2)@SC@}"
+                "a second admission of the move|camera||void injected_admit(){gate_.AdmitAfArea(*focus,request,Clock::now())@SC@}"
+                "the worker step of the move emptied|camera|void AfAreaBetweenFrames(){(void)ProductLiveAfAreaStep(focus_turn_,*this)@SC@}|void AfAreaBetweenFrames(){}"
+                "the move sent through another statement|camera|reply=Send(request,&focus_turn_,true)@SC@|reply=Send(request,0,true)@SC@")
+            string(REPLACE "|" ";" fields "${copy}")
+            list(GET fields 0 name)
+            list(GET fields 1 part)
+            list(GET fields 2 from)
+            list(GET fields 3 to)
+            foreach(field from to)
+                string(REPLACE "@SC@" ";" ${field} "${${field}}")
+                string(REPLACE "@OR@" "|" ${field} "${${field}}")
+            endforeach()
+            a0_focus_blind("${name}" "${part}" "${from}" "${to}")
+            if(a0_focus_blind_failure)
+                list(APPEND failures "${a0_focus_blind_failure}")
+            endif()
+        endforeach()
     endif()
     # The canonical form keeps tokens apart and ignores only the amount of white space.
     foreach(pair "if (a  ==  b)@TO@if(a==b)@TO@same" "return a b@TO@return ab@TO@different" "x = + +i@TO@x = ++i@TO@different"

@@ -33,6 +33,12 @@ endif()
 if(NOT DEFINED RECALIBRATION_ENABLED)
     set(RECALIBRATION_ENABLED OFF)
 endif()
+# The move of the AF frame (-DLIVE_AF_AREA_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA; it needs the focus press): its functions are
+# inline like the focus press's, so the build with it is not asked to show them and no rule of this file is loosened for it. The checks below
+# that a build without the focus press links none of the AF frame's symbols (the standard build) are unchanged.
+if(NOT DEFINED LIVE_AF_AREA_ENABLED)
+    set(LIVE_AF_AREA_ENABLED OFF)
+endif()
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")

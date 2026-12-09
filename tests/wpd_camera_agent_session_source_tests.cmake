@@ -136,7 +136,7 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 
 set(session_sources "")
 # The focus entrance of the session reserves and reads a camera's turn only; the camera's own worker sends.
-foreach(name wpd_camera_agent_session wpd_camera_agent_v2_session wpd_camera_agent_v3_session wpd_product_live_focus_session)
+foreach(name wpd_camera_agent_session wpd_camera_agent_v2_session wpd_camera_agent_v3_session wpd_product_live_focus_session wpd_product_live_af_area_session)
     set(file "${SOURCE_ROOT}/src/phase0/include/a0/phase0/experimental/${name}.hpp")
     if(NOT EXISTS "${file}")
         list(APPEND failures "the session source ${name} is missing")

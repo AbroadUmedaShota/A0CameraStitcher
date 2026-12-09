@@ -223,6 +223,18 @@ check_case(focus_other_folder "${a0_focus_refused}" ""
     "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on\")")
 check_case(focus_other_folder_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
     "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
+# The move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA, which needs the focus press) has its own third folder: the build with both is
+# accepted with it, and the folders of the other builds are refused there.
+check_case(af_area_build ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON" "")
+check_case(af_area_folder_missing "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\")")
+check_case(af_area_focus_folder "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on\")")
+check_case(af_area_two_folders "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON"
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on\")")
+check_case(af_area_folder_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on_af\")")
+check_case(af_area_and_settings_write_build ACCEPT "${a0_settings_option};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON" "")
 check_case(focus_folder_through_library "folder of the focus press other than through its own include" ""
     "target_include_directories(a0_m2_render INTERFACE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
