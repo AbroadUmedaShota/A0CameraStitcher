@@ -239,11 +239,12 @@ internal sealed class WpdAgentTalkV3(
     private static bool IsReadFailure(Exception exception) =>
         exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
 
-    // Every shape also carries the AF area move (#351, #426), as one part held here and not as a fifth part that doubles the shapes: the read
-    // is passed through, and for a client that has no AF area move it answers UnsupportedOperation without sending anything, which is what an
-    // Agent built without it answers. The press goes through the tracking like every other press.
+    // Every shape also carries the AF area move (#351, #426) and the capture of one camera (#351), each as one part held here and not as
+    // further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
+    // UnsupportedOperation without sending anything, which is what an Agent built without it answers. The press goes through the
+    // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
-        IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times) : IWpdCameraAgentClientV3, IWpdAfAreaClient
+        IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times) : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdOneCameraClient
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
         public WpdV3HelloResult? AcceptedHello => inner.AcceptedHello;
@@ -300,6 +301,20 @@ internal sealed class WpdAgentTalkV3(
             inner is IWpdAfAreaClient afArea
                 ? SendAsync(WpdV3Press.MoveAfArea, () => afArea.MoveAfAreaAsync(press, cancellationToken))
                 : throw new InvalidOperationException("The Agent's client has no AF area move; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3OneCameraCapture>> ReadOneCameraCaptureAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdOneCameraClient oneCamera
+                ? oneCamera.ReadOneCameraCaptureAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3OneCameraCapture>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> CaptureOneAsync(string cameraAlias, int seenSerial, CancellationToken cancellationToken = default) =>
+            inner is IWpdOneCameraClient oneCamera
+                ? SendAsync(WpdV3Press.CaptureOne, () => oneCamera.CaptureOneAsync(cameraAlias, seenSerial, cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no capture of one camera; nothing is pressed on it.");
 
         protected async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
         {

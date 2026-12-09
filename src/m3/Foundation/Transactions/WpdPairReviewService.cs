@@ -28,6 +28,15 @@ internal sealed class WpdPairReviewService
         return new WpdPairReview(record, await images.ReadCompositeAsync(token).ConfigureAwait(false));
     }
 
+    // The one original of a capture of one camera (#351). It is read only after its length and SHA-256 match the Agent's facts,
+    // and no review record is made: there is nothing to accept or export for a single picture.
+    internal async Task<byte[]> ReadOneOriginalAsync(string runId, WpdPairReviewImage image, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        using var lease = await _files.VerifyOriginalAsync(runId, image, token).ConfigureAwait(false);
+        return await lease.ReadAsync(token).ConfigureAwait(false);
+    }
+
     private async Task<OperatorReviewRecord> GetOrCreatePendingAsync(string runId, WpdPairReviewMetadata metadata, CancellationToken token)
     {
         try
