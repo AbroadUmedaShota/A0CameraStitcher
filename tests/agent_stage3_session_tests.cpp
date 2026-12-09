@@ -3005,7 +3005,7 @@ void TestProductAfAreaEntrance(const fs::path& source) {
     Check(AfAreaOf(dispatcher).cameras[1].line.empty(), "M-2: and it says so for as long as the red mark would have been shown");
 
     // M-1: a click that is taken and sends nothing leaves its sentence on the row, though the header is usable; it goes with time.
-    Check(SendMoveAf(dispatcher, rig.Next(), {"CAM-B", 1, 1280, 852, 10, 10}).success && !rig.camera_b.turn.Busy(),
+    Check(SendMoveAf(dispatcher, rig.Next(), {"CAM-B", 1, 320, 213, 10, 10}).success && !rig.camera_b.turn.Busy(),
         "a click on a picture of another size is taken (not sent) and reserves nothing");
     const auto changed = LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, LiveAfNotSent::BoundsChanged});
     Check(rig.camera_b.af_record.notice == changed && !rig.camera_b.af_record.request, "the camera keeps the sentence of the shared flow and forgets the red mark");
