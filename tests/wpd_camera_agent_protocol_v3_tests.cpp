@@ -2697,9 +2697,9 @@ void CheckAfAreaPress(const std::vector<std::string>& aliases) {
     for (std::uint32_t i = 0; ledger.FocusSize() < kWpdAgentV3FocusLedgerCapacity; ++i) {
         if (ledger.Remember(Press::MoveAfArea, PressId(1000U + i)) != Outcome::Fresh) break;
     }
-    Check(ledger.FocusSize() == kWpdAgentV3FocusLedgerCapacity && ledger.Remember(Press::MoveAfArea, PressId(5000)) == Outcome::TableFull &&
-        ledger.Remember(Press::AutoFocus, PressId(5001)) == Outcome::TableFull, "a full focus table refuses the press and the focus presses");
-    Check(ledger.Remember(Press::StartLive, PressId(5002)) == Outcome::Fresh, "a full focus table leaves the control table alone");
+    Check(ledger.FocusSize() == kWpdAgentV3FocusLedgerCapacity && ledger.Remember(Press::MoveAfArea, PressId(0x400000U)) == Outcome::TableFull &&
+        ledger.Remember(Press::AutoFocus, PressId(0x400001U)) == Outcome::TableFull, "a full focus table refuses the press and the focus presses");
+    Check(ledger.Remember(Press::StartLive, PressId(0x400002U)) == Outcome::Fresh, "a full focus table leaves the control table alone");
 
     // The judgement: the alias is registered, a refusal is one of the four codes, and another code is a failure that is never sent.
     WpdAgentV3PressLedger fresh;

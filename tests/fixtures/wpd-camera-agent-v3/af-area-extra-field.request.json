@@ -4,5 +4,7 @@
   "marker": "WpdDual",
   "requestId": "wd-8102",
   "operation": "afArea",
-  "payload": {\n    "cameraAlias": "CAM-B"\n  }
+  "payload": {
+    "cameraAlias": "CAM-B"
+  }
 }
