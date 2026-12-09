@@ -40,6 +40,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly SemaphoreSlim _agentIo = new(1, 1);
     private readonly WpdPairReviewService _reviews;
     private readonly Func<byte[], ImageSource?> _decode;
+    private readonly Func<byte[], ImageSource?> _decodeOriginal;
     private readonly AsyncRelayCommand _capture;
     private readonly AsyncRelayCommand _output;
     private readonly AsyncRelayCommand _export;
@@ -52,6 +53,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _autoAdjust;
     private readonly AsyncRelayCommand<string> _focus;
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
+    private readonly AsyncRelayCommand<string> _oneCamera;
     private string? _focusAlias;
     private readonly RelayCommand _retake;
     private readonly RelayCommand _openSeamReview;
@@ -83,6 +85,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private IReadOnlyList<WpdLivePaneViewModel> _panes = [];
     private WpdV3AfArea? _afAnswer;
     private bool? _supportsAfArea;
+
+    // The capture of one camera (#351, optional): the Agent's answer, as it came. An Agent without it answers UnsupportedOperation to the first
+    // read and is not asked again. The picture is the one original of a one-camera result, held while that result is on the screen.
+    private WpdV3OneCameraCapture? _oneCameraAnswer;
+    private bool? _supportsOneCamera;
+    private ImageSource? _oneCameraImage;
     private WpdCompositeViewMode _viewMode;
     private string _movableAlias = string.Empty;
     private WpdV3StepSize _stepSize = WpdV3StepSize.Coarse;
@@ -101,6 +109,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private string _notice = string.Empty;
     private WpdV3Capture? _lastConfirmedCapture;
     private string _capturePressDiagnostic = "not-requested";
+    private string _capturePressName = "CapturePair";
     private string? _lastStateCommunicationIssue;
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
@@ -135,8 +144,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
         _decode = options.FrameDecoder ?? DecodeJpeg;
+        _decodeOriginal = options.FrameDecoder ?? DecodeBoundedJpeg;
         _focus = new AsyncRelayCommand<string>(FocusAsync, action => ReadyForAgentPress && CanSendFocus(action, FocusAlias));
         _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
+        _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
@@ -229,7 +240,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             var current = TrustedStage && !_closing && CurrentAgentIsRunning() ? _state?.Capture : null;
             var detail = $"execution=HardwareDual / WPD stage=3 / capture={DescribeCapture(current)}" +
-                $"\napp: CapturePair {_capturePressDiagnostic}";
+                $"\napp: {_capturePressName} {_capturePressDiagnostic}";
             if (current is null && _lastConfirmedCapture is { } previous)
                 detail += $"\napp: State last confirmed capture={DescribeCapture(previous)}";
             if (_lastStateCommunicationIssue is { } issue)
@@ -336,9 +347,58 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private bool AfClickAllowed(string alias) =>
         !_closing && TrustedStage && _client is IWpdAfAreaClient && _state is not null && _screenAllowsActions && _sentAgainst is null &&
         !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && IsPreparationVisible && IsPerCameraView &&
-        !_waitingForCapture && PaneOf(alias) is { HasClickableAfEntry: true };
+        !CaptureUnderWay && PaneOf(alias) is { HasClickableAfEntry: true };
 
     private WpdLivePaneViewModel? PaneOf(string alias) => _panes.FirstOrDefault(pane => pane.Alias == alias);
+
+    // A capture is waited for, or the Agent says one is under way. Used by every control that must be off then.
+    private bool CaptureUnderWay => _waitingForCapture ||
+        _state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing;
+
+    /// <summary>
+    /// The press that shoots one camera alone (#351): one press for the camera named by the parameter, sent only when the camera has a button
+    /// from the Agent's answer and the Agent allows a capture. It takes the camera name (a string) and is gated like the focus presses are.
+    /// </summary>
+    public ICommand OneCameraCommand => _oneCamera;
+
+    // The one place that says whether a camera's one-camera button can be pressed and, if not, why. The button's permission is the
+    // CapturePair row of the state (capture.allowed) with the Agent's own reason, shared with the capture button; nothing here makes a
+    // sentence of its own except the existing wait sentence. A later field of the Agent's answer replaces the CapturePair row here.
+    private (bool Pressable, string Reason) OneCameraGate(string alias)
+    {
+        if (_oneCameraAnswer is null || PaneOf(alias) is not { HasOneCameraButton: true } || !IsPerCameraView || !IsPreparationVisible)
+            return (false, string.Empty);
+        if (_state is not { } state || _sentAgainst is not null || CaptureUnderWay)
+            return (false, WaitingForState);
+        if (!state.Capture.Allowed.Allowed)
+            return (false, state.Capture.Allowed.Reason);
+        var pressable = !CalibrationHoldsCaptureControls && ReadyForAgentPress && _client is IWpdOneCameraClient &&
+            WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, state, state.Placement.Serial, _screenAllowsActions);
+        return (pressable, string.Empty);
+    }
+
+    // One press sends one CaptureOne for the camera of the button, against the placement serial the state shows now (the per-camera view has
+    // no placed picture, so the serial of the state is the one on the screen). The Agent decides whether that is still the current one and
+    // refuses with its own sentence if not. Nothing is sent again, nothing is sent without a person's press, and nothing is sent at start or
+    // when the view is switched.
+    private Task CaptureOneAsync(string alias)
+    {
+        if (!OneCameraGate(alias).Pressable || _state is not { } shown)
+            return Task.CompletedTask;
+        var seenSerial = shown.Placement.Serial;
+        _waitingForCapture = true;
+        _capturePressName = "CaptureOne";
+        return SendAsync((client, token) => ((IWpdOneCameraClient)client).CaptureOneAsync(alias, seenSerial, token), capture: true);
+    }
+
+    private void ApplyOneCameraToPanes()
+    {
+        foreach (var pane in _panes)
+        {
+            pane.ApplyOneCameraButton(_oneCameraAnswer?.Buttons.FirstOrDefault(button => button.Alias == pane.Alias)?.Button);
+            pane.ApplyOneCameraReason(OneCameraGate(pane.Alias).Reason);
+        }
+    }
 
     // One click sends one press. The press is made here, before anything is sent, from the entry that was on the screen when the click was
     // made, and a click that makes none sends nothing. Nothing is sent again, and nothing is sent without a person's click.
@@ -430,6 +490,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
     public ImageSource? ResultImage => _resultImage;
+
+    // A result of one camera (#351) has no composite: the composite's picture is not shown for it, and its one original is, when it was saved.
+    public bool IsCompositeResultImageVisible => _result?.OneCamera is null;
+    public ImageSource? OneCameraResultImage => _oneCameraImage;
+    public bool IsOneCameraImageVisible => _oneCameraImage is not null;
+    public string OneCameraImageName => _result?.OneCamera ?? string.Empty;
     public IReadOnlyList<WpdCompositeViewOption> ViewModeOptions { get; } =
         [new(WpdCompositeViewMode.Joined, WpdCompositeStageText.ViewJoinedText),
          new(WpdCompositeViewMode.PerCamera, WpdCompositeStageText.ViewPerCameraText)];
@@ -651,6 +717,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     checkpoint = "read AF area";
                     await ReadAfAreaAsync(client, token).ConfigureAwait(true);
                 }
+                if (!_trustLost)
+                {
+                    checkpoint = "read one camera capture";
+                    await ReadOneCameraAsync(client, token).ConfigureAwait(true);
+                }
             }
             if (!CurrentAgentIsRunning() || _closing)
             {
@@ -745,7 +816,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private async Task ReadCameraPanesAsync(IWpdCameraAgentClientV3 client, WpdV3StateResult state, CancellationToken token)
     {
         if (_panes.Count == 0)
+        {
             _panes = state.Cameras.Select(camera => new WpdLivePaneViewModel(camera.Alias, _options.UtcNow)).ToArray();
+            ApplyOneCameraToPanes();
+        }
         foreach (var pane in _panes)
         {
             if (!IsPerCameraView || !IsPreparationVisible || _closing)
@@ -788,6 +862,29 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _afAnswer = answer;
         foreach (var pane in _panes)
             pane.ApplyAfArea(answer.Cameras.FirstOrDefault(camera => camera.Alias == pane.Alias));
+    }
+
+    // The capture of one camera is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again.
+    // An Agent with it is read at every pass, like the AF area, because what the answer allows can change. A read that is refused for another
+    // reason leaves no button and is made again at the next pass. Nothing is sent here but the read.
+    private async Task ReadOneCameraAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsOneCamera == false || _closing || !IsPreparationVisible || client is not IWpdOneCameraClient oneCamera)
+            return;
+
+        var reply = await oneCamera.ReadOneCameraCaptureAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsOneCamera != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsOneCamera = false;
+            _oneCameraAnswer = null;
+            ApplyOneCameraToPanes();
+            return;
+        }
+
+        _supportsOneCamera = true;
+        _oneCameraAnswer = answer;
+        ApplyOneCameraToPanes();
     }
 
     private async Task PollLoopAsync(CancellationToken token)
@@ -900,12 +997,43 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             NotifyControls();
             if (ended.Kind == WpdV3ResultKind.Composite && ShowOutput)
                 await VerifyResultAsync(ended).ConfigureAwait(true);
+            else if (ended.OneCamera is not null)
+                await VerifyOneCameraResultAsync(ended).ConfigureAwait(true);
         }
         else if (_result is not null && ended?.RunId == _result.RunId)
         {
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
         }
         NotifyControls();
+    }
+
+    // A result of one camera has no composite and nothing to review or accept. Its one original, when it was saved, is shown only after its
+    // length and SHA-256 match the Agent's facts; an original that cannot be read or checked is shown as no picture, with the existing
+    // sentence for an unconfirmed result, and the Agent's rows stay. The result has no image at all when nothing was saved.
+    private async Task VerifyOneCameraResultAsync(WpdV3CaptureResult ended)
+    {
+        if (ended.Images.Count != 1 || ended.Images[0] is not { Role: WpdV3ImageRole.Original } original)
+            return;
+        try
+        {
+            var jpeg = await _reviews.ReadOneOriginalAsync(ended.RunId, new WpdPairReviewImage
+            {
+                Role = "original",
+                CameraAlias = original.CameraAlias,
+                Sha256 = original.Sha256,
+                Bytes = original.Bytes,
+            }, _lifetime.Token).ConfigureAwait(true);
+            if (_closed || !ReferenceEquals(_result, ended))
+                return;
+            _oneCameraImage = TryDecodeOriginal(jpeg);
+            _notice = _oneCameraImage is null ? UnconfirmedOperation : string.Empty;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Not checked (wrong length or digest, no file, a file that cannot be opened) or the window is closing: no picture.
+            if (!_closed && ReferenceEquals(_result, ended))
+                _notice = UnconfirmedOperation;
+        }
     }
 
     private async Task VerifyResultAsync(WpdV3CaptureResult ended)
@@ -987,6 +1115,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (!CanCapture || _displayedPlacementSerial is not { } displayed)
             return Task.CompletedTask;
         _waitingForCapture = true;
+        _capturePressName = "CapturePair";
         return SendAsync((client, token) => client.CapturePairAsync(displayed, token), capture: true);
     }
 
@@ -1169,6 +1298,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _result = null;
         _verifiedReview = null;
         _resultImage = null;
+        _oneCameraImage = null;
         ClearSeamReview();
         _resultHoldRows = [];
         _notice = string.Empty;
@@ -1386,6 +1516,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         OnPropertyChanged(string.Empty);
         _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
+        _oneCamera.NotifyCanExecuteChanged();
+        ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
@@ -1408,6 +1540,34 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         try { return _decode(jpeg); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return null; }
+    }
+
+    private ImageSource? TryDecodeOriginal(byte[] jpeg)
+    {
+        try { return _decodeOriginal(jpeg); }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { return null; }
+    }
+
+    // The header is read first; only a file wider than the limit is decoded smaller, so a small picture is never enlarged and an original
+    // is never expanded at full size for the screen. The same rule as the calibration page's pictures.
+    private static ImageSource DecodeBoundedJpeg(byte[] jpeg)
+    {
+        int width;
+        using (var probe = new MemoryStream(jpeg, writable: false))
+        {
+            width = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0].PixelWidth;
+        }
+
+        using var stream = new MemoryStream(jpeg, writable: false);
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = stream;
+        if (width > WpdCalibrationViewModel.MaximumDecodedWidth)
+            image.DecodePixelWidth = WpdCalibrationViewModel.MaximumDecodedWidth;
+        image.EndInit();
+        image.Freeze();
+        return image;
     }
 
     private static ImageSource DecodeJpeg(byte[] jpeg)

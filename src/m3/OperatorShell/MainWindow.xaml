@@ -1360,6 +1360,14 @@
                                                                     <DockPanel>
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
+                                                                        <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。
+                                                                             押せるかどうかと押せない理由は画面が決める1か所から来る（今は［撮影］と同じ capture.allowed）。理由はツールチップと読み上げに出す。 -->
+                                                                        <Button DockPanel.Dock="Bottom" Margin="0,4,0,0" Content="{Binding OneCameraButtonText}"
+                                                                                Visibility="{Binding IsOneCameraButtonVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                                CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdCaptureOne"
+                                                                                Command="{Binding DataContext.OneCameraCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                ToolTip="{Binding OneCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding OneCameraReason}" />
                                                                         <!-- AF枠の移動: 行・状態・押せない理由はカメラ用プログラムの文をそのまま出す。AF枠の移動を持たないカメラ用プログラムでは出ない。 -->
                                                                         <StackPanel DockPanel.Dock="Bottom">
                                                                             <TextBlock Text="{Binding AfStatusText}" TextWrapping="Wrap"
@@ -1489,7 +1497,12 @@
                                                     </Grid.RowDefinitions>
                                                     <TextBlock Text="撮影結果" Style="{StaticResource SectionTitleStyle}" />
                                                     <Image x:Name="WpdCaptureStage_ResultImage" Grid.Row="1" Margin="0,8,0,0"
-                                                           Source="{Binding ResultImage}" Stretch="Uniform" AutomationProperties.Name="撮影結果の合成画像" />
+                                                           Source="{Binding ResultImage}" Stretch="Uniform" AutomationProperties.Name="撮影結果の合成画像"
+                                                           Visibility="{Binding IsCompositeResultImageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- 片台の撮影の結果: 合成は無く、保存できた時だけ、確かめた元の1枚を出す。 -->
+                                                    <Image x:Name="WpdCaptureStage_OneCameraImage" Grid.Row="1" Margin="0,8,0,0"
+                                                           Source="{Binding OneCameraResultImage}" Stretch="Uniform" AutomationProperties.Name="{Binding OneCameraImageName}"
+                                                           Visibility="{Binding IsOneCameraImageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                 </Grid>
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                                               Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibilityConverter}}">

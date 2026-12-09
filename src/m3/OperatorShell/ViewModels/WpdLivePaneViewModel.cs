@@ -58,6 +58,11 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     private int _pictureWidth;
     private int _pictureHeight;
 
+    // The capture of one camera (#351): the sentence of this camera's button in the Agent's answer, as it came. Empty when the Agent has no
+    // button for this camera. It is not part of the picture, so dropping the picture does not drop it.
+    private string _oneCameraButton = string.Empty;
+    private string _oneCameraReason = string.Empty;
+
     public WpdLivePaneViewModel(string alias, Func<DateTimeOffset> utcNow)
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
@@ -213,6 +218,34 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     {
         _afArea = _image is null ? null : entry;
         OnAfAreaChanged();
+    }
+
+    // ---- the capture of one camera (#351) ----
+
+    /// <summary>The Agent's sentence for the button that shoots this camera alone. Empty when there is none.</summary>
+    public string OneCameraButtonText => _oneCameraButton;
+
+    public bool IsOneCameraButtonVisible => _oneCameraButton.Length > 0;
+
+    internal bool HasOneCameraButton => _oneCameraButton.Length > 0;
+
+    /// <summary>Why this camera's button cannot be pressed now, as the stage decided it. Empty when it can be, or when there is no button.</summary>
+    public string OneCameraReason => _oneCameraReason;
+
+    internal void ApplyOneCameraReason(string reason)
+    {
+        if (_oneCameraReason == reason)
+            return;
+        _oneCameraReason = reason;
+        OnPropertyChanged(nameof(OneCameraReason));
+    }
+
+    /// <summary>Takes this camera's button sentence from the Agent's answer; null when the answer has none for this camera.</summary>
+    internal void ApplyOneCameraButton(string? sentence)
+    {
+        _oneCameraButton = sentence ?? string.Empty;
+        OnPropertyChanged(nameof(OneCameraButtonText));
+        OnPropertyChanged(nameof(IsOneCameraButtonVisible));
     }
 
     /// <summary>What a screen reader says for this pane. Follows the state, so colour and line style are never the only carriers.</summary>
