@@ -48,6 +48,8 @@ set(forbidden_symbols
     AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint PreviewFocus AllowedWpdStillRequest LiveCaptureProbe
     PreviewSessionOwner DeleteRecoveredObject NikonSdk Maid DefaultIdentityMapPath EnvironmentValue RealEnvironmentVariable
     ApplyTimeoutEnvironmentOverrides
+    # The development window's AF point words.
+    AllowedPreviewAfPointRequest AdmitPreviewAfPointDispatch BuildPreviewAfPointRequest RunPreviewAfPoint
     # Functions that read the environment. The Agent never reads it; a symbol of one of them in the map means the Agent or something it
     # links calls it (the C runtime of the Agent is the dynamic one and brings none of these into the map).
     GetEnvironmentVariableW GetEnvironmentVariableA GetEnvironmentStringsW GetEnvironmentStringsA ExpandEnvironmentStringsW
@@ -196,6 +198,10 @@ function(a0_check_map text engaged out)
     # build is not asked to show them (the source checks read that build's text); the standard build must not show any of them.
     if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitFocus|ProductLiveFocusTurn|ProductLiveFocusBetweenFrames|BuildLiveFocusRequest|RunLiveFocus|InstallProductLiveFocus")
         list(APPEND violations "the standard build links the focus press")
+    endif()
+    # The AF frame is not in the standard build either: the gate declares its entrance and nothing defines it.
+    if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitAfArea|ReserveAfArea|RunAfAreaReservation|AfAreaBetweenFrames|BuildLiveAfAreaRequest|RunLiveAfArea|ReserveProductLiveAfArea")
+        list(APPEND violations "the standard build links the AF frame")
     endif()
     # The one-button recalibration: the object of the option is linked, and not the other one (the main calls the factory in both builds).
     set(recalibration_enabled_line "${line_start}[ :]wpd_agent_recalibration([.]cpp)?[.]obj")
@@ -426,6 +432,15 @@ if(NOT LIVE_FOCUS_ENABLED)
             "${base}
  0001:00000000       ${a0_focus_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
 " "links the focus press")
+    endforeach()
+    foreach(a0_af_symbol "?AdmitAfArea@WpdProductLiveGate@experimental@phase0@a0@@QEAA_NXZ"
+            "?ReserveAfArea@ProductLiveFocusTurn@experimental@phase0@a0@@QEAA_NXZ"
+            "?BuildLiveAfAreaRequest@experimental@phase0@a0@@YAXXZ"
+            "?RunLiveAfArea@experimental@phase0@a0@@YAXXZ")
+        a0_expect_blind("an AF frame symbol added to the standard build"
+            "${base}
+ 0001:00000000       ${a0_af_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "links the AF frame")
     endforeach()
 endif()
 # The gate symbol is required: a copy of the map without it is reported.
