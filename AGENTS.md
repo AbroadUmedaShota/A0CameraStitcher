@@ -77,5 +77,11 @@ Chat summaries are source material, not current specification. Unresolved busine
 - Record camera identity using redacted aliases in committed fixtures.
 - Every push to this public repository must first pass the local leak check: run `scripts/Test-ReplayFixtureLeak.ps1` on the operator PC before pushing (see `tests/fixtures/hardware-replay/README.md`). Exit 2 means it could not verify; do not push.
 - Only the owner may loosen that check. Do not pass `-MissingLocalList Warn` unless the owner allowed it for that push, and do not edit `DefaultMissingLocalList` or `EmptyLocalListAction` at the top of the script on your own judgement.
+- Keep test runs and CI to the minimum (the owner's instruction of 2026-12-09, "テストとかCIは必要最低限にしてよね", after repeated earlier reminders that tests are run once at the end).
+  - During development, do not run tests. A worker confirms only that the build passes. Tests are still written; report them as not run.
+  - The test run happens once, at the end (before the first use on hardware or before a release). It is not the full suite: run only the tests that cover what changed since the last line whose tests were already run.
+  - When a test fails, fix it and rerun only that test. Do not rerun the full suite per bundle, per branch or per fix. A full-suite run needs the owner's word.
+  - Do not open a pull request or start a workflow run for development work unless the owner asks.
+  - This does not loosen the leak check before a push or the rules for hardware work.
 - Phase 0 completion requires the evidence listed in `docs/PHASE0_TEST_PLAN.md`.
 - A human must approve the transport decision before integrated MVP implementation starts.
