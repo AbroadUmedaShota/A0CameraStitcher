@@ -219,6 +219,19 @@ WpdAgentStillCaptureCompletion PairCompletion(const records::RunId& id) {
     return completion;
 }
 
+// The completion of a one-camera capture as the made-up capture gives it: the photograph of CAM-A is saved (one original, no composite).
+WpdAgentStillCaptureCompletion OneCameraCompletion(const records::RunId& id) {
+    WpdAgentStillCaptureCompletion completion;
+    completion.result.run_id = id.Str();
+    completion.result.choices = {WpdAgentV3Choice::Retake};
+    completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+    completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+    completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30}};
+    completion.one_camera = WpdAgentOneCameraShot{0, WpdAgentOneCameraEnd::saved};
+    completion.may_restart = true;
+    return completion;
+}
+
 // The text of the row `result` that PairCompletion gives (a failed shot gives it to the calibration as the reason).
 std::string PairResultRowText() {
     for (auto& row : capture_stage_text::DescribeResult(capture_stage_text::ResultReason::NoCondition))
@@ -603,6 +616,12 @@ struct PreparationGate {
     }
 };
 
+// How often each of the three freezes of the table's boundaries was called (the session picks one by the purpose of the capture).
+struct FreezeCounts {
+    unsigned pair{}, calibration{}, one_camera{};
+};
+FreezeCounts g_freezes;
+
 // The boundaries of the table: a capture that can be taken (a pair, and the two calibration shots, each completing), the settings screen and
 // the recording destination preparation (both offered, so that both presses that hold the cameras can be pressed), and the return to automatic
 // (never taken: no position is set by hand here). `settings_blocked`: the record of the settings writes holds the capture while it is true.
@@ -618,6 +637,7 @@ WpdAgentStage3Boundaries<FakeStage2> TableBoundaries(const records::TrustedRecor
     boundaries.before_capture_restart = [] {};
     boundaries.freeze_capture = [](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
         WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+        ++g_freezes.pair;
         WpdAgentStillCaptureJob job;
         job.run = [id](CameraHoldSession&, WpdAgentStillCaptureControl&) { return PairCompletion(id); };
         job.finish = [](const WpdAgentStillCaptureCompletion&) {};
@@ -625,10 +645,20 @@ WpdAgentStage3Boundaries<FakeStage2> TableBoundaries(const records::TrustedRecor
     };
     boundaries.freeze_calibration_capture = [root](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
         WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose purpose) -> std::optional<WpdAgentStillCaptureJob> {
+        ++g_freezes.calibration;
         WpdAgentStillCaptureJob job;
         job.run = [root, id, purpose](CameraHoldSession&, WpdAgentStillCaptureControl&) {
             return CalibrationCompletion(root, id, purpose, WpdAgentCalibrationShotEnd::complete, kCondition);
         };
+        job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+        return job;
+    };
+    // The capture of one camera is offered by both sessions of the table, so that CaptureOne is judged in every step as CapturePair is.
+    boundaries.freeze_one_camera = [](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t, int) -> std::optional<WpdAgentStillCaptureJob> {
+        ++g_freezes.one_camera;
+        WpdAgentStillCaptureJob job;
+        job.run = [id](CameraHoldSession&, WpdAgentStillCaptureControl&) { return OneCameraCompletion(id); };
         job.finish = [](const WpdAgentStillCaptureCompletion&) {};
         return job;
     };
@@ -698,7 +728,7 @@ enum class Rule {
 
 enum class Column { fixed, stop_live, holds_cameras };
 
-// The table of R0 §3.3. Columns: the fixed 11 but StopLive (and MoveAfArea and CaptureOne), StopLive, CameraSettings and
+// The table of R0 §3.3. Columns: the fixed 11 but StopLive (and MoveAfArea), StopLive, CameraSettings and
 // PrepareRecordingDestination. StopLive while the flow composes, computes, waits for a decision or writes is v3's rule with Live stopped
 // (liveNotRunning, stage 2's row): `own` there is compared with the session without the calibration in the same Live.
 struct OtherPressRow {
@@ -859,7 +889,7 @@ void RunOtherPressRow(const OtherPressRow& row, std::vector<std::string>& failur
     // The presses. The side-effect-free ones first; StopLive and CapturePair last (they change Live or begin a capture).
     const std::array order{Press::StartLive, Press::StepPosition, Press::ReturnToAutomatic, Press::ReleaseCameraHold,
         Press::ApproveCaptureSettings, Press::AutoFocus, Press::FocusNear, Press::FocusFar, Press::AutoAdjust, Press::CameraSettings,
-        Press::PrepareRecordingDestination, Press::StopLive, Press::CapturePair};
+        Press::PrepareRecordingDestination, Press::StopLive, Press::CaptureOne, Press::CapturePair};
     for (const auto press : order) {
         const auto name = WpdAgentV3PressName(press);
         const auto rule = RuleOf(row, press);
@@ -903,8 +933,9 @@ void RunOtherPressRow(const OtherPressRow& row, std::vector<std::string>& failur
     }
     if (rig.gate_on.calls.load() != 0) fail("PrepareRecordingDestination", "a preparation was begun");
 
-    // MoveAfArea and CaptureOne: their parts are not offered by this Agent, so the reader refuses them as unknown presses. The code
-    // the table gives them must be one they may carry when their parts come.
+    // MoveAfArea is not offered by this Agent: the reader refuses it as an unknown press, and the code the table gives it must be one it may
+    // carry when its part comes. CaptureOne is offered (the table's boundaries give freeze_one_camera) and is pressed in the order above, after
+    // StopLive and before CapturePair, with the rule of the fixed column; its name here checks that the table's code is one it may carry.
     for (const auto press : {Press::MoveAfArea, Press::CaptureOne}) {
         if (row.fixed != Rule::own && !IsWpdAgentV3PressCodeOf(press, Code::CaptureRunning))
             fail(WpdAgentV3PressName(press), "captureRunning is not a code the press may carry");
@@ -951,6 +982,12 @@ void TestRecalibrationRefusedByOtherWork() {
     }
     {
         TableRig rig;
+        Check(!Direct(rig.on, PressOf(Press::CaptureOne)) && rig.on.CapturePurpose() == WpdAgentCapturePurpose::one_camera,
+            "the one-camera capture is taken while the calibration is idle");
+        refused_all(rig, Code::CaptureRunning, "a Recalibration press while a one-camera capture runs is captureRunning");
+    }
+    {
+        TableRig rig;
         rig.StopLiveOfBoth();
         Check(!Direct(rig.on, PressOf(Press::PrepareRecordingDestination)), "the preparation is taken while the calibration is idle");
         refused_all(rig, Code::CaptureRunning, "a Recalibration press while a preparation holds the cameras is captureRunning");
@@ -974,11 +1011,12 @@ struct PurposeRow {
     bool level_measured;          // 水準の測り（マットの傾き）
     bool given_to_live_view;      // ApplyVerifiedReview（ライブの位置へ当てる）
 };
-const std::array<PurposeRow, 4> kPurposeTable{{
+const std::array<PurposeRow, 5> kPurposeTable{{
     {WpdAgentCapturePurpose::pair, "pair", true, true, true},
     {WpdAgentCapturePurpose::calibration_mat, "calibration_mat", false, false, false},
     {WpdAgentCapturePurpose::calibration_drawing, "calibration_drawing", false, false, false},
     {WpdAgentCapturePurpose::calibration_decided, "calibration_decided", false, false, false},
+    {WpdAgentCapturePurpose::one_camera, "one_camera", false, false, false},
 }};
 
 void TestPurposeTable() {
@@ -991,6 +1029,63 @@ void TestPurposeTable() {
     if (failures.empty()) return;
     for (const auto& failure : failures) std::cerr << "T4 " << failure << '\n';
     throw std::runtime_error("T4: a purpose does not do what R0 §5.2 says (see the lines above)");
+}
+
+// The four places of the session that tell a purpose from the others (the Recalibration press while a capture runs, the calibration's
+// connection, the choice of the freeze, the finish) for each way a capture begins. A pair capture and a one-camera capture are not
+// calibration shots: the first is refused a Recalibration press with captureRunning, each freezes through its own boundary, and each shows its
+// result; a calibration shot is the flow's, freezes through the calibration boundary and shows no result.
+void TestPurposeAtTheSessionSpots() {
+    struct Row {
+        const char* name;
+        bool pair_press;
+        bool one_camera_press;
+    };
+    const std::array<Row, 3> rows{{{"pair", true, false}, {"one_camera", false, true}, {"calibration_mat", false, false}}};
+    for (const auto& row : rows) {
+        TableRig rig;
+        g_freezes = {};
+        const auto ended = [&] {
+            const auto state = StateOf(rig.on);
+            return state && state->capture.status == WpdAgentV3CaptureStatus::Ended;
+        };
+        if (row.pair_press) {
+            Check(!Direct(rig.on, PressOf(Press::CapturePair)), "the pair capture is taken");
+            Check(g_freezes.pair == 1 && g_freezes.calibration == 0 && g_freezes.one_camera == 0, "a pair capture freezes through freeze_capture");
+        } else if (row.one_camera_press) {
+            Check(!Direct(rig.on, PressOf(Press::CaptureOne)), "the one-camera capture is taken");
+            Check(g_freezes.pair == 0 && g_freezes.calibration == 0 && g_freezes.one_camera == 1,
+                "a one-camera capture freezes through freeze_one_camera");
+        } else {
+            rig.pinned.phase = RecalibrationPhase::guide;
+            Check(!Direct(rig.on, RecalibrationOf(Action::ShootMat, 1)) && rig.on.CapturePurpose() == WpdAgentCapturePurpose::calibration_mat,
+                "a calibration shot is begun through the flow");
+            Check(g_freezes.pair == 0 && g_freezes.calibration == 1 && g_freezes.one_camera == 0,
+                "a calibration shot freezes through freeze_calibration_capture");
+        }
+        // While any of the three runs, both capture presses are refused with the same code.
+        Check(Direct(rig.on, PressOf(Press::CapturePair)) == Code::CaptureRunning &&
+            Direct(rig.on, PressOf(Press::CaptureOne)) == Code::CaptureRunning, "a running capture refuses both presses with captureRunning");
+        if (row.name == std::string("calibration_mat")) continue;
+        // The first, the Recalibration press is refused before the flow is asked, for a pair and for one camera.
+        const auto presses_before = rig.pinned.presses;
+        Check(Direct(rig.on, RecalibrationOf(Action::Open, 1, 1)) == Code::CaptureRunning && rig.pinned.presses == presses_before,
+            "a Recalibration press during a pair or one-camera capture is refused before the flow is asked");
+        TickSessionUntil(rig.on, ended, "the capture ends");
+        const auto state = StateOf(rig.on);
+        Check(state && state->capture.result, "a pair and a one-camera capture show their result");
+        const auto& result = *state->capture.result;
+        if (row.one_camera_press) {
+            Check(rig.on.CapturePurpose() == WpdAgentCapturePurpose::one_camera && result.one_camera == "CAM-A" &&
+                result.kind == WpdAgentV3ResultKind::OriginalsOnly && result.images.size() == 1 &&
+                result.images.front().camera_alias == std::optional<std::string>("CAM-A") &&
+                result.choices == std::vector<WpdAgentV3Choice>{WpdAgentV3Choice::Retake} && result.warnings.empty(),
+                "the result of a one-camera capture names its camera, has its one original and offers the retake alone");
+        } else {
+            Check(rig.on.CapturePurpose() == WpdAgentCapturePurpose::pair && !result.one_camera.has_value(),
+                "the result of a pair capture is the pair's and names no camera");
+        }
+    }
 }
 
 // The four rows that the limit of the rows of a result never drops (V3 document, the rows of a composite of the calibration; R0 invariant 7):
@@ -1718,6 +1813,7 @@ void TestEntryRowsByPosition() {
 int main() {
     try {
         TestPurposeTable();
+        TestPurposeAtTheSessionSpots();
         TestResultRowsKeptAtTheLimit();
         TestFactsEachObstacle();
         TestOtherPressTable();

@@ -1977,6 +1977,36 @@ void OneCameraFinishLeavesThePositionAlone() {
 
 } // namespace
 
+// M1 (#351): the entrance of a pair capture refuses a request of the one-camera purpose or one that names a body, before any camera, record or
+// run is touched, and says only what a capture that stopped before it began says. The pair request with no target is unchanged (the other
+// tests of this file run it).
+void PairEntranceRefusesTheOneCameraPurpose() {
+    struct Case {
+        const char* what;
+        WpdAgentCapturePurpose purpose;
+        int target;
+    };
+    const std::vector<Case> cases{
+        {"one-camera purpose with a target", WpdAgentCapturePurpose::one_camera, 0},
+        {"one-camera purpose with no target", WpdAgentCapturePurpose::one_camera, -1},
+        {"pair purpose with a target", WpdAgentCapturePurpose::pair, 1},
+    };
+    for (const auto& item : cases) {
+        OneCameraRig rig;
+        rig.last_run = rig.NextRun();
+        WpdAgentStillCaptureControl control;
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(rig.last_run).value(), {"CAM-A", "CAM-B"}, rig.digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, item.purpose, item.target};
+        const auto refused = RunWpdAgentStillCapture(request, rig.io, rig.root, rig.holds, control);
+        Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && !refused.may_restart && !refused.run && !refused.one_camera &&
+            refused.result.images.empty() && refused.mat_tilt_sources.empty() && !refused.seam_view, item.what);
+        Check(rig.Shutters() == 0 && !rig.opened[0] && !rig.opened[1] && rig.opens[0][0] == 0 && rig.opens[1][0] == 0, item.what);
+        Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::StoppedBeforeCapture)) &&
+            RowsOfResult(refused.result).size() == RowsOfReason(capture_stage_text::ResultReason::StoppedBeforeCapture).size(), item.what);
+        Check(rig.HoldsEmpty(), item.what);
+    }
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -2000,6 +2030,7 @@ int main() {
         OneCameraHoldsStayWhereTheCaptureFailed();
         OneCameraStartsOnlyWithAValidTargetAndRun();
         OneCameraFinishLeavesThePositionAlone();
+        PairEntranceRefusesTheOneCameraPurpose();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;
