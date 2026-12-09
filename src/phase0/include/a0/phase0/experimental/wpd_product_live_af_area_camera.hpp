@@ -141,7 +141,7 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
         ProductLiveAfAreaKept kept;
         kept.frame=af_.frame;kept.frame_at=af_.frame_at;kept.reject=af_.reject;
         kept.request=af_record_.request;kept.newest=af_newest_;
-        kept.result=af_record_.result;kept.end=af_record_.end;kept.notice=af_record_.notice;
+        kept.result=af_record_.result;kept.end=af_record_.end;kept.notice=af_record_.notice;kept.notice_at=af_record_.notice_at;
         return kept;
     }
     // A click is about to be reserved: its red mark takes the place of the last one, and the result of the move before is not this one's.

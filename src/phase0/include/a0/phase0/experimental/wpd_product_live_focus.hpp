@@ -146,7 +146,16 @@ public:
         Clock::time_point deadline;
         {
             std::lock_guard lock(mutex_);
-            if (phase_ != Phase::Pending || kind_ != Kind::Focus) return {};
+            if (phase_ != Phase::Pending) return {};
+            if (kind_ != Kind::Focus) {
+                // A move of the AF frame is run by the AF step of the worker, not here. A worker without that step would leave it pending and
+                // the frames would wait for it for ever: it is dropped at its deadline, as the AF step drops it.
+                if (Clock::now() >= deadline_) {
+                    phase_ = Phase::Idle;
+                    af_end_ = ProductLiveAfAreaEnd::NotSent;
+                }
+                return {};
+            }
             const auto now = Clock::now();
             if (now >= deadline_ || !FreshLocked(now)) {
                 phase_ = Phase::Idle;
