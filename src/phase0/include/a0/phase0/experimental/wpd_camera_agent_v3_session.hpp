@@ -299,6 +299,12 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 }
 } // namespace wpd_agent_v3_session_detail
 
+// What the move of the AF frame (#351, #426) came to for one MoveAfArea press, as the camera's own part says it (the AF parts are read by
+// the build with that move only, and this header sees none of their types). Reserved: one move is reserved and the camera's worker runs it
+// between two frames. NotSent: the click was taken and answered, nothing is reserved and nothing will be sent; the sentence is on the
+// camera's row of the next answer to afArea. Refused: the click cannot be taken.
+enum class WpdAgentAfAreaPress { Reserved, NotSent, Refused };
+
 template<class Stage2Session>
 struct WpdAgentStage3Boundaries {
     record_store::TrustedRecordRoot root;
@@ -359,6 +365,17 @@ struct WpdAgentStage3Boundaries {
     // which a one-camera capture does not make (`capture_ready` does, for a pair capture). Empty: the one-camera capture asks
     // `capture_ready`, as a pair capture does.
     std::function<bool(Stage2Session&)> capture_ready_one_camera;
+    // The move of the AF frame (#351, #426), installed together by the host, together with the focus entrance above: the AF row of a camera
+    // is read through the focus turn of that camera. Both empty in an Agent that does not offer it: the operation afArea and the press
+    // MoveAfArea are then not offered either, and nothing of this Agent changes. The answer is the whole answer to afArea, made by the
+    // entrance from the sentences of the shared AF parts (request id, the registered aliases in the order of hello, and the reason that the
+    // session gives every camera when the press cannot be taken for a reason that is not the camera's: empty when there is none). The press
+    // takes the alias of the camera that was clicked, the frame number and the picture size of the click and the clicked pixel of that
+    // picture (the camera reads them with the newest header it holds); the session judged the capture, the calibration, the settings
+    // screen and Live before it comes here.
+    std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&, const std::string&)> af_area_answer;
+    std::function<WpdAgentAfAreaPress(Stage2Session&, const std::string&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+        std::uint32_t)> af_area_press;
 };
 
 template<class Stage2Session>
@@ -607,6 +624,20 @@ public:
         return answer;
     }
 
+    // The optional afArea operation and MoveAfArea press (#351, #426): only an Agent that gave the session both entrances of the move of the
+    // AF frame and the focus entrance (the AF row of a camera is read through the focus turn). The answer is made by the entrance, once for
+    // all the cameras of hello, from what each camera keeps; the session gives it the one reason that holds every camera back (a capture, a
+    // preparation, the calibration, the settings screen, Live that does not run, a settings write that is not confirmed, an estimate).
+    bool SupportsAfArea() const noexcept { return AfAreaConnected(); }
+
+    std::string AfAreaResponse(std::string_view request_id) {
+        if (!AfAreaConnected()) throw std::runtime_error("the move of the AF frame is unavailable");
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) throw std::runtime_error("camera state cannot be read");
+        return boundaries_.af_area_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
+    }
+
     // The optional seamView operation (#351, #418): every Agent has it. It returns the answer that the last capture made once, when it saved and
     // verified its composite (WpdAgentStillCaptureCompletion::seam_view), and nothing else: it does not read a file, touch a camera, a hold,
     // the Live View or a capture, and it changes no state of the session. Not present while a capture runs, and not present for a result that
@@ -748,6 +779,27 @@ public:
                 return Code::FocusUnavailable;
             }
             return std::nullopt;
+        }
+        // MoveAfArea (#351, #426): the move of the AF frame to the clicked pixel. Judged as a focus press is (Live runs, the camera is one of the
+        // running cameras, no settings write is unconfirmed, no estimate is asked for or runs) and taken as one reservation of that camera's
+        // turn. What it comes to is the camera's: Reserved and NotSent are both answers (the sentence of a click that sent nothing is on the
+        // camera's row of the next afArea answer), Refused is focusUnavailable. It reads no hand position, position in force, composite,
+        // estimate, approval or serial and changes none of them. The estimate's frames are held by Tick while the turn is busy, as for a focus
+        // press. A capture, a preparation, the calibration and the settings screen were refused above.
+        if (request.press == Press::MoveAfArea) {
+            if (!AfAreaConnected()) throw std::logic_error("the move of the AF frame is unavailable");
+            if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+            const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
+            if (camera == live->cameras.end()) return Code::FocusUnavailable;
+            if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
+            if (EstimateAskedOrRunning()) return Code::FocusUnavailable;
+            switch (boundaries_.af_area_press(stage2_, camera->alias, request.af_seen_frame, request.af_frame_width, request.af_frame_height,
+                request.af_x, request.af_y)) {
+            case WpdAgentAfAreaPress::Reserved:
+            case WpdAgentAfAreaPress::NotSent: return std::nullopt;
+            case WpdAgentAfAreaPress::Refused: return Code::FocusUnavailable;
+            }
+            return Code::FocusUnavailable;
         }
         const auto placement = CurrentPlacement(*live);
         if (request.press == Press::ReturnToAutomatic) {
@@ -1024,6 +1076,31 @@ private:
 
     bool FocusConnected() const {
         return boundaries_.focus_view && boundaries_.reserve_focus && boundaries_.focus_busy;
+    }
+
+    // The move of the AF frame is offered when its two entrances are given and the focus entrance is (its AF row and its busy state come
+    // from the focus turn of each camera).
+    bool AfAreaConnected() const {
+        return FocusConnected() && boundaries_.af_area_answer && boundaries_.af_area_press;
+    }
+
+    // The reason that holds every camera back from a move of the AF frame while it holds, in the order in which Press refuses: a recording
+    // destination preparation, a capture, the calibration, the settings screen, Live that does not run, a settings write that is not
+    // confirmed, an estimate that is asked for or runs. Empty when none holds (what is left is the camera's own: its picture, its mode, a
+    // move that runs). A sentence that the pipe does not allow is replaced by the one of an estimate that runs.
+    std::string AfAreaHoldReason(const WpdAgentV2StatePayload& live) {
+        using Why = capture_stage_text::FocusReason;
+        const auto said = [](Why why) { return std::string(capture_stage_text::DescribeFocusReason(why)); };
+        std::string reason;
+        if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
+        else if (capture_) reason = said(Why::CaptureRunning);
+        else if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other)) reason = refusal->sentence;
+        else if (SettingsBusy()) reason = boundaries_.settings_write.busy_text();
+        else if (capture_close_unconfirmed_ || !Live(live)) reason = said(Why::LiveStopped);
+        else if (SettingsWriteBlocked()) reason = said(Why::SettingsWriteUnconfirmed);
+        else if (EstimateAskedOrRunning()) reason = said(Why::EstimateRunning);
+        if (!reason.empty() && !IsWpdAgentV3DisplayText(reason)) reason = said(Why::EstimateRunning);
+        return reason;
     }
 
     static const WpdAgentV3PressStatus& FocusAction(const WpdAgentV3FocusRow& row, WpdAgentV3Press press) {
