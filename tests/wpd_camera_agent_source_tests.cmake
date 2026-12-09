@@ -95,7 +95,8 @@ foreach(word AllowedD810PreviewRequest AdmitD810PreviewDispatch DispatchAfPoint 
         GetEnvironmentVariable getenv _wgetenv dupenv EnvironmentValue RealEnvironmentVariable ApplyTimeoutEnvironmentOverrides
         ExpandEnvironmentStrings EnumObjects CreateObjectWithPropertiesAndData
         GetEnvironmentStrings _wenviron _environ RegOpenKey RegGetValue RegQueryValue GetProcAddress LoadLibrary
-        D810SettingsWrite kSetDevicePropValue)
+        D810SettingsWrite kSetDevicePropValue
+        AllowedPreviewAfPointRequest AdmitPreviewAfPointDispatch BuildPreviewAfPointRequest RunPreviewAfPoint)
     a0_forbid("${word}" "${word}" "void injected_${word}(){${word}(0)@SC@}")
 endforeach()
 # The estimate of the live C and its entrance are not forbidden words: they are allowed at fixed paths and counts only (estimate_names
@@ -320,8 +321,8 @@ set(focus_camera_admission "gate_.AdmitFocus(*focus,request,Clock::now())")
 set(focus_camera_turn "ProductLiveFocusTurn focus_turn_{gate_};")
 set(focus_camera_between "void BetweenFrames(){(void)ProductLiveFocusBetweenFrames(focus_turn_,*this);}")
 set(focus_camera_drive "reply=Send(request.Get(),&focus_turn_);")
-# 0x90C1 and 0x9204 as decimal numbers.
-set(focus_opcode_values 37057 37380)
+# 0x90C1 and 0x9204 (the focus codes) and 0x9205 (the move of the AF frame) as decimal numbers.
+set(focus_opcode_values 37057 37380 37381)
 # 0x1016 (SetDevicePropValue, the operation code of the camera settings write) as a decimal number. The word check sees the hexadecimal
 # spelling only; this one reads every integer literal of every unit, so no other spelling of the code stands anywhere.
 set(settings_opcode_values 4118)
@@ -404,7 +405,7 @@ function(a0_literal_low32 token out)
     set(${out} ${value} PARENT_SCOPE)
 endfunction()
 
-# Every integer literal of `text` whose low 32 bits are one of the two focus codes.
+# Every integer literal of `text` whose low 32 bits are one of the two focus codes or the code of the move of the AF frame.
 function(a0_focus_opcode_literals text out)
     string(TOLOWER "${text}" lower)
     # The match keeps the one character before the number. A CMake list reads `[` and `]` as a bracket that holds the separators up to its
@@ -423,7 +424,7 @@ function(a0_focus_opcode_literals text out)
         string(REGEX REPLACE "^(0x|0b)" "" significant "${token}")
         string(REGEX REPLACE "['ulz]" "" significant "${significant}")
         string(LENGTH "${significant}" significant_length)
-        # 0x90C1 and 0x9204 need at least four hexadecimal, five decimal, six octal or sixteen binary digits.
+        # 0x90C1, 0x9204 and 0x9205 need at least four hexadecimal, five decimal, six octal or sixteen binary digits.
         if(significant_length LESS 4)
             continue()
         endif()
@@ -2858,10 +2859,13 @@ a0_focus_opcode_literals("int a[6];int b[7]={1,2};const char* c=\"\\\\\";const u
 if(NOT bracket_literal_copy)
     list(APPEND failures "blind: the literal check does not see a focus code after an index in brackets")
 endif()
-a0_focus_opcode_literals("const unsigned not_a_code=0x9205;const unsigned also_not=37381;" unit_literal_copy)
+a0_focus_opcode_literals("const unsigned not_a_code=0x9206;const unsigned also_not=37382;" unit_literal_copy)
 if(unit_literal_copy)
     list(APPEND failures "the literal check reports numbers that are not focus codes (${unit_literal_copy})")
 endif()
+
+# The checks that only tighten: the one-camera shot and the AF frame in a build without it (tests/wpd_camera_agent_isolation_strict.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/wpd_camera_agent_isolation_strict.cmake")
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 if(failures)
