@@ -396,6 +396,15 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing) return std::nullopt;
         return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, purpose, root, host, read_registration, map_digest);
     };
+    // The one-camera capture (#351): only a stage 2 session that gives FreezeStillViewOneCamera has it; the boundary stays empty for any other.
+    if constexpr (requires(Stage2Session& stage) { stage.FreezeStillViewOneCamera(); }) {
+        boundaries.freeze_one_camera = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+            const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+            std::uint32_t seen_serial, int target) -> std::optional<WpdAgentStillCaptureJob> {
+            return FreezeProductOneCamera(stage, [&stage](std::uint32_t) { return stage.FreezeStillViewOneCamera(); }, id, aliases, digest,
+                deadline, seen_serial, target, root, host, read_registration, map_digest);
+        };
+    }
     boundaries.before_capture_restart = [host] {
         if (!host.parent_alive || !host.parent_alive() || WpdAgentStillClock::now() >= host.expires || !host.log)
             throw std::runtime_error("capture restart unavailable");

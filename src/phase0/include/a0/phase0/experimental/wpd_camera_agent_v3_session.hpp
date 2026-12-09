@@ -10,6 +10,7 @@
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 
 #include <algorithm>
@@ -349,6 +350,11 @@ struct WpdAgentStage3Boundaries {
     // `recalibration` is supported. Empty: a calibration shot is refused (compositeNotReady) and nothing is begun.
     std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&, const std::vector<std::string>&,
         std::string_view, WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose)> freeze_calibration_capture;
+    // The freezing of a one-camera capture (#351): the same job as freeze_capture for one body (0 is CAM-A, 1 is CAM-B). It does not stop the
+    // live position machine and reads neither a drawn view nor a grant. Empty in an Agent that does not offer the capture of one camera: the
+    // operation oneCameraCapture and the press CaptureOne are then not offered either.
+    std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&, const std::vector<std::string>&,
+        std::string_view, WpdAgentStillClock::time_point, std::uint32_t, int)> freeze_one_camera;
 };
 
 template<class Stage2Session>
@@ -479,7 +485,8 @@ public:
             state.capture.status = capture_->control->stage.load();
             const auto progress = state.capture.status == WpdAgentV3CaptureStatus::StoppingLive
                 ? text::Progress::StoppingLive : state.capture.status == WpdAgentV3CaptureStatus::Composing
-                ? text::Progress::Composing : text::Progress::Capturing;
+                ? text::Progress::Composing : IsOneCameraCapture(capture_->purpose)
+                ? text::Progress::CapturingOne : text::Progress::Capturing;
             auto row = text::DescribeProgress(progress);
             state.capture.rows.push_back({std::string(row.kind), std::move(row.text)});
         } else if (calibration_hold && boundaries_.recalibration.composing()) {
@@ -580,6 +587,20 @@ public:
     WpdAgentV3Calibration Calibration() {
         if (!SupportsCalibration()) throw std::runtime_error("the calibration is unavailable");
         return boundaries_.recalibration.state(RecalibrationFacts());
+    }
+
+    // The optional oneCameraCapture operation and CaptureOne press (#351): only an Agent that gave the session the freezing of a one-camera
+    // capture. The answer lists the cameras that can be asked for (the registered pair, in the order of hello) and the sentence of each
+    // button; whether a button can be pressed now is the row of CapturePair and its reason (the press is judged by the same rule).
+    bool SupportsOneCameraCapture() const noexcept { return static_cast<bool>(boundaries_.freeze_one_camera); }
+
+    WpdAgentV3OneCameraCapture OneCameraCapture() {
+        if (!SupportsOneCameraCapture()) throw std::runtime_error("the capture of one camera is unavailable");
+        WpdAgentV3OneCameraCapture answer;
+        const auto aliases = RegisteredAliases();
+        if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return answer;
+        for (const auto& alias : aliases) answer.cameras.push_back({alias, text::DescribeOneCameraButton(alias)});
+        return answer;
     }
 
     // The optional seamView operation (#351, #418): every Agent has it. It returns the answer that the last capture made once, when it saved and
@@ -751,6 +772,24 @@ public:
             }
             return BeginCapture(aliases, digest, request.seen_serial);
         }
+        // CaptureOne: the same refusals as CapturePair in the same situation (one function, so the same code), then the camera must be one
+        // of the registered pair. The shutter goes to that one camera only (RunWpdAgentStillCaptureOne).
+        if (request.press == Press::CaptureOne) {
+            if (!SupportsOneCameraCapture()) throw std::runtime_error("the capture of one camera is unavailable");
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) {
+                LogWpdCapture(boundaries_.capture_log,
+                    {{"stage", "request"}, {"outcome", "refused"}, {"reason", WpdAgentV3PressCodeName(*refusal)}});
+                return refusal;
+            }
+            const bool registered_pair = aliases == std::vector<std::string>{"CAM-A", "CAM-B"};
+            if (!registered_pair || (request.camera_alias != "CAM-A" && request.camera_alias != "CAM-B")) {
+                LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "one_camera_target"}});
+                return Code::CompositeNotReady;
+            }
+            const auto level = std::ranges::find(live->level, request.camera_alias, &WpdAgentV2LevelEntry::alias);
+            return BeginCapture(aliases, digest, request.seen_serial, WpdAgentCapturePurpose::one_camera,
+                request.camera_alias == "CAM-A" ? 0 : 1, level == live->level.end() ? std::string{} : level->position);
+        }
         if (request.press == Press::ReleaseCameraHold) {
             if (capture_close_unconfirmed_) return Code::LiveRunning;
             if (const auto refusal = ReleaseAvailability(*live, holds)) return refusal;
@@ -877,6 +916,10 @@ private:
         std::shared_ptr<WpdAgentStillCaptureControl> control{std::make_shared<WpdAgentStillCaptureControl>()};
         std::future<WpdAgentStillCaptureCompletion> worker;
         WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::pair};
+        // A one-camera capture only: the body that is shot (0 is CAM-A, 1 is CAM-B) and the word of the screen for that camera (its level
+        // row at the press), which the sentences of the result use.
+        int one_camera_target{-1};
+        std::string camera_word;
     };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
@@ -1226,7 +1269,7 @@ private:
     std::optional<Code> PressRecalibration(const WpdAgentV3Request& request) {
         if (!CalibrationConnected()) throw std::runtime_error("the calibration is unavailable");
         if (PreparationBlocksControls()) return Code::CaptureRunning;
-        if (capture_ && capture_->purpose == WpdAgentCapturePurpose::pair) return Code::CaptureRunning;
+        if (capture_ && !IsCalibrationCapture(capture_->purpose)) return Code::CaptureRunning;
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const auto end = boundaries_.recalibration.press(request, RecalibrationFacts(),
             [this](WpdAgentCapturePurpose purpose) { return BeginCalibrationCapture(purpose); });
@@ -1353,17 +1396,26 @@ private:
         return completion;
     }
 
-    // `purpose` pair freezes through freeze_capture, a calibration shot through freeze_calibration_capture; every other line is the same.
+    // `purpose` pair freezes through freeze_capture, a calibration shot through freeze_calibration_capture, a one-camera capture (`one_camera_target`
+    // 0 or 1, the word of the screen for that camera) through freeze_one_camera; every other line is the same. The run id is made here for every
+    // purpose: no entrance takes a run id from the caller.
     std::optional<Code> BeginCapture(const std::vector<std::string>& aliases, const std::string& digest, std::uint32_t serial,
-        WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::pair) {
+        WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::pair, int one_camera_target = -1, std::string camera_word = {}) {
         const auto id = record_store::RunId::Check(record_store::NewRunId());
         if (!id || digest.empty()) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "transaction_context"}});
             return Code::CompositeNotReady;
         }
         const auto deadline = WpdAgentStillClock::now() + std::chrono::seconds{180};
-        if (purpose != WpdAgentCapturePurpose::pair && !CalibrationConnected()) return Code::CompositeNotReady;
-        auto job = purpose == WpdAgentCapturePurpose::pair
+        const bool one_camera = IsOneCameraCapture(purpose);
+        if (one_camera != (one_camera_target == 0 || one_camera_target == 1) || (one_camera && !boundaries_.freeze_one_camera)) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "one_camera_target"}});
+            return Code::CompositeNotReady;
+        }
+        if (IsCalibrationCapture(purpose) && !CalibrationConnected()) return Code::CompositeNotReady;
+        auto job = one_camera
+            ? boundaries_.freeze_one_camera(stage2_, *id, aliases, digest, deadline, serial, one_camera_target)
+            : !IsCalibrationCapture(purpose)
             ? boundaries_.freeze_capture(stage2_, *id, aliases, digest, deadline, serial)
             : boundaries_.freeze_calibration_capture(stage2_, *id, aliases, digest, deadline, serial, purpose);
         if (!job || !job->run || !job->finish) {
@@ -1376,6 +1428,8 @@ private:
             job = boundaries_.recalibration.mark_pair_job(std::move(*job), DrawnConditionSha256());
         capture_.emplace(ActiveCapture{*id, deadline, WpdAgentStillClock::now() + kWpdAgentStillCloseBudget, std::move(*job)});
         capture_->purpose = purpose;
+        capture_->one_camera_target = one_camera_target;
+        capture_->camera_word = std::move(camera_word);
         // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
         seam_view_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
@@ -1480,7 +1534,7 @@ private:
             catch (...) {}
         }
         const auto purpose = capture_->purpose;
-        if (purpose != WpdAgentCapturePurpose::pair) {
+        if (IsCalibrationCapture(purpose)) {
             // A calibration shot: its end goes to the flow (TakeCalibrationShot), every end gives one, and a capture that ended without
             // saying how is a failed shot. No shot shows a result (R0 decision 3): the pair of a shot is the desk's, and the rows that say
             // why a shot failed go to the calibration's rows. Live is never started here: the flow says when.
@@ -1501,9 +1555,12 @@ private:
             capture_.reset();
             return;
         }
+        // A one-camera capture shows its own result: made from how it ended, with no composite, no output and nothing to calibrate.
+        if (IsOneCameraCapture(purpose))
+            completion.result = OneCameraResultOf(completion, capture_->one_camera_target, capture_->camera_word);
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
-        result_purpose_ = WpdAgentCapturePurpose::pair;
+        result_purpose_ = purpose;
         capture_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "finish"},
             {"camera_side", WpdAgentV3CameraSideName(capture_result_->camera_side)},
@@ -1511,6 +1568,80 @@ private:
             {"close_unconfirmed", capture_close_unconfirmed_ ? "1" : "0"}});
         if (!permit_restart || stopped || capture_close_unconfirmed_ || !completion.may_restart || !boundaries_.before_capture_restart) return;
         (void)RestartLiveAfterCapture();
+    }
+
+    // The result of a one-camera capture, made from `completion.one_camera->end` and never from the pair's rows. `target` is the body the
+    // session asked for; a completion that names another body, or none, did not capture the asked one. The result never claims a saved
+    // photograph without the original of that camera in its images, so the end is `not_captured` when that image is missing.
+    //   - saved: kind originalsOnly with that one original; the sentences of DescribeOneCameraResult (Saved).
+    //   - uncertain: kind none and no image; the sentence says it could not be told whether the shot ended.
+    //   - not captured: kind none and no image; when a shutter was sent the sentence says no photograph was made, otherwise the rows of the
+    //     capture (stopped before capture, settings, saving) are kept as they are, since none of them names a pair.
+    //   - a deadline that passed after the shutter was sent adds the sentence of the deadline. Unless the photograph is saved, the result is
+    //     then the "could not be confirmed" one with no image, also when the folder holds an original that the end does not count (M3) and
+    //     when the shutter outcome was uncertain (M4); the hold notice is kept as it is.
+    // The hold notice and the row of the hand presses that were dropped are the capture's and are kept in their order. The choices are the
+    // retake alone and there is no warning, as CheckOneCameraResult requires.
+    static WpdAgentV3Result OneCameraResultOf(
+        const WpdAgentStillCaptureCompletion& completion, int target, const std::string& camera_word) {
+        namespace stage_text = capture_stage_text;
+        WpdAgentV3Result result = completion.result;
+        const std::string alias = target == 0 ? "CAM-A" : target == 1 ? "CAM-B" : std::string{};
+        const bool named = !alias.empty() && completion.one_camera && completion.one_camera->target == target;
+        auto end = named ? completion.one_camera->end : WpdAgentOneCameraEnd::not_captured;
+        std::optional<WpdAgentV3Image> original;
+        for (const auto& image : completion.result.images) {
+            if (image.role == WpdAgentV3ImageRole::Original && image.camera_alias && *image.camera_alias == alias) {
+                original = image;
+                break;
+            }
+        }
+        if (end == WpdAgentOneCameraEnd::saved && !original) end = WpdAgentOneCameraEnd::not_captured;
+        result.images.clear();
+        result.kind = WpdAgentV3ResultKind::None;
+        if (end == WpdAgentOneCameraEnd::saved) {
+            result.images.push_back(*original);
+            result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+        }
+        result.choices = {WpdAgentV3Choice::Retake};
+        result.warnings.clear();
+        result.seam_column.reset();
+        result.record.gate.reset();
+        result.record.tolerance.reset();
+        result.record.decision = WpdAgentV3RecordDecision::None;
+        result.record.photo_correction = WpdAgentV3PhotoCorrection::NotGiven;
+        result.record.over_line = false;
+        if (!alias.empty()) result.one_camera = alias;
+
+        std::vector<WpdAgentV3Row> kept, own;
+        for (const auto& row : completion.result.rows) {
+            if (row.kind == "holdNotice" || row.kind == "handNotice") kept.push_back(row);
+            else if (row.kind != "settingsWarning") own.push_back(row);
+        }
+        const bool shutter_sent = completion.result.camera_side != WpdAgentV3CameraSide::NotSent || end != WpdAgentOneCameraEnd::not_captured;
+        // Past the deadline with no photograph saved (M3, M4): whether the camera made one cannot be told, and a folder may hold the original
+        // that the end does not count, so the result shows no image and says it could not be confirmed.
+        const bool unconfirmed = end == WpdAgentOneCameraEnd::uncertain ||
+            (result.record.past_deadline && end != WpdAgentOneCameraEnd::saved);
+        const auto reason = end == WpdAgentOneCameraEnd::saved ? stage_text::OneCameraResult::Saved
+            : unconfirmed ? stage_text::OneCameraResult::CaptureUncertain
+            : stage_text::OneCameraResult::NoPhotograph;
+        std::vector<WpdAgentV3Row> rows;
+        const auto described = shutter_sent ? stage_text::DescribeOneCameraResult(reason, camera_word) : std::nullopt;
+        if (described) {
+            for (const auto& row : *described) rows.push_back({std::string(row.kind), row.text});
+            if (result.record.past_deadline) {
+                for (auto& row : stage_text::DescribeResult(stage_text::ResultReason::Deadline))
+                    rows.push_back({std::string(row.kind), std::move(row.text)});
+            }
+        } else {
+            // No shutter was sent, or the screen has no word for the camera: the capture's own rows say it (none names a pair).
+            rows = std::move(own);
+        }
+        for (auto& row : kept) rows.push_back(std::move(row));
+        if (rows.size() > kWpdAgentV3MaxRows) rows.resize(kWpdAgentV3MaxRows);
+        result.rows = std::move(rows);
+        return result;
     }
 
     // The one restart of Live after a capture: the holds are read again and must be readable and none, the host is told, one StartLive.

@@ -707,7 +707,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     using namespace wpd_agent_still_capture_detail;
     WpdAgentStillCaptureCompletion completion;
     completion.result = EmptyResult(request.id, ResultReason::StoppedBeforeCapture);
-    if (request.aliases != std::array<std::string, 2>{"CAM-A", "CAM-B"} || control.stop_requested.load() ||
+    if (IsOneCameraCapture(request.purpose) || request.one_camera_target != -1 ||
+        request.aliases != std::array<std::string, 2>{"CAM-A", "CAM-B"} || control.stop_requested.load() ||
         control.ending.load() || WpdAgentStillClock::now() >= request.deadline) {
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "initial_admission"}});
         return completion;
