@@ -193,8 +193,8 @@ inline std::optional<LiveAfPoint> LiveAfPointFromClick(const LiveAfRect& picture
 
 // The pictures of the operator screen are laid out in the pixels of the JPEG itself, so a click arrives as a
 // JPEG pixel and a rectangle goes back as JPEG pixels. The three functions below are the steps of that path;
-// the development preview, whose pictures are shown at another size, still converts a display click to the
-// header's space in one step (LiveAfPointFromClick), as before.
+// the development preview, whose pictures are shown at another size, takes the same two steps for a click on
+// its picture, so that the same click gives the same point on both screens.
 struct LiveAfPixel {int x{},y{};};
 // The JPEG pixel that holds the middle of the display pixel (click_x, click_y) of the picture drawn into
 // `picture`, or nothing for a click outside it.

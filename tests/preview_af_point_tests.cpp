@@ -413,12 +413,16 @@ void Shared(){
         CHECK(a && b && *a==*b && a->width==1280 && a->height==852);
     }
     CHECK(!LiveAfPointFromJpegPixel(640,426,640,10,h) && !LiveAfPointFromJpegPixel(640,426,10,-1,h) && !LiveAfPointFromJpegPixel(0,426,0,0,h));
-    // The same pixel through the two steps and through the one step of the development preview agree to within a pixel.
+    // The development preview takes the two steps as well (PreviewAfPointFromDisplay), so its point is the operator screen's point, equal in
+    // every field. A single step on the display pixel would differ by at most one JPEG pixel (two units of the header's space here).
     {
         const LiveAfRect shown{100,200,1280,852};
         const auto step=LiveAfJpegPixelFromDisplay(shown,100+501,200+301,640,426);
         const auto two=step?LiveAfPointFromJpegPixel(640,426,step->x,step->y,h):std::nullopt;
         const auto one=LiveAfPointFromClick(shown,100+501,200+301,h);
+        const auto window=PreviewAfPointFromDisplay(shown,100+501,200+301,640,426,h);
+        CHECK(step && step->x==250 && step->y==150);
+        CHECK(two && window && *window==*two && window->x==501 && window->y==301 && window->width==1280 && window->height==852);
         CHECK(two && one && std::abs(static_cast<int>(two->x)-static_cast<int>(one->x))<=2 && std::abs(static_cast<int>(two->y)-static_cast<int>(one->y))<=2);
     }
     // The frame in the JPEG is the frame in a picture of the JPEG's size.
@@ -468,6 +472,48 @@ void Shared(){
         LiveAfHooks hooks;bool called=false;hooks.wait_ready=[&](DWORD*){called=true;return true;};
         bool thrown=false;try{RunLiveAfArea(LiveAfPoint{10,10,100,100},hooks);}catch(const std::invalid_argument&){thrown=true;}
         CHECK(thrown && !called);
+    }
+}
+// The click of the development preview: the display pixel -> the JPEG pixel -> the header's space (PreviewAfPointFromDisplay). On a picture drawn
+// at the size of the JPEG it is the one-step click conversion; at any other size it is the operator screen's point, and it lies within one
+// JPEG pixel of the one-step point.
+void DisplayConversion(){
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    const LiveAfRect same{12,174,640,426};
+    bool identity=true;
+    for(int x=0;x<640;x+=11)for(int y=0;y<426;y+=7){
+        const auto a=PreviewAfPointFromDisplay(same,12+x,174+y,640,426,h);
+        const auto b=LiveAfPointFromClick(same,12+x,174+y,h);
+        if(!a || !b || !(*a==*b))identity=false;
+    }
+    CHECK(identity);
+    // Worked out by hand: twice the size, display pixel (500,300) of the picture -> JPEG pixel (250,150) -> (501,301); half the size,
+    // display pixel (159,106) -> JPEG pixel (319,213) -> (639,427); the first pixel is moved inside by half the frame.
+    const auto twice=PreviewAfPointFromDisplay(LiveAfRect{100,200,1280,852},600,500,640,426,h);
+    CHECK(twice && twice->x==501 && twice->y==301 && twice->width==1280 && twice->height==852);
+    const auto half=PreviewAfPointFromDisplay(LiveAfRect{12,174,320,213},171,280,640,426,h);
+    CHECK(half && half->x==639 && half->y==427);
+    const auto first=PreviewAfPointFromDisplay(LiveAfRect{100,200,1280,852},100,200,640,426,h);
+    CHECK(first && first->x==80 && first->y==60);
+    // Not a point: outside the picture, a picture or a JPEG without a size, a header that cannot be a space.
+    const LiveAfRect shown{100,200,1280,852};
+    CHECK(!PreviewAfPointFromDisplay(shown,99,300,640,426,h) && !PreviewAfPointFromDisplay(shown,1380,300,640,426,h));
+    CHECK(!PreviewAfPointFromDisplay(shown,300,199,640,426,h) && !PreviewAfPointFromDisplay(shown,300,1052,640,426,h));
+    CHECK(!PreviewAfPointFromDisplay(shown,300,300,0,426,h) && !PreviewAfPointFromDisplay(shown,300,300,640,0,h));
+    CHECK(!PreviewAfPointFromDisplay(LiveAfRect{100,200,0,852},300,300,640,426,h));
+    {auto bad=h;bad.image_width=0;CHECK(!PreviewAfPointFromDisplay(shown,300,300,640,426,bad));}
+    {auto bad=h;bad.frame_width=1281;CHECK(!PreviewAfPointFromDisplay(shown,300,300,640,426,bad));}
+    // Every pixel of several pictures: a valid point, and within one JPEG pixel (the header's units per JPEG pixel, rounded up) of the one-step point.
+    const int per_pixel_x=(h.image_width+639)/640,per_pixel_y=(h.image_height+425)/426;
+    for(const LiveAfRect& p:{LiveAfRect{100,200,1280,852},LiveAfRect{12,174,447,298},LiveAfRect{0,0,320,213},LiveAfRect{7,9,1000,700},LiveAfRect{-30,-20,640,426}}){
+        bool valid=true,near_one_step=true;
+        for(int dx=0;dx<p.width;dx+=3)for(int dy=0;dy<p.height;dy+=5){
+            const auto two=PreviewAfPointFromDisplay(p,p.left+dx,p.top+dy,640,426,h);
+            const auto one=LiveAfPointFromClick(p,p.left+dx,p.top+dy,h);
+            if(!two || !one || !two->Plausible()){valid=false;continue;}
+            if(std::abs(static_cast<int>(two->x)-static_cast<int>(one->x))>per_pixel_x || std::abs(static_cast<int>(two->y)-static_cast<int>(one->y))>per_pixel_y)near_one_step=false;
+        }
+        CHECK(valid);CHECK(near_one_step);
     }
 }
 // The shared table of the click-to-JPEG-pixel conversion (tests/fixtures/live-af-area/jpeg-pixel-from-display.json). The reader is limited to
@@ -678,7 +724,7 @@ void ArmStep(){
 int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     // An exception inside a section is a failed check, not a crash.
-    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,SharedTable,FarEdge,ArmStep}){
+    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,DisplayConversion,SharedTable,FarEdge,ArmStep}){
         try{section();}catch(const std::exception& error){check(false,error.what());}
     }
     CoUninitialize();

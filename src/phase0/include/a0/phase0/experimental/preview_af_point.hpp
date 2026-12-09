@@ -46,6 +46,15 @@ inline bool PreviewAfBoundsUsable(const std::optional<PreviewAfBounds>& bounds,P
 inline std::optional<PreviewAfPointRequest> PreviewAfPointFromClick(const PreviewAfRect& picture,int click_x,int click_y,const D810AfHeader& header){
     return LiveAfPointFromClick(picture,click_x,click_y,header);
 }
+// A click on a picture shown at another size than its JPEG (the development window), as a point in the header's
+// space. It takes the two steps of the operator screen: the display pixel -> the JPEG pixel that holds its middle
+// (the pixel is cut down to a whole pixel), then that JPEG pixel -> the header's space. The same click on the
+// same picture therefore gives the same point as the pixel the operator screen sends.
+inline std::optional<PreviewAfPointRequest> PreviewAfPointFromDisplay(const PreviewAfRect& picture,int click_x,int click_y,unsigned jpeg_width,unsigned jpeg_height,const D810AfHeader& header){
+    const auto pixel=LiveAfJpegPixelFromDisplay(picture,click_x,click_y,jpeg_width,jpeg_height);
+    if(!pixel)return {};
+    return LiveAfPointFromJpegPixel(jpeg_width,jpeg_height,pixel->x,pixel->y,header);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Moving the AF frame once per click.
