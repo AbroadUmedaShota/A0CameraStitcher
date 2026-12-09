@@ -26,7 +26,7 @@ internal sealed class WpdPairReviewFiles(string root)
             {
                 var stream = image.Role == "composite"
                     ? await FindCompositeAsync(run, image, cancellationToken).ConfigureAwait(false)
-                    : await OpenIfMatchedAsync(Under(run, "capture", image.CameraAlias!, "original.jpg"),
+                    : await OpenIfMatchedAsync(OriginalPath(run, image.CameraAlias!),
                         image, cancellationToken).ConfigureAwait(false);
                 if (stream is null) throw new InvalidDataException("A capture image could not be verified.");
                 streams.Add(stream);
@@ -40,6 +40,27 @@ internal sealed class WpdPairReviewFiles(string root)
             throw;
         }
     }
+
+    // Verifies the one original of a capture that has no composite (a single-camera capture), with the same step and the
+    // same fixed layout as the originals of a pair. The picture is handed on only through the returned lease, so nothing
+    // is readable before the length and SHA-256 match, and a refusal leaves no file open. Nothing is written.
+    internal async Task<OriginalLease> VerifyOriginalAsync(string runId, WpdPairReviewImage image, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (!WpdCameraAgentProtocolV3Codec.IsValidRunId(runId))
+            throw new InvalidDataException("The capture record identity is invalid.");
+        if (image.Role != "original" || !WpdCameraAgentProtocolV3Codec.IsValidAlias(image.CameraAlias) ||
+            image.Bytes <= 0 || !WpdCameraAgentProtocolV3Codec.IsValidSha256(image.Sha256))
+            throw new InvalidDataException("The image facts are incomplete.");
+        CheckDirectoryChain(root);
+        var run = Under(root, "pairs", runId);
+        CheckDirectoryChain(run);
+        var stream = await OpenIfMatchedAsync(OriginalPath(run, image.CameraAlias!), image, cancellationToken)
+            .ConfigureAwait(false) ?? throw new InvalidDataException("A capture image could not be verified.");
+        return new OriginalLease(stream);
+    }
+
+    private static string OriginalPath(string run, string cameraAlias) => Under(run, "capture", cameraAlias, "original.jpg");
 
     private static async Task<FileStream?> FindCompositeAsync(string run, WpdPairReviewImage image, CancellationToken token)
     {
@@ -161,5 +182,19 @@ internal sealed class WpdPairReviewFiles(string root)
         {
             foreach (var stream in streams) stream.Dispose();
         }
+    }
+
+    // Keeps the one verified original open against writes and renames; its bytes can only be read through this lease.
+    internal sealed class OriginalLease(FileStream original) : IDisposable
+    {
+        internal async Task<byte[]> ReadAsync(CancellationToken token)
+        {
+            original.Position = 0;
+            var bytes = new byte[checked((int)original.Length)];
+            await original.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+            return bytes;
+        }
+
+        public void Dispose() => original.Dispose();
     }
 }
