@@ -176,6 +176,9 @@ public:
     // Defined alongside the focus candidate's one-press state. The ordinary live send port
     // never calls this entrance. State and transfer ownership still belong to this gate.
     bool AdmitFocus(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);
+    // The entrance of the AF frame move. Declared only: it is defined in wpd_product_live_af_area.hpp, which only the build with that
+    // move reads. No other build defines it or calls it.
+    bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);
     // The reply to the request that Admit let through.
     void Observe(const WpdLiveViewExchange& reply) {
         switch (state_) {
