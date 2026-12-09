@@ -168,3 +168,23 @@
 - 後から写した物: `refuse-recal-open-busy`（校正がもう開いている時の `open`）は、desk の符号の表が文書と同じ `seenSerialChanged` になった後に `calibration-refuse-seen-serial-changed-open` にした（`requestId` と `pressId` は v4 のまま）
 - 写しで直した物: `calibration-state-idle-mat-failed` の失敗した撮影の行は、v4 の見本では `notice`、v3 の文書（`calibration.rows` の `warning` 行）と Agent の desk では `warning`。見本と共有の文の表（`RecalibrationFixedRows`）を `warning` にした。見本には、Agent が 1 行目の次に足す理由の行（`capture_stage_text.hpp` の `DescribeResult(NoPhotograph)` の文「撮影できませんでした。もう一度撮影してください」、同じく `warning`）も足した。マットの撮影でシャッターを送った後に原画像が確かめられなかった場面の文。文は新しく作っていない
 - 新しく足した物（v4 に無い）: 読みの頼みに欄を足した断り、`action` が無い・文字列でない押下、書式の違う `pressId`、同じ `pressId` の使い回し、組み込んでいない Agent の `UnknownPress`
+
+## AF 枠の移動（任意。#351、#426）
+
+操作 `afArea` と押下 `MoveAfArea` の見本。`index.json` の `cases` には入れず、別の節 `afArea` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area` で始める。`offered` が偽の事例は、AF 枠の移動を組み込んでいない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+
+| 見本 | 状態 |
+| --- | --- |
+| `af-area-ready` | 2 台。CAM-A は報告された枠と頼んだ枠の両方を持ち、CAM-B は報告された枠だけ。どちらも押せる |
+| `af-area-busy` | CAM-A は移動中（押せない・理由と行を持つ・頼んだ枠だけ残る）。CAM-B はまだ画像が無い（番号と大きさは 0、枠は無い、押せない） |
+| `af-area-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `af-area-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `af-area-press-move`・`-press-move-corner` | 受けた押下（欄をそのまま返す）。後者は画像の最後の画素 |
+| `af-area-refuse-live-not-running`・`-capture-running`・`-settings-write-hold`・`-focus-unavailable` | 押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
+| `af-area-refuse-invalid-field-type-*` | 範囲の外（画素が画像の外・画像の番号 0・画像の幅が 1024 超）。範囲の外の数は、v3 のほかの所と同じく `InvalidFieldType` |
+| `af-area-refuse-unknown-camera-alias`・`-invalid-press-id`・`-press-reuse`・`-unexpected-field-missing-x` | 登録の無い別名、書式の違う `pressId`、同じ `pressId` の使い回し、`x` の無い押下 |
+| `af-area-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
+
+- 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
+- 値は作り物（640 × 424 の画像、画像の番号 17 と 9）。画素は JPEG の画素
+- 押下の欄は `cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y` の順（画面は、押した画像の番号と大きさ、押した画素だけを送る）

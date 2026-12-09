@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8227",
+  "operation": "press",
+  "payload": {
+    "press": "MoveAfArea",
+    "pressId": "71717171717171717171717171717171",
+    "cameraAlias": "CAM-A",
+    "seenFrame": 17,
+    "frameWidth": 640,
+    "frameHeight": 424,
+    "y": 210
+  }
+}

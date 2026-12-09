@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8101",
+  "success": true,
+  "resultCode": "AfArea",
+  "payload": {
+    "mergedHint": "Placeholder sentence for the merged picture",
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "frameNumber": 18,
+        "frameWidth": 640,
+        "frameHeight": 424,
+        "click": {
+          "allowed": false,
+          "reason": "Placeholder reason for a click that is not allowed"
+        },
+        "line": "Placeholder line while the AF area moves",
+        "status": "Placeholder AF area state",
+        "reported": null,
+        "requested": {
+          "x": 296,
+          "y": 200,
+          "width": 88,
+          "height": 60
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "frameNumber": 0,
+        "frameWidth": 0,
+        "frameHeight": 0,
+        "click": {
+          "allowed": false,
+          "reason": "Placeholder reason for a click that is not allowed"
+        },
+        "line": "",
+        "status": "",
+        "reported": null,
+        "requested": null
+      }
+    ]
+  }
+}

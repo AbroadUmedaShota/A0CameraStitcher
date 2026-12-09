@@ -85,7 +85,8 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 
 // The base operations follow v2. Recording destination preparation, the camera settings, the seam view, the AF area, the
 // calibration and the one-camera capture are optional: an Agent that does not offer them refuses them as an operation it does not
-// know. The last three are named here as a frame only; their fields and answers come with their own parts of the document.
+// know. The AF area has its fields here and its answer in wpd_camera_agent_v3_af_area.hpp; the one-camera capture is named here as a
+// frame only, and its fields and answer come with its own part of the document.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
     OneCameraCapture };
@@ -118,9 +119,10 @@ enum class WpdAgentV3Press {
     // camera settings panel; its `action` says which. It names a camera, an
     // item and the place of an entry in a list the Agent made, never a value.
     CameraSettings,
-    // Outside the fixed press table as well, and optional, each with its own part of the document: the AF area move, the
+    // Outside the fixed press table as well, and optional, each with its own part of the document: the AF area move (one press; it
+    // names a camera, the frame that was clicked, the size of that frame and the clicked pixel, never a value of the camera), the
     // one-button recalibration (one press; its `action` says which, see WpdAgentV3RecalibrationAction) and the capture of one
-    // camera. They are named here as a frame; the fields of the first and the last come with their own tickets.
+    // camera. The last is named here as a frame; its fields come with its own ticket.
     MoveAfArea,
     Recalibration,
     CaptureOne,
@@ -277,6 +279,9 @@ inline constexpr std::array<std::string_view, 11> kWpdAgentV3OperationNames{
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
+// The AF area (optional, #351, #426): the name of the answer to `afArea`, written by wpd_camera_agent_v3_af_area.hpp. It is here for the
+// same reason. The press `MoveAfArea` is answered with the ordinary answer of a press.
+inline constexpr std::string_view kWpdAgentV3ResultAfArea = "AfArea";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -485,8 +490,8 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     case WpdAgentV3Operation::CameraSettings: return kWpdAgentV3ResultCameraSettings;
     case WpdAgentV3Operation::SeamView: return kWpdAgentV3ResultSeamView;
     case WpdAgentV3Operation::Calibration: return kWpdAgentV3ResultCalibration;
-    // The AF area and the one-camera capture have no answer of their own yet: their tickets give them one.
-    case WpdAgentV3Operation::AfArea:
+    case WpdAgentV3Operation::AfArea: return kWpdAgentV3ResultAfArea;
+    // The one-camera capture has no answer of its own yet: its ticket gives it one.
     case WpdAgentV3Operation::OneCameraCapture: return {};
     }
     return {};
@@ -756,10 +761,10 @@ inline void RequireBuild(bool allowed) {
     return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
 }
 
-// The presses that are named as a frame only (the AF area move and the capture of one camera): no set of fields is defined for them
-// yet, so none is read, written or answered. Their parts of the document give them their fields.
+// The press that is named as a frame only (the capture of one camera): no set of fields is defined for it yet, so none is read,
+// written or answered. Its part of the document gives it its fields.
 [[nodiscard]] constexpr bool PressIsFrameOnly(WpdAgentV3Press press) noexcept {
-    return press == WpdAgentV3Press::MoveAfArea || press == WpdAgentV3Press::CaptureOne;
+    return press == WpdAgentV3Press::CaptureOne;
 }
 
 // The presses that carry the serial of the picture on the screen.
@@ -808,6 +813,16 @@ struct WpdAgentV3Request {
     WpdAgentV3RecalibrationAction recalibration_action{WpdAgentV3RecalibrationAction::Open};
     std::uint32_t seen_flow_serial{0};
     std::uint32_t seen_outcome_id{0};
+    // MoveAfArea only (#351, #426). `camera_alias` (above) is the camera whose picture was clicked. `af_seen_frame` is the frame
+    // number of that picture (1 to 2,147,483,647, as the frameNumber of a frame answer), `af_frame_width` and `af_frame_height` its
+    // size (1 to kWpdAgentMaxFrameDimension) and `af_x`, `af_y` the clicked pixel of it (0 to width - 1, 0 to height - 1). They are
+    // pixels of the JPEG, not a place in the camera: the Agent works out the place from its own record of that frame. A field the
+    // press does not have is meaningless.
+    std::uint32_t af_seen_frame{0};
+    std::uint32_t af_frame_width{0};
+    std::uint32_t af_frame_height{0};
+    std::uint32_t af_x{0};
+    std::uint32_t af_y{0};
 };
 
 // The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
@@ -879,6 +894,8 @@ namespace wpd_agent_v3_detail {
         // The fields depend on the action: RecalibrationFieldsMatch.
         return false;
     case WpdAgentV3Press::MoveAfArea:
+        // The clicked pixel of a frame of a camera, and nothing else: no place of the camera, no opcode, no value.
+        return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "seenFrame", "frameWidth", "frameHeight", "x", "y"});
     case WpdAgentV3Press::CaptureOne:
         // Named as a frame only: the fields come with the part of the document that offers the press, so until then a request
         // for one has no field set that matches.
@@ -1136,9 +1153,27 @@ namespace wpd_agent_v3_detail {
         const JsonValue* alias = nullptr;
         const JsonValue* direction = nullptr;
         const JsonValue* size = nullptr;
-        if (step || IsFocusPress(*known_press)) {
+        if (step || IsFocusPress(*known_press) || *known_press == WpdAgentV3Press::MoveAfArea) {
             alias = Member(*payload, "cameraAlias", JsonKind::string);
             if (!alias) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        }
+        if (*known_press == WpdAgentV3Press::MoveAfArea) {
+            // The frame number is counted from 1, as the one of a frame answer; the size is the largest picture the Agent
+            // sends; the pixel is inside the frame (a number out of range or that is not whole is the wrong type).
+            const auto seen_frame = ReadCount(payload->object.at("seenFrame"), 1U, kWpdAgentV3MaxCounter);
+            const auto frame_width = ReadCount(payload->object.at("frameWidth"), 1U, kWpdAgentMaxFrameDimension);
+            const auto frame_height = ReadCount(payload->object.at("frameHeight"), 1U, kWpdAgentMaxFrameDimension);
+            if (!seen_frame.has_value() || !frame_width.has_value() || !frame_height.has_value()) {
+                return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            }
+            const auto pixel_x = ReadCount(payload->object.at("x"), 0U, *frame_width - 1U);
+            const auto pixel_y = ReadCount(payload->object.at("y"), 0U, *frame_height - 1U);
+            if (!pixel_x.has_value() || !pixel_y.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.af_seen_frame = *seen_frame;
+            request.af_frame_width = *frame_width;
+            request.af_frame_height = *frame_height;
+            request.af_x = *pixel_x;
+            request.af_y = *pixel_y;
         }
         if (step) {
             direction = Member(*payload, "direction", JsonKind::string);
@@ -1794,6 +1829,11 @@ struct WpdAgentV3PressPayload {
     WpdAgentV3RecalibrationAction recalibration_action{WpdAgentV3RecalibrationAction::Open};
     std::uint32_t seen_flow_serial{0};
     std::uint32_t seen_outcome_id{0};
+    std::uint32_t af_seen_frame{0};
+    std::uint32_t af_frame_width{0};
+    std::uint32_t af_frame_height{0};
+    std::uint32_t af_x{0};
+    std::uint32_t af_y{0};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -1814,6 +1854,11 @@ struct WpdAgentV3PressPayload {
     press.recalibration_action = request.recalibration_action;
     press.seen_flow_serial = request.seen_flow_serial;
     press.seen_outcome_id = request.seen_outcome_id;
+    press.af_seen_frame = request.af_seen_frame;
+    press.af_frame_width = request.af_frame_width;
+    press.af_frame_height = request.af_frame_height;
+    press.af_x = request.af_x;
+    press.af_y = request.af_y;
     return press;
 }
 
@@ -2326,6 +2371,25 @@ inline void AppendRecalibrationPressFields(
     }
 }
 
+// The fields of a MoveAfArea press after its id, in the order of the document: the camera, the frame that was clicked, its size and
+// the clicked pixel. There is no place for a value of the camera. The same rules as the reader: a frame is numbered from 1, the size
+// is 1 to kWpdAgentMaxFrameDimension, and the pixel is inside the frame.
+inline void AppendMoveAfAreaPressFields(
+    std::string& payload, std::string_view camera_alias, std::uint32_t seen_frame, std::uint32_t frame_width,
+    std::uint32_t frame_height, std::uint32_t x, std::uint32_t y) {
+    RequireBuild(IsWpdAgentCameraAlias(camera_alias));
+    RequireBuild(seen_frame >= 1U && seen_frame <= kWpdAgentV3MaxCounter);
+    RequireBuild(frame_width >= 1U && frame_width <= kWpdAgentMaxFrameDimension);
+    RequireBuild(frame_height >= 1U && frame_height <= kWpdAgentMaxFrameDimension);
+    RequireBuild(x < frame_width && y < frame_height);
+    payload += ",\"cameraAlias\":" + Quote(camera_alias);
+    payload += ",\"seenFrame\":" + Number(seen_frame);
+    payload += ",\"frameWidth\":" + Number(frame_width);
+    payload += ",\"frameHeight\":" + Number(frame_height);
+    payload += ",\"x\":" + Number(x);
+    payload += ",\"y\":" + Number(y);
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2355,6 +2419,10 @@ inline void AppendRecalibrationPressFields(
         if (request.press == WpdAgentV3Press::Recalibration) {
             AppendRecalibrationPressFields(
                 payload, request.recalibration_action, request.seen_flow_serial, request.seen_outcome_id);
+        }
+        if (request.press == WpdAgentV3Press::MoveAfArea) {
+            AppendMoveAfAreaPressFields(payload, request.camera_alias, request.af_seen_frame, request.af_frame_width,
+                request.af_frame_height, request.af_x, request.af_y);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press)) {
             RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
@@ -2835,6 +2903,10 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     }
     if (press.press == WpdAgentV3Press::Recalibration) {
         AppendRecalibrationPressFields(output, press.recalibration_action, press.seen_flow_serial, press.seen_outcome_id);
+    }
+    if (press.press == WpdAgentV3Press::MoveAfArea) {
+        AppendMoveAfAreaPressFields(output, press.camera_alias, press.af_seen_frame, press.af_frame_width, press.af_frame_height,
+            press.af_x, press.af_y);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press)) {
         RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));

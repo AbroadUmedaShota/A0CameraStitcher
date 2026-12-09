@@ -316,6 +316,7 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
     case Operation::Calibration:
         return Expectation::ForCalibration(request.request_id);
     case Operation::AfArea:
+        return Expectation::ForAfArea(request.request_id, aliases);
     case Operation::OneCameraCapture:
         break;
     }
@@ -347,6 +348,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* calibration = std::get_if<WpdAgentV3Calibration>(&response.payload)) {
         return BuildWpdAgentV3CalibrationResponse(response.request_id, *calibration);
+    }
+    if (const auto* af_area = std::get_if<WpdAgentV3AfArea>(&response.payload)) {
+        return BuildWpdAgentV3AfAreaResponse(response.request_id, *af_area);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -1730,10 +1734,10 @@ void CheckOptionalPartsFrame(const std::vector<std::string>& aliases) {
         }
     }
 
-    // The two presses that are a frame only have no field set yet: a request for one is refused, and no writer writes one, so no
-    // answer can carry one either.
-    const std::array<std::pair<std::string_view, WpdAgentV3OptionalParts>, 2> frame_only{{
-        {"MoveAfArea", only_af}, {"CaptureOne", only_one_camera}}};
+    // The press that is a frame only has no field set yet: a request for it is refused, and no writer writes one, so no
+    // answer can carry one either. MoveAfArea has its own fields since #426 and is checked in CheckAfAreaPress.
+    const std::array<std::pair<std::string_view, WpdAgentV3OptionalParts>, 1> frame_only{{
+        {"CaptureOne", only_one_camera}}};
     for (const auto& [name, offered] : frame_only) {
         const auto refused = ParseWpdAgentV3Request(RecalPressRequest(name, id), aliases, false, false, false, offered);
         Check(!refused.ok && refused.rejection == Rejection::UnexpectedField, "a frame-only press has no set of fields", name);
@@ -2539,6 +2543,531 @@ void CheckCalibrationSamples(const JsonValue& index, const fs::path& fixtures, c
         "an answer for another request id is refused");
 }
 
+// ---------------------------------------------------------------------------
+// The AF area move (optional, #351, #426): the press MoveAfArea and the answer to `afArea`
+// ---------------------------------------------------------------------------
+
+// The fields of a MoveAfArea press after its id, as text so that a test can break one.
+std::string AfFields(std::string_view alias = "CAM-A", std::string_view seen = "17", std::string_view width = "640",
+    std::string_view height = "424", std::string_view x = "300", std::string_view y = "210") {
+    return ",\"cameraAlias\":\"" + std::string(alias) + "\",\"seenFrame\":" + std::string(seen) + ",\"frameWidth\":" +
+           std::string(width) + ",\"frameHeight\":" + std::string(height) + ",\"x\":" + std::string(x) + ",\"y\":" + std::string(y);
+}
+
+void CheckAfAreaPress(const std::vector<std::string>& aliases) {
+    using Outcome = WpdAgentV3PressLedger::Outcome;
+    const std::string id = PressId(61);
+    const WpdAgentV3OptionalParts offered{.af_area = true};
+
+    // The fixed tables are the ones before: the press is outside the eleven presses and the seventeen codes.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
+        "the AF area move is outside the fixed tables");
+    Check(std::ranges::find(kWpdAgentV3PressNames, "MoveAfArea") == kWpdAgentV3PressNames.end(), "the press table does not hold MoveAfArea");
+    Check(std::ranges::find(kWpdAgentV3Presses, Press::MoveAfArea) == kWpdAgentV3Presses.end(), "the press list does not hold MoveAfArea");
+    Check(std::ranges::equal(WpdAgentV3PressCodesOf(Press::MoveAfArea), WpdAgentV3PressCodesOf(Press::AutoFocus)) &&
+        WpdAgentV3PressCodesOf(Press::MoveAfArea).size() == 4U, "MoveAfArea is refused with the four codes of the focus presses");
+
+    // A request is read with its fields, written back to the same bytes and kept in the payload of the answer.
+    const auto request = RecalPressRequest("MoveAfArea", id, AfFields());
+    const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, offered);
+    Check(parsed.ok, "a MoveAfArea press is read");
+    if (parsed.ok) {
+        const auto& read = parsed.request;
+        Check(read.operation == Operation::Press && read.press == Press::MoveAfArea && read.press_id == id && read.camera_alias == "CAM-A" &&
+            read.af_seen_frame == 17U && read.af_frame_width == 640U && read.af_frame_height == 424U && read.af_x == 300U &&
+            read.af_y == 210U, "the fields of a MoveAfArea press are read");
+        Check(BuildWpdAgentV3Request(read) == request, "a MoveAfArea press round trips to the same bytes");
+        const auto payload = WpdAgentV3PressPayloadOf(read);
+        Check(payload.press == Press::MoveAfArea && payload.camera_alias == "CAM-A" && payload.af_seen_frame == 17U &&
+            payload.af_frame_width == 640U && payload.af_frame_height == 424U && payload.af_x == 300U && payload.af_y == 210U,
+            "the payload of the answer repeats the fields");
+        const auto answer = BuildWpdAgentV3PressResponse(read.request_id, payload);
+        Check(answer.find("\"cameraAlias\":\"CAM-A\",\"seenFrame\":17,\"frameWidth\":640,\"frameHeight\":424,\"x\":300,\"y\":210}") !=
+            std::string::npos, "the acceptance repeats the press in the order of the document");
+        const auto expectation = Expect(read, aliases);
+        const auto received = ParseWpdAgentV3Response(answer, expectation);
+        Check(received.ok && Rewrite(received.response, expectation, aliases) == answer, "the acceptance is read and written back");
+        // The client holds the answer to the press it sent: another x, another camera or another frame is a violation.
+        const auto changed = [&](const std::function<void(WpdAgentV3PressPayload&)>& change) {
+            auto other = payload;
+            change(other);
+            return BuildWpdAgentV3PressResponse(read.request_id, other);
+        };
+        for (const std::string& other : {changed([](auto& p) { p.af_x = 301U; }), changed([](auto& p) { p.af_y = 211U; }),
+                 changed([](auto& p) { p.af_seen_frame = 18U; }), changed([](auto& p) { p.camera_alias = "CAM-B"; }),
+                 changed([](auto& p) { p.af_frame_width = 641U; }), changed([](auto& p) { p.af_frame_height = 425U; })}) {
+            Check(!ParseWpdAgentV3Response(other, expectation).ok, "an acceptance of another press is a violation");
+        }
+    }
+
+    // The last pixel of the frame and the smallest frame are inside the frame.
+    Check(ParseWpdAgentV3Request(RecalPressRequest("MoveAfArea", id, AfFields("CAM-B", "1", "1", "1", "0", "0")), aliases, false, false,
+        false, offered).ok, "the only pixel of a one-pixel frame is inside");
+    Check(ParseWpdAgentV3Request(RecalPressRequest("MoveAfArea", id, AfFields("CAM-A", "2147483647", "1024", "1024", "1023", "1023")),
+        aliases, false, false, false, offered).ok, "the largest numbers are inside");
+
+    const auto refusal = [&](const std::string& text) {
+        const auto result = ParseWpdAgentV3Request(text, aliases, false, false, false, offered);
+        return result.ok ? std::optional<Rejection>() : std::optional<Rejection>(result.rejection);
+    };
+    // The order of the refusals: the press (UnknownPress), the exact keys (UnexpectedField), the types and ranges (InvalidFieldType),
+    // the id (InvalidPressId), the alias (UnknownCameraAlias).
+    Check(refusal(RecalPressRequest("MoveAfArea", id)) == Rejection::UnexpectedField, "a press without its fields");
+    Check(refusal(RecalPressRequest("MoveAfArea", id, AfFields() + ",\"action\":\"open\"")) == Rejection::UnexpectedField,
+        "a field that is not of the press");
+    Check(refusal(RecalPressRequest("MoveAfArea", id,
+        ",\"cameraAlias\":\"CAM-A\",\"seenFrame\":17,\"frameWidth\":640,\"frameHeight\":424,\"y\":210")) == Rejection::UnexpectedField,
+        "a press without x");
+    Check(refusal(RecalPressRequest("MoveAfArea", id,
+        ",\"cameraAlias\":\"CAM-A\",\"seenFrame\":17,\"frameWidth\":640,\"frameHeight\":424,\"x\":1")) == Rejection::UnexpectedField,
+        "a press without y");
+    Check(refusal(RecalPressRequest("MoveAfArea", id, ",\"seenFrame\":17,\"frameWidth\":640,\"frameHeight\":424,\"x\":1,\"y\":1")) ==
+        Rejection::UnexpectedField, "a press without the camera");
+    Check(refusal(RecalPressRequest("MoveAfArea", id, AfFields("CAM-A", "17", "640", "424", "1", "1") + ",\"seenSerial\":1")) ==
+        Rejection::UnexpectedField, "a press with the serial of another press");
+    // The numbers: whole, in range, and the pixel inside the frame. A number outside its range is of the wrong type, as everywhere in v3.
+    const std::array<std::array<std::string_view, 5>, 17> numbers{{
+        {"0", "640", "424", "1", "1"}, {"-1", "640", "424", "1", "1"}, {"2147483648", "640", "424", "1", "1"},
+        {"1.5", "640", "424", "1", "1"}, {"\"17\"", "640", "424", "1", "1"}, {"17", "0", "424", "1", "1"},
+        {"17", "1025", "424", "1", "1"}, {"17", "640", "0", "1", "1"}, {"17", "640", "1025", "1", "1"},
+        {"17", "640", "424", "640", "1"}, {"17", "640", "424", "1", "424"}, {"17", "640", "424", "-1", "1"},
+        {"17", "640", "424", "1", "-1"}, {"17", "640", "424", "1.0", "1"}, {"17", "640", "424", "null", "1"},
+        {"17", "640", "424", "true", "1"}, {"17", "640.0", "424", "1", "1"}}};
+    for (const auto& n : numbers) {
+        Check(refusal(RecalPressRequest("MoveAfArea", id, AfFields("CAM-A", n[0], n[1], n[2], n[3], n[4]))) == Rejection::InvalidFieldType,
+            "a number out of its range or of the wrong type", std::string(n[0]) + "/" + std::string(n[1]) + "/" + std::string(n[2]) + "/" +
+            std::string(n[3]) + "/" + std::string(n[4]));
+    }
+    Check(refusal(RecalPressRequest("MoveAfArea", id, ",\"cameraAlias\":7,\"seenFrame\":17,\"frameWidth\":640,\"frameHeight\":424,\"x\":1,\"y\":1")) ==
+        Rejection::InvalidFieldType, "a camera alias that is not a string");
+    for (const std::string bad : {"short", "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", "6161616161616161616161616161616"}) {
+        Check(refusal(RecalPressRequest("MoveAfArea", bad, AfFields())) == Rejection::InvalidPressId, "a press id that is not valid", bad);
+    }
+    Check(refusal(RecalPressRequest("MoveAfArea", id, AfFields("CAM-Z"))) == Rejection::UnknownCameraAlias, "an alias that is not registered");
+    Check(refusal(RecalPressRequest("MoveAfArea", id, AfFields("cam-a"))) == Rejection::UnknownCameraAlias, "an alias is exact");
+    Check(refusal(RecalPressRequest("MoveAfArea", "short", AfFields("CAM-A", "17", "640", "424", "640", "1"))) == Rejection::InvalidFieldType,
+        "the types are judged before the id");
+    Check(refusal(RecalPressRequest("MoveAfArea", "short", AfFields("CAM-Z"))) == Rejection::InvalidPressId,
+        "the id is judged before the alias");
+    // Without the part the press is unknown, whatever its fields.
+    const auto unknown = ParseWpdAgentV3Request(request, aliases);
+    Check(!unknown.ok && unknown.rejection == Rejection::UnknownPress, "an Agent without the AF area does not know the press");
+    const auto none_offered = ParseWpdAgentV3Request(RecalPressRequest("MoveAfArea", id, ",\"extra\":1"), aliases);
+    Check(!none_offered.ok && none_offered.rejection == Rejection::UnknownPress, "the name is judged before the fields");
+
+    // The writers refuse a value that the reader would refuse: no refused press is sent and no refused answer is written.
+    WpdAgentV3Request built;
+    built.request_id = "wd-8001";
+    built.operation = Operation::Press;
+    built.press = Press::MoveAfArea;
+    built.press_id = id;
+    built.camera_alias = "CAM-A";
+    built.af_seen_frame = 17U;
+    built.af_frame_width = 640U;
+    built.af_frame_height = 424U;
+    built.af_x = 300U;
+    built.af_y = 210U;
+    Check(!CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a complete MoveAfArea request is written");
+    const auto broken = [&](const std::function<void(WpdAgentV3Request&)>& change) {
+        auto copy = built;
+        change(copy);
+        return CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(copy)); }) &&
+               CalThrows([&] { static_cast<void>(BuildWpdAgentV3PressResponse(copy.request_id, WpdAgentV3PressPayloadOf(copy))); });
+    };
+    Check(broken([](auto& r) { r.af_seen_frame = 0U; }), "a frame number of zero is not written");
+    Check(broken([](auto& r) { r.af_seen_frame = kWpdAgentV3MaxCounter + 1U; }), "a frame number past the limit is not written");
+    Check(broken([](auto& r) { r.af_frame_width = 0U; }), "a width of zero is not written");
+    Check(broken([](auto& r) { r.af_frame_height = kWpdAgentMaxFrameDimension + 1U; }), "a height past the limit is not written");
+    Check(broken([](auto& r) { r.af_x = r.af_frame_width; }), "an x outside the frame is not written");
+    Check(broken([](auto& r) { r.af_y = r.af_frame_height; }), "a y outside the frame is not written");
+    Check(broken([](auto& r) { r.camera_alias = "CAM-a"; }), "an alias of the wrong shape is not written");
+    Check(broken([](auto& r) { r.camera_alias.clear(); }), "a press without a camera is not written");
+    auto short_id = built;
+    short_id.press_id = "short";
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(short_id)); }), "a press id of the wrong shape is not written");
+
+    // The ledger: a MoveAfArea press goes to the table of the focus presses, with their capacity, and its id is single-use.
+    WpdAgentV3PressLedger ledger;
+    Check(ledger.Remember(Press::MoveAfArea, PressId(1)) == Outcome::Fresh && ledger.FocusSize() == 1U && ledger.ControlSize() == 0U &&
+        ledger.StepSize() == 0U && ledger.SettingsSize() == 0U, "a MoveAfArea press id goes to the focus table");
+    Check(ledger.Remember(Press::FocusNear, PressId(1)) == Outcome::AlreadySeen &&
+        ledger.Remember(Press::MoveAfArea, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
+    Check(ledger.Remember(Press::StartLive, PressId(2)) == Outcome::Fresh && ledger.Remember(Press::MoveAfArea, PressId(2)) == Outcome::AlreadySeen,
+        "an id of the control table is not reused");
+    for (std::uint32_t i = 0; ledger.FocusSize() < kWpdAgentV3FocusLedgerCapacity; ++i) {
+        if (ledger.Remember(Press::MoveAfArea, PressId(1000U + i)) != Outcome::Fresh) break;
+    }
+    Check(ledger.FocusSize() == kWpdAgentV3FocusLedgerCapacity && ledger.Remember(Press::MoveAfArea, PressId(5000)) == Outcome::TableFull &&
+        ledger.Remember(Press::AutoFocus, PressId(5001)) == Outcome::TableFull, "a full focus table refuses the press and the focus presses");
+    Check(ledger.Remember(Press::StartLive, PressId(5002)) == Outcome::Fresh, "a full focus table leaves the control table alone");
+
+    // The judgement: the alias is registered, a refusal is one of the four codes, and another code is a failure that is never sent.
+    WpdAgentV3PressLedger fresh;
+    auto judged = built;
+    const auto taken = WpdAgentV3JudgePress(judged, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(!taken.rejection.has_value() && taken.IdRemembered(), "an accepted MoveAfArea press is remembered");
+    for (const auto code : WpdAgentV3PressCodesOf(Press::MoveAfArea)) {
+        judged.press_id = PressId(100U + static_cast<std::uint32_t>(code));
+        const auto refused = WpdAgentV3JudgePress(judged, fresh, aliases, [&] { return std::optional<Code>(code); });
+        Check(refused.rejection == Rejection::PressNotAllowed && refused.code == code, "a code of the press is sent", WpdAgentV3PressCodeName(code));
+        const auto bytes = BuildWpdAgentV3PressAnswer(judged, refused);
+        Check(ParseWpdAgentV3Response(bytes, Expect(judged, aliases)).ok, "the refusal with a code of the press is read",
+            WpdAgentV3PressCodeName(code));
+    }
+    judged.press_id = PressId(63);
+    const auto wrong = WpdAgentV3JudgePress(judged, fresh, aliases, [] { return std::optional<Code>(Code::CameraHold); });
+    Check(wrong.rejection == Rejection::AgentFailure && !wrong.code.has_value(), "a code that is not of the press is not sent");
+    judged.press_id = PressId(64);
+    judged.camera_alias = "CAM-Z";
+    const auto stranger = WpdAgentV3JudgePress(judged, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(stranger.rejection == Rejection::UnknownCameraAlias && !stranger.IdRemembered(), "an alias that is not registered is refused and not remembered");
+    const auto reuse = WpdAgentV3JudgePress(built, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(reuse.rejection == Rejection::PressAlreadySeen, "the id of a taken press is refused");
+}
+
+// The camera of the `afArea` answer the way the Agent makes it when it has a frame.
+WpdAgentV3AfAreaCamera AfCamera(std::string alias, std::uint32_t frame = 17U) {
+    WpdAgentV3AfAreaCamera camera;
+    camera.alias = std::move(alias);
+    camera.frame_number = frame;
+    camera.frame_width = 640U;
+    camera.frame_height = 424U;
+    camera.click_allowed = true;
+    camera.status = "Placeholder AF area state";
+    camera.reported = WpdAgentV3AfRect{276U, 182U, 88U, 60U};
+    camera.requested = WpdAgentV3AfRect{296U, 200U, 88U, 60U};
+    return camera;
+}
+
+WpdAgentV3AfArea AfAnswer() {
+    WpdAgentV3AfArea answer;
+    answer.merged_hint = "Placeholder sentence for the merged picture";
+    answer.cameras = {AfCamera("CAM-A"), AfCamera("CAM-B", 9U)};
+    answer.cameras[1].requested.reset();
+    return answer;
+}
+
+// A camera that has no frame yet, with the reason that a click is not allowed.
+WpdAgentV3AfAreaCamera AfCameraWithoutFrame(std::string alias) {
+    WpdAgentV3AfAreaCamera camera;
+    camera.alias = std::move(alias);
+    camera.click_reason = "Placeholder reason for a click that is not allowed";
+    return camera;
+}
+
+bool AfWriterRefuses(const WpdAgentV3AfArea& answer) {
+    return CalThrows([&] { static_cast<void>(BuildWpdAgentV3AfAreaResponse("wd-8101", answer)); });
+}
+
+// Replace the first `from` in `text` (the test breaks one value of an answer the writer made).
+std::string AfBreak(std::string text, std::string_view from, std::string_view to) {
+    const auto at = text.find(from);
+    if (at == std::string::npos) throw std::logic_error("the answer has no such text");
+    text.replace(at, from.size(), to);
+    return text;
+}
+
+void CheckAfAreaAnswer(const std::vector<std::string>& aliases) {
+    const std::string id = "wd-8101";
+    const auto expectation = Expectation::ForAfArea(id, aliases);
+
+    Check(WpdAgentV3OperationName(Operation::AfArea) == "afArea" && WpdAgentV3OperationFromName("afArea") == Operation::AfArea &&
+        WpdAgentV3SuccessCode(Operation::AfArea) == "AfArea" && kWpdAgentV3ResultAfArea == "AfArea" &&
+        !WpdAgentV3OperationFromName("AfArea"), "the names of the operation and of its answer");
+
+    // A valid answer is written, read and written back to the same bytes.
+    const auto good = AfAnswer();
+    Check(CheckWpdAgentV3AfArea(good) == nullptr, "the answer of the test passes the check");
+    const auto bytes = BuildWpdAgentV3AfAreaResponse(id, good);
+    const auto read = ParseWpdAgentV3Response(bytes, expectation);
+    Check(read.ok && read.response.success && read.response.result_code == "AfArea", "an afArea answer is read", read.violation);
+    if (read.ok) {
+        const auto* payload = std::get_if<WpdAgentV3AfArea>(&read.response.payload);
+        Check(payload != nullptr && payload->merged_hint == good.merged_hint && payload->cameras.size() == 2U &&
+            payload->cameras[0].alias == "CAM-A" && payload->cameras[0].frame_number == 17U &&
+            payload->cameras[0].reported == good.cameras[0].reported && payload->cameras[0].requested == good.cameras[0].requested &&
+            !payload->cameras[1].requested.has_value(), "the answer is read as it was written");
+        Check(Rewrite(read.response, expectation, aliases) == bytes, "an afArea answer round trips to the same bytes");
+    }
+    Check(!ParseWpdAgentV3Response(bytes, Expectation::ForSeamView(id)).ok && !ParseWpdAgentV3Response(bytes, Expectation::ForCalibration(id)).ok,
+        "the answer is not the answer of another operation");
+    Check(!ParseWpdAgentV3Response(bytes, Expectation::ForAfArea("wd-8102", aliases)).ok, "an answer for another request id is refused");
+
+    // A camera without a frame: no click, no rectangle, and a reason.
+    auto no_frame = AfAnswer();
+    no_frame.cameras[1] = AfCameraWithoutFrame("CAM-B");
+    Check(!AfWriterRefuses(no_frame) && ParseWpdAgentV3Response(BuildWpdAgentV3AfAreaResponse(id, no_frame), expectation).ok,
+        "a camera without a frame is an answer");
+    // A move that runs: the click is not allowed, the line is shown, the requested rectangle stays.
+    auto moving = AfAnswer();
+    moving.cameras[0].click_allowed = false;
+    moving.cameras[0].click_reason = "Placeholder reason for a click that is not allowed";
+    moving.cameras[0].line = "Placeholder line while the AF area moves";
+    moving.cameras[0].reported.reset();
+    Check(!AfWriterRefuses(moving) && ParseWpdAgentV3Response(BuildWpdAgentV3AfAreaResponse(id, moving), expectation).ok,
+        "a camera whose area moves is an answer");
+
+    // The number of cameras and their order: the cameras of hello, once each, in its order.
+    auto reversed = AfAnswer();
+    std::swap(reversed.cameras[0], reversed.cameras[1]);
+    Check(!AfWriterRefuses(reversed) && !ParseWpdAgentV3Response(BuildWpdAgentV3AfAreaResponse(id, reversed), expectation).ok,
+        "cameras in another order than hello are a violation");
+    auto fewer = AfAnswer();
+    fewer.cameras.pop_back();
+    Check(!ParseWpdAgentV3Response(BuildWpdAgentV3AfAreaResponse(id, fewer), expectation).ok, "a missing camera is a violation");
+    auto stranger = AfAnswer();
+    stranger.cameras[1].alias = "CAM-Z";
+    Check(!ParseWpdAgentV3Response(BuildWpdAgentV3AfAreaResponse(id, stranger), expectation).ok, "a camera that is not registered is a violation");
+    auto twice = AfAnswer();
+    twice.cameras[1].alias = "CAM-A";
+    Check(AfWriterRefuses(twice), "a camera given twice is not written");
+    auto none = AfAnswer();
+    none.cameras.clear();
+    Check(AfWriterRefuses(none), "an answer without a camera is not written");
+    auto many = AfAnswer();
+    many.cameras.assign(kWpdAgentMaxCameras + 1U, AfCamera("CAM-A"));
+    Check(AfWriterRefuses(many), "more cameras than the limit are not written");
+
+    // The rules that the answer decides alone are refused by the writer.
+    const std::vector<std::pair<std::string, std::function<void(WpdAgentV3AfArea&)>>> breaks{
+        {"an empty hint for the merged picture", [](auto& a) { a.merged_hint.clear(); }},
+        {"a hint with a time", [](auto& a) { a.merged_hint = "Seen at 10:25"; }},
+        {"a hint with a camera alias", [](auto& a) { a.merged_hint = "Use CAM-A instead"; }},
+        {"a hint past the byte limit", [](auto& a) { a.merged_hint.assign(kWpdAgentMaxTextBytes + 1U, 'a'); }},
+        {"an alias of the wrong shape", [](auto& a) { a.cameras[0].alias = "cam-a"; }},
+        {"a frame number past the limit", [](auto& a) { a.cameras[0].frame_number = kWpdAgentV3MaxCounter + 1U; }},
+        {"a frame width of zero with a frame", [](auto& a) { a.cameras[0].frame_width = 0U; }},
+        {"a frame height past the limit", [](auto& a) { a.cameras[0].frame_height = kWpdAgentMaxFrameDimension + 1U; }},
+        {"a size without a frame", [](auto& a) { a.cameras[1] = AfCameraWithoutFrame("CAM-B"); a.cameras[1].frame_width = 1U; }},
+        {"a click allowed with a reason", [](auto& a) { a.cameras[0].click_reason = "Placeholder reason"; }},
+        {"a click not allowed without a reason", [](auto& a) { a.cameras[0].click_allowed = false; }},
+        {"a click allowed without a frame", [](auto& a) { a.cameras[1] = AfCameraWithoutFrame("CAM-B"); a.cameras[1].click_allowed = true; }},
+        {"a line with a date", [](auto& a) { a.cameras[0].line = "Moved on 2026-12-09"; }},
+        {"a status with a run id", [](auto& a) { a.cameras[0].status = "From run-12-3"; }},
+        {"a reported rectangle without a frame", [](auto& a) { a.cameras[1] = AfCameraWithoutFrame("CAM-B"); a.cameras[1].reported = WpdAgentV3AfRect{0U, 0U, 1U, 1U}; }},
+        {"a rectangle of zero width", [](auto& a) { a.cameras[0].reported = WpdAgentV3AfRect{1U, 1U, 0U, 5U}; }},
+        {"a rectangle of zero height", [](auto& a) { a.cameras[0].requested = WpdAgentV3AfRect{1U, 1U, 5U, 0U}; }},
+        {"a rectangle past the right edge", [](auto& a) { a.cameras[0].reported = WpdAgentV3AfRect{600U, 1U, 41U, 5U}; }},
+        {"a rectangle past the bottom edge", [](auto& a) { a.cameras[0].requested = WpdAgentV3AfRect{1U, 420U, 5U, 5U}; }},
+        {"a rectangle that starts outside", [](auto& a) { a.cameras[0].reported = WpdAgentV3AfRect{640U, 1U, 1U, 1U}; }},
+    };
+    for (const auto& [name, change] : breaks) {
+        auto answer = AfAnswer();
+        change(answer);
+        Check(CheckWpdAgentV3AfArea(answer) != nullptr && AfWriterRefuses(answer), "the writer refuses", name);
+    }
+    // A rectangle that ends exactly on the edge is inside.
+    auto edge = AfAnswer();
+    edge.cameras[0].reported = WpdAgentV3AfRect{552U, 364U, 88U, 60U};
+    Check(CheckWpdAgentV3AfArea(edge) == nullptr && !AfWriterRefuses(edge), "a rectangle that ends on the last pixel is inside");
+
+    // The reader does not trust the writer: breaks written by hand are violations, one by one.
+    const std::vector<std::pair<std::string, std::string>> by_hand{
+        {"an unknown field in the payload", AfBreak(bytes, "\"mergedHint\"", "\"extra\":1,\"mergedHint\"")},
+        {"an unknown field of a camera", AfBreak(bytes, "\"alias\":\"CAM-A\"", "\"extra\":1,\"alias\":\"CAM-A\"")},
+        {"an unknown field of the click", AfBreak(bytes, "\"allowed\":true", "\"extra\":1,\"allowed\":true")},
+        {"a frame number as a string", AfBreak(bytes, "\"frameNumber\":17", "\"frameNumber\":\"17\"")},
+        {"a negative frame number", AfBreak(bytes, "\"frameNumber\":17", "\"frameNumber\":-1")},
+        {"a fractional width", AfBreak(bytes, "\"frameWidth\":640", "\"frameWidth\":640.5")},
+        {"a click flag that is not a boolean", AfBreak(bytes, "\"allowed\":true", "\"allowed\":1")},
+        {"a rectangle with a missing edge", AfBreak(bytes, "\"x\":276,", "")},
+        {"a rectangle with a negative edge", AfBreak(bytes, "\"x\":276", "\"x\":-276")},
+        {"a rectangle past the frame", AfBreak(bytes, "\"x\":276", "\"x\":600")},
+        {"a reported rectangle that is not an object", AfBreak(bytes, "\"reported\":{\"x\":276,\"y\":182,\"width\":88,\"height\":60}", "\"reported\":0")},
+        {"a status that is not a string", AfBreak(bytes, "\"status\":\"Placeholder AF area state\"", "\"status\":5")},
+        {"a hint that is not a string", AfBreak(bytes, "\"mergedHint\":\"Placeholder sentence for the merged picture\"", "\"mergedHint\":null")},
+        {"an empty hint", AfBreak(bytes, "\"mergedHint\":\"Placeholder sentence for the merged picture\"", "\"mergedHint\":\"\"")},
+        {"a click allowed with a reason", AfBreak(bytes, "\"reason\":\"\"", "\"reason\":\"Placeholder reason\"")},
+        {"a status with a camera alias", AfBreak(bytes, "Placeholder AF area state", "Placeholder CAM-A state")},
+    };
+    for (const auto& [name, text] : by_hand) {
+        Check(!ParseWpdAgentV3Response(text, expectation).ok, "the reader refuses", name);
+    }
+
+    // A refusal of the operation: the codes of the form of a request, UnsupportedOperation and AgentFailure. The operation has no press
+    // and no camera, so a refusal of another operation is not its own.
+    for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure}) {
+        const auto refusal = ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation);
+        Check(refusal.ok && !refusal.response.success && refusal.response.result_code == WpdAgentV3RejectionCode(code),
+            "a refusal of the form of the request is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownPress, Rejection::InvalidPressId, Rejection::PressAlreadySeen, Rejection::PressIdTableFull,
+             Rejection::UnknownCameraAlias, Rejection::LiveViewFrameUnavailable, Rejection::CompositeFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation).ok, "a refusal of another operation is refused",
+            WpdAgentV3RejectionCode(code));
+    }
+
+    // The operation takes no field: it is read with an empty payload only.
+    const WpdAgentV3OptionalParts offered{.af_area = true};
+    Check(ParseWpdAgentV3Request(RecalOperationRequest("afArea", "{}"), aliases, false, false, false, offered).ok,
+        "the operation is read with an empty payload");
+    const auto selector = ParseWpdAgentV3Request(RecalOperationRequest("afArea", "{\"cameraAlias\":\"CAM-A\"}"), aliases, false, false, false, offered);
+    Check(!selector.ok && selector.rejection == Rejection::UnexpectedField, "a camera selector is refused");
+}
+
+// The samples of the section `afArea` of the index (#351, #426): the tables against the codec's, then every sample read and written back
+// the way the Agent and the client do. They are not among the cases, so that the counts and the fixed tables of v3 stay as they were.
+void CheckAfAreaSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("afArea").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::AfArea) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::AfArea) &&
+        section.at("press").string == WpdAgentV3PressName(Press::MoveAfArea), "afArea index names");
+    std::vector<std::string_view> own_codes;
+    for (const auto code : WpdAgentV3PressCodesOf(Press::MoveAfArea)) own_codes.push_back(WpdAgentV3PressCodeName(code));
+    Check(std::ranges::equal(Strings(section.at("pressNotAllowedCodes")), own_codes), "afArea index codes");
+    const auto& limits = section.at("limits").object;
+    const auto limit = [&](const char* key, std::uint64_t expected) {
+        Check(limits.at(key).string == std::to_string(expected), "afArea index limit", key);
+    };
+    limit("maxCameras", kWpdAgentMaxCameras);
+    limit("maxFrameDimension", kWpdAgentMaxFrameDimension);
+    limit("maxCounter", kWpdAgentV3MaxCounter);
+    limit("maxTextBytes", kWpdAgentMaxTextBytes);
+
+    // The fixed tables and the counts of the cases are the ones before, and hello does not name the part.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the AF area move is outside the fixed tables");
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("af-area", 0) != 0U, "the afArea samples are not among the cases", item.object.at("id").string);
+    }
+    for (const auto press : Strings(index.object.at("presses"))) {
+        Check(press != section.at("press").string, "the press table of hello does not hold MoveAfArea", press);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("MoveAfArea") == std::string::npos && hello.find("afArea") == std::string::npos, "hello does not name the AF area");
+
+    // Every afArea file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        listed.insert(item.object.at("request").string);
+        listed.insert(item.object.at("response").string);
+    }
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("af-area")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the afArea files of the folder are the files of the section", std::to_string(listed.size()) + " listed, " +
+        std::to_string(in_folder.size()) + " in the folder");
+
+    const WpdAgentV3PressPayload stand_in{.press = Press::MoveAfArea, .press_id = PressId(1)};
+    std::set<std::string> ids;
+    std::set<std::string> codes;
+    std::set<std::string> refused_results;
+    std::size_t states = 0, read_refusals = 0, press_accepts = 0, press_refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "afArea sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const bool offered = fields.at("offered").boolean;
+            const bool is_press = fields.at("operation").string == "press";
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, WpdAgentV3OptionalParts{.af_area = offered});
+            const std::string result_code = fields.at("resultCode").string;
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it.
+                Check(kind == "refuse", id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto expectation = is_press ? Expectation::ForPress(parsed.request_id, stand_in)
+                                                  : Expectation::ForAfArea(parsed.request_id, aliases);
+                const auto received = ParseWpdAgentV3Response(answer, expectation);
+                Check(received.ok && !received.response.success && received.response.result_code == result_code, id,
+                    "the refusal is read: " + received.violation);
+                (is_press ? press_refusals : read_refusals) += 1;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            Check(kind != "refuse" || result_code == "PressNotAllowed" || result_code == "PressAlreadySeen", id,
+                "a refused request that is read is refused by the session or the ledger");
+            Check(WpdAgentV3OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+
+            if (!is_press) {
+                Check(kind == "accept" && received.ok, id, received.violation);
+                if (!received.ok) continue;
+                ++states;
+                Check(received.response.success && received.response.result_code == result_code, id, "response code");
+                Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+                const auto* af_area = std::get_if<WpdAgentV3AfArea>(&received.response.payload);
+                Check(af_area != nullptr && CheckWpdAgentV3AfArea(*af_area) == nullptr, id, "the answer passes the check");
+                Check(!ParseWpdAgentV3Response(answer, Expectation::ForSeamView(parsed.request.request_id)).ok, id,
+                    "the answer is not the answer of another operation");
+                continue;
+            }
+
+            // A press: the ledger and the session judge it, and the answer is the Agent's bytes.
+            Check(parsed.request.press == Press::MoveAfArea, id, "the press is a MoveAfArea");
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            WpdAgentV3PressLedger ledger;
+            bool refused = false;
+            if (const auto after = fields.find("after"); after != fields.end()) {
+                for (const auto& predecessor : Strings(after->second)) {
+                    const auto before = std::ranges::find_if(section.at("cases").array, [&](const JsonValue& row) {
+                        return row.object.at("id").string == predecessor;
+                    });
+                    if (before == section.at("cases").array.end()) throw std::logic_error("unknown fixture predecessor");
+                    const auto prior = ParseWpdAgentV3Request(ReadFile(fixtures / before->object.at("request").string), aliases,
+                        false, false, false, WpdAgentV3OptionalParts{.af_area = true});
+                    if (!prior.ok) throw std::logic_error("fixture predecessor cannot be read");
+                    bool prior_refused = true;
+                    Check(JudgeRecalibration(prior.request, ledger, aliases, std::nullopt, prior_refused) ==
+                        Compact(ReadFile(fixtures / before->object.at("response").string)) && !prior_refused, id, "predecessor judgment");
+                }
+            }
+            if (kind == "accept") {
+                ++press_accepts;
+                Check(JudgeRecalibration(parsed.request, ledger, aliases, std::nullopt, refused) == compact_answer && !refused, id,
+                    "the accepted press is judged to the bytes of the sample");
+                const auto* repeated = std::get_if<WpdAgentV3PressPayload>(&received.response.payload);
+                Check(received.response.success && result_code == "PressAccepted" && repeated != nullptr &&
+                    repeated->press == Press::MoveAfArea && repeated->camera_alias == parsed.request.camera_alias &&
+                    repeated->af_seen_frame == parsed.request.af_seen_frame && repeated->af_frame_width == parsed.request.af_frame_width &&
+                    repeated->af_frame_height == parsed.request.af_frame_height && repeated->af_x == parsed.request.af_x &&
+                    repeated->af_y == parsed.request.af_y, id, "the acceptance repeats the press");
+                continue;
+            }
+            ++press_refusals;
+            refused_results.insert(result_code);
+            const auto code = fields.find("code");
+            const std::optional<Code> session_refusal = code == fields.end() ? std::nullopt : WpdAgentV3PressCodeFromName(code->second.string);
+            Check(code == fields.end() || session_refusal.has_value(), id, "the code of the sample is a code");
+            Check(JudgeRecalibration(parsed.request, ledger, aliases, session_refusal, refused) == compact_answer && refused, id,
+                "the refused press is judged to the bytes of the sample");
+            Check(!received.response.success && received.response.result_code == result_code, id, "the refusal is read");
+            if (code != fields.end()) {
+                Check(result_code == "PressNotAllowed", id, "only PressNotAllowed has a code");
+                const auto* payload = std::get_if<WpdAgentV3RefusalPayload>(&received.response.payload);
+                Check(payload != nullptr && payload->code == session_refusal, id, "the code is read");
+                codes.insert(code->second.string);
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(states == 2U && read_refusals == 2U && press_accepts == 2U && press_refusals == 12U, "afArea sample counts",
+        std::to_string(states) + "/" + std::to_string(read_refusals) + "/" + std::to_string(press_accepts) + "/" +
+        std::to_string(press_refusals));
+    Check(codes.size() == own_codes.size(), "every code of the press has a refusal");
+    for (const char* needed : {"UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "PressAlreadySeen",
+             "PressNotAllowed", "UnsupportedOperation", "UnknownCameraAlias"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2565,6 +3094,9 @@ int main(int argc, char** argv) {
         CheckRecalibrationPress(aliases);
         CheckCalibrationAnswer();
         CheckCalibrationSamples(index, fixtures, aliases);
+        CheckAfAreaPress(aliases);
+        CheckAfAreaAnswer(aliases);
+        CheckAfAreaSamples(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

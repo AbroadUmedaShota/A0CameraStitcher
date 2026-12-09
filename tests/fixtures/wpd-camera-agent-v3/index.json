@@ -2430,5 +2430,212 @@
         "note": "an Agent built without the recalibration does not know the press"
       }
     ]
+  },
+  "afArea": {
+    "note": "the optional operation afArea and the optional press MoveAfArea, the AF area move of the operator app (#351, #426); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Sentences are placeholders: the Agent makes the real ones.",
+    "operation": "afArea",
+    "resultCode": "AfArea",
+    "press": "MoveAfArea",
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "limits": {
+      "maxCameras": 8,
+      "maxFrameDimension": 1024,
+      "maxCounter": 2147483647,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "af-area-state-ready",
+        "operation": "afArea",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area.request.json",
+        "response": "af-area-ready.response.json",
+        "resultCode": "AfArea",
+        "note": "two cameras: CAM-A with a reported and a requested AF area, CAM-B with a reported area only; clicks are allowed"
+      },
+      {
+        "id": "af-area-state-busy",
+        "operation": "afArea",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area.request.json",
+        "response": "af-area-busy.response.json",
+        "resultCode": "AfArea",
+        "note": "a move is running on CAM-A (click not allowed, a line is shown); CAM-B has no frame yet"
+      },
+      {
+        "id": "af-area-unsupported",
+        "operation": "afArea",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area.request.json",
+        "response": "af-area-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the AF area does not know the operation"
+      },
+      {
+        "id": "af-area-extra-field",
+        "operation": "afArea",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-extra-field.request.json",
+        "response": "af-area-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "af-area-press-move",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-press-move.request.json",
+        "response": "af-area-press-move.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: camera alias, frame number, frame size and the clicked pixel"
+      },
+      {
+        "id": "af-area-press-move-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-press-move-corner.request.json",
+        "response": "af-area-press-move-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the last pixel of the frame is inside the frame"
+      },
+      {
+        "id": "af-area-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-live-not-running.request.json",
+        "response": "af-area-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "MoveAfArea refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-capture-running.request.json",
+        "response": "af-area-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "MoveAfArea refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-settings-write-hold.request.json",
+        "response": "af-area-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "MoveAfArea refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-focus-unavailable.request.json",
+        "response": "af-area-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "MoveAfArea refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-x.request.json",
+        "response": "af-area-refuse-invalid-field-type-x.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "x equals the frame width, which is outside the frame"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-seen-frame",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-seen-frame.request.json",
+        "response": "af-area-refuse-invalid-field-type-seen-frame.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame number of zero"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-frame-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-frame-size.request.json",
+        "response": "af-area-refuse-invalid-field-type-frame-size.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame width above 1024"
+      },
+      {
+        "id": "af-area-refuse-unknown-camera-alias",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-unknown-camera-alias.request.json",
+        "response": "af-area-refuse-unknown-camera-alias.response.json",
+        "resultCode": "UnknownCameraAlias",
+        "note": "a camera alias that is not registered"
+      },
+      {
+        "id": "af-area-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-press-id.request.json",
+        "response": "af-area-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not a valid press id"
+      },
+      {
+        "id": "af-area-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-press-reuse.request.json",
+        "response": "af-area-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "af-area-press-move"
+        ],
+        "note": "the press id of af-area-press-move sent again"
+      },
+      {
+        "id": "af-area-refuse-unexpected-field-missing-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-unexpected-field-missing-x.request.json",
+        "response": "af-area-refuse-unexpected-field-missing-x.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without x"
+      },
+      {
+        "id": "af-area-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-press-unsupported.request.json",
+        "response": "af-area-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the AF area does not know the press"
+      }
+    ]
   }
 }
