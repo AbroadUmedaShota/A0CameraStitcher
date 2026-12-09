@@ -619,7 +619,7 @@ public:
         if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return answer;
         const auto verdict = CaptureOneVerdict();
         for (const auto& alias : aliases) {
-            answer.cameras.push_back({alias, text::DescribeOneCameraButton(alias), verdict.allowed, verdict.reason});
+            answer.cameras.push_back({alias, capture_stage_text::DescribeOneCameraButton(alias), verdict.allowed, verdict.reason});
         }
         return answer;
     }
