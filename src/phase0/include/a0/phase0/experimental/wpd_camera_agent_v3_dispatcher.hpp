@@ -49,10 +49,11 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
-            // The optional parts beyond the three flags: the calibration when the session has it; the AF area and the capture of one
-            // camera are not offered by this Agent (UnsupportedOperation, UnknownPress).
+            // The optional parts beyond the three flags: the calibration and the capture of one camera when the session has them; the AF
+            // area is not offered by this Agent (UnsupportedOperation, UnknownPress).
             WpdAgentV3OptionalParts parts;
             parts.calibration = !stopping && CalibrationEnabled();
+            parts.one_camera_capture = !stopping && OneCameraCaptureEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -168,6 +169,21 @@ private:
         return false;
     }
 
+    // The capture of one camera (optional, #351): offered only by a session that has it and says so. Otherwise the operation is refused
+    // with UnsupportedOperation and the press CaptureOne with UnknownPress, as by an Agent built without it. The press itself goes to the
+    // session's Press like every other press; the operation lists the cameras and the sentence of each button.
+    static constexpr bool kSessionSupportsOneCameraCapture = requires(Session& session) {
+        { session.SupportsOneCameraCapture() } -> std::same_as<bool>;
+        { session.OneCameraCapture() } -> std::same_as<WpdAgentV3OneCameraCapture>;
+    };
+
+    bool OneCameraCaptureEnabled() {
+        if constexpr (kSessionSupportsOneCameraCapture) {
+            return session_.SupportsOneCameraCapture();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -250,8 +266,7 @@ private:
                 return BuildWpdAgentV3SeamViewResponse(request.request_id, session_.SeamView());
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
-        // This Agent offers neither the AF area nor the capture of one camera: the reader refuses both before they come here, and the
-        // answer is the same if one did.
+        // This Agent does not offer the AF area: the reader refuses it before it comes here, and the answer is the same if it did.
         case WpdAgentV3Operation::AfArea:
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         case WpdAgentV3Operation::Calibration:
@@ -260,6 +275,11 @@ private:
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         case WpdAgentV3Operation::OneCameraCapture:
+            if constexpr (kSessionSupportsOneCameraCapture) {
+                if (OneCameraCaptureEnabled()) {
+                    return BuildWpdAgentV3OneCameraCaptureResponse(request.request_id, session_.OneCameraCapture());
+                }
+            }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }
         return Failure(request.request_id);

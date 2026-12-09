@@ -245,6 +245,20 @@ public:
         }
     }
 
+    // The freeze of a one-camera capture: the two bodies that Live shows (the same targets as FreezeStillView) and nothing of the position
+    // machine. It does not stop P and reads neither the drawn plan nor a grant, so the view has no runtime (the capture ends nothing on it);
+    // the hand presses that wait are dropped and counted, as the development window does for a one-camera capture. A check of a hand press
+    // that already runs goes on.
+    [[nodiscard]] std::optional<StillView> FreezeStillViewOneCamera(){
+        auto ids=StillTargets();
+        if(!ids)return std::nullopt;
+        StillView view;
+        view.ids=std::move(*ids);
+        hand_->DropWaitingForOneCamera();
+        view.unentered_presses=hand_->capture_unentered_presses;
+        return view;
+    }
+
     [[nodiscard]] bool BeginStillClose(){
         if(still_closing_ || !base_.LiveRunning())return false;
         still_closing_=true;
