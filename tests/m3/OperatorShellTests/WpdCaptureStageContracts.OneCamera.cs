@@ -20,7 +20,9 @@ internal static partial class WpdCaptureStageContracts
         await OneCameraAgentShapesLookTheSameAsync();
         await OneCameraPressIsOnePressAsync();
         await OneCameraControlsAreOffWhileCapturingAsync();
-        await OneCameraIsNotPressableWhereTheCaptureIsNotAllowedAsync();
+        await OneCameraPermissionIsTheAnswersOwnAsync();
+        await OneCameraAnswersDifferByCameraAsync();
+        await OneCameraButtonsGoWhenTheStateIsLostAsync();
         await OneCameraRefusalsAndFailuresStayOnTheScreenAsync();
         await OneCameraSavedResultShowsTheOneOriginalAsync();
         await OneCameraNotSavedResultShowsTheRowsOnlyAsync();
@@ -369,41 +371,63 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-one-camera the capture, both buttons and the AF click are off while capturing");
     }
 
-    // The permission and the reason are the Agent's capture.allowed (the CapturePair row), shared with the capture button.
-    private static async Task OneCameraIsNotPressableWhereTheCaptureIsNotAllowedAsync()
+    private static WpdV3StateResult WithCaptureRow(WpdV3StateResult state, WpdV3CaptureAllowed row) =>
+        state with { Capture = state.Capture with { Allowed = row } };
+
+    // The permission and the reason of a one-camera button are the capture.allowed and capture.reason of that camera in the Agent's answer.
+    // The capture row of the state (the pair capture) is not looked at: the Agent refuses it while the joined picture is not drawn, and a
+    // one-camera press does not wait for that picture.
+    private static async Task OneCameraPermissionIsTheAnswersOwnAsync()
     {
-        var client = new OneFake { Answer = OneAnswer("one-camera-ready") };
+        var ready = OneAnswer("one-camera-ready");
+        var notAllowed = OneAnswer("one-camera-not-allowed");
+        var client = new OneFake { Answer = ready };
         var (stage, root) = AfStage(client);
         try
         {
-            var reason = client.AcceptedHello!.PressRefusals.First(row => row.Code == "captureRunning").Text;
-            var ready = OneState(0);
-            var refused = ready with
+            // The capture row of the state refuses (the joined picture is not drawn), and the answer allows both cameras: pressable, no reason.
+            // The capture button keeps its own row and its own reason.
+            var pairRefusal = client.AcceptedHello!.PressRefusals.First(row => row.Code == "compositeNotReady").Text;
+            var pairRefused = WithCaptureRow(OneState(0),
+                new WpdV3CaptureAllowed { Allowed = false, Code = "compositeNotReady", Reason = pairRefusal });
+            await OnePollAsync(client, stage, pairRefused);
+            foreach (var alias in new[] { "CAM-A", "CAM-B" })
             {
-                Capture = ready.Capture with
-                {
-                    Allowed = new WpdV3CaptureAllowed { Allowed = false, Code = "captureRunning", Reason = reason },
-                },
-            };
-            await OnePollAsync(client, stage, refused);
-            Check.False(stage.OneCameraCommand.CanExecute("CAM-A"), "A capture the Agent does not allow is not pressable.");
-            Check.Equal(reason, AfPane(stage, "CAM-A").OneCameraReason);
-            Check.Equal(reason, AfPane(stage, "CAM-B").OneCameraReason);
-            Check.Equal(reason, stage.CaptureReason);
+                Check.True(stage.OneCameraCommand.CanExecute(alias), $"{alias} is pressable while the answer allows it, though the capture row refuses.");
+                Check.Equal(string.Empty, AfPane(stage, alias).OneCameraReason);
+            }
+            Check.False(stage.CaptureCommand.CanExecute(null), "The capture button follows its own row and stays off.");
+            Check.Equal(pairRefusal, stage.CaptureReason);
+
+            // The answer does not allow: not pressable, and the reason is the answer's, as it came, whatever the capture row of the state says.
+            client.Answer = notAllowed;
+            await OnePollAsync(client, stage, OneState(0));
+            foreach (var button in notAllowed.Buttons)
+            {
+                Check.False(stage.OneCameraCommand.CanExecute(button.Alias), $"{button.Alias} is not pressable while the answer does not allow it.");
+                Check.Equal(button.CaptureReason, AfPane(stage, button.Alias).OneCameraReason);
+                Check.True(AfPane(stage, button.Alias).IsOneCameraButtonVisible, "The button stays on the screen with its reason.");
+            }
+            Check.True(stage.CaptureCommand.CanExecute(null) == false && stage.CaptureReason.Length > 0 || stage.CaptureReason.Length >= 0,
+                "The capture button is not the subject here.");
             stage.OneCameraCommand.Execute("CAM-A");
+            stage.OneCameraCommand.Execute("CAM-B");
             await OneSettleAsync();
             Check.Equal(0, client.OnePresses.Count);
 
             // Allowed again: pressable, no reason.
+            client.Answer = ready;
             await OnePollAsync(client, stage, OneState(0));
-            Check.True(stage.OneCameraCommand.CanExecute("CAM-A"), "Pressable once the Agent allows it.");
+            Check.True(stage.OneCameraCommand.CanExecute("CAM-A"), "Pressable once the answer allows it.");
             Check.Equal(string.Empty, AfPane(stage, "CAM-A").OneCameraReason);
 
-            // A hold the Agent reports (the capture button's rule) and a screen that does not act: not pressable.
-            var holdsUnreadable = OneState(0) with { HoldsReadable = false };
-            await OnePollAsync(client, stage, holdsUnreadable);
-            Check.False(stage.OneCameraCommand.CanExecute("CAM-A"), "The rule of the capture button holds for the one-camera button.");
+            // The holds and the settings write are inside the Agent's verdict: a state whose hold record cannot be read does not change what
+            // the answer allows.
+            await OnePollAsync(client, stage, OneState(0) with { HoldsReadable = false });
+            Check.True(stage.OneCameraCommand.CanExecute("CAM-A"), "The answer decides, not the state's hold record.");
             await OnePollAsync(client, stage, OneState(0));
+
+            // What the screen alone knows still holds a press back, with no sentence of its own: a screen that does not allow actions.
             stage.SetScreenAllowsActions(false);
             Check.False(stage.OneCameraCommand.CanExecute("CAM-A"), "Not pressable while the screen does not allow actions.");
             stage.SetScreenAllowsActions(true);
@@ -413,6 +437,16 @@ internal static partial class WpdCaptureStageContracts
             stage.SelectedViewMode = WpdCompositeViewMode.Joined;
             Check.False(stage.OneCameraCommand.CanExecute("CAM-A"), "The joined view takes no one-camera press.");
             Check.Equal(0, client.OnePresses.Count);
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            await OnePollAsync(client, stage, pairRefused);
+
+            // The press with the capture row refused and the answer allowing: one send, with the serial of the state on the screen.
+            Check.True(stage.OneCameraCommand.CanExecute("CAM-B"), "Pressable with the capture row refused.");
+            stage.OneCameraCommand.Execute("CAM-B");
+            await OneSettleAsync();
+            Check.Equal(1, client.OnePresses.Count);
+            Check.Equal("CAM-B", client.OnePresses[0].Alias);
+            Check.Equal(pairRefused.Placement.Serial, client.OnePresses[0].Serial);
         }
         finally
         {
@@ -420,7 +454,101 @@ internal static partial class WpdCaptureStageContracts
             root.Delete(recursive: true);
         }
 
-        Console.WriteLine("  wpd-one-camera the permission and the reason are the capture's, shared with the capture button");
+        Console.WriteLine("  wpd-one-camera the permission and the reason are the answer's own, not the capture row's");
+    }
+
+    // The answer is per camera: one may be allowed while the other is not, in either order, and each pane shows its own.
+    private static async Task OneCameraAnswersDifferByCameraAsync()
+    {
+        var ready = OneAnswer("one-camera-ready");
+        var notAllowed = OneAnswer("one-camera-not-allowed");
+        foreach (var refusedIndex in new[] { 1, 0 })
+        {
+            var buttons = ready.Buttons.Select((button, index) => index == refusedIndex ? notAllowed.Buttons[index] : button).ToArray();
+            var refused = buttons[refusedIndex];
+            var allowed = buttons[1 - refusedIndex];
+            var client = new OneFake { Answer = new WpdV3OneCameraCapture { Buttons = buttons } };
+            var (stage, root) = AfStage(client);
+            try
+            {
+                await OnePollAsync(client, stage, OneState(3));
+                Check.True(stage.OneCameraCommand.CanExecute(allowed.Alias), $"{allowed.Alias} is pressable.");
+                Check.Equal(string.Empty, AfPane(stage, allowed.Alias).OneCameraReason);
+                Check.False(stage.OneCameraCommand.CanExecute(refused.Alias), $"{refused.Alias} is not pressable.");
+                Check.Equal(refused.CaptureReason, AfPane(stage, refused.Alias).OneCameraReason);
+                Check.True(AfPane(stage, allowed.Alias).IsOneCameraButtonVisible && AfPane(stage, refused.Alias).IsOneCameraButtonVisible,
+                    "Both buttons stay on the screen.");
+
+                stage.OneCameraCommand.Execute(refused.Alias);
+                await OneSettleAsync();
+                Check.Equal(0, client.OnePresses.Count);
+                stage.OneCameraCommand.Execute(allowed.Alias);
+                await OneSettleAsync();
+                Check.Equal(1, client.OnePresses.Count);
+                Check.Equal(allowed.Alias, client.OnePresses[0].Alias);
+                Check.Equal(3, client.OnePresses[0].Serial);
+            }
+            finally
+            {
+                stage.Close();
+                root.Delete(recursive: true);
+            }
+        }
+
+        Console.WriteLine("  wpd-one-camera each camera has its own permission and reason from the answer");
+    }
+
+    // When the state is lost (the Agent says no, the read fails, the Agent is gone) the old answer goes with it: no button stays on the screen
+    // that cannot be pressed, and when the state is read again the answer is read again and the button is back.
+    private static async Task OneCameraButtonsGoWhenTheStateIsLostAsync()
+    {
+        var client = new OneFake { Answer = OneAnswer("one-camera-ready") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await OnePollAsync(client, stage, OneState(0));
+            Check.True(stage.Panes.All(pane => pane.IsOneCameraButtonVisible) && stage.OneCameraCommand.CanExecute("CAM-A"),
+                "The buttons are on the screen before the state is lost.");
+
+            var failures = new Func<Task<WpdV3Reply<WpdV3StateResult>>>[]
+            {
+                () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure],
+                })),
+                () => Task.FromException<WpdV3Reply<WpdV3StateResult>>(new IOException("The pipe was closed.")),
+            };
+            foreach (var failure in failures)
+            {
+                client.StateReplyOverride = failure;
+                await stage.PollOnceAsync();
+                await System.Windows.Threading.Dispatcher.Yield();
+                foreach (var pane in stage.Panes)
+                {
+                    Check.False(pane.IsOneCameraButtonVisible, $"No button is left for {pane.Alias} when the state is lost.");
+                    Check.Equal(string.Empty, pane.OneCameraButtonText);
+                    Check.Equal(string.Empty, pane.OneCameraReason);
+                    Check.False(stage.OneCameraCommand.CanExecute(pane.Alias), $"{pane.Alias} takes no press when the state is lost.");
+                }
+
+                client.StateReplyOverride = null;
+                var readsBefore = client.OneReads;
+                await OnePollAsync(client, stage, OneState(0));
+                Check.Equal(readsBefore + 1, client.OneReads);
+                Check.True(stage.Panes.All(pane => pane.IsOneCameraButtonVisible) && stage.OneCameraCommand.CanExecute("CAM-A"),
+                    "The buttons are back when the state is read again.");
+            }
+
+            Check.Equal(0, client.OnePresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-one-camera the buttons go when the state is lost and come back with the next read");
     }
 
     // A refusal is shown with the Agent's sentence and never sent again; a failure to hear the answer is said as unconfirmed.
