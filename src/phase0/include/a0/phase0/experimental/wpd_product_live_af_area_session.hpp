@@ -2,8 +2,10 @@
 // The entrance of the move of the AF frame for the stage 3 session over the cameras of the product Agent: the row of each camera for the
 // answer to `afArea`, and the reservation of one move for a MoveAfArea press. Read by the product Agent only in the build with the move of
 // the AF frame (src/phase0/agent_live_focus/on_af). It builds no request, opens nothing and sends nothing: a move reaches a camera only as a
-// reservation of its turn (ReserveAfArea), and the camera's worker sends it (wpd_product_live_af_area.hpp). It is not installed into the
-// session here: the boundaries of the session take these functions in a later change.
+// reservation of its turn (ReserveAfArea), and the camera's worker sends it (wpd_product_live_af_area.hpp). InstallProductLiveAfArea gives
+// the boundaries of the session the two functions of it (the whole answer to afArea, made here with BuildWpdAgentV3AfAreaResponse, and the
+// press) and the focus row's sentence while a move runs. The session and the dispatcher read none of this file: they see only the bytes of
+// the answer and the three words of WpdAgentAfAreaPress.
 //
 // The click of the press is a pixel of the JPEG of a frame that the operator saw, with the size of that picture. The Agent works out the place
 // in the camera's own coordinate space as the development window does: with the newest header of the camera at the moment of the click,
@@ -25,8 +27,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace a0::phase0::experimental {
 // The sentence as the pipe carries it, or nothing when the pipe does not allow it.
@@ -81,13 +86,24 @@ inline WpdAgentV3AfAreaCamera DescribeProductLiveAfArea(const std::string& alias
             row.requested = ProductLiveAfAreaRect(LiveAfFrameInJpeg(asked, frame.width, frame.height), frame.width, frame.height);
         }
     }
+    // A click that was taken and sent nothing: the sentence that the development window shows for the same state. The window keeps it until
+    // another operation replaces it; here it is shown for LiveAfRequestShown from the click (as the red mark is), so that it can be read
+    // and does not stay for ever, and the next click replaces it at once. Not tied to the newest header: that would take it away within one
+    // frame of a click on a picture of another size.
+    const bool notice_shown = !kept.notice.empty() && now >= kept.notice_at && now - kept.notice_at < LiveAfRequestShown;
+    // A move that was reserved and dropped before it ran (a failed frame transfer, an expired deadline, no fresh frame): the turn says that it
+    // was not sent, and the camera was never asked to keep an end for it. It says what the shared flow says of a position that is too old
+    // to send, for as long as the red mark of that click would have been shown.
+    const bool dropped = snapshot && snapshot->af_end == ProductLiveAfAreaEnd::NotSent && !kept.end && kept.request &&
+        now >= kept.request->at && now - kept.request->at < LiveAfRequestShown;
     if (moving) {
         row.line = ProductLiveAfAreaSentence(LiveAfRunningText());
-    } else if (!kept.notice.empty()) {
-        // A click that was taken and sent nothing: the sentence that the development window shows for the same state.
+    } else if (notice_shown) {
         row.line = ProductLiveAfAreaSentence(kept.notice);
     } else if (kept.result && kept.end && snapshot && snapshot->af_end == kept.end) {
         row.line = ProductLiveAfAreaSentence(LiveAfResultText(*kept.result));
+    } else if (dropped) {
+        row.line = ProductLiveAfAreaSentence(LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, LiveAfNotSent::BoundsUnusable}));
     }
     std::string reason;
     if (!has_frame || !snapshot) {
@@ -181,5 +197,68 @@ inline void ProductLiveAfAreaFocusRow(WpdAgentV3FocusRow& row, const std::option
     if (!snapshot || !snapshot->running || !snapshot->af_area || row.status != WpdAgentV3FocusStatus::Running) return;
     const auto text = ProductLiveAfAreaSentence(LiveAfRunningText());
     if (!text.empty()) row.text = text;
+}
+
+// The sentence that the screen shows where the merged picture stands and the frame cannot be moved on it (the answer's `mergedHint`; it is
+// not empty and passes the pipe's rules for a displayed text). It is the sentence that the protocol's note proposed; it is made once, here.
+inline constexpr std::string_view kProductLiveAfAreaMergedHint = "AF枠はカメラ別の画像の上で動かしてください。合成の画像の上では動かせません。";
+
+// The whole answer to `afArea`: one row for each registered camera, in the order given, from what that camera keeps. `hold_reason` is the
+// reason that the session gives every camera when none can be pressed for a reason that is not the camera's own (a capture, a preparation,
+// the calibration, the settings screen, Live that does not run, a settings write that is not confirmed, an estimate); empty when there is
+// none. It takes the place of the camera's own reason, as the capture's or the stopped Live's reason takes the place of the focus row's.
+template<class Stage2>
+std::string BuildProductLiveAfAreaAnswer(Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases,
+    const std::string& hold_reason, bool owns_writer_lease) {
+    WpdAgentV3AfArea answer;
+    answer.merged_hint = std::string(kProductLiveAfAreaMergedHint);
+    for (const auto& alias : aliases) {
+        auto row = ViewProductLiveAfArea(stage2, alias, owns_writer_lease);
+        if (!hold_reason.empty()) {
+            row.click_allowed = false;
+            row.click_reason = hold_reason;
+        }
+        answer.cameras.push_back(std::move(row));
+    }
+    return BuildWpdAgentV3AfAreaResponse(request_id, answer);
+}
+
+// Gives the boundaries of the session the move of the AF frame, after the focus entrance (InstallProductLiveFocus): the AF row of a camera
+// is read through its focus turn, so without that entrance nothing is given and the Agent does not offer the move. `owns_writer_lease` is
+// the same lease word as the focus entrance's (this process holds the camera-control lease that a settings write needs); when it is false,
+// or throws, no click is taken. The focus row of a camera whose move runs says the move's sentence instead of the AF button's.
+template<class Stage2>
+void InstallProductLiveAfArea(WpdAgentStage3Boundaries<Stage2>& boundaries, std::function<bool()> owns_writer_lease) {
+    if (!boundaries.focus_view || !boundaries.reserve_focus || !boundaries.focus_busy) return;
+    const auto owns = [owns_writer_lease] {
+        try {
+            return owns_writer_lease && owns_writer_lease();
+        } catch (...) {
+            return false;
+        }
+    };
+    auto focus_row = std::move(boundaries.focus_view);
+    boundaries.focus_view = [focus_row = std::move(focus_row)](Stage2& stage2, const std::string& alias) {
+        auto row = focus_row(stage2, alias);
+        std::optional<ProductLiveFocusSnapshot> snapshot;
+        (void)VisitProductLiveAfAreaCamera(stage2, alias, [&](auto& camera, DWORD) {
+            snapshot = camera.FocusTurn().View(ProductLiveFocusTurn::Clock::now());
+        });
+        ProductLiveAfAreaFocusRow(row, snapshot);
+        return row;
+    };
+    boundaries.af_area_answer = [owns](Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases,
+        const std::string& hold_reason) {
+        return BuildProductLiveAfAreaAnswer(stage2, request_id, aliases, hold_reason, owns());
+    };
+    boundaries.af_area_press = [owns](Stage2& stage2, const std::string& alias, std::uint32_t seen_frame, std::uint32_t width,
+        std::uint32_t height, std::uint32_t x, std::uint32_t y) {
+        switch (ReserveProductLiveAfArea(stage2, alias, ProductLiveAfAreaClick{seen_frame, width, height, x, y}, owns())) {
+        case ProductLiveAfAreaPress::Reserved: return WpdAgentAfAreaPress::Reserved;
+        case ProductLiveAfAreaPress::NotSent: return WpdAgentAfAreaPress::NotSent;
+        case ProductLiveAfAreaPress::Refused: break;
+        }
+        return WpdAgentAfAreaPress::Refused;
+    };
 }
 }

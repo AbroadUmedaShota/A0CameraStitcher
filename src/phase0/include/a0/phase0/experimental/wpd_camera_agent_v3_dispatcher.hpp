@@ -49,9 +49,9 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
-            // The optional parts beyond the three flags: the calibration and the capture of one camera when the session has them; the AF
-            // area is not offered by this Agent (UnsupportedOperation, UnknownPress).
+            // The optional parts beyond the three flags: the AF area, the calibration and the capture of one camera when the session has them.
             WpdAgentV3OptionalParts parts;
+            parts.af_area = !stopping && AfAreaEnabled();
             parts.calibration = !stopping && CalibrationEnabled();
             parts.one_camera_capture = !stopping && OneCameraCaptureEnabled();
             const auto parsed =
@@ -184,6 +184,22 @@ private:
         return false;
     }
 
+    // The move of the AF frame (optional, #351, #426): offered only by a session that has it and says so. Otherwise the operation is refused
+    // with UnsupportedOperation and the press MoveAfArea with UnknownPress, as by an Agent built without it. The press itself goes to the
+    // session's Press like every other press. The answer is made by the session's entrance (the bytes of the whole answer); this header
+    // reads none of the AF parts.
+    static constexpr bool kSessionSupportsAfArea = requires(Session& session) {
+        { session.SupportsAfArea() } -> std::same_as<bool>;
+        { session.AfAreaResponse(std::string_view{}) } -> std::same_as<std::string>;
+    };
+
+    bool AfAreaEnabled() {
+        if constexpr (kSessionSupportsAfArea) {
+            return session_.SupportsAfArea();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -266,8 +282,11 @@ private:
                 return BuildWpdAgentV3SeamViewResponse(request.request_id, session_.SeamView());
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
-        // This Agent does not offer the AF area: the reader refuses it before it comes here, and the answer is the same if it did.
+        // An Agent without the AF area: the reader refuses it before it comes here (UnsupportedOperation), and the answer is the same if it did.
         case WpdAgentV3Operation::AfArea:
+            if constexpr (kSessionSupportsAfArea) {
+                if (AfAreaEnabled()) return session_.AfAreaResponse(request.request_id);
+            }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         case WpdAgentV3Operation::Calibration:
             if constexpr (kSessionSupportsCalibration) {

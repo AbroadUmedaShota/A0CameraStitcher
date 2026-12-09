@@ -154,7 +154,7 @@ struct ProductLiveAfAreaFrame {
 };
 // What a camera keeps about the AF frame, in one piece, for the session's part. `frame` is the usable header of the newest frame (else
 // unknown, and `reject` says why), `request` the red mark of the last accepted click, `newest` the newest frame stored, `result` with `end`
-// the last move and `notice` the sentence of the last click that was taken but sent nothing (empty when there is none).
+// the last move and `notice` the sentence of the last click that was taken but sent nothing (empty when there is none), made at `notice_at`.
 struct ProductLiveAfAreaKept {
     std::optional<D810AfHeader> frame;
     LiveAfClock::time_point frame_at{};
@@ -164,6 +164,7 @@ struct ProductLiveAfAreaKept {
     std::optional<LiveAfResult> result;
     std::optional<ProductLiveAfAreaEnd> end;
     std::wstring notice;
+    LiveAfClock::time_point notice_at{};
 };
 
 // What a click replaced when it was marked, so that a click that is not reserved puts it back.
@@ -173,6 +174,7 @@ struct ProductLiveAfAreaMarked {
     std::optional<LiveAfResult> result;
     std::optional<ProductLiveAfAreaEnd> end;
     std::wstring notice;
+    LiveAfClock::time_point notice_at{};
 };
 
 // The red mark, the result and the sentence of the last click of one camera. The owner guards it with its own lock. The order is that of
@@ -183,15 +185,17 @@ struct ProductLiveAfAreaRecord {
     std::optional<LiveAfResult> result;
     std::optional<ProductLiveAfAreaEnd> end;
     std::wstring notice;
+    LiveAfClock::time_point notice_at{};
 
     // The click is about to be reserved: its mark takes the place of the last one, and the result and the sentence of the move before are
     // not this click's.
     ProductLiveAfAreaMarked Mark(const LiveAfPoint& point, LiveAfClock::time_point now) {
-        ProductLiveAfAreaMarked saved{LiveAfMark{point.x, point.y, point.width, point.height, now}, request, result, end, notice};
+        ProductLiveAfAreaMarked saved{LiveAfMark{point.x, point.y, point.width, point.height, now}, request, result, end, notice, notice_at};
         request = saved.mark;
         result.reset();
         end.reset();
         notice.clear();
+        notice_at = {};
         return saved;
     }
     // The click was not reserved: what it replaced comes back. A result or a sentence that arrived since is left as it is.
@@ -204,12 +208,15 @@ struct ProductLiveAfAreaRecord {
             result = saved.result;
             end = saved.end;
             notice = saved.notice;
+            notice_at = saved.notice_at;
         }
     }
-    // The click was taken and nothing is sent: the sentence says so. A click on a header that is old or of another size also forgets the
-    // mark (the development window forgets it when the move does not end placed); a click on an unknown header leaves it.
-    void Notice(const std::wstring& text, bool forget_request) {
+    // The click was taken and nothing is sent: the sentence says so, from `at` on (the row shows it for LiveAfRequestShown, as it shows the
+    // red mark, and the next click replaces it). A click on a header that is old or of another size also forgets the mark (the development
+    // window forgets it when the move does not end placed); a click on an unknown header leaves it.
+    void Notice(const std::wstring& text, bool forget_request, LiveAfClock::time_point at = LiveAfClock::now()) {
         notice = text;
+        notice_at = at;
         if (forget_request) request.reset();
     }
     // The move ended with `how`: only a placed move keeps its red mark.
