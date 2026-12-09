@@ -1360,10 +1360,40 @@
                                                                     <DockPanel>
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
+                                                                        <!-- AF枠の移動: 行・状態・押せない理由はカメラ用プログラムの文をそのまま出す。AF枠の移動を持たないカメラ用プログラムでは出ない。 -->
+                                                                        <StackPanel DockPanel.Dock="Bottom">
+                                                                            <TextBlock Text="{Binding AfStatusText}" TextWrapping="Wrap"
+                                                                                       Visibility="{Binding IsAfStatusVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <TextBlock Text="{Binding AfLineText}" TextWrapping="Wrap"
+                                                                                       Visibility="{Binding IsAfLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <TextBlock Text="{Binding AfClickReasonText}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                                       Visibility="{Binding IsAfClickReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                        </StackPanel>
                                                                         <Grid>
                                                                             <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                                        TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                            <Image Source="{Binding Image}" Stretch="Uniform" />
+                                                                            <Image Source="{Binding Image}" Stretch="Uniform"
+                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
+                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
+                                                                            <Viewbox Stretch="Uniform"
+                                                                                    Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                                <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                                                      AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
+                                                                                      MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
+                                                                                    <Image Source="{Binding Image}" Stretch="Fill" />
+                                                                                    <Canvas IsHitTestVisible="False">
+                                                                                        <Rectangle Stroke="#00E600" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                                  Canvas.Left="{Binding AfReported.Left}" Canvas.Top="{Binding AfReported.Top}"
+                                                                                                  Width="{Binding AfReported.Width}" Height="{Binding AfReported.Height}"
+                                                                                                  Visibility="{Binding IsAfReportedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                        <Rectangle Stroke="#FF3C3C" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                                  Canvas.Left="{Binding AfRequested.Left}" Canvas.Top="{Binding AfRequested.Top}"
+                                                                                                  Width="{Binding AfRequested.Width}" Height="{Binding AfRequested.Height}"
+                                                                                                  Visibility="{Binding IsAfRequestedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                    </Canvas>
+                                                                                </Grid>
+                                                                            </Viewbox>
                                                                         </Grid>
                                                                     </DockPanel>
                                                                 </Border>
@@ -1373,6 +1403,9 @@
                                                     <ScrollViewer Grid.Row="1" Grid.Column="1" Margin="8,0,0,0" VerticalScrollBarVisibility="Auto">
                                                         <StackPanel>
                                                             <TextBlock Text="位置合わせ" Style="{StaticResource SectionTitleStyle}" />
+                                                            <!-- AF枠はカメラごとの映像の上でだけ動かせる。つないだ映像の時は、カメラ用プログラムの案内の文をそのまま出す。 -->
+                                                            <TextBlock x:Name="WpdCaptureStage_MergedAfHint" Text="{Binding MergedAfHint}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                       Visibility="{Binding IsMergedAfHintVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             <!-- 自動調整: 1 回押すと 1 回だけ送る。進み具合と結果は帯の行（カメラ用プログラムの文）。
                                                                  押せない間はボタンを隠さず、理由を下とツールチップと読み上げに出す。 -->
                                                             <Button x:Name="WpdCaptureStage_AutoAdjust" Margin="0,6,0,0" Content="自動調整"
