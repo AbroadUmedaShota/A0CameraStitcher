@@ -117,18 +117,20 @@ struct WpdAgentStillCaptureSetup {
     bool estimate_button{false};
 };
 
-// What a pair capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,
+// What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,
 // ADR-0050 item (d)); the two calibration shots are ordinary pair captures otherwise. `calibration_decided` is never a shot: it labels the
-// composite that the stage 4 desk makes after the person decides.
-enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, calibration_decided };
-// Each answer below names every purpose in a switch with no default, so that a purpose added later (a one-camera capture) is answered
-// here on purpose and not by a fallback.
+// composite that the stage 4 desk makes after the person decides. `one_camera` shoots and saves with one body only: nothing is composed,
+// corrected, measured, calibrated or output from it.
+enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, calibration_decided, one_camera };
+// Each answer below names every purpose in a switch with no default, so that a purpose added later is answered here on purpose and not by
+// a fallback.
 [[nodiscard]] constexpr bool ShouldComposeAtCapture(WpdAgentCapturePurpose purpose) {
     switch (purpose) {
     case WpdAgentCapturePurpose::pair: return true;
     case WpdAgentCapturePurpose::calibration_mat:
     case WpdAgentCapturePurpose::calibration_drawing:
-    case WpdAgentCapturePurpose::calibration_decided: return false;
+    case WpdAgentCapturePurpose::calibration_decided:
+    case WpdAgentCapturePurpose::one_camera: return false;
     }
     return false;
 }
@@ -137,7 +139,8 @@ enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, 
     case WpdAgentCapturePurpose::pair: return true;
     case WpdAgentCapturePurpose::calibration_mat:
     case WpdAgentCapturePurpose::calibration_drawing:
-    case WpdAgentCapturePurpose::calibration_decided: return false;
+    case WpdAgentCapturePurpose::calibration_decided:
+    case WpdAgentCapturePurpose::one_camera: return false;
     }
     return false;
 }
@@ -149,10 +152,44 @@ enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, 
     case WpdAgentCapturePurpose::pair: return true;
     case WpdAgentCapturePurpose::calibration_mat:
     case WpdAgentCapturePurpose::calibration_drawing:
+    case WpdAgentCapturePurpose::calibration_decided:
+    case WpdAgentCapturePurpose::one_camera: return false;
+    }
+    return false;
+}
+// Whether a capture of this purpose is a calibration shot (the stage 4 desk's mat or drawing shot, or the composite it decides). One answer
+// for every place that must tell a calibration capture from the rest: a pair capture and a one-camera capture are not one. The fallback is
+// true: a purpose that is not answered here is treated as a calibration shot, so that the calibration shot's end is still closed.
+[[nodiscard]] constexpr bool IsCalibrationCapture(WpdAgentCapturePurpose purpose) {
+    switch (purpose) {
+    case WpdAgentCapturePurpose::pair:
+    case WpdAgentCapturePurpose::one_camera: return false;
+    case WpdAgentCapturePurpose::calibration_mat:
+    case WpdAgentCapturePurpose::calibration_drawing:
+    case WpdAgentCapturePurpose::calibration_decided: return true;
+    }
+    return true;
+}
+// Whether a capture of this purpose shoots with one body only.
+[[nodiscard]] constexpr bool IsOneCameraCapture(WpdAgentCapturePurpose purpose) {
+    switch (purpose) {
+    case WpdAgentCapturePurpose::one_camera: return true;
+    case WpdAgentCapturePurpose::pair:
+    case WpdAgentCapturePurpose::calibration_mat:
+    case WpdAgentCapturePurpose::calibration_drawing:
     case WpdAgentCapturePurpose::calibration_decided: return false;
     }
     return false;
 }
+
+// How a one-camera capture ended: the one image is saved and verified; not captured (no shutter was sent, or the shutter was sent and no
+// image came, and the reasons say which); or uncertain (a shutter was sent and the outcome could not be told, so the camera may hold an image
+// that the folder does not).
+enum class WpdAgentOneCameraEnd { saved, not_captured, uncertain };
+struct WpdAgentOneCameraShot {
+    int target{-1};                                        // 0 = CAM-A, 1 = CAM-B; -1: none
+    WpdAgentOneCameraEnd end{WpdAgentOneCameraEnd::not_captured};
+};
 
 // How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.
 enum class WpdAgentCalibrationShotEnd { complete, stopped_after_originals, failed };
@@ -199,6 +236,7 @@ struct WpdAgentStillCaptureCompletion {
     std::optional<WpdAgentV3SeamView> seam_view;
     std::optional<record_store::RecordRun> run;                  // the run folder of the capture, when it was made (every purpose; M4's record)
     std::optional<WpdAgentCalibrationShot> calibration;          // set for the two calibration purposes only
+    std::optional<WpdAgentOneCameraShot> one_camera;             // set for a one-camera capture only (which body, how it ended)
 };
 
 // Once a press freezes the displayed position, the worker owns the capture

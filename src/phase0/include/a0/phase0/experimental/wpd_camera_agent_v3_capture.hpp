@@ -63,6 +63,8 @@ struct WpdAgentStillCaptureRequest {
     WpdAgentStillClock::time_point deadline;
     WpdAgentStillCaptureSetup setup;
     WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::pair};
+    // The one body that a one-camera capture shoots with: 0 is CAM-A and 1 is CAM-B (the order of `aliases`). -1 for every other purpose.
+    int one_camera_target{-1};
 };
 
 struct WpdAgentStillCaptureBoundaries {
@@ -161,10 +163,13 @@ public:
     CaptureApartment& operator=(const CaptureApartment&) = delete;
 };
 
-inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request, const records::RecordRun& record,
+// The transaction of a capture, for a pair (`one_target` is -1) or for one body (`one_target` is 0 or 1: only that body is exposed). Both
+// bodies get the read-only preflight, the left/right pair rule and the approval check either way; the only differences for one body are the
+// engine that is called and which bodies the log lines name. `failure` is set to the reason of a refusal that the steps know.
+inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureRequest& request, const records::RecordRun& record,
     const records::TrustedRecordRoot& root,
     const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control,
-    std::optional<WpdAgentStillSettingsObservation>& observed, ResultReason& failure) {
+    std::optional<WpdAgentStillSettingsObservation>& observed, ResultReason& failure, int one_target) {
     using Clock = WpdAgentStillClock;
     const auto admission = [&] {
         return !control.stop_requested.load() && !control.ending.load() && Clock::now() < request.deadline;
@@ -297,10 +302,16 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "confirmed"}, {"camera", CaptureCameraAlias(i)}});
         return prepared;
     };
+    // The settings are approved again right before the first shutter of the transaction, whichever body that shutter is for: A for a pair (the
+    // engine sends B only after A was acknowledged, so a pair checks once, before A), the target for one body.
+    bool shutter_checked = false;
     steps.shutter = [&](int i) {
-        if (i == 0 && (!same_registration() || !approved())) {
-            failure = ResultReason::SettingsNotApproved;
-            return StillShutterOutcome{};
+        if (!shutter_checked) {
+            if (!same_registration() || !approved()) {
+                failure = ResultReason::SettingsNotApproved;
+                return StillShutterOutcome{};
+            }
+            shutter_checked = true;
         }
         return lanes[i].acquisition->Shutter();
     };
@@ -317,9 +328,11 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
         original.closed = Close(lane.port);
         if (!original.closed) original.success = false;
     };
-    // No caller callback runs between the two shutter attempts.
-    auto pair = CaptureStillPairShutterFirstOnce(steps, admission, request.deadline);
+    // No caller callback runs between the two shutter attempts of a pair.
+    auto pair = one_target < 0 ? CaptureStillPairShutterFirstOnce(steps, admission, request.deadline)
+                               : CaptureStillOneShutterOnce(steps, one_target, admission, request.deadline);
     for (int i = 0; i < 2; ++i) {
+        if (one_target >= 0 && i != one_target) continue;   // the other body of a one-camera capture got no shutter and kept no session
         const auto shutter = pair.holds[i].shutter_uncertain ? "uncertain"
             : pair.shutter_dispatched[i] ? "acknowledged" : "not_sent";
         LogWpdCapture(io.log, {{"stage", "shutter"}, {"outcome", shutter}, {"camera", CaptureCameraAlias(i)}});
@@ -329,6 +342,20 @@ inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request,
                 {"close", pair.originals[i].closed ? "confirmed" : "unconfirmed"}});
     }
     return pair;
+}
+
+inline VerifiedStillPair CapturePair(const WpdAgentStillCaptureRequest& request, const records::RecordRun& record,
+    const records::TrustedRecordRoot& root,
+    const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control,
+    std::optional<WpdAgentStillSettingsObservation>& observed, ResultReason& failure) {
+    return CaptureStillTransaction(request, record, root, io, control, observed, failure, -1);
+}
+
+inline VerifiedStillPair CaptureOne(const WpdAgentStillCaptureRequest& request, const records::RecordRun& record,
+    const records::TrustedRecordRoot& root,
+    const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control,
+    std::optional<WpdAgentStillSettingsObservation>& observed, ResultReason& failure) {
+    return CaptureStillTransaction(request, record, root, io, control, observed, failure, request.one_camera_target);
 }
 
 inline WpdAgentV3Measure Measure(double value) {
@@ -649,6 +676,29 @@ inline void EndCalibrationShot(const WpdAgentStillCaptureRequest& request, const
     completion.calibration = std::move(shot);
 }
 
+// The mark of a one-camera capture: one file in the folder `state` of its run, with the body that was asked for. It is written before the
+// first command is sent, so that a reader of the run folder can tell it from a pair (a one-camera run holds the original of one body only).
+inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
+
+[[nodiscard]] inline std::string OneCameraRecordText(int target) {
+    return "{\"state\":\"OneCameraCapture\",\"camera\":\"" + std::string(CaptureCameraAlias(target)) + "\"}\n";
+}
+
+// Writes the mark in the run, once (the store refuses a name that is there). False when it could not be written; nothing is thrown.
+[[nodiscard]] inline bool WriteOneCameraRecord(const records::RecordRun& run, int target) noexcept {
+    try {
+        const auto stem = records::SafeName::Check(kOneCameraRecordStem);
+        if (!stem) return false;
+        const auto text = OneCameraRecordText(target);
+        records::CreateRunPart(run, records::RunPart::state);
+        records::WriteRunFileExclusive(run, records::RunPart::state, std::nullopt, *stem, records::FileSuffix::json,
+            std::vector<unsigned char>(text.begin(), text.end()));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 } // namespace wpd_agent_still_capture_detail
 
 inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
@@ -746,7 +796,120 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load();
         // A calibration shot is not composed, photo-corrected or measured for the level here; the flow of the calibration takes its end.
-        if (request.purpose != WpdAgentCapturePurpose::pair) EndCalibrationShot(request, run, pair, hold_up, control, completion);
+        if (IsCalibrationCapture(request.purpose)) EndCalibrationShot(request, run, pair, hold_up, control, completion);
+    } catch (...) {
+        LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
+        if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
+    }
+    return completion;
+}
+
+// A one-camera capture (#351): the shot and the saving of one body, `request.one_camera_target` (0 is CAM-A, 1 is CAM-B). It runs the same
+// transaction as a pair capture, with the same preflight of both bodies, the same left/right pair rule and the same approval check, and
+// exposes the target only; the other body gets the read-only preflight and nothing else. Nothing is composed, photo-corrected, measured for
+// the level or handed to the live view, and no run of it is a calibration shot: the one original is saved and that is all.
+//   - The mark of the run (state/one-camera.json) is written before the first command. When it cannot be written no command is sent.
+//   - Both aliases are held as for a pair (RunHeldPairCapture): the other body's hold is cleared when its preflight closed and its
+//     notifications were read; the target's is cleared after its original was imported, verified and its notifications were read.
+//   - `completion.one_camera` is always set: the target and how the capture ended (saved, not captured, or uncertain). A saved capture
+//     has one Original image, the kind OriginalsOnly and the one choice Retake; the sentences of a one-camera result are not made here.
+//   - No shutter is sent twice, none to the other body, and no image of another run or another body is taken in place of the target's.
+inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
+    const WpdAgentStillCaptureRequest& request, const WpdAgentStillCaptureBoundaries& io,
+    const record_store::TrustedRecordRoot& root, CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+    using namespace wpd_agent_still_capture_detail;
+    const int target = request.one_camera_target;
+    const bool valid_target = target == 0 || target == 1;
+    WpdAgentStillCaptureCompletion completion;
+    completion.result = EmptyResult(request.id, ResultReason::StoppedBeforeCapture);
+    completion.one_camera = WpdAgentOneCameraShot{valid_target ? target : -1, WpdAgentOneCameraEnd::not_captured};
+    if (!IsOneCameraCapture(request.purpose) || !valid_target ||
+        request.aliases != std::array<std::string, 2>{"CAM-A", "CAM-B"} || control.stop_requested.load() ||
+        control.ending.load() || WpdAgentStillClock::now() >= request.deadline) {
+        LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "initial_admission"}});
+        return completion;
+    }
+    LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "started"}});
+    LogWpdCapture(io.log, {{"stage", "one_camera"}, {"outcome", "target"}, {"camera", CaptureCameraAlias(target)}});
+    auto failure = ResultReason::StoppedBeforeCapture;
+    try {
+        CaptureApartment apartment;
+        const auto run = records::RecordRun::CreateExclusive(root, request.id);
+        completion.run = run;
+        if (!WriteOneCameraRecord(run, target)) {
+            LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "refused"}, {"reason", "one_camera_record_unwritable"}});
+            completion.result.rows.clear();
+            AppendRows(completion.result, ResultReason::SaveUnavailable);
+            return completion;
+        }
+        const auto location = records::HoldsLocation::From(root);
+        const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
+        VerifiedStillPair pair;
+        auto held = HeldPairCaptureResult::hold_finalization_failed;
+        try {
+            held = RunHeldPairCapture(holds, location, aliases, request.registration_digest, [&] {
+                pair = CaptureOne(request, run, root, io, control, completion.settings, failure);
+                if (pair.holds[0].alias.empty()) {
+                    // No camera commands were sent before the preflight admission changed.
+                    for (std::size_t i = 0; i < aliases.size(); ++i) {
+                        pair.holds[i].alias = aliases[i];
+                        pair.holds[i].shutter_not_sent = true;
+                        pair.holds[i].notification_read_complete = true;
+                    }
+                }
+                return std::vector<CaptureHoldSignals>(pair.holds.begin(), pair.holds.end());
+            });
+        } catch (...) {
+            LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
+        }
+        const auto& original = pair.originals[target];
+        const bool shutter_sent = pair.shutter_dispatched[target];
+        const bool uncertain = pair.holds[target].shutter_uncertain;
+        // The one reading of "the target was captured" is StillOneShutterTargetCaptured (not `error`, `complete` or `published` alone); the
+        // image column is what was published of the target, as for a pair.
+        const bool in_folder = original.published && original.bytes >= 1 && original.bytes <= kWpdAgentV3MaxCounter;
+        const bool saved = !uncertain && in_folder && StillOneShutterTargetCaptured(pair, target);
+        completion.one_camera->end = uncertain ? WpdAgentOneCameraEnd::uncertain
+            : saved ? WpdAgentOneCameraEnd::saved : WpdAgentOneCameraEnd::not_captured;
+        bool hold_up = true;
+        try {
+            const auto current = ReadCameraHolds(holds, location, aliases, request.registration_digest);
+            hold_up = !current.holds_readable || !current.holds.empty() ||
+                held == HeldPairCaptureResult::hold_finalization_failed;
+        } catch (...) {}
+        auto& result = completion.result;
+        result.rows.clear();
+        if (shutter_sent && WpdAgentStillClock::now() >= request.deadline) {
+            result.camera_side = CameraSide::Deadline;
+            result.record.past_deadline = true;
+        } else if (uncertain) {
+            result.camera_side = CameraSide::Uncertain;
+            failure = ResultReason::CaptureUncertain;
+        } else if (saved) {
+            result.camera_side = CameraSide::Complete;
+        } else if (shutter_sent) {
+            result.camera_side = CameraSide::Failed;
+            failure = ResultReason::NoPhotograph;
+        }
+        if (in_folder && !uncertain) {
+            result.images.push_back({WpdAgentV3ImageRole::Original, aliases[target], original.sha256,
+                static_cast<std::uint32_t>(original.bytes)});
+            result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+        }
+        if (saved) {
+            if (result.record.past_deadline) AppendRows(result, ResultReason::Deadline);
+        } else {
+            if (held == HeldPairCaptureResult::record_unwritable) {
+                failure = ResultReason::SaveUnavailable;
+                LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "refused"}, {"reason", "hold_record_unwritable"}});
+            }
+            const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
+            LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
+            AppendRows(result, reason);
+        }
+        if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+        completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
+            !control.ending.load();
     } catch (...) {
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
         if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
