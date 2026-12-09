@@ -174,7 +174,9 @@ inline std::string DescribeD810AfWords(const std::optional<D810AfHeader>& words,
 inline std::optional<LiveAfPoint> LiveAfPointFromClick(const LiveAfRect& picture,int click_x,int click_y,const D810AfHeader& header){
     if(picture.width<=0 || picture.height<=0 || header.image_width<1 || header.image_height<1 ||
         header.image_width>D810AfMaxExtent || header.image_height>D810AfMaxExtent)return {};
-    if(click_x<picture.left || click_x>=picture.left+picture.width || click_y<picture.top || click_y>=picture.top+picture.height)return {};
+    // The far edge is summed in 64 bit: a picture near the largest coordinate must not overflow an int.
+    if(click_x<picture.left || click_x>=static_cast<std::int64_t>(picture.left)+picture.width ||
+        click_y<picture.top || click_y>=static_cast<std::int64_t>(picture.top)+picture.height)return {};
     // The middle of the clicked display pixel, in header units.
     const auto convert=[](std::int64_t offset,std::int64_t display,std::int64_t space){return ((2*offset+1)*space)/(2*display);};
     std::int64_t x=convert(click_x-picture.left,picture.width,header.image_width);
@@ -198,7 +200,8 @@ struct LiveAfPixel {int x{},y{};};
 // `picture`, or nothing for a click outside it.
 inline std::optional<LiveAfPixel> LiveAfJpegPixelFromDisplay(const LiveAfRect& picture,int click_x,int click_y,unsigned jpeg_width,unsigned jpeg_height){
     if(picture.width<=0 || picture.height<=0 || !jpeg_width || !jpeg_height || jpeg_width>static_cast<unsigned>(INT_MAX) || jpeg_height>static_cast<unsigned>(INT_MAX))return {};
-    if(click_x<picture.left || click_x>=picture.left+picture.width || click_y<picture.top || click_y>=picture.top+picture.height)return {};
+    if(click_x<picture.left || click_x>=static_cast<std::int64_t>(picture.left)+picture.width ||
+        click_y<picture.top || click_y>=static_cast<std::int64_t>(picture.top)+picture.height)return {};
     const auto convert=[](std::int64_t offset,std::int64_t display,std::int64_t space){return ((2*offset+1)*space)/(2*display);};
     return LiveAfPixel{static_cast<int>(convert(click_x-picture.left,picture.width,jpeg_width)),
         static_cast<int>(convert(click_y-picture.top,picture.height,jpeg_height))};

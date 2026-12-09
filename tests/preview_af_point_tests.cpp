@@ -1,6 +1,11 @@
 // AF frame of the development preview (#426). Synthetic bytes and a fake body only: no camera, no device.
 #include "a0/phase0/experimental/preview_af_point.hpp"
+#include <climits>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 using namespace a0::phase0::experimental;
@@ -465,6 +470,171 @@ void Shared(){
         CHECK(thrown && !called);
     }
 }
+// The shared table of the click-to-JPEG-pixel conversion (tests/fixtures/live-af-area/jpeg-pixel-from-display.json). The reader is limited to
+// what the table holds (objects, arrays, strings, integers and null) and rejects anything else, so that a row it cannot read is counted.
+struct Json {
+    enum class Kind {Null,Number,String,Array,Object};
+    Kind kind{Kind::Null};
+    long long number{};
+    std::string text;
+    std::vector<std::string> keys; // Object: keys[i] names items[i]
+    std::vector<Json> items;       // the elements of an Array, or the values of an Object
+    const Json* Find(const std::string& key) const{
+        if(kind!=Kind::Object)return nullptr;
+        for(size_t i=0;i<keys.size();++i)if(keys[i]==key)return &items[i];
+        return nullptr;
+    }
+};
+class JsonReader {
+public:
+    explicit JsonReader(const std::string& text):text_(text){}
+    // The whole text is one value, or nothing.
+    std::optional<Json> ReadAll(){
+        auto value=Value();SkipSpace();
+        if(!value || pos_!=text_.size())return {};
+        return value;
+    }
+private:
+    void SkipSpace(){while(pos_<text_.size() && (text_[pos_]==' ' || text_[pos_]=='\n' || text_[pos_]=='\r' || text_[pos_]=='\t'))++pos_;}
+    bool Take(char expected){SkipSpace();if(pos_<text_.size() && text_[pos_]==expected){++pos_;return true;}return false;}
+    bool TakeWord(const std::string& word){if(text_.compare(pos_,word.size(),word)==0){pos_+=word.size();return true;}return false;}
+    std::optional<std::string> String(){
+        if(!Take('"'))return {};
+        std::string out;
+        while(pos_<text_.size()){
+            const char c=text_[pos_++];
+            if(c=='"')return out;
+            if(c!='\\'){out.push_back(c);continue;}
+            if(pos_>=text_.size())return {};
+            const char escaped=text_[pos_++];
+            if(escaped!='"' && escaped!='\\' && escaped!='/')return {};
+            out.push_back(escaped);
+        }
+        return {};
+    }
+    std::optional<Json> Number(){
+        const size_t start=pos_;
+        if(pos_<text_.size() && text_[pos_]=='-')++pos_;
+        const size_t digits=pos_;
+        while(pos_<text_.size() && text_[pos_]>='0' && text_[pos_]<='9')++pos_;
+        if(pos_==digits || pos_-digits>12)return {};
+        if(pos_<text_.size() && (text_[pos_]=='.' || text_[pos_]=='e' || text_[pos_]=='E'))return {}; // integers only
+        Json value;value.kind=Json::Kind::Number;value.number=std::stoll(text_.substr(start,pos_-start));
+        return value;
+    }
+    std::optional<Json> Value(){
+        SkipSpace();
+        if(pos_>=text_.size())return {};
+        Json value;
+        const char c=text_[pos_];
+        if(c=='{'){
+            ++pos_;value.kind=Json::Kind::Object;
+            if(Take('}'))return value;
+            do{
+                const auto key=String();
+                if(!key || !Take(':'))return {};
+                auto member=Value();
+                if(!member)return {};
+                value.keys.push_back(*key);value.items.push_back(std::move(*member));
+            }while(Take(','));
+            if(!Take('}'))return {};
+            return value;
+        }
+        if(c=='['){
+            ++pos_;value.kind=Json::Kind::Array;
+            if(Take(']'))return value;
+            do{
+                auto element=Value();
+                if(!element)return {};
+                value.items.push_back(std::move(*element));
+            }while(Take(','));
+            if(!Take(']'))return {};
+            return value;
+        }
+        if(c=='"'){
+            auto text=String();
+            if(!text)return {};
+            value.kind=Json::Kind::String;value.text=std::move(*text);return value;
+        }
+        if(TakeWord("null"))return value;
+        return Number();
+    }
+    const std::string& text_;
+    size_t pos_{};
+};
+// One row of the table: where the picture is shown, the JPEG it shows, the click, and the pixel the table expects (none: outside).
+struct TableRow {
+    std::string name;
+    LiveAfRect picture;
+    int click_x{},click_y{};
+    unsigned jpeg_width{},jpeg_height{};
+    std::optional<LiveAfPixel> pixel;
+};
+std::optional<int> IntegerAt(const Json* parent,const char* key){
+    const Json* value=parent?parent->Find(key):nullptr;
+    if(!value || value->kind!=Json::Kind::Number || value->number<INT_MIN || value->number>INT_MAX)return {};
+    return static_cast<int>(value->number);
+}
+// Nothing when the row does not have the form of the table (a missing key, a text where a number stands, a negative JPEG size).
+std::optional<TableRow> ReadRow(const Json& item){
+    const Json* name=item.Find("name");
+    if(!name || name->kind!=Json::Kind::String)return {};
+    const Json* picture=item.Find("picture");const Json* click=item.Find("click");const Json* jpeg=item.Find("jpeg");const Json* pixel=item.Find("pixel");
+    const auto left=IntegerAt(picture,"left"),top=IntegerAt(picture,"top"),width=IntegerAt(picture,"width"),height=IntegerAt(picture,"height");
+    const auto click_x=IntegerAt(click,"x"),click_y=IntegerAt(click,"y"),jpeg_width=IntegerAt(jpeg,"width"),jpeg_height=IntegerAt(jpeg,"height");
+    if(!left || !top || !width || !height || !click_x || !click_y || !jpeg_width || !jpeg_height || *jpeg_width<0 || *jpeg_height<0 || !pixel)return {};
+    TableRow row;
+    row.name=name->text;row.picture=LiveAfRect{*left,*top,*width,*height};row.click_x=*click_x;row.click_y=*click_y;
+    row.jpeg_width=static_cast<unsigned>(*jpeg_width);row.jpeg_height=static_cast<unsigned>(*jpeg_height);
+    if(pixel->kind!=Json::Kind::Null){
+        const auto x=IntegerAt(pixel,"x"),y=IntegerAt(pixel,"y");
+        if(!x || !y)return {};
+        row.pixel=LiveAfPixel{*x,*y};
+    }
+    return row;
+}
+std::string Describe(const std::optional<LiveAfPixel>& pixel){return pixel?"("+std::to_string(pixel->x)+","+std::to_string(pixel->y)+")":"outside";}
+// Every row of the shared table through LiveAfJpegPixelFromDisplay. A row that disagrees is printed with both values; neither side is changed
+// to make it agree.
+void SharedTable(){
+    const auto path=std::filesystem::path(__FILE__).parent_path()/"fixtures"/"live-af-area"/"jpeg-pixel-from-display.json";
+    std::ifstream file(path,std::ios::binary);
+    CHECK(file.is_open());
+    std::ostringstream content;content<<file.rdbuf();
+    const std::string text=content.str();
+    const auto table=JsonReader(text).ReadAll();
+    CHECK(table.has_value());
+    const Json* cases=table?table->Find("cases"):nullptr;
+    CHECK(cases && cases->kind==Json::Kind::Array);
+    if(!cases || cases->kind!=Json::Kind::Array)return;
+    size_t unreadable=0,agreeing=0,outside=0;
+    for(const Json& item:cases->items){
+        const auto row=ReadRow(item);
+        if(!row){++unreadable;continue;}
+        const auto got=LiveAfJpegPixelFromDisplay(row->picture,row->click_x,row->click_y,row->jpeg_width,row->jpeg_height);
+        const bool same=got.has_value()==row->pixel.has_value() && (!got || (got->x==row->pixel->x && got->y==row->pixel->y));
+        if(same)++agreeing;
+        else std::cout<<"table row \""<<row->name<<"\": the table says "<<Describe(row->pixel)<<", LiveAfJpegPixelFromDisplay gives "<<Describe(got)<<"\n";
+        if(!row->pixel)++outside;
+    }
+    CHECK(cases->items.size()==32);
+    CHECK(unreadable==0);
+    CHECK(agreeing==cases->items.size());
+    CHECK(outside>0 && outside<cases->items.size()); // the table holds rows inside and rows outside the picture
+}
+// The far edge of a picture is summed in 64 bit: a picture at the largest coordinates is still a picture, and nothing is undefined.
+void FarEdge(){
+    const LiveAfRect edge{INT_MAX-50,INT_MAX-50,100,100};
+    const auto inside=LiveAfJpegPixelFromDisplay(edge,INT_MAX-1,INT_MAX-1,640,426);
+    CHECK(inside && inside->x==316 && inside->y==210);
+    const auto last=LiveAfJpegPixelFromDisplay(edge,INT_MAX,INT_MAX,640,426);
+    CHECK(last && last->x==323 && last->y==215);
+    CHECK(!LiveAfJpegPixelFromDisplay(edge,INT_MAX-51,INT_MAX-1,640,426) && !LiveAfJpegPixelFromDisplay(edge,INT_MAX-1,INT_MAX-51,640,426));
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    const auto point=LiveAfPointFromClick(edge,INT_MAX-1,INT_MAX-1,h);
+    CHECK(point && point->x==633 && point->y==421 && point->width==1280 && point->height==852);
+    CHECK(!LiveAfPointFromClick(edge,INT_MAX-51,INT_MAX-1,h) && !LiveAfPointFromClick(edge,INT_MAX-1,INT_MAX-51,h));
+}
 // The optional `arm` step of the shared flow (the camera agent readies its reservation there; the development window sets none): it is
 // called once, after every check and right before the request is built, and a refusal sends nothing.
 void ArmStep(){
@@ -508,7 +678,7 @@ void ArmStep(){
 int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     // An exception inside a section is a failed check, not a crash.
-    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,ArmStep}){
+    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,SharedTable,FarEdge,ArmStep}){
         try{section();}catch(const std::exception& error){check(false,error.what());}
     }
     CoUninitialize();
