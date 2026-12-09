@@ -106,6 +106,7 @@ void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
     if (!drawn) return;
     const auto serial = drawn->placement_serial;
     CHECK(agent.session.CanFreezeStillView());
+    CHECK(agent.session.CanFreezeStillViewOneCamera());   // a drawn composite on fresh bodies: the one-camera view can be frozen too
     CHECK(!agent.session.FreezeStillView(serial+1));
     auto view = agent.session.FreezeStillView(serial);
     CHECK(view && view->grant && view->grant->serial==serial && view->ids[0]!=view->ids[1]);
