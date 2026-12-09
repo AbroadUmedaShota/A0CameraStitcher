@@ -101,13 +101,14 @@ void HandleAfPointClick(HWND hwnd,int x,int y){
     if(index<0)return;
     auto& c=*cameras[index];
     if(!CanFocus(c))return;
-    PixelRect picture;std::optional<D810AfHeader> frame;
-    {std::lock_guard lock(c.mutex);picture=PanePictureRect(client,index,c.pixels);frame=c.af.frame;}
+    PixelRect picture;std::optional<D810AfHeader> frame;unsigned jpeg_width=0,jpeg_height=0;
+    {std::lock_guard lock(c.mutex);picture=PanePictureRect(client,index,c.pixels);frame=c.af.frame;jpeg_width=c.pixels.width;jpeg_height=c.pixels.height;}
     if(!frame){
         c.FocusStatus(LiveAfHeaderUnknownText());
         Log(c.alias+" ui_af_point queued=0 reason=header_unknown");return;
     }
-    const auto point=LiveAfPointFromClick(LiveAfRect{picture.left,picture.top,picture.width,picture.height},x,y,*frame);
+    // Two steps, as the operator screen takes them: the display pixel -> the JPEG pixel -> the header's space.
+    const auto point=PreviewAfPointFromDisplay(LiveAfRect{picture.left,picture.top,picture.width,picture.height},x,y,jpeg_width,jpeg_height,*frame);
     if(!point){Log(c.alias+" ui_af_point queued=0 reason=no_point");return;}
     // The red mark is set before the request is queued: once queued, the worker may finish and clear it.
     std::optional<LiveAfMark> previous;

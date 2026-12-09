@@ -98,8 +98,9 @@ int RunAfPointUiSmoke(){
     const auto pane_of=[&](int i){std::lock_guard lock(cameras[i]->mutex);return PanePictureRect(real,i,cameras[i]->pixels);};
     const auto spot=[&](int i,double fx,double fy){const auto p=pane_of(i);return std::pair<int,int>{p.left+static_cast<int>(p.width*fx),p.top+static_cast<int>(p.height*fy)};};
     const auto expected_for=[&](int i,std::pair<int,int> at){
-        const auto p=pane_of(i);std::optional<D810AfHeader> frame;{std::lock_guard lock(cameras[i]->mutex);frame=cameras[i]->af.frame;}
-        return PreviewAfPointFromClick(PreviewAfRect{p.left,p.top,p.width,p.height},at.first,at.second,*frame);
+        const auto p=pane_of(i);std::optional<D810AfHeader> frame;unsigned jpeg_width=0,jpeg_height=0;
+        {std::lock_guard lock(cameras[i]->mutex);frame=cameras[i]->af.frame;jpeg_width=cameras[i]->pixels.width;jpeg_height=cameras[i]->pixels.height;}
+        return PreviewAfPointFromDisplay(PreviewAfRect{p.left,p.top,p.width,p.height},at.first,at.second,jpeg_width,jpeg_height,*frame);
     };
     const auto click=[&](std::pair<int,int> at){SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(at.first,at.second));};
     const auto drain=[&](int i){while(cameras[i]->focus_mailbox.TakeAfPoint())cameras[i]->focus_mailbox.Complete();};

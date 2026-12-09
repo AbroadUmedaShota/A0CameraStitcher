@@ -1667,7 +1667,7 @@ void AfAreaClickAndRectangle() {
     const auto spot = [&](unsigned width, unsigned height, std::uint32_t x, std::uint32_t y, Time now) {
         return read(width, height, x, y, now).spot;
     };
-    // The same position as the click on a picture drawn at the size of the JPEG, which the development window converts in one step.
+    // The same position as the click on a picture drawn at the size of the JPEG, which the development window takes through the same two steps (the JPEG pixel is the clicked pixel there).
     const std::uint32_t pixels[][2]{{0, 0}, {320, 213}, {639, 425}, {10, 400}, {600, 5}};
     for (const auto& pixel : pixels) {
         const auto point = spot(640, 426, pixel[0], pixel[1], at);
@@ -1749,6 +1749,87 @@ void AfAreaClickAndRectangle() {
         "a rectangle with no pixel inside, or none, gives nothing");
 }
 
+// T1: the click of the development window and the click of the operator screen are one position. The window converts a display click in two
+// steps (PreviewAfPointFromDisplay: the display pixel -> the JPEG pixel that holds its middle -> the header's space); the operator screen sends
+// that JPEG pixel and the product takes it from there (ProductLiveAfAreaReadClick, ReserveProductLiveAfAreaOn). For the same picture, the same
+// header and the same click, the position and the space it is in, the red mark and the bytes of the request are equal, field by field.
+void AfAreaWindowAndProductAgree() {
+    struct Shown {
+        const char* name;
+        LiveAfRect picture;
+        unsigned jpeg_width, jpeg_height;
+    };
+    const Shown pictures[]{
+        {"drawn at the size of the JPEG", {12, 174, 640, 426}, 640, 426},
+        {"twice the size", {0, 0, 1280, 852}, 640, 426},
+        {"twice the size, origin moved", {100, 200, 1280, 852}, 640, 426},
+        {"half the size", {12, 174, 320, 213}, 640, 426},
+        {"a scale that does not divide", {7, 9, 1000, 700}, 640, 426},
+        {"left of the window origin", {-30, -20, 447, 298}, 640, 426},
+        {"a larger JPEG", {20, 30, 400, 266}, 1280, 852},
+    };
+    D810AfHeader other = RigHeader();
+    other.image_width = 2000;
+    other.image_height = 1331;
+    other.frame_width = 300;
+    other.frame_height = 200;
+    const D810AfHeader headers[]{RigHeader(), other};
+    unsigned compared = 0, outside = 0;
+    for (const auto& header : headers) {
+        for (const auto& shown : pictures) {
+            const auto& p = shown.picture;
+            // The four corners, the middle and the pixels on each side of it, a position on a third of each side, and the pixels just outside.
+            const int offsets[][2]{{0, 0}, {p.width - 1, 0}, {0, p.height - 1}, {p.width - 1, p.height - 1}, {p.width / 2, p.height / 2},
+                {p.width / 2 - 1, p.height / 2}, {p.width / 2, p.height / 2 - 1}, {p.width / 2 + 1, p.height / 2 + 1}, {p.width / 3, p.height / 3},
+                {p.width - 2, 1}, {-1, p.height / 2}, {p.width, p.height / 2}, {p.width / 2, -1}, {p.width / 2, p.height}};
+            for (const auto& offset : offsets) {
+                const int click_x = p.left + offset[0], click_y = p.top + offset[1];
+                const auto window = PreviewAfPointFromDisplay(p, click_x, click_y, shown.jpeg_width, shown.jpeg_height, header);
+                const auto pixel = LiveAfJpegPixelFromDisplay(p, click_x, click_y, shown.jpeg_width, shown.jpeg_height);
+                if (!pixel) {
+                    ++outside;
+                    check(!window, "a click outside the picture is not a position in the window either");
+                    continue;
+                }
+                check(window.has_value(), shown.name);
+                if (!window) continue;
+                ++compared;
+                const auto at = Clock::now();
+                AfRig rig;
+                auto& w = rig.worker;
+                w.newest = ProductLiveAfAreaFrame{5, shown.jpeg_width, shown.jpeg_height, header, at};
+                w.bounds = LiveAfBounds{static_cast<unsigned>(header.image_width), static_cast<unsigned>(header.image_height), at};
+                const auto px = static_cast<std::uint32_t>(pixel->x), py = static_cast<std::uint32_t>(pixel->y);
+                const auto reading = ProductLiveAfAreaReadClick(w.AfAreaView(), shown.jpeg_width, shown.jpeg_height, px, py, at);
+                check(reading.kind == ProductLiveAfAreaClickKind::Position && reading.spot.has_value(), shown.name);
+                if (!reading.spot) continue;
+                check(reading.spot->x == window->x && reading.spot->y == window->y && reading.spot->width == window->width &&
+                    reading.spot->height == window->height, "the position and its space are the window's, field by field");
+                check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, shown.jpeg_width, shown.jpeg_height, px, py}, true, Clock::now()) ==
+                    ProductLiveAfAreaPress::Reserved, "the product takes the click");
+                const auto mark = w.AfAreaView().request;
+                check(mark && mark->x == window->x && mark->y == window->y && mark->width == window->width && mark->height == window->height,
+                    "the red mark is the window's position");
+                w.AfAreaBetweenFrames();
+                check(w.sent.size() == 1 && w.sent[0] == DumpRequest(BuildPreviewAfPointRequest(window->x, window->y).Get()),
+                    "the request is the same bytes as the one built for the window's position");
+            }
+        }
+    }
+    check(compared == 140 && outside == 56, "the sweep compared 140 positions and refused 56 outside ones");
+    // The values of one click on each kind of picture, worked out by hand (the header 1280x852 with a 160x120 frame, JPEG 640x426). At twice the
+    // size the display pixel (500, 300) of the picture is the JPEG pixel (250, 150), which is (501, 301) in the header's space; a single step on
+    // the display pixel would have given (500, 300).
+    const auto twice = PreviewAfPointFromDisplay(LiveAfRect{100, 200, 1280, 852}, 600, 500, 640, 426, RigHeader());
+    check(twice && twice->x == 501 && twice->y == 301 && twice->width == 1280 && twice->height == 852, "twice the size: (501, 301)");
+    const auto half = PreviewAfPointFromDisplay(LiveAfRect{12, 174, 320, 213}, 171, 280, 640, 426, RigHeader());
+    check(half && half->x == 639 && half->y == 427 && half->width == 1280 && half->height == 852, "half the size: (639, 427)");
+    const auto corner = PreviewAfPointFromDisplay(LiveAfRect{100, 200, 1280, 852}, 100, 200, 640, 426, RigHeader());
+    check(corner && corner->x == 80 && corner->y == 60, "the corner is moved inside by half the frame");
+    check(!PreviewAfPointFromDisplay(LiveAfRect{100, 200, 1280, 852}, 99, 200, 640, 426, RigHeader()) &&
+        !PreviewAfPointFromDisplay(LiveAfRect{100, 200, 1280, 852}, 600, 500, 0, 426, RigHeader()), "outside the picture, or a JPEG with no size: no position");
+}
+
 } // namespace
 
 int main() {
@@ -1764,6 +1845,7 @@ int main() {
     AfAreaRedMarkAfterADrop();
     AfAreaPressOfAClick();
     AfAreaClickAndRectangle();
+    AfAreaWindowAndProductAgree();
     AdmittedShapes();
     RefusedOperations();
     KindAndArguments();
