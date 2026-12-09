@@ -5,6 +5,11 @@
 // build and the build with the focus press alone read none of this file: they declare the three entrances (WpdProductLiveGate::AdmitAfArea,
 // ProductLiveFocusTurn::ReserveAfArea and ::RunAfAreaReservation) and never call them.
 //
+// The press of one click (ReserveProductLiveAfAreaOn) is here too, so that a camera-free test runs the entrance of the session on a real
+// camera: it reads the click as the development window does (the newest header of the camera converts it), reserves one move, or says that
+// the click was taken and nothing is sent, or says that it cannot be taken. The record of the red mark, the result and the sentence of the
+// last click (ProductLiveAfAreaRecord) is here as well, so that the camera and the tests share one rule for them.
+//
 // The reservation is the one place of the focus press (wpd_product_live_focus.hpp): a move of the AF frame and a focus press exclude each
 // other. The turn runs it in the order of a focus press: reserve (fresh frame, nothing else pending, no capture, no settings write) ->
 // pending at the next BetweenFrames -> checking -> armed (ArmedAfArea) -> the one admission at the send port (AdmitAfArea, which spends it) ->
@@ -22,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -147,7 +153,8 @@ struct ProductLiveAfAreaFrame {
     LiveAfClock::time_point at{};
 };
 // What a camera keeps about the AF frame, in one piece, for the session's part. `frame` is the usable header of the newest frame (else
-// unknown, and `reject` says why), `request` the last accepted click, `newest` the newest frame stored and `result` with `end` the last move.
+// unknown, and `reject` says why), `request` the red mark of the last accepted click, `newest` the newest frame stored, `result` with `end`
+// the last move and `notice` the sentence of the last click that was taken but sent nothing (empty when there is none).
 struct ProductLiveAfAreaKept {
     std::optional<D810AfHeader> frame;
     LiveAfClock::time_point frame_at{};
@@ -156,7 +163,74 @@ struct ProductLiveAfAreaKept {
     std::optional<ProductLiveAfAreaFrame> newest;
     std::optional<LiveAfResult> result;
     std::optional<ProductLiveAfAreaEnd> end;
+    std::wstring notice;
 };
+
+// What a click replaced when it was marked, so that a click that is not reserved puts it back.
+struct ProductLiveAfAreaMarked {
+    LiveAfMark mark;
+    std::optional<LiveAfMark> request;
+    std::optional<LiveAfResult> result;
+    std::optional<ProductLiveAfAreaEnd> end;
+    std::wstring notice;
+};
+
+// The red mark, the result and the sentence of the last click of one camera. The owner guards it with its own lock. The order is that of
+// the development window (DevPreviewCamera::ApplyAfPoint and HandleAfPointClick): the mark is set before the move is reserved and given
+// back when it is not reserved; it stays only while the move is placed, so every other end of a move forgets it.
+struct ProductLiveAfAreaRecord {
+    std::optional<LiveAfMark> request;
+    std::optional<LiveAfResult> result;
+    std::optional<ProductLiveAfAreaEnd> end;
+    std::wstring notice;
+
+    // The click is about to be reserved: its mark takes the place of the last one, and the result and the sentence of the move before are
+    // not this click's.
+    ProductLiveAfAreaMarked Mark(const LiveAfPoint& point, LiveAfClock::time_point now) {
+        ProductLiveAfAreaMarked saved{LiveAfMark{point.x, point.y, point.width, point.height, now}, request, result, end, notice};
+        request = saved.mark;
+        result.reset();
+        end.reset();
+        notice.clear();
+        return saved;
+    }
+    // The click was not reserved: what it replaced comes back. A result or a sentence that arrived since is left as it is.
+    void Unmark(const ProductLiveAfAreaMarked& saved) {
+        if (request && request->x == saved.mark.x && request->y == saved.mark.y && request->width == saved.mark.width &&
+            request->height == saved.mark.height && request->at == saved.mark.at) {
+            request = saved.request;
+        }
+        if (!result && !end && notice.empty()) {
+            result = saved.result;
+            end = saved.end;
+            notice = saved.notice;
+        }
+    }
+    // The click was taken and nothing is sent: the sentence says so. A click on a header that is old or of another size also forgets the
+    // mark (the development window forgets it when the move does not end placed); a click on an unknown header leaves it.
+    void Notice(const std::wstring& text, bool forget_request) {
+        notice = text;
+        if (forget_request) request.reset();
+    }
+    // The move ended with `how`: only a placed move keeps its red mark.
+    void Finished(const LiveAfResult& value, ProductLiveAfAreaEnd how) {
+        result = value;
+        end = how;
+        if (how != ProductLiveAfAreaEnd::Placed) request.reset();
+    }
+    // The move left without a result of the flow after its request may have been sent: its result is not known.
+    void Uncertain() {
+        if (!result || result->outcome != LiveAfOutcome::Uncertain) result = LiveAfResult{LiveAfOutcome::Uncertain};
+        end = ProductLiveAfAreaEnd::Uncertain;
+        request.reset();
+    }
+};
+
+// Whether the red outline is shown: while the move runs, and after it was placed. A move that ended in any other way, or that was dropped
+// before it ran (no end is kept for it), shows none, as the development window shows the mark of a placed move only.
+inline bool ProductLiveAfAreaRequestShown(const ProductLiveAfAreaKept& kept, bool moving) {
+    return kept.request && (moving || kept.end == ProductLiveAfAreaEnd::Placed);
+}
 
 // A rectangle of a picture of `width` x `height` pixels, cut to that picture: nothing when no pixel of it lies inside. The header's frame
 // may reach past the edge of the JPEG (LiveAfFrameInJpeg does not cut it), and the answer to `afArea` only carries rectangles inside the frame.
@@ -170,17 +244,88 @@ inline std::optional<LiveAfRect> ProductLiveAfAreaClip(const std::optional<LiveA
     return LiveAfRect{static_cast<int>(left), static_cast<int>(top), static_cast<int>(right - left), static_cast<int>(bottom - top)};
 }
 
-// The position of a click, in the coordinate space of the header of the frame it was made on: `frame` is the camera's record of the frame
-// that the press names, `width` x `height` the size that the press names for it and (x, y) the pixel of its JPEG. Nothing unless the record
-// is that frame's (same size), its header is usable, it is younger than LiveAfBoundsMaxAge and the pixel lies inside the picture.
-inline std::optional<ProductLiveAfAreaSpot> ProductLiveAfAreaSpotFromClick(const std::optional<ProductLiveAfAreaFrame>& frame, unsigned width,
-    unsigned height, std::uint32_t x, std::uint32_t y, LiveAfClock::time_point now) {
-    if (!frame || !frame->header || frame->width != width || frame->height != height) return std::nullopt;
-    if (now < frame->at || now - frame->at >= LiveAfBoundsMaxAge) return std::nullopt;
-    if (x >= width || y >= height) return std::nullopt;
+// The fields of a MoveAfArea press as the pipe carried them: the frame that was clicked, its size and the clicked pixel of its JPEG. The
+// number of the frame does not take part in the conversion: the development window converts a click with the newest header of the camera
+// at the moment of the click, and so does the Agent.
+struct ProductLiveAfAreaClick {
+    std::uint32_t frame{}, width{}, height{}, x{}, y{};
+};
+
+enum class ProductLiveAfAreaClickKind {
+    Position,      // the click is a position in the space of the newest header
+    HeaderUnknown, // the newest frame has no usable header (the development window: "the position of the AF frame is unknown")
+    Old,           // the click's picture is not the newest frame's size, or the newest header is older than LiveAfBoundsMaxAge (the flow's "old" sentence)
+    Outside        // not a pixel of the picture, or no position can be made of it: the click is not taken
+};
+struct ProductLiveAfAreaClickReading {
+    ProductLiveAfAreaClickKind kind{ProductLiveAfAreaClickKind::Outside};
+    std::optional<ProductLiveAfAreaSpot> spot;       // Position only
+    LiveAfNotSent not_sent{LiveAfNotSent::None};     // Old only: the reason the shared flow gives for the same state
+};
+
+// The click of the pipe, read the way the development window reads a click on its picture (HandleAfPointClick): the position is made with
+// the header of the camera's newest frame, whatever frame the click names. `kept` is one snapshot of the camera (AfAreaView). The picture of
+// the click must be that frame's JPEG (the same size), and the header must be younger than LiveAfBoundsMaxAge, which is the limit the shared
+// flow gives a header again before it sends (LiveAfBoundsUsable); otherwise nothing can be sent for the click.
+inline ProductLiveAfAreaClickReading ProductLiveAfAreaReadClick(const ProductLiveAfAreaKept& kept, unsigned width, unsigned height,
+    std::uint32_t x, std::uint32_t y, LiveAfClock::time_point now) {
+    ProductLiveAfAreaClickReading reading;
+    if (width < 1 || height < 1 || x >= width || y >= height) return reading;
+    const auto& frame = kept.newest;
+    if (!frame || !frame->header) {
+        reading.kind = ProductLiveAfAreaClickKind::HeaderUnknown;
+        return reading;
+    }
+    if (frame->width != width || frame->height != height) {
+        reading.kind = ProductLiveAfAreaClickKind::Old;
+        reading.not_sent = LiveAfNotSent::BoundsChanged;
+        return reading;
+    }
+    if (now < frame->at || now - frame->at >= LiveAfBoundsMaxAge) {
+        reading.kind = ProductLiveAfAreaClickKind::Old;
+        reading.not_sent = LiveAfNotSent::BoundsUnusable;
+        return reading;
+    }
     const auto point = LiveAfPointFromJpegPixel(width, height, static_cast<int>(x), static_cast<int>(y), *frame->header);
-    if (!point) return std::nullopt;
-    return ProductLiveAfAreaSpot{point->x, point->y, point->width, point->height};
+    if (!point) return reading;
+    reading.kind = ProductLiveAfAreaClickKind::Position;
+    reading.spot = ProductLiveAfAreaSpot{point->x, point->y, point->width, point->height};
+    return reading;
+}
+
+// What the press of a click comes to. Reserved: one move is reserved and the camera's worker runs it between two frames. NotSent: the click
+// was taken and answered by a sentence of the camera (its notice), nothing is reserved and nothing will be sent. Refused: the click cannot
+// be taken (manual focus or a mode that is not AF-S or AF-F, a press or a move already reserved or running, a retired turn, the settings
+// write lease unknown, a pixel outside the picture, or a reservation the turn does not take); nothing changes.
+enum class ProductLiveAfAreaPress { Reserved, NotSent, Refused };
+
+// One MoveAfArea press for `camera`, in the order of the development window: the conditions of the click, the reading of the click, the red
+// mark, the reservation, and the mark given back when nothing was reserved. `mode` is the focus mode word that the camera read and `now` is
+// read once by the caller. Nothing is sent here, and no path leaves a reservation behind except Reserved.
+// The camera gives FocusTurn(), AfAreaView(), AfAreaMark(point, now), AfAreaUnmark(marked) and AfAreaNotice(text, forget_request).
+template<class Camera>
+ProductLiveAfAreaPress ReserveProductLiveAfAreaOn(Camera& camera, DWORD mode, const ProductLiveAfAreaClick& click, bool owns_writer_lease,
+    LiveAfClock::time_point now) {
+    if (!owns_writer_lease || AdmitLiveFocusMode(LiveFocusAction::AutoFocus, mode) != LiveFocusAdmission::Allow) return ProductLiveAfAreaPress::Refused;
+    auto& turn = camera.FocusTurn();
+    if (turn.View(now).busy) return ProductLiveAfAreaPress::Refused;
+    const auto reading = ProductLiveAfAreaReadClick(camera.AfAreaView(), click.width, click.height, click.x, click.y, now);
+    switch (reading.kind) {
+    case ProductLiveAfAreaClickKind::HeaderUnknown:
+        camera.AfAreaNotice(LiveAfHeaderUnknownText(), false);
+        return ProductLiveAfAreaPress::NotSent;
+    case ProductLiveAfAreaClickKind::Old:
+        camera.AfAreaNotice(LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, reading.not_sent}), true);
+        return ProductLiveAfAreaPress::NotSent;
+    case ProductLiveAfAreaClickKind::Outside: return ProductLiveAfAreaPress::Refused;
+    case ProductLiveAfAreaClickKind::Position: break;
+    }
+    const auto& spot = *reading.spot;
+    const auto saved = camera.AfAreaMark(LiveAfPoint{static_cast<std::uint16_t>(spot.x), static_cast<std::uint16_t>(spot.y),
+        static_cast<std::uint16_t>(spot.width), static_cast<std::uint16_t>(spot.height)}, now);
+    if (turn.ReserveAfArea(spot, false, !owns_writer_lease, now)) return ProductLiveAfAreaPress::Reserved;
+    camera.AfAreaUnmark(saved);
+    return ProductLiveAfAreaPress::Refused;
 }
 
 // What the worker of a camera gives the move of the AF frame. Each runs on that camera's worker thread, between two frames.

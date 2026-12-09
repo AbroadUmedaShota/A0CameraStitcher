@@ -2,10 +2,11 @@
 // of wpd_product_live_focus_camera.hpp with the move of the AF frame added. Everything below that is not about the AF frame is the same as
 // there and in wpd_product_live_camera.hpp; change the three together.
 //
-// What is added: the words of the AF frame are read from the header of each decoded frame and kept (the newest, and the newest eight frames
-// with their number and picture size, so that a click can name the frame it was made on); one reservation of the focus turn can be the move
-// of the AF frame (ProductLiveAfAreaStep runs it between two frames, before a focus press); its result is kept; and the one send statement
-// chooses between the three admissions of the gate. Send is still the only place in this camera that calls SendCommand.
+// What is added: the words of the AF frame are read from the header of each decoded frame and kept (the newest, with its number and picture
+// size: a click is converted with the newest header, as the development window converts it); one reservation of the focus turn can be the
+// move of the AF frame (ProductLiveAfAreaStep runs it between two frames, before a focus press); its result, the red mark of the click and the
+// sentence of a click that sent nothing are kept (ProductLiveAfAreaRecord); and the one send statement chooses between the three admissions
+// of the gate. Send is still the only place in this camera that calls SendCommand.
 //
 // Send is the only place in this camera that calls SendCommand. Every request reaches it through the product Live View send gate
 // (wpd_product_live_gate.hpp): the ordinary requests through Admit, the one focus drive of a press through AdmitFocus, the one request of an
@@ -96,8 +97,7 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
             std::lock_guard lock(mutex);
             pending_.number=frames;
             af_.frame=pending_af_;af_.frame_at=stored;af_.reject=pending_af_reject_;
-            af_frames_.push_back(ProductLiveAfAreaFrame{frames,pending_.width,pending_.height,pending_af_,stored});
-            if(af_frames_.size()>kAfAreaFrameHistory)af_frames_.erase(af_frames_.begin());
+            af_newest_=ProductLiveAfAreaFrame{frames,pending_.width,pending_.height,pending_af_,stored};
             latest_=std::move(pending_);pending_=DecodedJpeg{};
         }
         focus_turn_.FrameDecoded(Clock::now());
@@ -134,28 +134,31 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     bool FocusStopping() const {return stopping.load();}
 
     // ---- The move of the AF frame ----------------------------------------------------------------------------------------------------
-    // The newest eight frames are kept, so that a click names the frame it was made on and the Agent can still convert it a moment later.
-    static constexpr std::size_t kAfAreaFrameHistory=8;
-    // What the camera keeps about the AF frame, in one piece under the camera's lock (the throttle of the log is the worker's alone).
+    // What the camera keeps about the AF frame, in one piece under the camera's lock (the throttle of the log is the worker's alone). The
+    // newest frame stored is the one a click is converted with: the number the click names does not matter.
     ProductLiveAfAreaKept AfAreaView(){
         std::lock_guard lock(mutex);
         ProductLiveAfAreaKept kept;
-        kept.frame=af_.frame;kept.frame_at=af_.frame_at;kept.reject=af_.reject;kept.request=af_.request;
-        if(!af_frames_.empty())kept.newest=af_frames_.back();
-        kept.result=af_result_;kept.end=af_end_;
+        kept.frame=af_.frame;kept.frame_at=af_.frame_at;kept.reject=af_.reject;
+        kept.request=af_record_.request;kept.newest=af_newest_;
+        kept.result=af_record_.result;kept.end=af_record_.end;kept.notice=af_record_.notice;
         return kept;
     }
-    // The kept frame with this number, when it is one of the newest eight.
-    std::optional<ProductLiveAfAreaFrame> AfAreaFrameNumbered(std::uint64_t number){
+    // A click is about to be reserved: its red mark takes the place of the last one, and the result of the move before is not this one's.
+    // The mark is set before the move is reserved (the development window does the same), so that a move that finishes at once cannot have
+    // its result cleared afterwards. What was replaced is given back by AfAreaUnmark when nothing was reserved.
+    ProductLiveAfAreaMarked AfAreaMark(const LiveAfPoint& point,std::chrono::steady_clock::time_point now){
         std::lock_guard lock(mutex);
-        for(auto at=af_frames_.rbegin();at!=af_frames_.rend();++at)if(at->number==number)return *at;
-        return {};
+        return af_record_.Mark(point,now);
     }
-    // A move was reserved for this position: the red outline follows it, and the result of the move before is not this one's.
-    void AfAreaRequested(const LiveAfPoint& point,std::chrono::steady_clock::time_point now){
+    void AfAreaUnmark(const ProductLiveAfAreaMarked& marked){
         std::lock_guard lock(mutex);
-        af_.request=LiveAfMark{point.x,point.y,point.width,point.height,now};
-        af_result_.reset();af_end_.reset();
+        af_record_.Unmark(marked);
+    }
+    // A click that was taken and sent nothing: its sentence is kept until the next click.
+    void AfAreaNotice(const std::wstring& text,bool forget_request){
+        std::lock_guard lock(mutex);
+        af_record_.Notice(text,forget_request);
     }
     // What the move needs of the worker (ProductLiveAfAreaWorker). Each runs on this camera's worker thread, between two frames.
     std::optional<DWORD> AfAreaReady(Clock::time_point deadline){return FocusReady(deadline);}
@@ -176,7 +179,7 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
         return reply;
     }
     void AfAreaFinished(const LiveAfResult& result,ProductLiveAfAreaEnd end){
-        {std::lock_guard lock(mutex);af_result_=result;af_end_=end;}
+        {std::lock_guard lock(mutex);af_record_.Finished(result,end);}
         Log(alias+" af_area_end="+std::to_string(static_cast<int>(end)));
     }
     // A move whose result is not known stops both cameras through the flag they share. This camera fails; nothing starts again by itself.
@@ -185,8 +188,7 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
             std::lock_guard lock(mutex);
             failure_status=LiveAfResultText(LiveAfResult{LiveAfOutcome::Uncertain});
             // An exception that left the move after the request may have been sent ends it here without a result of the flow.
-            if(!af_result_ || af_result_->outcome!=LiveAfOutcome::Uncertain)af_result_=LiveAfResult{LiveAfOutcome::Uncertain};
-            af_end_=ProductLiveAfAreaEnd::Uncertain;
+            af_record_.Uncertain();
         }
         Log(alias+" af_area_uncertain=1 pair_stopping=1");
         failed=true;stopping=true;
@@ -231,10 +233,9 @@ private:
     std::optional<DecodedJpeg> latest_;  // guarded by `mutex`
     std::optional<D810AfHeader> pending_af_,pending_af_words_; // written by the worker alone
     D810AfReject pending_af_reject_{D810AfReject::ImageSize};  // written by the worker alone
-    LiveAfState af_;                     // guarded by `mutex`, except its `log`, which the worker alone touches
-    std::vector<ProductLiveAfAreaFrame> af_frames_; // the newest kAfAreaFrameHistory frames, oldest first; guarded by `mutex`
-    std::optional<LiveAfResult> af_result_;           // guarded by `mutex`
-    std::optional<ProductLiveAfAreaEnd> af_end_;      // guarded by `mutex`
+    LiveAfState af_;                     // the header of the newest frame; guarded by `mutex`, except its `log`, which the worker alone touches. Its `request` is not used: the record keeps the mark
+    std::optional<ProductLiveAfAreaFrame> af_newest_; // the newest frame stored; guarded by `mutex`
+    ProductLiveAfAreaRecord af_record_;  // the red mark, the result and the sentence of the last click; guarded by `mutex`
 };
 // The shared worker step runs a reservation of the move of the AF frame only when the worker has the step: without it the frames would wait
 // for a reservation that no one runs.
