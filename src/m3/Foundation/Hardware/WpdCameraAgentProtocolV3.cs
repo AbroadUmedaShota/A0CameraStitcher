@@ -92,7 +92,8 @@ public static partial class WpdCameraAgentProtocolV3
         public const string SeamView = "seamView";
 
         /// <summary>
-        /// Optional (#426), a place held for the AF frame. Only the name is here: nothing of its answer is read by this codec yet.
+        /// Optional (#351, #426): where a click may be sent and the two rectangles of the AF area of each camera. It takes no field. An
+        /// Agent built without it refuses with <c>UnsupportedOperation</c>, and the app then shows no AF area move.
         /// </summary>
         public const string AfArea = "afArea";
 
@@ -131,7 +132,10 @@ public static partial class WpdCameraAgentProtocolV3
         /// </summary>
         public const string CameraSettings = "CameraSettings";
 
-        /// <summary>Optional (#426), a place held for the move of the AF frame. Only the name is here: no press is written for it yet.</summary>
+        /// <summary>
+        /// Optional (#351, #426) and not in <see cref="Required"/>: a click on the picture of one camera moves the AF area. It names the
+        /// camera, the frame that was clicked, its size and the clicked pixel, never a position.
+        /// </summary>
         public const string MoveAfArea = "MoveAfArea";
 
         /// <summary>
@@ -179,6 +183,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string CameraSettings = "CameraSettings";
         public const string SeamView = "SeamView";
         public const string Calibration = "Calibration";
+        public const string AfArea = "AfArea";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -306,6 +311,9 @@ public static partial class WpdCameraAgentProtocolV3
                 "noSettingsToApprove",
             ]),
             [PressNames.Recalibration] = CapturePairCodes,
+
+            // The AF area move is refused with the codes of the focus presses (#351, #426).
+            [PressNames.MoveAfArea] = FocusCodes,
         };
 
     // ---- the camera settings (optional, #416) ----
@@ -504,9 +512,12 @@ public enum WpdV3Press
     // Optional (#416), not in the hello table either.
     CameraSettings,
 
-    // Optional (#351, #439), not in the hello table either. The presses held for the AF frame and the capture of one camera
-    // (MoveAfArea, CaptureOne) are not members of this enum until the changes that write them.
+    // Optional (#351, #439), not in the hello table either. The press held for the capture of one camera (CaptureOne) is not a
+    // member of this enum until the change that writes it.
     Recalibration,
+
+    // Optional (#351, #426), not in the hello table either.
+    MoveAfArea,
 }
 
 public enum WpdV3CameraSettingsAction
@@ -1070,6 +1081,9 @@ public sealed record WpdV3PressResult
 
     /// <summary>Recalibration only: which action was pressed and the serials of the answer that was on the screen.</summary>
     public WpdV3RecalibrationPress? Recalibration { get; init; }
+
+    /// <summary>MoveAfArea only: the camera, the frame that was clicked, its size and the clicked pixel.</summary>
+    public WpdV3AfAreaPress? AfArea { get; init; }
 }
 
 /// <summary>
@@ -1503,6 +1517,17 @@ public static partial class WpdCameraAgentProtocolV3Codec
         .. CommonRefusalCodes,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
         WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    private static readonly string[] MoveAfAreaPressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias,
         WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
         WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
         WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
@@ -2708,6 +2733,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.PrepareRecordingDestination => PreparationPressRefusalCodes,
                 WpdV3Press.CameraSettings => CameraSettingsPressRefusalCodes,
                 WpdV3Press.Recalibration => RecalibrationPressRefusalCodes,
+                WpdV3Press.MoveAfArea => MoveAfAreaPressRefusalCodes,
                 _ => PressRefusalCodes,
             };
             return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
@@ -2720,6 +2746,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
             {
                 WpdV3Press.CameraSettings => CameraSettingsFieldNames(sent.CameraSettings!),
                 WpdV3Press.Recalibration => RecalibrationFieldNames(sent.Recalibration!),
+                WpdV3Press.MoveAfArea => MoveAfAreaFieldNames(),
                 _ => AcceptedFieldNames(sent.Press),
             }]);
         var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
@@ -2753,6 +2780,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.Recalibration:
                 mismatch |= RecalibrationAnswerDiffers(fields, sent.Recalibration!);
+                break;
+            case WpdV3Press.MoveAfArea:
+                mismatch |= MoveAfAreaAnswerDiffers(fields, sent.AfArea!);
                 break;
         }
 
@@ -2872,15 +2902,19 @@ public static partial class WpdCameraAgentProtocolV3Codec
             WpdV3Press.PrepareRecordingDestination =>
                 sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
                 sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null && sent.CameraSettings is null &&
-                sent.Recalibration is null,
+                sent.Recalibration is null && sent.AfArea is null,
             WpdV3Press.CameraSettings =>
                 sent.CameraSettings is not null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
                 sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null && sent.Recalibration is null &&
-                CameraSettingsShapeIsValid(sent.CameraSettings),
+                sent.AfArea is null && CameraSettingsShapeIsValid(sent.CameraSettings),
             WpdV3Press.Recalibration =>
                 sent.Recalibration is not null && sent.CameraSettings is null && sent.CameraAlias is null && sent.Direction is null &&
                 sent.Size is null && sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
-                RecalibrationShapeIsValid(sent.Recalibration),
+                sent.AfArea is null && RecalibrationShapeIsValid(sent.Recalibration),
+            WpdV3Press.MoveAfArea =>
+                sent.AfArea is not null && sent.CameraSettings is null && sent.Recalibration is null && sent.CameraAlias is null &&
+                sent.Direction is null && sent.Size is null && sent.SeenSerial is null && sent.SeenHoldSerial is null &&
+                sent.SeenSettingsSerial is null && MoveAfAreaShapeIsValid(sent.AfArea),
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -4045,6 +4079,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.PrepareRecordingDestination => WpdCameraAgentProtocolV3.PressNames.PrepareRecordingDestination,
         WpdV3Press.CameraSettings => WpdCameraAgentProtocolV3.PressNames.CameraSettings,
         WpdV3Press.Recalibration => WpdCameraAgentProtocolV3.PressNames.Recalibration,
+        WpdV3Press.MoveAfArea => WpdCameraAgentProtocolV3.PressNames.MoveAfArea,
         _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
     };

@@ -131,8 +131,20 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.PrepareRecordingDestination => client.PrepareRecordingDestinationAsync(cancellationToken),
             WpdV3Press.CameraSettings => client.CameraSettingsAsync(WpdCameraSettingsPresses.OpenPanel(), cancellationToken),
             WpdV3Press.Recalibration => client.RecalibrationAsync(WpdRecalibrationPresses.Open(), cancellationToken),
+            WpdV3Press.MoveAfArea => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
+
+    // A click on the picture of CAM-A that the client accepts.
+    private static readonly WpdV3AfAreaPress AfAreaPressForCalls = new()
+    {
+        CameraAlias = "CAM-A",
+        SeenFrame = 17,
+        FrameWidth = 640,
+        FrameHeight = 424,
+        X = 300,
+        Y = 210,
+    };
 
     // The call the client makes for a sample press request, with the arguments that the request carries.
     private static Task<WpdV3Reply<WpdV3PressResult>> CallForSampleAsync(IWpdCameraAgentClientV3 client, string requestFile)
@@ -173,6 +185,8 @@ static partial class WpdCameraAgentClientV3Tests
         yield return ("seamView", client => ((IWpdSeamViewClient)client).ReadSeamViewAsync());
         yield return ("calibration", client => ((IWpdCalibrationClient)client).ReadCalibrationAsync());
         yield return ("Recalibration", client => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open()));
+        yield return ("afArea", client => ((IWpdAfAreaClient)client).ReadAfAreaAsync());
+        yield return ("MoveAfArea", client => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls));
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -888,7 +902,7 @@ static partial class WpdCameraAgentClientV3Tests
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings", "seamView", "calibration"]);
+                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -969,6 +983,8 @@ static partial class WpdCameraAgentClientV3Tests
         "seamView" => ((IWpdSeamViewClient)client).ReadSeamViewAsync(token),
         "calibration" => ((IWpdCalibrationClient)client).ReadCalibrationAsync(token),
         "Recalibration" => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open(), token),
+        "afArea" => ((IWpdAfAreaClient)client).ReadAfAreaAsync(token),
+        "MoveAfArea" => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, token),
         _ => throw new InvalidOperationException("No such call."),
     };
 

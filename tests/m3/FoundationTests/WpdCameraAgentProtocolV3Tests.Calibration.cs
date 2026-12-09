@@ -144,7 +144,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         }
 
         Check.True(Enum.GetNames<WpdV3Press>().Contains("Recalibration"), "The recalibration has its press type.");
-        Check.False(Enum.GetNames<WpdV3Press>().Contains("MoveAfArea"), "The autofocus area press has no type yet.");
+        Check.True(Enum.GetNames<WpdV3Press>().Contains("MoveAfArea"), "The autofocus area press has its press type (#426).");
         Check.False(Enum.GetNames<WpdV3Press>().Contains("CaptureOne"), "The one-camera capture press has no type yet.");
         Check.False(Enum.GetNames<WpdV3Press>().Contains("Calibration"), "The calibration operation has no press.");
 

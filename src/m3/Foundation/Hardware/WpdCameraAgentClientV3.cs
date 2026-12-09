@@ -127,6 +127,23 @@ public interface IWpdCalibrationClient
 }
 
 /// <summary>
+/// The AF area move of an Agent built with it (#351, #426, optional). The first read tells whether the Agent has it: a refusal with
+/// <c>UnsupportedOperation</c> means this Agent has no AF area move, and the app shows none. A press names the camera, the frame that
+/// was clicked, its size and the clicked pixel; it never carries a position, which the Agent computes.
+/// </summary>
+public interface IWpdAfAreaClient
+{
+    /// <summary>Where a click may be sent and the rectangles of each camera. It changes nothing in the Agent.</summary>
+    Task<WpdV3Reply<WpdV3AfArea>> ReadAfAreaAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// One click on the picture of a camera, made by a person. The answer comes when the Agent has taken the press (or refused it);
+    /// what it did is read from the next <see cref="ReadAfAreaAsync"/>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> MoveAfAreaAsync(WpdV3AfAreaPress press, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Typed client for <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). One call sends exactly one request.
 /// Nothing here retries and nothing sends a press again: a press whose answer did not come is read from
 /// <c>state</c> and, if the person wants it, done again by the person with a new press ID. This class never makes
@@ -159,7 +176,7 @@ public interface IWpdCalibrationClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient
+    IWpdCalibrationClient, IWpdAfAreaClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -507,6 +524,35 @@ public sealed class WpdCameraAgentClientV3 :
         var request = WpdCameraAgentProtocolV3Codec.CreateRecalibrationPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.Recalibration, PressId = pressId, Recalibration = press };
         return ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3AfArea>> ReadAfAreaAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateAfAreaRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeAfAreaResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent takes the press at once, as it takes a focus press, and the move
+    /// goes on afterwards: it is read from <see cref="ReadAfAreaAsync"/>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> MoveAfAreaAsync(
+        WpdV3AfAreaPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateMoveAfAreaPress(press, hello.Cameras);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaPressRequest(requestId, pressId, press, hello.Cameras);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.MoveAfArea, PressId = pressId, AfArea = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>
