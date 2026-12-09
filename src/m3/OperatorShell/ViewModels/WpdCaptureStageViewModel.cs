@@ -361,19 +361,23 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// </summary>
     public ICommand OneCameraCommand => _oneCamera;
 
-    // The one place that says whether a camera's one-camera button can be pressed and, if not, why. The button's permission is the
-    // CapturePair row of the state (capture.allowed) with the Agent's own reason, shared with the capture button; nothing here makes a
-    // sentence of its own except the existing wait sentence. A later field of the Agent's answer replaces the CapturePair row here.
+    // The one place that says whether a camera's one-camera button can be pressed and, if not, why. The Agent decides for each camera: the
+    // permission is the capture.allowed of that camera in the answer to oneCameraCapture and the reason is its capture.reason, shown as it
+    // came. The capture row of the state (the pair capture, which waits for the joined picture) is not looked at here, so a joined picture
+    // that is not drawn yet does not hold a one-camera press. The screen adds only what it alone knows: no state yet, a press being sent or
+    // answered, a capture under way, the calibration flow, and a screen that does not allow actions. It makes no sentence of its own except
+    // the existing wait sentence; a press that the screen holds back for its own reason has no reason shown.
     private (bool Pressable, string Reason) OneCameraGate(string alias)
     {
         if (_oneCameraAnswer is null || PaneOf(alias) is not { HasOneCameraButton: true } || !IsPerCameraView || !IsPreparationVisible)
             return (false, string.Empty);
-        if (_state is not { } state || _sentAgainst is not null || CaptureUnderWay)
+        if (_oneCameraAnswer.Buttons.FirstOrDefault(button => button.Alias == alias) is not { } entry)
+            return (false, string.Empty);
+        if (_state is null || _sentAgainst is not null || CaptureUnderWay)
             return (false, WaitingForState);
-        if (!state.Capture.Allowed.Allowed)
-            return (false, state.Capture.Allowed.Reason);
-        var pressable = !CalibrationHoldsCaptureControls && ReadyForAgentPress && _client is IWpdOneCameraClient &&
-            WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, state, state.Placement.Serial, _screenAllowsActions);
+        if (!entry.CaptureAllowed)
+            return (false, entry.CaptureReason);
+        var pressable = !CalibrationHoldsCaptureControls && ReadyForAgentPress && _client is IWpdOneCameraClient;
         return (pressable, string.Empty);
     }
 
@@ -943,6 +947,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             ClearLiveImages();
             _afAnswer = null;
+            // The one-camera answer goes with the state it was read beside: no button is left that cannot be pressed.
+            _oneCameraAnswer = null;
+            ApplyOneCameraToPanes();
             _recordingDestinationPreparation = null;
             _settingsPanel.Reset();
         }
