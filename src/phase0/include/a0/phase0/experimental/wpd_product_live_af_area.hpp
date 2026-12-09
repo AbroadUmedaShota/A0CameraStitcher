@@ -87,6 +87,7 @@ inline bool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortabl
 inline bool ProductLiveFocusTurn::ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now) {
     const auto fits = [](unsigned value) { return value >= 1 && value <= static_cast<unsigned>(D810AfMaxExtent); };
     std::lock_guard lock(mutex_);
+    if (af_refused_) return false;
     if ((phase_ != Phase::Idle && phase_ != Phase::Frame) || capture || writing || !FreshLocked(now)) return false;
     if (!fits(spot.width) || !fits(spot.height) || spot.x >= spot.width || spot.y >= spot.height) return false;
     phase_ = phase_ == Phase::Frame ? Phase::FrameWaiting : Phase::Pending;
@@ -316,6 +317,8 @@ ProductLiveAfAreaPress ReserveProductLiveAfAreaOn(Camera& camera, DWORD mode, co
     if (!owns_writer_lease || AdmitLiveFocusMode(LiveFocusAction::AutoFocus, mode) != LiveFocusAdmission::Allow) return ProductLiveAfAreaPress::Refused;
     auto& turn = camera.FocusTurn();
     if (turn.View(now).busy) return ProductLiveAfAreaPress::Refused;
+    // A camera that refused a move of the AF frame takes no more of them until its Live View starts again: nothing is marked, said or sent.
+    if (turn.AfAreaRefused()) return ProductLiveAfAreaPress::Refused;
     const auto reading = ProductLiveAfAreaReadClick(camera.AfAreaView(), click.width, click.height, click.x, click.y, now);
     switch (reading.kind) {
     case ProductLiveAfAreaClickKind::HeaderUnknown:
