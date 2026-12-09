@@ -85,6 +85,10 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v3\*.response.json"
           Link="fixtures\wpd-camera-agent-v3\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <!-- The input table of the click-to-JPEG-pixel conversion, shared with the C++ test of LiveAfJpegPixelFromDisplay (#351, #426). -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\live-af-area\*.json"
+          Link="fixtures\live-af-area\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

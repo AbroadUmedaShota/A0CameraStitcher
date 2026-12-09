@@ -51,6 +51,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _automatic;
     private readonly AsyncRelayCommand _autoAdjust;
     private readonly AsyncRelayCommand<string> _focus;
+    private readonly AsyncRelayCommand<WpdAfClick> _afClick;
     private string? _focusAlias;
     private readonly RelayCommand _retake;
     private readonly RelayCommand _openSeamReview;
@@ -80,6 +81,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private int? _displayedPlacementSerial;
     private ImageSource? _liveImage;
     private IReadOnlyList<WpdLivePaneViewModel> _panes = [];
+    private WpdV3AfArea? _afAnswer;
+    private bool? _supportsAfArea;
     private WpdCompositeViewMode _viewMode;
     private string _movableAlias = string.Empty;
     private WpdV3StepSize _stepSize = WpdV3StepSize.Coarse;
@@ -133,6 +136,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _delay = options.Delay ?? Task.Delay;
         _decode = options.FrameDecoder ?? DecodeJpeg;
         _focus = new AsyncRelayCommand<string>(FocusAsync, action => ReadyForAgentPress && CanSendFocus(action, FocusAlias));
+        _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
@@ -294,6 +298,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
     public ICommand FocusCommand => _focus;
+
+    /// <summary>
+    /// A person's click on the picture of one camera in the per-camera view: one press that moves that camera's AF area, sent only when the
+    /// Agent has said that a click is taken there (#351, #426). It takes a <see cref="WpdAfClick"/> and is gated as the focus presses are.
+    /// </summary>
+    public ICommand AfClickCommand => _afClick;
+
+    /// <summary>The Agent's sentence for the joined picture, where the AF area cannot be moved. Empty for an Agent without the AF area move.</summary>
+    public string MergedAfHint => IsJoinedView && _supportsAfArea == true ? _afAnswer?.MergedHint ?? string.Empty : string.Empty;
+
+    public bool IsMergedAfHintVisible => MergedAfHint.Length > 0;
     private WpdV3PressStatus? FocusAction(string? action) => action switch
     {
         "AutoFocus" => SelectedFocus?.AutoFocus,
@@ -313,6 +328,26 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return Task.CompletedTask;
         return SendAsync((client, token) => client.FocusAsync(press.Press, alias, token),
             canSend: () => CanSendFocus(action, alias));
+    }
+
+    // The click on a camera's picture is taken under the conditions of the focus presses (the screen allows actions, the preparation screen
+    // is shown, no capture is waited for, nothing is under way and the state was read after the last press), in the per-camera view only,
+    // and only where the Agent's entry for that camera allows a click. The busy flag is left out here because the press itself sets it.
+    private bool AfClickAllowed(string alias) =>
+        !_closing && TrustedStage && _client is IWpdAfAreaClient && _state is not null && _screenAllowsActions && _sentAgainst is null &&
+        !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && IsPreparationVisible && IsPerCameraView &&
+        !_waitingForCapture && PaneOf(alias) is { HasClickableAfEntry: true };
+
+    private WpdLivePaneViewModel? PaneOf(string alias) => _panes.FirstOrDefault(pane => pane.Alias == alias);
+
+    // One click sends one press. The press is made here, before anything is sent, from the entry that was on the screen when the click was
+    // made, and a click that makes none sends nothing. Nothing is sent again, and nothing is sent without a person's click.
+    private Task AfClickAsync(WpdAfClick click)
+    {
+        if (!AfClickAllowed(click.Alias) || PaneOf(click.Alias) is not { } pane || pane.TryMakeAfPress(click.X, click.Y) is not { } press)
+            return Task.CompletedTask;
+        return SendAsync((client, token) => ((IWpdAfAreaClient)client).MoveAfAreaAsync(press, token),
+            canSend: () => AfClickAllowed(click.Alias) && PaneOf(click.Alias)?.CanSendAfPress(press) == true);
     }
 
     public ICommand CaptureCommand => _capture;
@@ -611,6 +646,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     checkpoint = "read camera frame";
                     await ReadCameraPanesAsync(client, state, token).ConfigureAwait(true);
                 }
+                if (!_trustLost)
+                {
+                    checkpoint = "read AF area";
+                    await ReadAfAreaAsync(client, token).ConfigureAwait(true);
+                }
             }
             if (!CurrentAgentIsRunning() || _closing)
             {
@@ -722,8 +762,32 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 _trustLost = true;
                 break;
             }
-            pane.ApplyFrame(image, frame.FrameNumber);
+            pane.ApplyFrame(image, frame.FrameNumber, frame.Width, frame.Height);
         }
+    }
+
+    // The AF area move is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again, and the
+    // screen shows nothing of it. The answer is read after the pictures of the cameras, so that the entries meet the pictures on screen.
+    private async Task ReadAfAreaAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsAfArea == false || _closing || !IsPreparationVisible || client is not IWpdAfAreaClient afArea)
+            return;
+
+        var reply = await afArea.ReadAfAreaAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsAfArea != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsAfArea = false;
+            _afAnswer = null;
+            foreach (var pane in _panes)
+                pane.ApplyAfArea(null);
+            return;
+        }
+
+        _supportsAfArea = true;
+        _afAnswer = answer;
+        foreach (var pane in _panes)
+            pane.ApplyAfArea(answer.Cameras.FirstOrDefault(camera => camera.Alias == pane.Alias));
     }
 
     private async Task PollLoopAsync(CancellationToken token)
@@ -781,6 +845,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (_state is null)
         {
             ClearLiveImages();
+            _afAnswer = null;
             _recordingDestinationPreparation = null;
             _settingsPanel.Reset();
         }

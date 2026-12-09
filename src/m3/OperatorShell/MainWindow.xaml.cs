@@ -1,9 +1,11 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using Microsoft.Win32;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using A0CameraStitcher.M3.Foundation;
@@ -253,6 +255,7 @@ public partial class MainWindow : Window
                 _dualBindingHostLifetimeMonitor.Tick += OnDualBindingHostLifetimeMonitorTick;
             }
             Loaded += OnLoaded;
+            SourceInitialized += OnSourceInitialized;
             Closing += OnClosing;
             // Start last: a later constructor failure must not leave an observation endpoint alive.
             // Observation only: reads the same UI gates on the Dispatcher and never dispatches commands.
@@ -526,6 +529,76 @@ public partial class MainWindow : Window
             "A0 Camera Stitcher — カメラ用のプログラムを閉じられません",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
+        return false;
+    }
+
+    // ---- the AF area move on the per-camera pictures (#351, #426) ----
+    // The window only forwards a person's left click on the picture of one camera, with the position in the pixels of that picture's JPEG.
+    // What the Agent allows, the pixel and the press are decided by the capture stage; nothing is computed here.
+
+    private void OnWpdAfPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        // One press of the left button is one click. The second press of a double click and any other button send nothing.
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+            sender is not FrameworkElement { DataContext: WpdLivePaneViewModel pane } picture ||
+            _viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        var position = eventArgs.GetPosition(picture);
+        eventArgs.Handled = true;
+        stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs eventArgs)
+    {
+        SourceInitialized -= OnSourceInitialized;
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            source.AddHook(OnWindowMessage);
+        }
+    }
+
+    // The click that brings the window to the front is not an instruction: over a picture of the AF area move it activates the window and is
+    // eaten, as in the development window, so it never reaches the handler above.
+    private IntPtr OnWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message != WpdAfActivationClick.MessageMouseActivate || IsActive)
+        {
+            return IntPtr.Zero;
+        }
+
+        try
+        {
+            if (!WpdAfActivationClick.IsEaten(IsActive, lParam.ToInt64(), IsMouseOverWpdAfPicture()))
+            {
+                return IntPtr.Zero;
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // A window that cannot say where the cursor is leaves the click as it is.
+            return IntPtr.Zero;
+        }
+
+        handled = true;
+        return (IntPtr)WpdAfActivationClick.ActivateAndEat;
+    }
+
+    private bool IsMouseOverWpdAfPicture()
+    {
+        var current = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is FrameworkElement element && AutomationProperties.GetAutomationId(element) == "WpdAfPicture")
+            {
+                return true;
+            }
+
+            current = current is Visual ? VisualTreeHelper.GetParent(current) : (current as FrameworkContentElement)?.Parent;
+        }
+
         return false;
     }
 
