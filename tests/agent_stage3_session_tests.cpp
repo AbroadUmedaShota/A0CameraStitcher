@@ -2038,7 +2038,7 @@ public:
         };
         // `ready` is what a pair capture waits for (the composite drawn and the bodies fresh); `bodies_ready` is what a capture of one camera
         // waits for (the bodies fresh alone).
-        boundaries.capture_ready = [this](FakeStage2&) { return ready; };
+        boundaries.capture_ready = [this](FakeStage2&) { return ready && bodies_ready; };
         boundaries.capture_ready_one_camera = [this](FakeStage2&) { return bodies_ready; };
         boundaries.capture_lifetime_permits = [] { return true; };
         boundaries.freeze_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
