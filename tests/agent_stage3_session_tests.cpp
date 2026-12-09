@@ -33,6 +33,11 @@ void Check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+// The message of a check that is made of the name of a case and of what it checks.
+void Check(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
 class Sandbox final {
 public:
     Sandbox() : parent_(fs::temp_directory_path().lexically_normal()) {
@@ -1959,26 +1964,50 @@ WpdAgentV3Request RecalibrationPressRequest(WpdAgentV3RecalibrationAction action
 // ---- The capture of one camera (#351) ----
 // A made-up session with the capture of one camera offered (or not), a scripted completion for each capture and the made-up Live of the other
 // tests here. The completion of a capture is what the script makes of the run id; a worker can be held on a signal to look at a capture that runs.
+// What a focus press that runs says in the made-up body's row.
+constexpr const char* kFocusRunningText = "ピント微調整中です";
+
 class OneCameraRig {
     // The storage and its root come first, so that they outlive the session that uses them.
     Sandbox sandbox_;
     records::TrustedRecordRoot root_;
 
 public:
-    explicit OneCameraRig(bool offer = true, bool release_first_hold = true) : root_(records::TrustedRecordRoot::ForKnownFolder()) {
+    explicit OneCameraRig(bool offer = true, bool release_first_hold = true, bool with_focus = false)
+        : root_(records::TrustedRecordRoot::ForKnownFolder()) {
         live.capture_transitions = true;
         WpdAgentStage3Boundaries<FakeStage2> boundaries{root_, [] { return kRegistration; }};
         boundaries.capture_log = [this](std::string_view line) { diagnostics.emplace_back(line); };
         boundaries.settings_write_hold = [this] {
             return SettingsWriteHoldsCapture(settings_blocked ? std::optional<std::string_view>("incomplete") : std::nullopt, true);
         };
+        // `ready` is what a pair capture waits for (the composite drawn and the bodies fresh); `bodies_ready` is what a capture of one camera
+        // waits for (the bodies fresh alone).
         boundaries.capture_ready = [this](FakeStage2&) { return ready; };
+        boundaries.capture_ready_one_camera = [this](FakeStage2&) { return bodies_ready; };
         boundaries.capture_lifetime_permits = [] { return true; };
         boundaries.freeze_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
             WpdAgentStillClock::time_point, std::uint32_t) {
             ++pair_freezes;
             return std::optional{Job(id)};
         };
+        if (with_focus) {
+            // A focus press that is reserved or runs: the made-up body says what runs with the sentence of its row.
+            boundaries.focus_busy = [this](FakeStage2&) { return focus_running; };
+            boundaries.focus_view = [this](FakeStage2&, const std::string& alias) {
+                WpdAgentV3FocusRow row;
+                row.alias = alias;
+                const bool running = focus_running && alias == kAliases.back();
+                const std::string why = running ? "" : "前の操作が終わるまで待ってください";
+                row.auto_focus = {Press::AutoFocus, false, why};
+                row.focus_near = {Press::FocusNear, false, why};
+                row.focus_far = {Press::FocusFar, false, why};
+                row.status = running ? WpdAgentV3FocusStatus::Running : WpdAgentV3FocusStatus::Idle;
+                if (running) row.text = kFocusRunningText;
+                return row;
+            };
+            boundaries.reserve_focus = [](FakeStage2&, const std::string&, Press) { return false; };
+        }
         if (offer) {
             boundaries.freeze_one_camera = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>& aliases,
                 std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t serial, int target) {
@@ -2012,6 +2041,18 @@ public:
         return refusal->code;
     }
 
+    // The answer of the operation oneCameraCapture, as a client reads it.
+    WpdAgentV3OneCameraCapture Answer() {
+        WpdAgentV3Request ask;
+        ask.request_id = "one-camera-answer";
+        ask.operation = WpdAgentV3Operation::OneCameraCapture;
+        const auto received = ParseWpdAgentV3Response(dispatcher->Handle(BuildWpdAgentV3Request(ask)),
+            Expect::ForOneCameraCapture(ask.request_id, kAliases));
+        const auto* answer = received.ok && received.response.success ? std::get_if<WpdAgentV3OneCameraCapture>(&received.response.payload) : nullptr;
+        if (answer == nullptr) throw std::runtime_error("the answer of the operation oneCameraCapture is not readable");
+        return *answer;
+    }
+
     // Lets the closing of Live finish and ticks until the capture shows its result.
     WpdAgentV3Capture Settle() {
         live.finish_live_close = true;
@@ -2039,6 +2080,8 @@ public:
     std::optional<Dispatcher> dispatcher;
     bool settings_blocked{false};
     bool ready{true};
+    bool bodies_ready{true};
+    bool focus_running{false};
     int frozen_target{-2};
     unsigned pair_freezes{}, one_camera_freezes{}, restarts{};
     std::atomic<unsigned> workers{};
@@ -2164,6 +2207,9 @@ void TestOneCameraCapture() {
             answer->cameras[0].button == stage_text::DescribeOneCameraButton("CAM-A") &&
             answer->cameras[1].button == stage_text::DescribeOneCameraButton("CAM-B"),
             "the operation lists the two cameras with the sentence of each button");
+        Check(answer != nullptr && std::ranges::all_of(answer->cameras, [](const auto& camera) {
+            return camera.capture_allowed && camera.capture_reason.empty();
+        }), "a session that can take the capture says so for each camera, with no reason");
     }
     {
         OneCameraRig rig(false);
@@ -2186,7 +2232,8 @@ void TestOneCameraCapture() {
     }
     Check(hello_with == hello_without && table_with == table_without, "the flag changes neither hello nor the table of the presses");
 
-    // T9: the same situation gives CaptureOne and CapturePair the same code.
+    // T9: only the readiness of the composite differs between CaptureOne and CapturePair. In every other situation the two are refused with
+    // the same code; a composite that is not drawn refuses CapturePair alone (below).
     {
         OneCameraRig rig(true, false);
         const auto pair = rig.Send(Press::CapturePair);
@@ -2214,9 +2261,9 @@ void TestOneCameraCapture() {
         rig.settings_blocked = true;
         same("a settings write hold: the same code", std::nullopt);
         rig.settings_blocked = false;
-        rig.ready = false;
-        same("a composite that is not ready: the same code", std::nullopt);
-        rig.ready = true;
+        rig.bodies_ready = false;
+        same("bodies that cannot be frozen: the same code (compositeNotReady)", Code::CompositeNotReady);
+        rig.bodies_ready = true;
         Check(rig.pair_freezes == 0 && rig.one_camera_freezes == 0 && rig.live.stop_count == 0, "a refused press freezes nothing and stops nothing");
         // A capture of either kind that runs refuses both with captureRunning.
         rig.script = OneCameraCompletionOf({.target = 0});
@@ -2225,6 +2272,89 @@ void TestOneCameraCapture() {
             rig.Send(Press::CaptureOne, 0, "CAM-A") == Code::CaptureRunning, "while one camera is shot, both presses are captureRunning");
         Check(rig.one_camera_freezes == 1 && rig.pair_freezes == 0 && rig.frozen_target == 0, "CAM-A is the body at index 0");
         (void)rig.Settle();
+    }
+
+    // A composite that is not drawn refuses CapturePair and does not refuse CaptureOne, which reaches a one-camera result (the development
+    // window's buttons of one camera do not wait for the composite).
+    for (const std::string alias : {"CAM-A", "CAM-B"}) {
+        OneCameraRig rig;
+        rig.ready = false;
+        Check(rig.Send(Press::CapturePair, 0) == Code::CompositeNotReady, "a composite that is not drawn refuses CapturePair with compositeNotReady");
+        Check(rig.pair_freezes == 0 && rig.one_camera_freezes == 0, "the refused pair press froze nothing");
+        const auto ended = rig.CaptureOneWith(alias, OneCameraCompletionOf({.target = alias == "CAM-A" ? 0 : 1}));
+        Check(ended.result.has_value() && ended.result->one_camera == alias && ended.result->kind == WpdAgentV3ResultKind::OriginalsOnly &&
+            ended.result->images.size() == 1, "with the composite not drawn, " + alias + " is captured and ends in a one-camera result");
+        Check(rig.one_camera_freezes == 1 && rig.pair_freezes == 0, "the composite that is not drawn did not stop the freeze of one camera");
+    }
+
+    // The answer of the operation and the press agree in every situation that can refuse a capture of one camera: the answer says `allowed`
+    // exactly when the press is taken, and says the sentence of the CapturePair row (`capture.allowed` of the state) when both are refused the
+    // same way. The serial of the answer is the one now drawn, so the press with another serial (seenSerialChanged) is not a situation of the
+    // answer. ※holdRecordUnreadable is not made here: no stage-3 session test can make the record of the holds unreadable (the scene of the
+    // recalibration marks does), and it takes the same path as cameraHold in CaptureRefusal.
+    {
+        struct Situation {
+            const char* what;
+            bool release_first_hold;
+            bool with_focus;
+            std::function<void(OneCameraRig&)> arrange;
+            std::optional<Code> expected;
+            bool pair_refused_alike;
+        };
+        const std::vector<Situation> situations{
+            {"nothing refuses", true, false, [](OneCameraRig&) {}, std::nullopt, false},
+            {"the first hold of a new root is up", false, false, [](OneCameraRig&) {}, Code::CameraHold, true},
+            {"Live does not run", true, false, [](OneCameraRig& rig) {
+                rig.live.camera = WpdAgentCameraState::Stopped;
+                rig.live.start_allowed = true;
+            }, Code::LiveNotRunning, true},
+            {"a settings write hold", true, false, [](OneCameraRig& rig) { rig.settings_blocked = true; }, Code::SettingsWriteHold, true},
+            {"the composite is not drawn", true, false, [](OneCameraRig& rig) { rig.ready = false; }, std::nullopt, false},
+            {"the bodies cannot be frozen", true, false, [](OneCameraRig& rig) { rig.bodies_ready = false; }, Code::CompositeNotReady, true},
+            {"a focus press runs", true, true, [](OneCameraRig& rig) { rig.focus_running = true; }, Code::CompositeNotReady, true},
+        };
+        for (const auto& item : situations) {
+            OneCameraRig rig(true, item.release_first_hold, item.with_focus);
+            item.arrange(rig);
+            const auto answer = rig.Answer();
+            const auto state = State(*rig.dispatcher);
+            rig.script = OneCameraCompletionOf({.target = 0});
+            const auto one_a = rig.Send(Press::CaptureOne, 0, "CAM-A");
+            Check(answer.cameras.size() == 2, std::string(item.what) + ": the answer lists the two cameras");
+            Check(one_a == item.expected, std::string(item.what) + ": CAM-A is taken or refused with the expected code");
+            if (one_a) {
+                // The second press of a refused situation changes nothing: the same code for CAM-B.
+                Check(rig.Send(Press::CaptureOne, 0, "CAM-B") == one_a, std::string(item.what) + ": CAM-B is refused with the same code");
+            }
+            for (const auto& camera : answer.cameras) {
+                Check(camera.capture_allowed == !one_a && camera.capture_reason.empty() == !one_a,
+                    std::string(item.what) + ": " + camera.alias + " says `allowed` exactly when the press is taken");
+                if (item.pair_refused_alike)
+                    Check(!state.capture.allowed.allowed && state.capture.allowed.code == one_a && camera.capture_reason == state.capture.allowed.reason,
+                        std::string(item.what) + ": " + camera.alias + " says the sentence of the CapturePair row");
+            }
+            if (std::string_view(item.what) == "a focus press runs")
+                Check(answer.cameras.front().capture_reason == kFocusRunningText, "a focus press that runs says the sentence of its row");
+            if (!one_a) (void)rig.Settle();
+        }
+        // While a capture runs both are captureRunning, and the answer says why with the sentence of the state.
+        OneCameraRig rig;
+        rig.script = OneCameraCompletionOf({.target = 0});
+        Check(!rig.Send(Press::CaptureOne, 0, "CAM-A"), "the capture is taken before the capture-running situation");
+        const auto answer = rig.Answer();
+        const auto state = State(*rig.dispatcher);
+        Check(rig.Send(Press::CaptureOne, 0, "CAM-B") == Code::CaptureRunning && state.capture.allowed.code == Code::CaptureRunning &&
+            std::ranges::all_of(answer.cameras, [&](const auto& camera) {
+                return !camera.capture_allowed && camera.capture_reason == state.capture.allowed.reason && !camera.capture_reason.empty();
+            }), "while a capture runs, the answer is refused with the sentence of the state");
+        (void)rig.Settle();
+        // The serial: a press with another serial is refused, while the answer (which uses the serial now drawn) says the press that uses it
+        // is taken.
+        OneCameraRig serial_rig;
+        const auto serial_answer = serial_rig.Answer();
+        Check(serial_rig.Send(Press::CaptureOne, 9, "CAM-A") == Code::SeenSerialChanged &&
+            std::ranges::all_of(serial_answer.cameras, [](const auto& camera) { return camera.capture_allowed; }),
+            "the serial is not a situation of the answer: it says what the press with the drawn serial would do");
     }
 
     // The capture that is saved, seen from the press to the end, and the pair capture after it.

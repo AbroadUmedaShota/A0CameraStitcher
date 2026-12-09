@@ -2639,7 +2639,7 @@
     ]
   },
   "oneCamera": {
-    "note": "the optional operation oneCameraCapture, the optional press CaptureOne and the optional field oneCamera of the result of a state, the capture of one camera of the operator app (#351); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. A violation is an answer that the reader must refuse. Sentences are placeholders: the Agent makes the real ones. A non-one-camera result is the same as before: see the state samples of cases.",
+    "note": "the optional operation oneCameraCapture (each camera carries its button and whether a press of CaptureOne would be taken now, with the reason when not), the optional press CaptureOne and the optional field oneCamera of the result of a state, the capture of one camera of the operator app (#351); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. A violation is an answer that the reader must refuse. Sentences are placeholders: the Agent makes the real ones. A non-one-camera result is the same as before: see the state samples of cases.",
     "operation": "oneCameraCapture",
     "resultCode": "OneCameraCapture",
     "press": "CaptureOne",
@@ -2669,7 +2669,7 @@
         "request": "one-camera.request.json",
         "response": "one-camera-ready.response.json",
         "resultCode": "OneCameraCapture",
-        "note": "both cameras may be asked for, in the order of hello; each button names its own camera"
+        "note": "both cameras may be asked for, in the order of hello; each button names its own camera, and each capture is allowed with no reason"
       },
       {
         "id": "one-camera-subset",
@@ -2680,6 +2680,16 @@
         "response": "one-camera-subset.response.json",
         "resultCode": "OneCameraCapture",
         "note": "a camera may be left out: the list is hello's list with cameras missing, never reordered"
+      },
+      {
+        "id": "one-camera-not-allowed",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-not-allowed.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "both cameras may be asked for, and the capture of each is not allowed now: the reason is a sentence that names no camera"
       },
       {
         "id": "one-camera-unsupported",
@@ -2760,6 +2770,76 @@
         "response": "one-camera-invalid-button-time.response.json",
         "resultCode": "OneCameraCapture",
         "note": "the button sentence has a time"
+      },
+      {
+        "id": "one-camera-invalid-capture-missing",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-missing.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the capture of a camera is missing"
+      },
+      {
+        "id": "one-camera-invalid-capture-extra-field",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-extra-field.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the capture of a camera has a field that is not allowed or reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-allowed-not-boolean",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-allowed-not-boolean.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "allowed is a string"
+      },
+      {
+        "id": "one-camera-invalid-capture-allowed-with-reason",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-allowed-with-reason.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a capture that is allowed has a reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-not-allowed-without-reason",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-not-allowed-without-reason.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a capture that is not allowed has no reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-reason-names-camera",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-reason-names-camera.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the reason names a camera"
+      },
+      {
+        "id": "one-camera-invalid-capture-reason-time",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-reason-time.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the reason has a time"
       },
       {
         "id": "one-camera-invalid-order",

@@ -225,10 +225,15 @@ inline void FinishProductCapture(Stage2Session& stage, const RuntimePtr& frozen_
 }
 
 // The row that says how many presses of the hand that were waiting when the capture froze were dropped (the capture is taken without them).
-// Added to the result of a capture when the room of the rows allows it; a failure to make the row changes nothing of the result.
-inline void AddUnenteredPressRow(WpdAgentStillCaptureCompletion& completion, unsigned unentered) {
+// Added to the result of a capture when the room of the rows allows it; a failure to make the row changes nothing of the result. A capture
+// of one camera says it in the sentence that the development window shows for one camera (LiveCaptureUnenteredResultText with `pair`
+// false): it makes no composite, so there is no JPEG or live position to speak of.
+inline void AddUnenteredPressRow(WpdAgentStillCaptureCompletion& completion, unsigned unentered, bool pair = true) {
     if (unentered == 0 || completion.result.rows.size() >= kWpdAgentV3MaxRows) return;
-    try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
+    try {
+        completion.result.rows.push_back({"handNotice",
+            pair ? LiveCaptureUnenteredAskText(unentered) : LiveCaptureUnenteredResultText(unentered, false)});
+    }
     catch (...) {}
 }
 
@@ -310,7 +315,7 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
             auto completion = IsOneCameraCapture(request.purpose) ? RunWpdAgentStillCaptureOne(request, io, root, holds, control)
                                                                   : RunWpdAgentStillCapture(request, io, root, holds, control);
             if (result_transfer_failed) completion.may_restart = false;
-            AddUnenteredPressRow(completion, unentered);
+            AddUnenteredPressRow(completion, unentered, !IsOneCameraCapture(request.purpose));
             return completion;
         };
         job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {
@@ -397,7 +402,9 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, purpose, root, host, read_registration, map_digest);
     };
     // The one-camera capture (#351): only a stage 2 session that gives FreezeStillViewOneCamera has it; the boundary stays empty for any other.
-    if constexpr (requires(Stage2Session& stage) { stage.FreezeStillViewOneCamera(); }) {
+    // Its readiness asks the bodies only (CanFreezeStillViewOneCamera), not the drawn composite that a pair capture waits for.
+    if constexpr (requires(Stage2Session& stage) { stage.FreezeStillViewOneCamera(); stage.CanFreezeStillViewOneCamera(); }) {
+        boundaries.capture_ready_one_camera = [](Stage2Session& stage) { return stage.CanFreezeStillViewOneCamera(); };
         boundaries.freeze_one_camera = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
             const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
             std::uint32_t seen_serial, int target) -> std::optional<WpdAgentStillCaptureJob> {

@@ -3220,10 +3220,13 @@ void CheckOneCameraPress(const std::vector<std::string>& aliases) {
     Check(reuse.rejection == Rejection::PressAlreadySeen, "the id of a taken press is refused");
 }
 
+// The first camera may be shot, the second may not and says why (a reason names no camera: the button is the one place that does).
+constexpr const char* kOneCameraReason = "Placeholder reason that the capture is not taken now";
+
 WpdAgentV3OneCameraCapture OneCameraAnswer() {
     return WpdAgentV3OneCameraCapture{{
-        {"CAM-A", "Placeholder button that shoots CAM-A only"},
-        {"CAM-B", "Placeholder button that shoots CAM-B only"}}};
+        {"CAM-A", "Placeholder button that shoots CAM-A only", true, ""},
+        {"CAM-B", "Placeholder button that shoots CAM-B only", false, kOneCameraReason}}};
 }
 
 bool OneCameraWriterRefuses(const WpdAgentV3OneCameraCapture& answer) {
@@ -3256,13 +3259,17 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         const auto* payload = std::get_if<WpdAgentV3OneCameraCapture>(&read.response.payload);
         Check(payload != nullptr && payload->cameras.size() == 2U && payload->cameras[0].alias == "CAM-A" &&
             payload->cameras[0].button == good.cameras[0].button && payload->cameras[1].alias == "CAM-B", "the answer is read as it was written");
+        Check(payload != nullptr && payload->cameras.size() == 2U && payload->cameras[0].capture_allowed && payload->cameras[0].capture_reason.empty() &&
+            !payload->cameras[1].capture_allowed && payload->cameras[1].capture_reason == kOneCameraReason,
+            "the capture of each camera is read as it was written: allowed with no reason, not allowed with its reason");
         Check(Rewrite(read.response, expectation, aliases) == bytes, "a oneCameraCapture answer round trips to the same bytes");
     }
     Check(!ParseWpdAgentV3Response(bytes, Expectation::ForSeamView(id)).ok && !ParseWpdAgentV3Response(bytes, Expectation::ForAfArea(id, aliases)).ok &&
         !ParseWpdAgentV3Response(bytes, Expectation::ForCalibration(id)).ok, "the answer is not the answer of another operation");
     Check(!ParseWpdAgentV3Response(bytes, Expectation::ForOneCameraCapture("wd-8302", aliases)).ok, "an answer for another request id is refused");
-    Check(bytes.find("allowed") == std::string::npos && bytes.find("reason") == std::string::npos,
-        "the answer holds no allowed and no reason: the row of CapturePair and the state say it");
+    Check(bytes.find("\"capture\":{\"allowed\":true,\"reason\":\"\"}") != std::string::npos &&
+        bytes.find(std::string("\"capture\":{\"allowed\":false,\"reason\":\"") + kOneCameraReason + "\"}") != std::string::npos,
+        "each camera carries its capture: the keys allowed and reason, in that order, after the button");
 
     // A subset in the order of hello is an answer; another order, a camera twice, a stranger, none and too many are not.
     WpdAgentV3OneCameraCapture subset{{good.cameras[1]}};
@@ -3273,11 +3280,11 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
     Check(!OneCameraWriterRefuses(reversed) && !ParseWpdAgentV3Response(BuildWpdAgentV3OneCameraCaptureResponse(id, reversed), expectation).ok,
         "cameras in another order than hello are a violation");
     auto stranger = good;
-    stranger.cameras[1] = {"CAM-Z", "Placeholder button that shoots CAM-Z only"};
+    stranger.cameras[1] = {"CAM-Z", "Placeholder button that shoots CAM-Z only", true, ""};
     Check(!OneCameraWriterRefuses(stranger) && !ParseWpdAgentV3Response(BuildWpdAgentV3OneCameraCaptureResponse(id, stranger), expectation).ok,
         "a camera that is not registered is a violation");
     auto twice = good;
-    twice.cameras[1] = {"CAM-A", "Placeholder button that shoots CAM-A only"};
+    twice.cameras[1] = {"CAM-A", "Placeholder button that shoots CAM-A only", true, ""};
     Check(OneCameraWriterRefuses(twice), "a camera given twice is not written");
     Check(OneCameraWriterRefuses(WpdAgentV3OneCameraCapture{}), "an answer without a camera is not written");
     WpdAgentV3OneCameraCapture many;
@@ -3295,6 +3302,14 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         {"a button with a time", [](auto& a) { a.cameras[0].button = "Placeholder button for CAM-A at 10:25"; }},
         {"a button with a date", [](auto& a) { a.cameras[0].button = "Placeholder button for CAM-A on 2026-12-09"; }},
         {"a button past the byte limit", [](auto& a) { a.cameras[0].button = "CAM-A" + std::string(kWpdAgentMaxTextBytes, 'a'); }},
+        {"a capture that is allowed and has a reason", [](auto& a) { a.cameras[0].capture_reason = kOneCameraReason; }},
+        {"a capture that is not allowed and has no reason", [](auto& a) { a.cameras[1].capture_reason.clear(); }},
+        {"a reason that names a camera", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason about CAM-A"; }},
+        {"a reason that names a camera in another case", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason about cam-b"; }},
+        {"a reason with a time", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason since 10:25"; }},
+        {"a reason with a date", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason since 2026-12-09"; }},
+        {"a reason with a run id", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason of run-12-3"; }},
+        {"a reason past the byte limit", [](auto& a) { a.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes + 1U, 'a'); }},
     };
     for (const auto& [name, change] : breaks) {
         auto answer = good;
@@ -3333,19 +3348,35 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
             {"CAM-C", "CAM-C", true},
         };
         for (const auto& [alias, button, accepted] : names) {
-            const WpdAgentV3OneCameraCapture answer{{{alias, button}}};
+            const WpdAgentV3OneCameraCapture answer{{{alias, button, true, ""}}};
             if (accepted) {
                 Check(CheckWpdAgentV3OneCameraCapture(answer) == nullptr && !OneCameraWriterRefuses(answer) &&
                         ParseWpdAgentV3Response(BuildWpdAgentV3OneCameraCaptureResponse(id, answer), three_expectation).ok,
                     "a button with only its own name is written and read", button);
             } else {
                 const std::string plain = "Placeholder button that shoots " + alias + " only";
-                const auto good_bytes = BuildWpdAgentV3OneCameraCaptureResponse(id, WpdAgentV3OneCameraCapture{{{alias, plain}}});
+                const auto good_bytes = BuildWpdAgentV3OneCameraCaptureResponse(id, WpdAgentV3OneCameraCapture{{{alias, plain, true, ""}}});
                 Check(CheckWpdAgentV3OneCameraCapture(answer) != nullptr && OneCameraWriterRefuses(answer) &&
                         !ParseWpdAgentV3Response(OneCameraBreak(good_bytes, plain, button), three_expectation).ok,
                     "a button with another name or none is refused by the writer and the reader", button);
             }
         }
+    }
+
+    // A reason may be any display sentence, however it ends; the reason of a camera is the one the Agent says for the press it would refuse.
+    auto long_reason = good;
+    long_reason.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes, 'a');
+    Check(CheckWpdAgentV3OneCameraCapture(long_reason) == nullptr && !OneCameraWriterRefuses(long_reason), "a reason of the byte limit is written");
+    auto both_refused = good;
+    both_refused.cameras[0].capture_allowed = false;
+    both_refused.cameras[0].capture_reason = kOneCameraReason;
+    auto both_allowed = good;
+    both_allowed.cameras[1].capture_allowed = true;
+    both_allowed.cameras[1].capture_reason.clear();
+    for (const auto* each : {&both_refused, &both_allowed}) {
+        Check(CheckWpdAgentV3OneCameraCapture(*each) == nullptr && !OneCameraWriterRefuses(*each) &&
+                ParseWpdAgentV3Response(BuildWpdAgentV3OneCameraCaptureResponse(id, *each), expectation).ok,
+            "every camera allowed, or every camera not allowed, is an answer");
     }
 
     // A button may name its camera more than once, and may name it anywhere in the sentence.
@@ -3358,6 +3389,19 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         {"an unknown field in the payload", OneCameraBreak(bytes, "{\"cameras\"", "{\"extra\":1,\"cameras\"")},
         {"an unknown field of a camera", OneCameraBreak(bytes, "{\"alias\":\"CAM-A\"", "{\"extra\":1,\"alias\":\"CAM-A\"")},
         {"an allowed flag of a camera", OneCameraBreak(bytes, "{\"alias\":\"CAM-A\"", "{\"allowed\":true,\"alias\":\"CAM-A\"")},
+        {"a camera without its capture", OneCameraBreak(bytes, ",\"capture\":{\"allowed\":true,\"reason\":\"\"}", "")},
+        {"a capture that is not an object", OneCameraBreak(bytes, "\"capture\":{\"allowed\":true,\"reason\":\"\"}", "\"capture\":true")},
+        {"a field added to a capture", OneCameraBreak(bytes, "\"capture\":{\"allowed\":true", "\"capture\":{\"extra\":1,\"allowed\":true")},
+        {"a capture without allowed", OneCameraBreak(bytes, "{\"allowed\":true,\"reason\":\"\"}", "{\"reason\":\"\"}")},
+        {"a capture without reason", OneCameraBreak(bytes, "{\"allowed\":true,\"reason\":\"\"}", "{\"allowed\":true}")},
+        {"an allowed that is not a boolean", OneCameraBreak(bytes, "\"allowed\":true,\"reason\":\"\"", "\"allowed\":1,\"reason\":\"\"")},
+        {"a reason that is not a string", OneCameraBreak(bytes, "\"allowed\":true,\"reason\":\"\"", "\"allowed\":true,\"reason\":null")},
+        {"a capture that is allowed and has a reason",
+            OneCameraBreak(bytes, "\"allowed\":true,\"reason\":\"\"", std::string("\"allowed\":true,\"reason\":\"") + kOneCameraReason + "\"")},
+        {"a capture that is not allowed and has no reason",
+            OneCameraBreak(bytes, std::string("\"allowed\":false,\"reason\":\"") + kOneCameraReason + "\"", "\"allowed\":false,\"reason\":\"\"")},
+        {"a reason that names a camera", OneCameraBreak(bytes, kOneCameraReason, "Placeholder reason about CAM-A")},
+        {"a reason with a time", OneCameraBreak(bytes, kOneCameraReason, "Placeholder reason since 10:25")},
         {"a camera list that is not an array", OneCameraBreak(bytes, "\"cameras\":[", "\"cameras\":{\"x\":[")},
         {"a button that is not a string", OneCameraBreak(bytes, "\"button\":\"Placeholder button that shoots CAM-A only\"", "\"button\":5")},
         {"an alias that is not a string", OneCameraBreak(bytes, "\"alias\":\"CAM-A\"", "\"alias\":1")},
@@ -3493,6 +3537,15 @@ void CheckOneCameraResult(const fs::path& fixtures, const std::vector<std::strin
     mutate("oneCamera names the other camera than the original", [](JsonValue& r) { r.object["oneCamera"] = Value(JsonKind::string, "CAM-B"); });
     mutate("a result of one camera has another key", [](JsonValue& r) { r.object["extra"] = Value(JsonKind::number, "1"); });
     mutate("a result of one camera without the images key", [](JsonValue& r) { r.object.erase("images"); });
+    // The rules of a result of one camera that CheckResult has no row for (an originals-only result may offer calibrate; a decision, a photo
+    // correction and an over line are not checked outside a composite), so that only the rule of one camera refuses each row below.
+    mutate("a result of one camera offers calibrate", [](JsonValue& r) { At(r, {"choices"}).array.push_back(Value(JsonKind::string, "calibrate")); });
+    mutate("a result of one camera has the decision of a composite", [](JsonValue& r) { At(r, {"record"}).object["decision"] = Value(JsonKind::string, "accepted"); });
+    mutate("a result of one camera has a photo correction", [](JsonValue& r) { At(r, {"record"}).object["photoCorrection"] = Value(JsonKind::string, "corrected"); });
+    mutate("a result of one camera is over the line", [](JsonValue& r) { At(r, {"record", "overLine"}) = Value(JsonKind::boolean, {}, true); });
+    // A composite is read as it was; the same composite that names a camera is the one thing that only the rule of one camera refuses.
+    CheckMutation(fixtures, "state-capture-composite-warning.response.json", state, "a composite names one camera",
+        [](JsonValue& root) { At(root, {"payload", "capture", "result"}).object["oneCamera"] = Value(JsonKind::string, "CAM-A"); });
 
     // A result without the field is the one it always was: the same keys, the same rules, the same bytes, and no word of the field.
     for (const char* file : {"state-capture-originals-only.response.json", "state-capture-no-condition.response.json",
@@ -3704,7 +3757,7 @@ void CheckOneCameraSamples(const JsonValue& index, const fs::path& fixtures, con
             Check(false, id, error.what());
         }
     }
-    Check(answers == 2U && answer_violations == 10U && read_refusals == 2U && press_accepts == 2U && press_refusals == 16U && states == 3U &&
+    Check(answers == 3U && answer_violations == 17U && read_refusals == 2U && press_accepts == 2U && press_refusals == 16U && states == 3U &&
         state_violations == 10U, "oneCamera sample counts",
         std::to_string(answers) + "/" + std::to_string(answer_violations) + "/" + std::to_string(read_refusals) + "/" +
         std::to_string(press_accepts) + "/" + std::to_string(press_refusals) + "/" + std::to_string(states) + "/" + std::to_string(state_violations));

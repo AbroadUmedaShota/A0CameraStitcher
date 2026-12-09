@@ -8,8 +8,9 @@ namespace A0CameraStitcher.M3.Foundation.Hardware;
 // agreement in WpdCameraAgentProtocolV3.cs; the writer of the press, the reader of the answer and the rules of a result of one camera
 // are here.
 //
-// The answer does not say whether a button may be pressed now, and why not. That is the CapturePair row of the presses and the capture
-// permission of the state: CaptureOne is judged by the same rule, with the same seven codes.
+// The answer says for each button whether a press of CaptureOne would be taken now, and the sentence that says why not when it would
+// not. The Agent makes it from the function that judges the press (the rule of CapturePair with the same seven codes, except that a
+// capture of one camera does not wait for the composite), and with the sentence that the CapturePair row says in the same situation.
 
 public static partial class WpdCameraAgentProtocolV3Codec
 {
@@ -127,7 +128,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         var next = 0;
         foreach (var buttonElement in elements)
         {
-            var button = ReadExactObject(buttonElement, "alias", "button");
+            var button = ReadExactObject(buttonElement, "alias", "button", "capture");
             var alias = ReadString(button["alias"], "alias");
 
             // The cameras are cameras of hello, once each, in its order: the list is hello's list with some cameras left out.
@@ -153,7 +154,15 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 throw Violation("InvalidPayload", "The button of a camera names that camera and no other.");
             }
 
-            buttons.Add(new WpdV3OneCameraButton { Alias = alias, Button = sentence });
+            var capture = ReadExactObject(button["capture"], "allowed", "reason");
+            var allowed = ReadBool(capture["allowed"], "allowed");
+            var reason = ReadDisplayText(capture["reason"], "reason", allowEmpty: true);
+            if (allowed != (reason.Length == 0))
+            {
+                throw Violation("InvalidPayload", "A capture of one camera has a reason exactly when it is not allowed.");
+            }
+
+            buttons.Add(new WpdV3OneCameraButton { Alias = alias, Button = sentence, CaptureAllowed = allowed, CaptureReason = reason });
         }
 
         return new WpdV3OneCameraCapture { Buttons = buttons };

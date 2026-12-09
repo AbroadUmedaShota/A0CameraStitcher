@@ -15,15 +15,20 @@ static partial class WpdCameraAgentProtocolV3Tests
 
     // ---- the answers, built in code -------------------------------------------------------------------
 
-    private static JsonObject OneCameraButtonJson(string alias, string? button = null) => new()
+    // The reason of a capture that is not allowed: a display sentence, which names no camera. The same sentence as in the C++ codec's test.
+    private const string OneCameraReason = "Placeholder reason that the capture is not taken now";
+
+    private static JsonObject OneCameraButtonJson(string alias, string? button = null, bool allowed = true, string reason = "") => new()
     {
         ["alias"] = alias,
         ["button"] = button ?? $"Placeholder button that shoots {alias} only",
+        ["capture"] = new JsonObject { ["allowed"] = allowed, ["reason"] = reason },
     };
 
+    // The first camera may be shot, the second may not and says why.
     internal static JsonObject OneCameraPayload() => new()
     {
-        ["cameras"] = new JsonArray(OneCameraButtonJson("CAM-A"), OneCameraButtonJson("CAM-B")),
+        ["cameras"] = new JsonArray(OneCameraButtonJson("CAM-A"), OneCameraButtonJson("CAM-B", allowed: false, reason: OneCameraReason)),
     };
 
     internal static string OneCameraAnswer(JsonObject payload, string requestId = OneCameraRequestId) =>
@@ -194,6 +199,21 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.SequenceEqual(Registered, answer.Buttons.Select(button => button.Alias));
         Check.Equal("Placeholder button that shoots CAM-A only", answer.Buttons[0].Button);
         Check.Equal("Placeholder button that shoots CAM-B only", answer.Buttons[1].Button);
+        Check.True(answer.Buttons[0].CaptureAllowed && answer.Buttons[0].CaptureReason.Length == 0, "A capture that is allowed has no reason.");
+        Check.True(!answer.Buttons[1].CaptureAllowed && answer.Buttons[1].CaptureReason == OneCameraReason, "A capture that is not allowed has its reason.");
+
+        // Every camera allowed, or every camera not allowed, is an answer too.
+        var allAllowed = OneCameraPayload();
+        allAllowed["cameras"]![1] = OneCameraButtonJson("CAM-B");
+        Check.True(ReadOneCameraAnswer(OneCameraAnswer(allAllowed)).Value!.Buttons.All(button => button.CaptureAllowed), "Every capture allowed is read.");
+        var noneAllowed = OneCameraPayload();
+        noneAllowed["cameras"]![0] = OneCameraButtonJson("CAM-A", allowed: false, reason: OneCameraReason);
+        Check.True(ReadOneCameraAnswer(OneCameraAnswer(noneAllowed)).Value!.Buttons.All(button => !button.CaptureAllowed), "Every capture not allowed is read.");
+
+        // A reason of 512 bytes is the longest.
+        var longest = OneCameraPayload();
+        longest["cameras"]![1] = OneCameraButtonJson("CAM-B", allowed: false, reason: new string('a', 512));
+        Check.True(ReadOneCameraAnswer(OneCameraAnswer(longest)).Succeeded, "A reason of the byte limit is read.");
 
         // A camera may be left out; the cameras that are listed stay in the order of hello.
         var subset = OneCameraPayload();
@@ -271,6 +291,21 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken("a button with a date", payload => ButtonOf(payload, 0)["button"] = "Placeholder button for CAM-A on 2026-12-09");
         Broken("a button with a run id", payload => ButtonOf(payload, 0)["button"] = "Placeholder button for CAM-A from run-12-3");
         Broken("a button of 513 bytes", payload => ButtonOf(payload, 0)["button"] = "CAM-A" + new string('a', 508));
+        Broken("a camera without its capture", payload => ButtonOf(payload, 0).Remove("capture"));
+        Broken("a capture that is not an object", payload => ButtonOf(payload, 0)["capture"] = true);
+        Broken("a field added to a capture", payload => ButtonOf(payload, 0)["capture"]!["extra"] = 1);
+        Broken("a capture without allowed", payload => ButtonOf(payload, 0)["capture"]!.AsObject().Remove("allowed"));
+        Broken("a capture without reason", payload => ButtonOf(payload, 0)["capture"]!.AsObject().Remove("reason"));
+        Broken("an allowed that is not a boolean", payload => ButtonOf(payload, 0)["capture"]!["allowed"] = 1);
+        Broken("a reason that is not a string", payload => ButtonOf(payload, 0)["capture"]!["reason"] = null);
+        Broken("a capture that is allowed and has a reason", payload => ButtonOf(payload, 0)["capture"]!["reason"] = OneCameraReason);
+        Broken("a capture that is not allowed and has no reason", payload => ButtonOf(payload, 1)["capture"]!["reason"] = string.Empty);
+        Broken("a reason that names a camera", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason about CAM-A");
+        Broken("a reason that names a camera in another case", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason about cam-b");
+        Broken("a reason with a time", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason since 10:25");
+        Broken("a reason with a date", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason since 2026-12-09");
+        Broken("a reason with a run id", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason of run-12-3");
+        Broken("a reason of 513 bytes", payload => ButtonOf(payload, 1)["capture"]!["reason"] = new string('a', 513));
         return Task.CompletedTask;
     }
 
@@ -402,6 +437,9 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken(Saved, "a gate", result => result["record"]!["gate"] = new JsonObject { ["maxPx"] = 0.5, ["linePx"] = 1.0 });
         Broken(Saved, "a tolerance", result => result["record"]!["tolerance"] = new JsonObject { ["px"] = 1.0, ["source"] = "condition" });
         Broken(Saved, "an over line mark", result => result["record"]!["overLine"] = true);
+        // The rules of one camera that the general rules of a result have no row for: only the rule of one camera refuses them.
+        Broken(Saved, "a calibrate choice", result => result["choices"] = new JsonArray("retake", "calibrate"));
+        Broken(Saved, "a photo correction", result => result["record"]!["photoCorrection"] = "corrected");
         Broken(Saved, "a composite image", result => result["images"] = new JsonArray(new JsonObject
         {
             ["role"] = "composite",
@@ -412,6 +450,9 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken(NotSaved, "a result that was not saved with the original", result => result["images"] = Node(Saved)["payload"]!["capture"]!["result"]!["images"]!.DeepClone());
         Broken(NotSaved, "a result that was not saved with the kind of a saved one", result => result["kind"] = "originalsOnly");
         Broken(NotSaved, "a result that was not saved that is a composite", result => result["kind"] = "composite");
+        // A composite is read as it was; the same composite that names a camera is refused by the rule of one camera alone.
+        var composite = Mutate("state-capture-composite-warning.response.json", root => Put(root, "capture.result.oneCamera", "CAM-A"));
+        Check.Throws<HardwareProtocolViolationException>(() => ReadStateAnswer(composite));
         return Task.CompletedTask;
     }
 
@@ -589,6 +630,8 @@ static partial class WpdCameraAgentProtocolV3Tests
                 {
                     Check.Equal(buttons[index]!["alias"]!.GetValue<string>(), reply.Value.Buttons[index].Alias);
                     Check.Equal(buttons[index]!["button"]!.GetValue<string>(), reply.Value.Buttons[index].Button);
+                    Check.Equal(buttons[index]!["capture"]!["allowed"]!.GetValue<bool>(), reply.Value.Buttons[index].CaptureAllowed);
+                    Check.Equal(buttons[index]!["capture"]!["reason"]!.GetValue<string>(), reply.Value.Buttons[index].CaptureReason);
                 }
 
                 // The answer is not the answer of another request or of another operation.
@@ -655,8 +698,8 @@ static partial class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(2, answers);
-        Check.Equal(10, answerViolations);
+        Check.Equal(3, answers);
+        Check.Equal(17, answerViolations);
         Check.Equal(2, readRefusals);
         Check.Equal(2, pressAccepts);
         Check.Equal(16, pressRefusals);

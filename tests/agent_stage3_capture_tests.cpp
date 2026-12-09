@@ -1973,6 +1973,18 @@ void OneCameraFinishLeavesThePositionAlone() {
     wpd_agent_product_still_detail::AddUnenteredPressRow(completion, 2);
     Check(completion.result.rows.size() == 1 && completion.result.rows.front().kind == "handNotice" &&
         completion.result.rows.front().text == LiveCaptureUnenteredAskText(2), "the presses that were dropped are counted in a row");
+    // A capture of one camera says it in the sentence of the development window's one-camera result (no JPEG or live position to speak of).
+    WpdAgentStillCaptureCompletion one_camera;
+    wpd_agent_product_still_detail::AddUnenteredPressRow(one_camera, 0, false);
+    Check(one_camera.result.rows.empty(), "no dropped press, no row for one camera either");
+    wpd_agent_product_still_detail::AddUnenteredPressRow(one_camera, 2, false);
+    Check(one_camera.result.rows.size() == 1 && one_camera.result.rows.front().kind == "handNotice" &&
+        one_camera.result.rows.front().text == LiveCaptureUnenteredResultText(2, false) &&
+        one_camera.result.rows.front().text != LiveCaptureUnenteredResultText(2) &&
+        one_camera.result.rows.front().text.find("JPEG") == std::string::npos,
+        "a capture of one camera counts the dropped presses in the sentence of one camera");
+    Check(IsWpdAgentV3DisplayText(one_camera.result.rows.front().text) && IsWpdAgentV3Text(one_camera.result.rows.front().text),
+        "the sentence of one camera passes the text rule of a result row");
 }
 
 } // namespace
