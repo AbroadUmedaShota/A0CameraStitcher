@@ -144,6 +144,25 @@ public interface IWpdAfAreaClient
 }
 
 /// <summary>
+/// The capture of one camera of an Agent built with it (#351, optional). The first read tells whether the Agent has it: a refusal with
+/// <c>UnsupportedOperation</c> means this Agent has no capture of one camera, and the app shows none. The read lists the cameras and
+/// the sentence of each button; it does not say whether a button may be pressed now, which is the capture permission of
+/// <c>state</c>. A press names the camera and the serial of the picture that was on the screen, as a pair capture names the serial.
+/// </summary>
+public interface IWpdOneCameraClient
+{
+    /// <summary>The cameras a capture of one camera may be asked for and the button of each. It changes nothing in the Agent.</summary>
+    Task<WpdV3Reply<WpdV3OneCameraCapture>> ReadOneCameraCaptureAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A capture of the camera <paramref name="cameraAlias"/>, made by a person. <paramref name="seenSerial"/> is the placement
+    /// serial of the picture that was on the screen. The answer comes when the Agent has taken the press (or refused it); the
+    /// progress and the result are read from <c>state</c>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> CaptureOneAsync(string cameraAlias, int seenSerial, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Typed client for <c>a0.camera-agent.wpd-dual.v3</c> (Issue #351, stage 3). One call sends exactly one request.
 /// Nothing here retries and nothing sends a press again: a press whose answer did not come is read from
 /// <c>state</c> and, if the person wants it, done again by the person with a new press ID. This class never makes
@@ -176,7 +195,7 @@ public interface IWpdAfAreaClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdOneCameraClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -553,6 +572,36 @@ public sealed class WpdCameraAgentClientV3 :
         var request = WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaPressRequest(requestId, pressId, press, hello.Cameras);
         var sent = new WpdV3PressResult { Press = WpdV3Press.MoveAfArea, PressId = pressId, AfArea = press };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3OneCameraCapture>> ReadOneCameraCaptureAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateOneCameraCaptureRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeOneCameraCaptureResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent answers when it has taken the press, as it does for a pair capture,
+    /// and the shot goes on afterwards: it is read from <c>state</c>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> CaptureOneAsync(
+        string cameraAlias,
+        int seenSerial,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateCaptureOnePress(cameraAlias, seenSerial, hello.Cameras);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateCaptureOnePressRequest(requestId, pressId, cameraAlias, seenSerial, hello.Cameras);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.CaptureOne, PressId = pressId, CameraAlias = cameraAlias, SeenSerial = seenSerial };
+        return ExchangePressAsync(request, _stage3PressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>

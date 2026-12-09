@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8415",
+  "success": false,
+  "resultCode": "PressNotAllowed",
+  "payload": {
+    "detail": "the press is not allowed in the current state",
+    "code": "holdRecordUnreadable"
+  }
+}

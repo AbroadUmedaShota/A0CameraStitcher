@@ -22,7 +22,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- |
 | `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration`・`MoveAfArea` は表の外。下の「記録先の準備」「カメラの設定」「校正」「AF 枠の移動」。名前だけ決めた `CaptureOne` も表の外） |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration`・`MoveAfArea` は表の外。下の「記録先の準備」「カメラの設定」「校正」「AF 枠の移動」。`CaptureOne` も表の外。下の「片台の撮影」） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
@@ -30,7 +30,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `seamView` | v3 で増えた任意の操作。最後に保存した合成の継ぎ目の窓の中身を持つ Agent だけが受ける（下の「原寸で継ぎ目を見る」） |
 | `afArea` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent だけが受ける（下の「AF 枠の移動」）。持たない Agent は `UnsupportedOperation` |
 | `calibration` | v3 で増えた任意の操作。校正を組み込んだ Agent だけが受ける（下の「校正」） |
-| `oneCameraCapture` | 名前だけ決めた任意の操作（片台の撮影）。欄と答えは、その部を足す時に決める（※未定）。持たない Agent は `UnsupportedOperation` |
+| `oneCameraCapture` | v3 で増えた任意の操作。片台の撮影を組み込んだ Agent だけが受ける（下の「片台の撮影」）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
@@ -476,6 +476,59 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 押した時に画像の番号が古くなっていた時の断りの符号は、Agent の側の票で決める（※未定）。取り決めの側は、符号を足さずに 4 つの内で足りるかを、その票が確かめる
 - 押下は、人が撮影用アプリのカメラ別の画像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
 
+### 片台の撮影（任意の操作と押下。#351）
+
+撮影用アプリで、1 台だけを撮る。画面に出すボタンの文と、そのボタンが撮るカメラは Agent が 1 回だけ作り、WPF は作らない。撮る・保存する・結果を作る流れは両台の撮影（`CapturePair`）と同じ道を通り、押下の判定（ライブ・撮影の途中・止め・設定の書き込み・見ていた serial）と断りの符号も同じ。違うのは、撮るのが 1 台である事と、結果が合成を持たない事だけ。組み込んでいない Agent は `oneCameraCapture` を `UnsupportedOperation`、`CaptureOne` を `UnknownPress` で断り、撮影用アプリは片台のボタンを出さない。
+
+#### `oneCameraCapture`（読む）
+
+欄を持たない（`payload` は `{}`。欄を足した要求は `UnexpectedField`）。何も変えない。答えの `resultCode` は `OneCameraCapture`。`payload` は `cameras` だけ。
+
+| 項目 | 中身 |
+| --- | --- |
+| `cameras` | 片台の撮影を頼めるカメラ。1 台 1 要素で 1〜8 台。`hello` の `cameras` の順の部分列（並べ替えない・同じカメラを 2 度書かない・登録に無いカメラを書かない）。頼めないカメラは書かない |
+
+`cameras[]` の要素は次の 2 項目（この順）。
+
+| 項目 | 中身 |
+| --- | --- |
+| `alias` | 登録のカメラ名 |
+| `button` | そのカメラのボタンの文。空にしない。512 バイトまで。時刻・日付・run ID・パスを含まない。カメラ名は書いてよいが、**自分のカメラ名だけ**を 1 回以上書く（別のカメラ名・大文字小文字の違う名・名前の無い文は断る）。ボタンは「どのカメラを撮るか」を言う唯一の所なので、名前を持つ |
+
+- 押せるかどうかと、押せない理由は、この答えに持たない。`state` の `presses[]` の `CapturePair` の行と `capture.allowed`（`CaptureOne` は同じ規則で判定し、同じ 7 つの符号で断る）を使う。同じ事を 2 か所で言って食い違う事を避けるため。※要確認: カメラごとに押せる・押せないが違う（片方のカメラだけ止めが立つ等）形にする時は、この答えに `allowed`・`reason` を足すか、`CaptureOne` の符号を増やす（符号は 17 のまま）。最初の版は足さない
+- 画面の文の作り手は Agent だけ。下の文は見本の作り物で、本物の文は Agent が決める
+
+#### `CaptureOne`（押す）
+
+欄は `press`・`pressId`・`cameraAlias`・`seenSerial` の順で、全部が要る（過不足は `UnexpectedField`）。
+
+| 欄 | 範囲 |
+| --- | --- |
+| `cameraAlias` | `hello` の登録のカメラ名。`oneCameraCapture` の `cameras` に載せたカメラを頼む |
+| `seenSerial` | 押した時に画面に出ていた C の `placementSerial`（`CapturePair` と同じ。0〜2,147,483,647。絵が無い時は `state.placement.serial`）。今の serial と等しい時だけ受ける |
+
+- 読む順: (1) 押下の名前が表と任意の押下に無い（組み込んでいない Agent）→ `UnknownPress`。(2) 欄の組が違う → `UnexpectedField`。(3) `seenSerial` が整数でない・範囲の外、`cameraAlias` が文字列でない → `InvalidFieldType`。(4) `pressId` の形が違う → `InvalidPressId`。(5) `cameraAlias` が登録に無い → `UnknownCameraAlias`。(6) `pressId` が使用済み → `PressAlreadySeen`（表が満杯なら `PressIdTableFull`）。(7) 今の状態が許さない → `PressNotAllowed` と 7 つの符号のどれか
+- 受けた答えは `PressAccepted` で、頼みの欄（`press`・`pressId`・`cameraAlias`・`seenSerial`）をそのまま返す。撮った結果は `state` の `capture` で読む
+- 帳簿: `pressId` は制御の表（1,024 件）に入れる（下の「押下の印の表」）。`CapturePair` と同じ表なので、片台の撮影が連続して表を埋める事は両台の撮影の扱いと同じ
+- 断りの `code` は `CapturePair` と同じ 7 つ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）だけで、新しい符号は作らない。文は `hello` の `pressRefusals` を `code` で引く。固定の 11 の押下の表・17 の符号・80 の見本の事例は変わらない
+- 押下は、人が撮影用アプリの片台のボタンを押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
+
+#### 結果の欄 `oneCamera`（`state.capture.result`）
+
+片台の撮影の結果は、`result` の最後に欄 `oneCamera`（登録のカメラ名の文字列）を 1 つ足す。欄が無い結果は今までと同じ（9 項目のまま・同じ規則・同じ読み書き）。欄がある結果は、9 項目に加えて 10 項目目として持ち、次の規則をすべて守る。
+
+| 規則 | 内容 |
+| --- | --- |
+| `kind` | 保存した時は `originalsOnly`、保存しなかった時（撮影の前の確かめで止まった・撮れなかった）は `none`。`composite` は取らない |
+| `images` | `originalsOnly` は `role` が `original` で `cameraAlias` が `oneCamera` と同じ画像が**ちょうど 1 枚**。`none` は 0 枚。合成の画像は持たない。別のカメラの原画像は持たない |
+| `choices` | `retake` だけ。`output`・`calibrate` は入れない（出力するものも校正する物も無い） |
+| 合成の欄 | `warnings` は空、`seamColumn` は `null`、`record.gate`・`record.tolerance` は `null`、`record.decision` は `none`、`record.photoCorrection` は `not-given`、`record.overLine` は偽 |
+| `rows` | 結果の行（`result`）に加え、行の種類 `noComposite`（合成を作らなかった事を言う 1 行）を置いてよい。行の種類は英字 1〜32 字の開いた集合で、一覧では照合しない。進みの行（`capture.rows` の `progress`）は今までと同じ |
+| 画像の置き場 | 原画像の置き場の規則は両台の撮影と同じ（`runId` から決まりで作る）。結果にパスの欄は足さない |
+
+- `none` と `originalsOnly` の分け方を欄 `oneCamera` の有無で決める理由: `kind` の 3 つの語は変えずに、片台の撮影が出せる結果（保存した・しなかった）を既存の語で言うため。欄が無い `originalsOnly` の規則（原画像の枚数・`calibrate` の選び・結果の行）は変えない
+- 読み手は、`oneCamera` が登録のカメラである事、上の規則に外れない事、画像が 1 枚で別名が `oneCamera` と同じ事を確かめ、外れた結果は不正な答えにする（C++ の読み・書きと C# の読みの両方）。書き手も同じ規則に外れた結果は書かない
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -497,6 +550,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `CameraSettings`（任意・表の外） | `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` |
 | `Recalibration`（任意・表の外） | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 | `MoveAfArea`（任意・表の外） | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
+| `CaptureOne`（任意・表の外） | `CapturePair` と同じ 7 つ |
 
 | `code` | いつ |
 | --- | --- |
@@ -513,7 +567,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `noManualPosition` | `ReturnToAutomatic` の対象が無い |
 | `autoAdjustUnavailable` | `AutoAdjust` で映像からの推定を頼めない（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）。文は開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ |
 
-- `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。名前だけ決めた `MoveAfArea` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。符号は 17 のまま増やさない
+- `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。`MoveAfArea` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。符号は 17 のまま増やさない
 - 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
 - `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
 - 押下の理由を `state` から引く形では、解く押下のように直前に変わる理由が言えない。そのため `PressNotAllowed` だけは、v1・v2 の「拒否は `detail` だけ」の例外として、符号を持つ
@@ -524,7 +578,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
-| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
+| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも）・`CaptureOne`（任意） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust` | この 2 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
 | ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 | 設定の表（65,536 件。※仮の値） | `CameraSettings`（任意） | 設定の押下だけを `PressIdTableFull` で断る。値を選ぶ押下が多くても、制御の表は埋まらない |
@@ -542,7 +596,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | `allowed` | `{allowed, code, reason}`。`CapturePair` の可否で、`presses[]` の `CapturePair` の行と同じ。断る時の `code` は上の符号、`reason` はその時の文 |
 | `result` | `status` が `ended` の時だけ（それ以外は `null`） |
 
-`result`: `runId`・`kind`・`cameraSide`・`rows`・`choices`・`warnings`・`record`・`images`・`seamColumn`。
+`result`: `runId`・`kind`・`cameraSide`・`rows`・`choices`・`warnings`・`record`・`images`・`seamColumn`。片台の撮影（任意）の結果だけ、最後に `oneCamera` が付く（下の「片台の撮影」）。
 
 | 欄 | 中身 |
 | --- | --- |

@@ -188,3 +188,23 @@
 - 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
 - 値は作り物（640 × 424 の画像、画像の番号 17 と 9）。画素は JPEG の画素
 - 押下の欄は `cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y` の順（画面は、押した画像の番号と大きさ、押した画素だけを送る）
+
+## 片台の撮影（任意。#351）
+
+操作 `oneCameraCapture`・押下 `CaptureOne`・状態の結果の欄 `oneCamera` の見本。`index.json` の `cases` には入れず、別の節 `oneCamera` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `one-camera` で始める。状態の見本は `one-camera-state-` で始める（`state-` で始めると、ステージ 3 の見本の突き合わせの試験が、セッションの答えと比べてしまう）。`offered` が偽の事例は、片台の撮影を組み込んでいない Agent の答え。種別 `violation` は、読む側が断らなければならない答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+
+| 見本 | 状態 |
+| --- | --- |
+| `one-camera-ready`・`-subset` | 2 台のボタンと、CAM-B だけのボタン（hello の順の部分列）。ボタンの文は自分の別名だけを書く |
+| `one-camera-unsupported`・`-extra-field` | 組み込んでいない Agent の `UnsupportedOperation`、要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `one-camera-invalid-*` | 答えの断り（ボタンが別のカメラを書く・2 台を書く・別名が無い・小文字・空・時刻入り、順が違う・重複・登録の無いカメラ・カメラが 0 台） |
+| `one-camera-press-capture-a`・`-capture-b` | 受けた押下（`cameraAlias` と `seenSerial` をそのまま返す）。後者は `seenSerial` が 0 |
+| `one-camera-refuse-*`（符号 7 つ） | 押下の断り（`PressNotAllowed`。符号は `CapturePair` と同じ 7 つ） |
+| `one-camera-refuse-unexpected-field-*`・`-invalid-field-type-*`・`-invalid-press-id`・`-unknown-camera-alias`・`-press-reuse` | 欄の過不足、型と範囲、書式の違う `pressId`、登録の無い別名、`pressId` の使い回し |
+| `one-camera-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
+| `one-camera-state-saved`・`-saved-camera-b`・`-not-saved` | 結果の欄 `oneCamera` を持つ状態。保存した時は `originalsOnly` で原画 1 枚、保存しなかった時は `none` で画像 0 枚。選べるのは `retake` だけ。行の種別に `noComposite` を置く |
+| `one-camera-state-invalid-*` | 結果の断り（`output`・`calibrate` を選べる、原画 2 枚、別のカメラの原画、登録の無いカメラ、継ぎ目、`none` に画像、`originalsOnly` に画像が無い、写真の補正、合成の種別） |
+
+- 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
+- 押下の欄は `cameraAlias`・`seenSerial` の順（`pressId` の後）。画面は、押した時に見ていた画像の番号だけを送る
+- 結果の `oneCamera` は最後の欄。無い結果は、今までと同じに読み書きする（`state-capture-originals-only` などの見本が証拠）
