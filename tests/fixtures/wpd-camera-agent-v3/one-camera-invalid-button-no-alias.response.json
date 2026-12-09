@@ -9,11 +9,19 @@
     "cameras": [
       {
         "alias": "CAM-A",
-        "button": "Placeholder button that shoots one camera"
+        "button": "Placeholder button that shoots one camera",
+        "capture": {
+          "allowed": true,
+          "reason": ""
+        }
       },
       {
         "alias": "CAM-B",
-        "button": "Placeholder button that shoots CAM-B only"
+        "button": "Placeholder button that shoots CAM-B only",
+        "capture": {
+          "allowed": true,
+          "reason": ""
+        }
       }
     ]
   }

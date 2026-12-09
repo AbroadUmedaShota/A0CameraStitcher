@@ -9,7 +9,11 @@
     "cameras": [
       {
         "alias": "CAM-B",
-        "button": "Placeholder button that shoots CAM-B only"
+        "button": "Placeholder button that shoots CAM-B only",
+        "capture": {
+          "allowed": true,
+          "reason": ""
+        }
       }
     ]
   }

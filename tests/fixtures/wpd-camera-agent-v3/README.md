@@ -195,9 +195,11 @@
 
 | 見本 | 状態 |
 | --- | --- |
-| `one-camera-ready`・`-subset` | 2 台のボタンと、CAM-B だけのボタン（hello の順の部分列）。ボタンの文は自分の別名だけを書く |
+| `one-camera-ready`・`-subset` | 2 台のボタンと、CAM-B だけのボタン（hello の順の部分列）。ボタンの文は自分の別名だけを書く。どの要素も `capture` を持ち、押せる状態（`allowed` が真・`reason` が空） |
+| `one-camera-not-allowed` | 2 台とも今は押せない答え。`capture` の `allowed` が偽で、`reason` は別名を含まない文（`CapturePair` の行の文と同じ事を言う） |
 | `one-camera-unsupported`・`-extra-field` | 組み込んでいない Agent の `UnsupportedOperation`、要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
 | `one-camera-invalid-*` | 答えの断り（ボタンが別のカメラを書く・2 台を書く・別名が無い・小文字・空・時刻入り、順が違う・重複・登録の無いカメラ・カメラが 0 台） |
+| `one-camera-invalid-capture-*` | `capture` の断り（欄が無い・欄が余る・`allowed` が真偽でない・`allowed` が真なのに `reason` がある・偽なのに `reason` が空・`reason` にカメラ名・`reason` に時刻） |
 | `one-camera-press-capture-a`・`-capture-b` | 受けた押下（`cameraAlias` と `seenSerial` をそのまま返す）。後者は `seenSerial` が 0 |
 | `one-camera-refuse-*`（符号 7 つ） | 押下の断り（`PressNotAllowed`。符号は `CapturePair` と同じ 7 つ） |
 | `one-camera-refuse-unexpected-field-*`・`-invalid-field-type-*`・`-invalid-press-id`・`-unknown-camera-alias`・`-press-reuse` | 欄の過不足、型と範囲、書式の違う `pressId`、登録の無い別名、`pressId` の使い回し |

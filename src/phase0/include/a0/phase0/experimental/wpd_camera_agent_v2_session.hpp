@@ -220,6 +220,12 @@ public:
         return picture && runtime_ && runtime_->DrawnWithPlacement(picture->plan);
     }
 
+    // Whether FreezeStillViewOneCamera can give its view now: the two bodies that Live shows have a fresh frame each. The drawn composite is
+    // not asked about (a one-camera capture composes nothing), unlike CanFreezeStillView.
+    [[nodiscard]] bool CanFreezeStillViewOneCamera(){
+        return StillTargets().has_value();
+    }
+
     [[nodiscard]] std::optional<StillView> FreezeStillView(std::uint32_t seen_serial){
         auto ids=StillTargets();
         if(!ids)return std::nullopt;

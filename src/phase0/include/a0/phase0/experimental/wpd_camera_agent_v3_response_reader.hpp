@@ -1300,7 +1300,8 @@ namespace wpd_agent_v3_detail {
 }
 
 // The reader of the answer to oneCameraCapture: the documented fields only, each of its type. The rules that tie one field to another
-// (the cameras, the sentence of each button) are CheckWpdAgentV3OneCameraCapture, which the caller applies after this. That the cameras
+// (the cameras, the reason of a capture that is not allowed, the sentence of each button) are CheckWpdAgentV3OneCameraCapture, which the
+// caller applies after this. That the cameras
 // are cameras of hello is the caller's too: it has hello.
 [[nodiscard]] inline const char* ReadOneCameraCaptureState(const JsonValue& payload, WpdAgentV3OneCameraCapture& out) {
     out = WpdAgentV3OneCameraCapture{};
@@ -1309,11 +1310,18 @@ namespace wpd_agent_v3_detail {
     if (cameras == nullptr) return "a one-camera field has the wrong type";
     if (cameras->array.size() > kWpdAgentMaxCameras) return "there are more cameras than the limit";
     for (const auto& element : cameras->array) {
-        if (!HasExactKeys(element, {"alias", "button"})) return "a camera of the one-camera answer has fields that are not the documented fields";
+        if (!HasExactKeys(element, {"alias", "button", "capture"})) {
+            return "a camera of the one-camera answer has fields that are not the documented fields";
+        }
         const JsonValue* alias = Member(element, "alias", JsonKind::string);
         const JsonValue* button = Member(element, "button", JsonKind::string);
-        if (alias == nullptr || button == nullptr) return "a camera field of the one-camera answer has the wrong type";
-        out.cameras.push_back(WpdAgentV3OneCameraButton{alias->string, button->string});
+        const JsonValue* capture = Member(element, "capture", JsonKind::object);
+        if (alias == nullptr || button == nullptr || capture == nullptr) return "a camera field of the one-camera answer has the wrong type";
+        if (!HasExactKeys(*capture, {"allowed", "reason"})) return "the capture has fields that are not the documented fields";
+        const JsonValue* allowed = Member(*capture, "allowed", JsonKind::boolean);
+        const JsonValue* reason = Member(*capture, "reason", JsonKind::string);
+        if (allowed == nullptr || reason == nullptr) return "a capture field has the wrong type";
+        out.cameras.push_back(WpdAgentV3OneCameraButton{alias->string, button->string, allowed->boolean, reason->string});
     }
     return nullptr;
 }

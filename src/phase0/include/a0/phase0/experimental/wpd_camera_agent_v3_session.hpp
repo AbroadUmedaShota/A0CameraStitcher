@@ -355,6 +355,10 @@ struct WpdAgentStage3Boundaries {
     // operation oneCameraCapture and the press CaptureOne are then not offered either.
     std::function<std::optional<WpdAgentStillCaptureJob>(Stage2Session&, const record_store::RunId&, const std::vector<std::string>&,
         std::string_view, WpdAgentStillClock::time_point, std::uint32_t, int)> freeze_one_camera;
+    // Whether the freezing of a one-camera capture can begin now: the two bodies show fresh frames. It does not ask for a drawn composite,
+    // which a one-camera capture does not make (`capture_ready` does, for a pair capture). Empty: the one-camera capture asks
+    // `capture_ready`, as a pair capture does.
+    std::function<bool(Stage2Session&)> capture_ready_one_camera;
 };
 
 template<class Stage2Session>
@@ -464,15 +468,9 @@ public:
         state.holds_readable = holds.holds_readable;
         for (const auto& hold : holds.holds) state.holds.push_back(DescribeHold(hold));
         state.settings = Settings(digest);
-        const auto capture = CaptureRefusal(*live, holds, state.placement.serial, state.placement);
-        std::string capture_reason(capture == Code::LiveNotRunning
-            ? StateReason(text::StateReason::LiveRequiredForCapture)
-            : capture ? RefusalText(*capture) : std::string_view{});
-        // A focus press that is reserved or runs keeps the capture away with compositeNotReady (CapturePair has no code of its own for
-        // it). The reason then says what runs, in the sentence of the focus row ("AF 実行中…", "ピント微調整中…").
-        if (capture == Code::CompositeNotReady) {
-            if (const auto running = RunningFocusText(*live)) capture_reason = *running;
-        }
+        const auto say = CaptureSayOf(*live, holds, state.placement, CaptureKind::pair);
+        const auto capture = say.refusal;
+        std::string capture_reason = say.reason;
         // The calibration holds the cameras' place (it composes, computes, waits for a decision or writes): every press but StopLive is
         // refused with the calibration's sentence, and so is a capture (R0 §3.3). Never while a capture runs: that branch says it.
         const auto calibration_hold = capture_ ? std::optional<WpdAgentRecalibrationRefusal>{} : CalibrationHoldRefusal(holds);
@@ -590,8 +588,11 @@ public:
     }
 
     // The optional oneCameraCapture operation and CaptureOne press (#351): only an Agent that gave the session the freezing of a one-camera
-    // capture. The answer lists the cameras that can be asked for (the registered pair, in the order of hello) and the sentence of each
-    // button; whether a button can be pressed now is the row of CapturePair and its reason (the press is judged by the same rule).
+    // capture. The answer lists the cameras that can be asked for (the registered pair, in the order of hello), the sentence of each
+    // button, and whether that button can be pressed now with the sentence that says why not. The verdict is the one of the press:
+    // CaptureRefusal with the kind one_camera is called by Press for CaptureOne and by CaptureOneVerdict here, and the sentence is the one
+    // the CapturePair row says for the same refusal (CaptureSayOf). Today the verdict does not depend on which camera is asked for, so every
+    // entry carries the same one.
     bool SupportsOneCameraCapture() const noexcept { return static_cast<bool>(boundaries_.freeze_one_camera); }
 
     WpdAgentV3OneCameraCapture OneCameraCapture() {
@@ -599,7 +600,10 @@ public:
         WpdAgentV3OneCameraCapture answer;
         const auto aliases = RegisteredAliases();
         if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return answer;
-        for (const auto& alias : aliases) answer.cameras.push_back({alias, text::DescribeOneCameraButton(alias)});
+        const auto verdict = CaptureOneVerdict();
+        for (const auto& alias : aliases) {
+            answer.cameras.push_back({alias, text::DescribeOneCameraButton(alias), verdict.allowed, verdict.reason});
+        }
         return answer;
     }
 
@@ -765,18 +769,19 @@ public:
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
         if (request.press == Press::CapturePair) {
-            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) {
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement, CaptureKind::pair)) {
                 LogWpdCapture(boundaries_.capture_log,
                     {{"stage", "request"}, {"outcome", "refused"}, {"reason", WpdAgentV3PressCodeName(*refusal)}});
                 return refusal;
             }
             return BeginCapture(aliases, digest, request.seen_serial);
         }
-        // CaptureOne: the same refusals as CapturePair in the same situation (one function, so the same code), then the camera must be one
-        // of the registered pair. The shutter goes to that one camera only (RunWpdAgentStillCaptureOne).
+        // CaptureOne: the refusals of CapturePair in the same situation (one function, so the same code) but for the composite, which a
+        // capture of one camera does not make and so does not wait for (CaptureKind::one_camera), then the camera must be one of the
+        // registered pair. The shutter goes to that one camera only (RunWpdAgentStillCaptureOne).
         if (request.press == Press::CaptureOne) {
             if (!SupportsOneCameraCapture()) throw std::runtime_error("the capture of one camera is unavailable");
-            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement)) {
+            if (const auto refusal = CaptureRefusal(*live, holds, request.seen_serial, placement, CaptureKind::one_camera)) {
                 LogWpdCapture(boundaries_.capture_log,
                     {{"stage", "request"}, {"outcome", "refused"}, {"reason", WpdAgentV3PressCodeName(*refusal)}});
                 return refusal;
@@ -828,7 +833,7 @@ public:
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
         facts.capture_running = capture_.has_value() || capture_close_unconfirmed_ || preparation;
         facts.live_running = !capture_close_unconfirmed_ && !preparation && Live(*live);
-        facts.composite_ready = !focus_busy && CaptureReady(*live, placement, facts.live_running);
+        facts.composite_ready = !focus_busy && CaptureReady(*live, placement, facts.live_running, CaptureKind::pair);
         facts.hold_record_unreadable = !holds.holds_readable;
         facts.camera_hold = !holds.holds.empty();
         facts.settings_write_hold = SettingsWriteBlocked() || SettingsBusy();
@@ -852,7 +857,7 @@ public:
         const auto digest = MapDigest();
         const auto aliases = RegisteredAliases();
         const auto holds = ReadCameraHolds(holds_, holds_location_, aliases, digest);
-        if (const auto refusal = CaptureRefusal(*live, holds, placement.serial, placement)) return refusal;
+        if (const auto refusal = CaptureRefusal(*live, holds, placement.serial, placement, CaptureKind::pair)) return refusal;
         // The result before this shot is cleared when the shot is accepted; a refusal leaves it as it was.
         auto previous_result = std::move(capture_result_);
         const auto previous_purpose = result_purpose_;
@@ -1293,22 +1298,76 @@ private:
         if (tick.resume_live) (void)ResumeLiveOnce();
     }
 
-    // The drawn view can be frozen now (true when no condition is drawn, and for a session whose capture is not connected).
-    bool CaptureReady(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement, bool live) {
-        const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
-            state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
-        return composite_ready && (!CaptureConnected() || (live && boundaries_.capture_lifetime_permits() &&
-            boundaries_.capture_ready(stage2_)));
+    // Which capture is asked about. A pair capture composes the two bodies, so it waits for the composite to be drawn at the present
+    // position; a capture of one camera composes nothing and does not wait for it (the development window's buttons of one camera do not
+    // look at the composite either). Every other refusal is the same for the two.
+    enum class CaptureKind { pair, one_camera };
+
+    // The drawn view can be frozen now (true when no condition is drawn, and for a session whose capture is not connected). For a capture
+    // of one camera: the bodies can be frozen now (the composite is not asked about).
+    bool CaptureReady(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement, bool live, CaptureKind kind) {
+        switch (kind) {
+        case CaptureKind::pair: {
+            const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
+                state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
+            return composite_ready && (!CaptureConnected() || (live && boundaries_.capture_lifetime_permits() &&
+                boundaries_.capture_ready(stage2_)));
+        }
+        case CaptureKind::one_camera:
+            return !CaptureConnected() || (live && boundaries_.capture_lifetime_permits() && OneCameraFreezeReady());
+        }
+        throw std::logic_error("unknown kind of capture");
+    }
+
+    bool OneCameraFreezeReady() {
+        return boundaries_.capture_ready_one_camera ? boundaries_.capture_ready_one_camera(stage2_) : boundaries_.capture_ready(stage2_);
+    }
+
+    // The refusal of a capture button now and the sentence that says it: the sentence of the CapturePair row and of `capture.allowed` of the
+    // state, which a capture of one camera says for the same refusal.
+    struct CaptureSay {
+        std::optional<Code> refusal;
+        std::string reason;
+    };
+
+    CaptureSay CaptureSayOf(const WpdAgentV2StatePayload& state, const CameraHolds& holds, const WpdAgentV3Placement& placement,
+        CaptureKind kind) {
+        using namespace wpd_agent_v3_session_detail;
+        CaptureSay say;
+        say.refusal = CaptureRefusal(state, holds, placement.serial, placement, kind);
+        say.reason = std::string(say.refusal == Code::LiveNotRunning
+            ? StateReason(text::StateReason::LiveRequiredForCapture)
+            : say.refusal ? RefusalText(*say.refusal) : std::string_view{});
+        // A focus press that is reserved or runs keeps the capture away with compositeNotReady (CapturePair has no code of its own for
+        // it). The reason then says what runs, in the sentence of the focus row ("AF 実行中…", "ピント微調整中…").
+        if (say.refusal == Code::CompositeNotReady) {
+            if (const auto running = RunningFocusText(state)) say.reason = *running;
+        }
+        return say;
+    }
+
+    // Whether a press of CaptureOne would be taken now, with the code and the sentence. Built from CaptureRefusal with the kind one_camera
+    // (the function that Press calls for the press) and from the calibration's hold, as `capture.allowed` of the state is for a pair capture.
+    WpdAgentV3CaptureAllowed CaptureOneVerdict() {
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) throw std::runtime_error("camera state cannot be read");
+        const auto holds = capture_ ? CameraHolds{.holds_readable = true}
+            : ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
+        const auto say = CaptureSayOf(*live, holds, CurrentPlacement(*live), CaptureKind::one_camera);
+        const auto calibration_hold = capture_ ? std::optional<WpdAgentRecalibrationRefusal>{} : CalibrationHoldRefusal(holds);
+        if (calibration_hold) return {false, std::optional<Code>{calibration_hold->code}, calibration_hold->sentence};
+        return {!say.refusal, say.refusal, say.reason};
     }
 
     std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
-        const WpdAgentV3Placement& placement) {
+        const WpdAgentV3Placement& placement, CaptureKind kind) {
         if (capture_) return Code::CaptureRunning;
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
         const bool connected = CaptureConnected();
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
-        const bool ready = !focus_busy && CaptureReady(state, placement, live);
+        const bool ready = !focus_busy && CaptureReady(state, placement, live, kind);
         const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),
             live, ready, checked_settings && SettingsWriteBlocked(), placement.serial == serial});
