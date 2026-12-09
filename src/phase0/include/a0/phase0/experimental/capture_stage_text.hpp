@@ -358,7 +358,9 @@ enum class PreparationBlock { Running, CloseUnconfirmed };
     return {};
 }
 
-enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable };
+// CapturingOne is the progress row of a capture of one camera (the one-camera capture of a registered pair): it follows StoppingLive and
+// never Composing, because nothing is composed.
+enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, CapturingOne };
 
 [[nodiscard]] inline Row DescribeProgress(Progress progress) {
     switch (progress) {
@@ -366,6 +368,7 @@ enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable }
     case Progress::Capturing: return {"progress", "2 台に撮影を送っています"};
     case Progress::Composing: return {"progress", "つないだ画像を作っています"};
     case Progress::HoldRecordUnreadable: return {"holdUnreadable", "撮影を止める記録が読めません。このアプリでは止めを解けません"};
+    case Progress::CapturingOne: return {"progress", "1 台に撮影を送っています"};
     }
     return {};
 }
@@ -420,6 +423,44 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
         return {{"result", std::string(kDeadlineWarning.text)}};
     }
     return {};
+}
+
+// The result of a capture of one camera: the shutter goes to the one camera a person chose, and nothing is composed. The reasons that a
+// pair capture and a one-camera capture share are not here; the capture says them with DescribeResult: Deadline,
+// SettingsMismatch, SettingsNotApproved, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
+// the two photographs or the composite are missing or made, so each reads the same for one camera.
+enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain };
+
+// The row of the kind "noComposite" says that the result has no composite, in the form of the "unconfirmed" row (a label, one full-width
+// space, the sentence). A result of one camera has it exactly when it holds the saved photograph.
+inline constexpr std::string_view kNoCompositeRowKind = "noComposite";
+
+// `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
+// WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
+// that holds an alias and a word the text rules refuse give nothing. The alias is in the structured field of the result only.
+[[nodiscard]] inline std::optional<std::vector<Row>> DescribeOneCameraResult(
+    OneCameraResult reason, std::string_view camera_word) {
+    if (!IsWpdAgentV2NonEmptyText(camera_word)) return std::nullopt;
+    const std::string camera(camera_word);
+    switch (reason) {
+    case OneCameraResult::Saved:
+        return std::vector<Row>{{"result", camera + "だけを撮影して、原画像を保存しました"},
+            {kNoCompositeRowKind,
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません"}};
+    case OneCameraResult::NoPhotograph:
+        return std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};
+    case OneCameraResult::CaptureUncertain:
+        return std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした"}};
+    }
+    return std::nullopt;
+}
+
+// The text of the button of the one-camera capture of a registered camera. It names the alias (the button is the one place where a person
+// picks the camera), so it is a sentence that may name an alias (IsWpdAgentV3Text), never a display sentence. An alias that is not a
+// camera alias gives an empty text.
+[[nodiscard]] inline std::string DescribeOneCameraButton(std::string_view alias) {
+    if (!IsWpdAgentCameraAlias(alias)) return {};
+    return std::string(alias) + " だけ撮影・保存";
 }
 
 enum class LocalNotice { RecordingDestination, ImportIncomplete, ObjectAtPreflight, CameraHeld };

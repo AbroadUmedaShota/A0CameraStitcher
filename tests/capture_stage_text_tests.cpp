@@ -1,4 +1,5 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,10 @@ using a0::common::protocol_json::BasicJsonParser;
 using a0::common::protocol_json::JsonKind;
 using a0::common::protocol_json::JsonValue;
 using a0::phase0::experimental::IsValidWpdAgentText;
+using a0::phase0::experimental::IsWpdAgentV3DisplayText;
+using a0::phase0::experimental::IsWpdAgentV3Text;
+using a0::phase0::experimental::WpdAgentV2PositionWord;
+using a0::phase0::experimental::WpdAgentV2PositionWordKind;
 using a0::phase0::experimental::IsWpdAgentV2NonEmptyText;
 using a0::phase0::experimental::WpdAgentV2TextMentionsCameraAlias;
 
@@ -486,6 +491,93 @@ void CheckAdditionalText() {
         "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。");
 }
 
+// A sentence that the stage 3 Agent sends in a row of a result or of the progress: the rules of the text of the capture stage, and the
+// rules of a displayed sentence of the pipe (no alias, no path, no time, no date, no run id, at most 512 bytes).
+void CheckDisplayRow(const text::Row& actual, std::string_view expected_kind, std::string_view expected_text) {
+    Require(actual.kind == expected_kind, "one-camera row kind differs from the expected kind");
+    CheckText(actual.text, expected_text);
+    Require(IsWpdAgentV3DisplayText(actual.text), "one-camera row is not a displayed sentence of the pipe");
+}
+
+// The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
+// reasons it shares with the pair capture, and the text of its two buttons.
+void CheckOneCameraText() {
+    CheckDisplayRow(text::DescribeProgress(text::Progress::CapturingOne), "progress", "1 台に撮影を送っています");
+    Require(text::DescribeProgress(text::Progress::CapturingOne).text != text::DescribeProgress(text::Progress::Capturing).text,
+        "the progress of one camera is the sentence of the pair");
+
+    // The words that the Agent gives a camera in a result: the side words of a condition for two cameras, and the place in the
+    // registered order while no condition is read. They are made by the function that makes the words of the level rows.
+    const std::vector<std::string> registered{"CAM-A", "CAM-B"};
+    const std::vector<std::string> order{"CAM-A", "CAM-B"};
+    const auto word = [&](std::string_view alias, bool with_condition) {
+        return WpdAgentV2PositionWord(alias, registered, with_condition ? &order : nullptr, WpdAgentV2PositionWordKind::Camera);
+    };
+    Require(word("CAM-A", true) == "左側のカメラ" && word("CAM-B", true) == "右側のカメラ", "side words of the cameras changed");
+    Require(word("CAM-A", false) == "1 台目のカメラ" && word("CAM-B", false) == "2 台目のカメラ", "place words of the cameras changed");
+
+    using Reason = text::OneCameraResult;
+    for (const bool with_condition : {true, false}) {
+        for (const std::string_view alias : {"CAM-A", "CAM-B"}) {
+            const auto camera = word(alias, with_condition);
+            const auto saved = text::DescribeOneCameraResult(Reason::Saved, camera);
+            Require(saved.has_value() && saved->size() == 2U, "a saved one-camera result has two rows");
+            CheckDisplayRow((*saved)[0], "result", camera + "だけを撮影して、原画像を保存しました");
+            CheckDisplayRow((*saved)[1], text::kNoCompositeRowKind,
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません");
+            const auto failed = text::DescribeOneCameraResult(Reason::NoPhotograph, camera);
+            Require(failed.has_value() && failed->size() == 1U, "a failed one-camera result has one row");
+            CheckDisplayRow((*failed)[0], "result", camera + "の撮影ができませんでした。もう一度撮影してください");
+            const auto uncertain = text::DescribeOneCameraResult(Reason::CaptureUncertain, camera);
+            Require(uncertain.has_value() && uncertain->size() == 1U, "an uncertain one-camera result has one row");
+            CheckDisplayRow((*uncertain)[0], "result", camera + "の撮影が終わったか確かめられませんでした");
+            // The word that says which camera, and only the saved result says "no composite".
+            for (const auto* rows : {&*saved, &*failed, &*uncertain}) {
+                Require((*rows)[0].text.find(camera) != std::string::npos, "a one-camera result row omitted the camera word");
+            }
+            Require(failed->front().text.find("合成なし") == std::string::npos &&
+                    uncertain->front().text.find("合成なし") == std::string::npos,
+                "a result with no photograph says no composite");
+        }
+    }
+
+    // A word that names an alias, is empty or breaks the text rules gives no sentence: the alias is for the structured field.
+    for (const std::string_view bad : {std::string_view{}, std::string_view{"CAM-A のカメラ"}, std::string_view{"cam-b のカメラ"},
+             std::string_view{"左側の\nカメラ"}}) {
+        for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+            Require(!text::DescribeOneCameraResult(reason, bad).has_value(), "a one-camera result accepted an invalid camera word");
+        }
+    }
+
+    // The reasons that both captures say go through DescribeResult. None of them says that the two photographs or the composite are
+    // missing or made, so one-camera captures use them as they are.
+    using Pair = text::ResultReason;
+    for (const auto reason : {Pair::Deadline, Pair::SettingsMismatch, Pair::SettingsNotApproved, Pair::RecordingDestination,
+             Pair::StoppedBeforeCapture, Pair::HoldNotice}) {
+        const auto rows = text::DescribeResult(reason);
+        Require(!rows.empty(), "a shared reason has no sentence");
+        for (const auto& row : rows) {
+            Require(IsWpdAgentV3DisplayText(row.text), "a shared reason is not a displayed sentence of the pipe");
+            Require(row.text.find("つないだ") == std::string::npos && row.text.find("両方") == std::string::npos &&
+                    row.text.find("合成") == std::string::npos,
+                "a shared reason says something that is wrong for one camera");
+        }
+    }
+
+    // The buttons: the alias is in the text, so it is a sentence that may name an alias and is not a displayed sentence.
+    for (const auto& [alias, expected] : {std::pair<std::string_view, std::string_view>{"CAM-A", "CAM-A だけ撮影・保存"},
+             std::pair<std::string_view, std::string_view>{"CAM-B", "CAM-B だけ撮影・保存"}}) {
+        const auto button = text::DescribeOneCameraButton(alias);
+        Require(button == expected, "one-camera button text differs from the expected text");
+        Require(IsValidWpdAgentText(button) && IsWpdAgentV3Text(button) && !IsWpdAgentV3DisplayText(button),
+            "one-camera button text breaks the rules of a text that may name an alias");
+        ++checked_texts;
+    }
+    for (const std::string_view alias : {"", "A", "CAM-AA", "CAM-", "cam-a ", "CAM-A\n"}) {
+        Require(text::DescribeOneCameraButton(alias).empty(), "one-camera button accepted an invalid alias");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -495,6 +587,7 @@ int main(int argc, char** argv) {
         CheckPressRefusals(root);
         CheckCombinedRecoveryText();
         CheckAdditionalText();
+        CheckOneCameraText();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();
