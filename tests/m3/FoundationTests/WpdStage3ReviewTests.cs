@@ -134,6 +134,163 @@ static class WpdStage3ReviewTests
             "WPD records stay separate from the legacy store.");
     }
 
+    // A capture that has no composite hands on its one original only after its length and SHA-256 match.
+    internal static async Task WpdOneOriginalIsHandedOnOnlyAfterVerificationAsync()
+    {
+        using var directory = new TestDirectory();
+        var files = new WpdPairReviewFiles(OperatorRoot(directory));
+        var path = OriginalFile(directory, "CAM-B");
+        Save(path, OneBytes);
+        var image = OriginalImage("CAM-B", OneBytes);
+        var before = Directory.GetFiles(directory.Path, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+
+        using (var lease = await files.VerifyOriginalAsync(OneRun, image, default))
+        {
+            Check.SequenceEqual(OneBytes, await lease.ReadAsync(default));
+            Check.SequenceEqual(OneBytes, await lease.ReadAsync(default));
+        }
+        using (var lease = await files.VerifyOriginalAsync(OneRun, image with { Sha256 = image.Sha256.ToLowerInvariant() }, default))
+            Check.SequenceEqual(OneBytes, await lease.ReadAsync(default));
+
+        var after = Directory.GetFiles(directory.Path, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+        Check.SequenceEqual(before, after);
+        Check.SequenceEqual(OneBytes, File.ReadAllBytes(path));
+        Check.False(Directory.Exists(Path.Combine(OperatorRoot(directory), "pairs", OneRun, "capture", "CAM-A")),
+            "Opening one original makes no folder for the camera that was not shot.");
+    }
+
+    // The original of a pair is found where the pair opens it, and both openers read the same file.
+    internal static async Task WpdOneOriginalIsFoundWhereThePairOpensItAsync()
+    {
+        using var directory = new TestDirectory();
+        var files = new WpdPairReviewFiles(OperatorRoot(directory));
+        var source = State("state-capture-composite-warning").Capture.Result!;
+        var run = Path.Combine(OperatorRoot(directory), "pairs", source.RunId);
+        byte[] composite = [0xff, 0xd8, 1, 0xff, 0xd9];
+        byte[] originalA = [0xff, 0xd8, 2, 0xff, 0xd9];
+        byte[] originalB = [0xff, 0xd8, 3, 0xff, 0xd9];
+        Save(Path.Combine(run, "review-fallback", "uncalibrated-review.jpg"), composite);
+        Save(Path.Combine(run, "capture", "CAM-A", "original.jpg"), originalA);
+        Save(Path.Combine(run, "capture", "CAM-B", "original.jpg"), originalB);
+        var result = source with
+        {
+            Images = source.Images.Select(image =>
+            {
+                var bytes = image.Role == WpdV3ImageRole.Composite ? composite :
+                    image.CameraAlias == "CAM-A" ? originalA : originalB;
+                return image with { Bytes = bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
+            }).ToArray()
+        };
+        var metadata = WpdPairReviewMetadata.FromResult(result);
+
+        using var pair = await files.VerifyAsync(result.RunId, metadata, default);
+        Check.SequenceEqual(composite, await pair.ReadCompositeAsync(default));
+        var originals = metadata.Images.Where(image => image.Role == "original").ToArray();
+        Check.Equal(2, originals.Length);
+        foreach (var image in originals)
+        {
+            using var one = await files.VerifyOriginalAsync(result.RunId, image, default);
+            Check.SequenceEqual(image.CameraAlias == "CAM-A" ? originalA : originalB, await one.ReadAsync(default));
+        }
+    }
+
+    internal static async Task WpdOneOriginalThatDoesNotCheckOutIsNotHandedOnAsync()
+    {
+        using var directory = new TestDirectory();
+        var files = new WpdPairReviewFiles(OperatorRoot(directory));
+        var path = OriginalFile(directory, "CAM-A");
+        Save(path, OneBytes);
+        var good = OriginalImage("CAM-A", OneBytes);
+
+        // Length and digest.
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Bytes = good.Bytes + 1 }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Bytes = good.Bytes - 1 }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(
+            OneRun, good with { Sha256 = Convert.ToHexString(SHA256.HashData(new byte[] { 1 })) }, default));
+
+        // A picture that is not there: the camera's folder, the run's folder, or the file itself.
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, OriginalImage("CAM-B", OneBytes), default));
+        await Check.ThrowsAsync<IOException>(() => files.VerifyOriginalAsync("run-1-2", good, default));
+        Directory.CreateDirectory(Path.GetDirectoryName(OriginalFile(directory, "CAM-D"))!);
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, OriginalImage("CAM-D", OneBytes), default));
+
+        // A folder where the file should be is not a regular file.
+        Directory.CreateDirectory(OriginalFile(directory, "CAM-C"));
+        await Check.ThrowsAsync<IOException>(() => files.VerifyOriginalAsync(OneRun, OriginalImage("CAM-C", OneBytes), default));
+
+        // Names and facts of a bad form, and a size over the limit, never reach the disk.
+        foreach (var run in new[] { "", "../pairs", "run-1-2/../../x", "RUN-1-2", "run-1-2 ", "C:\\x" })
+            await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(run, good, default));
+        foreach (var alias in new[] { "../CAM-B", "CAM-a", "CAM-AB", "CAM-", "", "CAM-A\\..\\CAM-B" })
+            await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { CameraAlias = alias }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { CameraAlias = null }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Role = "composite" }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Bytes = 0 }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Bytes = -1 }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good with { Sha256 = "xyz" }, default));
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(
+            OneRun, good with { Bytes = WpdPairReviewFiles.MaximumImageBytes + 1 }, default));
+        await Check.ThrowsAsync<ArgumentNullException>(() => files.VerifyOriginalAsync(OneRun, null!, default));
+
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            await Check.ThrowsAsync<OperationCanceledException>(() => files.VerifyOriginalAsync(OneRun, good, cancelled.Token));
+        }
+
+        // Every refusal left the file free, and a file that changed after the Agent named it is not handed on.
+        byte[] changed = [0xff, 0xd8, 9, 0xff, 0xd9];
+        File.WriteAllBytes(path, changed);
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good, default));
+        File.WriteAllBytes(path, [.. OneBytes, 0]);
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, good, default));
+        File.WriteAllBytes(path, OneBytes);
+        using var again = await files.VerifyOriginalAsync(OneRun, good, default);
+        Check.SequenceEqual(OneBytes, await again.ReadAsync(default));
+    }
+
+    // Once verified, the file stays as it was for as long as the lease is held.
+    internal static async Task WpdOneOriginalCannotChangeWhileItsLeaseIsHeldAsync()
+    {
+        using var directory = new TestDirectory();
+        var files = new WpdPairReviewFiles(OperatorRoot(directory));
+        var path = OriginalFile(directory, "CAM-A");
+        Save(path, OneBytes);
+        var image = OriginalImage("CAM-A", OneBytes);
+        byte[] changed = [0xff, 0xd8, 9, 0xff, 0xd9];
+
+        using (var lease = await files.VerifyOriginalAsync(OneRun, image, default))
+        {
+            Check.Throws<IOException>(() => File.WriteAllBytes(path, changed));
+            Check.Throws<IOException>(() => File.Move(path, Path.Combine(directory.Path, "swapped.jpg")));
+            Check.SequenceEqual(OneBytes, await lease.ReadAsync(default));
+        }
+
+        File.WriteAllBytes(path, changed);
+        await Check.ThrowsAsync<InvalidDataException>(() => files.VerifyOriginalAsync(OneRun, image, default));
+    }
+
+    // The place that opens the captured images writes, moves and deletes nothing.
+    internal static Task WpdPairReviewFilesSourceOnlyReadsAsync()
+    {
+        var source = File.ReadAllText(Path.Combine(
+            WpdCameraAgentProtocolV3Tests.FindRepositoryRoot(), "src", "m3", "Foundation", "Transactions", "WpdPairReviewFiles.cs"));
+        foreach (var word in new[]
+        {
+            "File.Write", "File.Delete", "File.Move", "File.Copy", "File.Create", "File.Replace", "File.Append", "Directory.CreateDirectory",
+            "Directory.Delete", "Directory.Move", "FileMode.Create", "FileMode.Append", "FileMode.OpenOrCreate", "FileMode.Truncate",
+            "FileAccess.Write", "FileAccess.ReadWrite", "GetEnvironmentVariable", "Registry", "Process.Start",
+        })
+        {
+            Check.False(source.Contains(word, StringComparison.Ordinal), $"The capture images are only read; found '{word}'.");
+        }
+
+        Check.False(
+            source.Any(character => character is >= '\u3040' and <= '\u30FF' or >= '\u4E00' and <= '\u9FFF' or >= '\uFF00' and <= '\uFFEF'),
+            "The source holds a Japanese character.");
+        return Task.CompletedTask;
+    }
+
     internal static Task ExportDirectoryPinRefusesOnlyRemovalAsync()
     {
         using var directory = new TestDirectory();
@@ -187,6 +344,19 @@ static class WpdStage3ReviewTests
         Check.False(content.Contains("\"version\"", StringComparison.Ordinal), "Legacy records keep their format.");
         Check.Equal(old, await store.ReadOneReadOnlyAsync(old.ResultId));
     }
+
+    private const string OneRun = "run-1234567890123-1234567890";
+    private static readonly byte[] OneBytes = [0xff, 0xd8, 4, 0xff, 0xd9];
+
+    private static string OperatorRoot(TestDirectory directory) => Path.Combine(directory.Path, "A0CameraStitcher", "operator-wpd");
+
+    private static string OriginalFile(TestDirectory directory, string alias) =>
+        Path.Combine(OperatorRoot(directory), "pairs", OneRun, "capture", alias, "original.jpg");
+
+    private static WpdPairReviewImage OriginalImage(string alias, byte[] bytes) => new()
+    {
+        Role = "original", CameraAlias = alias, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)), Bytes = bytes.Length
+    };
 
     private static void Save(string path, byte[] bytes)
     {
