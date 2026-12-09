@@ -266,6 +266,19 @@ option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS "Enable the operator focus press (AF
 if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "The operator focus press requires the WPD Camera Agent build.")
 endif()
+# The move of the AF frame of the operator screen (the optional operation `afArea` and the press `MoveAfArea` of v3; #426). OFF by default:
+# neither the standard Agent nor the Agent with the focus press alone has any part of it. ON reads src/phase0/agent_live_focus/on_af, whose camera
+# chooses between the focus drive and the move of the AF frame at the one send port; its source checks allow the operation code of the move at
+# two fixed functions only (tests/wpd_camera_agent_source_tests.cmake). It stands on the focus press, so it requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS;
+# it can be built together with the calibration, the recording destination and the settings write alike (the Agent's own rule against calibration
+# with the settings write stays).
+option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA "Enable the operator move of the AF frame in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "The operator move of the AF frame requires the WPD Camera Agent build.")
+endif()
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+    message(FATAL_ERROR "The operator move of the AF frame requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS.")
+endif()
 # The one-button recalibration of the operator screen (the optional operation `calibration` and the press `Recalibration` of v3; #351, #439).
 # OFF by default: the standard Agent builds the disabled translation unit, which returns an empty boundary, so it has no operation, no press
 # and none of the calibration's parts (the flow, the desk, the job, the confirmation, the reader of the mark, the sinks), and links none of
@@ -3607,6 +3620,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DUNIT_COUNT=${a0_agent_unit_count}"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
@@ -3621,6 +3635,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DAGENT_PP=${a0_agent_check_dir}/agent_main.i"
             "-DRECORDING_DESTINATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION}"
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
+            "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"

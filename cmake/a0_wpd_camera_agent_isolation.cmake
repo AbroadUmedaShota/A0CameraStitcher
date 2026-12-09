@@ -55,10 +55,15 @@ else()
     set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES "")
     set(A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
 endif()
-# The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). No source and no definition: one of two folders is put on the Agent's include
-# path, and the main reads its two headers (an empty one and the product camera in the standard build; the focus turn, the session's focus
-# entrance and the product camera with its turn in the other). Step 8 below checks that the Agent has exactly the folder of its option.
-if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+# The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS) and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA). No source and no
+# definition: one of three folders is put on the Agent's include path, and the main reads its two headers (an empty one and the product camera in
+# the standard build; the focus turn, the session's focus entrance and the product camera with its turn in the second; those and the move of the
+# AF frame in the third). Step 8 below checks that the Agent has exactly the folder of its options.
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
+    # The third folder: the focus press and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA, which needs the focus press).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
     set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on)
     set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp)
 else()
