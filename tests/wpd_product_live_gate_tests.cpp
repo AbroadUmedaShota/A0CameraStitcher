@@ -994,6 +994,7 @@ struct AfWorker {
         kept.result = record.result;
         kept.end = record.end;
         kept.notice = record.notice;
+        kept.notice_at = record.notice_at;
         return kept;
     }
     ProductLiveAfAreaMarked AfAreaMark(const LiveAfPoint& point, Time now) { return record.Mark(point, now); }
@@ -1266,6 +1267,22 @@ void AfAreaReservation() {
         check(old.Step(), "the frame is taken");
         check(old.worker.ready_calls == 0 && old.worker.sends == 0 && old.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::NotSent,
             "a move past its deadline sends nothing");
+    }
+    {   // The focus step leaves a move to the move's step, but a move past its deadline is dropped there as well: a worker without the step of
+        // the move must not hold the frames for ever (M3). A move before its deadline stays; a focus press is judged as before.
+        AfRig expired;
+        const auto past = Clock::now() - std::chrono::seconds(11);
+        expired.turn.FrameDecoded(past);
+        check(expired.turn.ReserveAfArea(kSpot, false, false, past) && expired.turn.Busy(), "a move reserved at the time of a frame that is past");
+        bool expired_ran = false;
+        const auto expired_none = expired.turn.RunReserved([&](Time) -> std::optional<DWORD> { expired_ran = true; return 0x2001; },
+            [&](Time) { expired_ran = true; return 0U; },
+            [&](const WpdValues&, Time) -> std::optional<WpdLiveViewCommandResult> { expired_ran = true; return {}; }, [&] { expired_ran = true; });
+        const auto expired_view = expired.turn.View(Clock::now());
+        check(!expired_none && !expired_ran && !expired.turn.Busy() && expired_view.af_end == ProductLiveAfAreaEnd::NotSent && !expired_view.outcome,
+            "the focus step drops a move past its deadline: nothing is run, it is not sent, and no focus result is made");
+        expired.turn.FrameDecoded(Clock::now());
+        check(expired.Reserve(), "and the place is free again");
     }
     {   // A retired turn takes no move and runs none.
         AfRig retired;

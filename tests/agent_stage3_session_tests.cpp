@@ -1,6 +1,7 @@
 #include "a0/phase0/experimental/live_placement.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_product_live_af_area_session.hpp"
 #include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include "record_root_test_seam.hpp"
 
@@ -10,6 +11,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -83,6 +85,55 @@ struct FakeFocusCamera {
         }
         Check(turn.BeginFrame(), "the worker takes the turn for a frame");
         turn.EndFrame(ProductLiveFocusTurn::Clock::now());
+    }
+
+    // The move of the AF frame (wpd_product_live_af_area_session.hpp reads this surface): the newest frame stored with the header of its
+    // frame, and the record of the last click. The header is in a space twice the size of the picture, with the AF frame 160 x 120 in the
+    // middle of it.
+    std::optional<ProductLiveAfAreaFrame> af_newest;
+    ProductLiveAfAreaRecord af_record;
+    static D810AfHeader AfHeader(unsigned width, unsigned height) {
+        D810AfHeader header;
+        header.image_width = static_cast<int>(width * 2U);
+        header.image_height = static_cast<int>(height * 2U);
+        header.frame_width = 160;
+        header.frame_height = 120;
+        header.center_x = static_cast<int>(width);
+        header.center_y = static_cast<int>(height);
+        return header;
+    }
+    // A decoded frame whose header is usable: the turn and the camera's record of the frame.
+    void DecodedWithHeader(unsigned width = 640, unsigned height = 426) {
+        Decoded();
+        std::lock_guard lock(mutex);
+        af_newest = ProductLiveAfAreaFrame{frames, width, height, AfHeader(width, height), LiveAfClock::now()};
+    }
+    ProductLiveAfAreaKept AfAreaView() {
+        std::lock_guard lock(mutex);
+        ProductLiveAfAreaKept kept;
+        kept.newest = af_newest;
+        if (af_newest) {
+            kept.frame = af_newest->header;
+            kept.frame_at = af_newest->at;
+        }
+        kept.request = af_record.request;
+        kept.result = af_record.result;
+        kept.end = af_record.end;
+        kept.notice = af_record.notice;
+        kept.notice_at = af_record.notice_at;
+        return kept;
+    }
+    ProductLiveAfAreaMarked AfAreaMark(const LiveAfPoint& point, LiveAfClock::time_point now) {
+        std::lock_guard lock(mutex);
+        return af_record.Mark(point, now);
+    }
+    void AfAreaUnmark(const ProductLiveAfAreaMarked& marked) {
+        std::lock_guard lock(mutex);
+        af_record.Unmark(marked);
+    }
+    void AfAreaNotice(const std::wstring& text, bool forget_request) {
+        std::lock_guard lock(mutex);
+        af_record.Notice(text, forget_request);
     }
 };
 
@@ -927,6 +978,10 @@ public:
     void Tick() { base_.Tick(); }
     void RequestStop() { base_.RequestStop(); }
     void StopAndClose() { base_.StopAndClose(); }
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit) { return base_.VisitRunningCameras(std::forward<Visit>(visit)); }
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit) { return base_.VisitPresentCameras(std::forward<Visit>(visit)); }
     [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return view_; }
     // As the product's stage 2 session: the stage 3 session holds the frames of the estimate while a focus press owns a camera.
     void HoldEstimateFrames(bool held) {
@@ -2709,6 +2764,530 @@ void TestRecalibrationSession() {
     Check(!after.capture.result && live.start_count == 0,
         "a failed calibration shot shows no result of a capture, and Live is not started but on the calibration's word");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The move of the AF frame (#351, #426): the entrance of the product Agent (InstallProductLiveAfArea) on cameras without a body, the part of
+// the session that answers afArea and takes the press MoveAfArea, and the flag of the dispatcher. The camera's own turn is run in
+// wpd_product_live_gate_tests.cpp; here a turn is only reserved, finished or retired by the test.
+// ---------------------------------------------------------------------------------------------------------------------------------
+std::string ReadAll(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    Check(file.good(), "could read the fixture");
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+// A JSON document without the white space outside its strings (the fixtures are indented, the wire is not).
+std::string CompactJson(const std::string& json) {
+    std::string out;
+    bool in_string = false, escaped = false;
+    for (const char c : json) {
+        if (in_string) {
+            out += c;
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+            out += c;
+        } else if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+            out += c;
+        }
+    }
+    return out;
+}
+
+// The shape of a compact JSON document: every key and the structure are kept, every string value is "s", every number 0 and every
+// boolean b. A fixture of a sentence or of a number carries placeholders, so only the shape of it can be compared.
+std::string JsonShape(const std::string& compact) {
+    std::string out;
+    for (std::size_t at = 0; at < compact.size();) {
+        const char c = compact[at];
+        if (c == '"') {
+            std::size_t end = at + 1;
+            while (end < compact.size() && compact[end] != '"') end += compact[end] == '\\' ? 2 : 1;
+            const bool key = end + 1 < compact.size() && compact[end + 1] == ':';
+            out += key ? compact.substr(at, end + 1 - at) : std::string("\"s\"");
+            at = end + 1;
+        } else if (c == '-' || (c >= '0' && c <= '9')) {
+            while (at < compact.size() && ((compact[at] >= '0' && compact[at] <= '9') || compact[at] == '-' || compact[at] == '.' ||
+                compact[at] == 'e' || compact[at] == 'E' || compact[at] == '+')) ++at;
+            out += '0';
+        } else if (compact.compare(at, 4, "true") == 0) {
+            out += 'b';
+            at += 4;
+        } else if (compact.compare(at, 5, "false") == 0) {
+            out += 'b';
+            at += 5;
+        } else {
+            out += c;
+            ++at;
+        }
+    }
+    return out;
+}
+
+template<class AnyDispatcher>
+WpdAgentV3AfArea AfAreaOf(AnyDispatcher& dispatcher) {
+    WpdAgentV3Request request;
+    request.request_id = "test-af-area";
+    request.operation = WpdAgentV3Operation::AfArea;
+    const auto response = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForAfArea(request.request_id, kAliases));
+    Check(response.ok && response.response.success, "the Agent answers afArea with a valid answer");
+    return std::get<WpdAgentV3AfArea>(response.response.payload);
+}
+
+struct AfClick {
+    std::string alias;
+    std::uint32_t frame{1}, width{640}, height{426}, x{320}, y{213};
+};
+
+template<class AnyDispatcher>
+WpdAgentV3Response SendMoveAf(AnyDispatcher& dispatcher, unsigned sequence, const AfClick& click) {
+    WpdAgentV3Request request;
+    request.request_id = "test-move-af";
+    request.operation = WpdAgentV3Operation::Press;
+    request.press = Press::MoveAfArea;
+    const auto id = std::to_string(sequence);
+    request.press_id = std::string(32 - id.size(), '0') + id;
+    request.camera_alias = click.alias;
+    request.af_seen_frame = click.frame;
+    request.af_frame_width = click.width;
+    request.af_frame_height = click.height;
+    request.af_x = click.x;
+    request.af_y = click.y;
+    const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+    Check(received.ok, "dispatcher returned a valid answer to the click");
+    return received.response;
+}
+
+// What the pipe allows of a sentence of the answer: nothing, or a displayed text.
+bool PipeText(const std::string& text) {
+    return text.empty() || (IsWpdAgentV3DisplayText(text) && text.size() <= 512U && text.find('\\') == std::string::npos &&
+        text.find("//") == std::string::npos);
+}
+
+void CheckAfAreaTexts(const WpdAgentV3AfArea& answer) {
+    Check(!answer.merged_hint.empty() && IsWpdAgentV3DisplayText(answer.merged_hint), "the hint for the merged picture is never empty and is a displayed text");
+    for (const auto& row : answer.cameras) {
+        Check(PipeText(row.status) && PipeText(row.line) && PipeText(row.click_reason), "every sentence of a row passes the rules of a displayed text");
+        Check(row.click_allowed == row.click_reason.empty(), "a click that is not allowed says why, and one that is allowed does not");
+        Check(row.click_allowed ? row.frame_number != 0 : true, "a click is never allowed without a frame");
+    }
+}
+
+std::string FocusReasonText(capture_stage_text::FocusReason reason) {
+    return std::string(capture_stage_text::DescribeFocusReason(reason));
+}
+
+// The stage 3 session over two cameras without a body, with the focus entrance and (unless `with_af` is false) the entrance of the AF frame
+// move: the shared part of the tests below. The test root starts with a hold, which is acknowledged before Live runs.
+struct ProductAfRig {
+    explicit ProductAfRig(bool with_af = true)
+        : camera_a("CAM-A"), camera_b("CAM-B"), owns([this] { return lease; }),
+          boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }} {
+        live.focus_cameras = {&camera_a, &camera_b};
+        boundaries.settings_write_hold = [this] {
+            return SettingsWriteHoldsCapture(writing ? std::optional<std::string_view>("incomplete synthetic record") : std::nullopt, true);
+        };
+        InstallProductLiveFocus(boundaries, owns);
+        if (with_af) InstallProductLiveAfArea(boundaries, owns);
+        session.emplace(boundaries, live);
+        dispatcher.emplace(*session, 1, [] { return true; });
+        const auto initial = State(*dispatcher);
+        if (!initial.holds.empty()) {
+            Check(SendPress(*dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 900).success,
+                "the operator acknowledges the test root before the Live view");
+        }
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 12;
+    }
+    unsigned Next() { return ++sequence; }
+
+    Sandbox sandbox;
+    FakeLive live;
+    FakeFocusCamera camera_a, camera_b;
+    bool lease{true}, writing{};
+    std::function<bool()> owns;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries;
+    std::optional<Session> session;
+    std::optional<Dispatcher> dispatcher;
+    unsigned sequence{100};
+};
+
+// The entrance of the AF frame move on two cameras: the rows, one click and what it reserves, what a click that sends nothing says
+// (M-1), a click that was dropped before it ran (M-2), the focus row while a move runs (T11), what the move does not touch (T10), a result
+// that is not known, and the stop that follows.
+void TestProductAfAreaEntrance(const fs::path& source) {
+    using Status = WpdAgentV3FocusStatus;
+    const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+    ProductAfRig rig;
+    auto& dispatcher = *rig.dispatcher;
+    Check(rig.session->SupportsAfArea() && rig.boundaries.af_area_answer && rig.boundaries.af_area_press,
+        "the focus entrance and the entrance of the AF frame give the session the move");
+
+    // Before the first frame of either camera: no frame, no click.
+    auto answer = AfAreaOf(dispatcher);
+    CheckAfAreaTexts(answer);
+    Check(answer.cameras.size() == kAliases.size() && answer.merged_hint == kProductLiveAfAreaMergedHint, "one row for each registered camera");
+    for (const auto& row : answer.cameras) {
+        Check(row.frame_number == 0 && row.frame_width == 0 && row.frame_height == 0 && !row.click_allowed &&
+            row.click_reason == kProductLiveFocusWaitingForFrame && !row.reported && !row.requested, "a camera without a frame has an empty frame and no click");
+    }
+    Refused(SendMoveAf(dispatcher, rig.Next(), {"CAM-A"}), Code::FocusUnavailable);
+    Check(!rig.camera_a.turn.Busy() && !rig.camera_a.af_record.request, "a click before the first frame reserves nothing and marks nothing");
+
+    // With frames: the frame of the row is the newest frame of that camera.
+    rig.camera_a.DecodedWithHeader();
+    rig.camera_a.DecodedWithHeader();
+    rig.camera_b.DecodedWithHeader();
+    answer = AfAreaOf(dispatcher);
+    CheckAfAreaTexts(answer);
+    {
+        const auto& a = answer.cameras[0];
+        const auto& b = answer.cameras[1];
+        Check(a.alias == "CAM-A" && a.frame_number == 2 && a.frame_width == 640 && a.frame_height == 426 && b.alias == "CAM-B" &&
+            b.frame_number == 1 && b.frame_width == 640 && b.frame_height == 426, "each row names the newest frame of its own camera and the size of its JPEG");
+        Check(a.click_allowed && a.click_reason.empty() && b.click_allowed && b.click_reason.empty() && a.line.empty() && !a.requested,
+            "with a fresh frame and a usable header a click is allowed, and nothing moves");
+        Check(a.reported && a.reported->width == 80 && a.reported->height == 60 && a.reported->x + a.reported->width / 2 + 1 >= 320 &&
+            a.reported->x + a.reported->width / 2 <= 321 && a.reported->y + a.reported->height / 2 + 1 >= 213 &&
+            a.reported->y + a.reported->height / 2 <= 214, "the reported frame is the header's frame in the pixels of the JPEG");
+    }
+
+    // The shape of the answer is the fixture's: one camera with both rectangles, one with the reported frame only.
+    {
+        rig.camera_a.af_record.Mark(LiveAfPoint{640, 426, 1280, 852}, LiveAfClock::now());
+        rig.camera_a.af_record.Finished(LiveAfResult{LiveAfOutcome::Placed}, ProductLiveAfAreaEnd::Placed);
+        const auto wire = dispatcher.Handle(CompactJson(ReadAll(fixtures / "af-area.request.json")));
+        Check(JsonShape(CompactJson(wire)) == JsonShape(CompactJson(ReadAll(fixtures / "af-area-ready.response.json"))),
+            "the answer to afArea has the shape of the fixture");
+        rig.camera_a.af_record = ProductLiveAfAreaRecord{};
+    }
+
+    // One click on CAM-A: reserved on that camera only. T10: nothing else of the session is touched.
+    const auto before = State(dispatcher);
+    const auto pressed = rig.Next();
+    Check(SendMoveAf(dispatcher, pressed, {"CAM-A", 55, 640, 426, 320, 213}).success && rig.camera_a.turn.Busy() && !rig.camera_b.turn.Busy() &&
+        rig.camera_a.af_record.request.has_value(), "a click on a picture reserves a move on that camera and marks the click");
+    Check(!SendMoveAf(dispatcher, pressed, {"CAM-A", 55, 640, 426, 320, 213}).success, "the same press id is not taken twice");
+    const auto after = State(dispatcher);
+    Check(after.placement.source == before.placement.source && after.placement.serial == before.placement.serial &&
+        after.holds.size() == before.holds.size() && after.capture.status == before.capture.status && rig.live.start_count == 0 &&
+        rig.live.stop_count == 0 && !rig.camera_b.af_record.request, "T10: the move touches no hand position, hold, capture or Live, and no other camera");
+    const auto running_text = ProductLiveAfAreaSentence(LiveAfRunningText());
+    Check(!running_text.empty(), "the sentence of a move that runs is a displayed text");
+    answer = AfAreaOf(dispatcher);
+    CheckAfAreaTexts(answer);
+    Check(answer.cameras[0].line == running_text && !answer.cameras[0].click_allowed && answer.cameras[0].click_reason == kProductLiveFocusBusy &&
+        answer.cameras[0].requested.has_value() && answer.cameras[1].click_allowed && answer.cameras[1].line.empty(),
+        "while a move runs its camera says so and takes no click; the other camera is free");
+    Check(after.focus[0].status == Status::Running && after.focus[0].text == running_text && after.focus[1].status != Status::Running,
+        "T11: the focus row of the camera whose move runs says the sentence of the move, not the one of the AF button");
+    Check(!after.capture.allowed.allowed, "while a move runs the capture is not allowed");
+    Refused(SendMoveAf(dispatcher, rig.Next(), {"CAM-A", 56}), Code::FocusUnavailable);
+    Refused(SendPress(dispatcher, Press::AutoFocus, 0, rig.Next(), "CAM-A"), Code::FocusUnavailable);
+    Check(rig.camera_a.turn.Busy() && !rig.camera_b.turn.Busy(), "a second click or a focus press does not take the camera");
+
+    // M-2: a click that is reserved during a frame transfer and dropped when the transfer fails is not sent; the row says why.
+    Check(rig.camera_b.turn.BeginFrame(), "the worker of CAM-B holds the turn for a frame transfer");
+    Check(SendMoveAf(dispatcher, rig.Next(), {"CAM-B", 1}).success && rig.camera_b.turn.Busy(),
+        "a click during a frame transfer is taken at once and waits for the end of that frame");
+    rig.camera_b.turn.EndFrame(std::nullopt);
+    Check(!rig.camera_b.turn.Busy(), "a failed transfer drops the click: nothing is sent");
+    const auto dropped = ProductLiveAfAreaSentence(LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, LiveAfNotSent::BoundsUnusable}));
+    Check(!dropped.empty(), "the sentence of a position that is too old to send is a displayed text");
+    answer = AfAreaOf(dispatcher);
+    Check(answer.cameras[1].line == dropped && answer.cameras[1].click_allowed, "M-2: a dropped click says that it was not sent, and the camera takes the next click");
+    rig.camera_b.af_record.request->at = LiveAfClock::now() - std::chrono::seconds(11);
+    Check(AfAreaOf(dispatcher).cameras[1].line.empty(), "M-2: and it says so for as long as the red mark would have been shown");
+
+    // M-1: a click that is taken and sends nothing leaves its sentence on the row, though the header is usable; it goes with time.
+    Check(SendMoveAf(dispatcher, rig.Next(), {"CAM-B", 1, 1280, 852, 10, 10}).success && !rig.camera_b.turn.Busy(),
+        "a click on a picture of another size is taken (not sent) and reserves nothing");
+    const auto changed = LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, LiveAfNotSent::BoundsChanged});
+    Check(rig.camera_b.af_record.notice == changed && !rig.camera_b.af_record.request, "the camera keeps the sentence of the shared flow and forgets the red mark");
+    answer = AfAreaOf(dispatcher);
+    Check(answer.cameras[1].line == ProductLiveAfAreaSentence(changed) && !answer.cameras[1].line.empty() && answer.cameras[1].click_allowed,
+        "M-1: the sentence is on the row while the header is usable");
+    rig.camera_b.af_record.notice_at = LiveAfClock::now() - std::chrono::seconds(11);
+    Check(AfAreaOf(dispatcher).cameras[1].line.empty(), "M-1: and it goes after the time of the red mark");
+    rig.camera_b.af_newest->header.reset();
+    Check(SendMoveAf(dispatcher, rig.Next(), {"CAM-B", 1}).success && !rig.camera_b.turn.Busy() && rig.camera_b.af_record.notice == LiveAfHeaderUnknownText(),
+        "a click when the position of the frame is unknown is taken (not sent)");
+    answer = AfAreaOf(dispatcher);
+    Check(answer.cameras[1].line == ProductLiveAfAreaSentence(LiveAfHeaderUnknownText()) && !answer.cameras[1].line.empty() && !answer.cameras[1].click_allowed,
+        "the row says that the position is unknown, and no click is allowed on it");
+    rig.camera_b.af_newest->header = FakeFocusCamera::AfHeader(640, 426);
+
+    // A move whose result is not known: its camera takes nothing; then the pair stops, and no camera takes a click.
+    rig.camera_a.turn.Retire();
+    answer = AfAreaOf(dispatcher);
+    CheckAfAreaTexts(answer);
+    auto uncertain = ProductLiveAfAreaSentence(LiveAfResultText(LiveAfResult{LiveAfOutcome::Uncertain}));
+    if (uncertain.empty()) uncertain = kProductLiveFocusWaitingForFrame;
+    Check(!answer.cameras[0].click_allowed && answer.cameras[0].click_reason == uncertain, "a camera whose result is not known takes no click and says so");
+    rig.live.camera = WpdAgentCameraState::Stopped;
+    rig.live.start_allowed = true;
+    answer = AfAreaOf(dispatcher);
+    CheckAfAreaTexts(answer);
+    for (const auto& row : answer.cameras) {
+        Check(!row.click_allowed && row.click_reason == FocusReasonText(capture_stage_text::FocusReason::LiveStopped),
+            "after the stop no camera takes a click, and the row says that Live is stopped");
+    }
+    Refused(SendMoveAf(dispatcher, rig.Next(), {"CAM-B"}), Code::LiveNotRunning);
+}
+
+// What the session answers by itself, before the camera is asked: a stopped Live, a settings write that is not confirmed, a camera that is
+// not in AF mode, an unknown alias, the lease; each as the fixture of the refusal says it.
+void TestProductAfAreaRefusals(const fs::path& source) {
+    const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+    const auto exchange = [&](ProductAfRig& rig, const char* name) {
+        const std::string stem = std::string("af-area-") + name;
+        const auto wire = rig.dispatcher->Handle(CompactJson(ReadAll(fixtures / (stem + ".request.json"))));
+        Check(CompactJson(wire) == CompactJson(ReadAll(fixtures / (stem + ".response.json"))), std::string("the answer is the fixture's: ") + name);
+    };
+    {
+        ProductAfRig rig;
+        rig.camera_a.DecodedWithHeader(640, 424);
+        rig.camera_b.DecodedWithHeader(640, 424);
+        // Accepted: a click that is reserved, or one that is taken and not sent, is the same answer.
+        exchange(rig, "press-move");
+        exchange(rig, "press-move-corner");
+        exchange(rig, "refuse-press-reuse");
+        exchange(rig, "refuse-unknown-camera-alias");
+        Check(rig.camera_a.af_record.request.has_value() || !rig.camera_a.af_record.notice.empty() || rig.camera_a.turn.Busy(),
+            "the click of the fixture reached the camera");
+    }
+    // Refusals: each is one code of the table of the four focus codes.
+    ProductAfRig focus;
+    focus.camera_a.DecodedWithHeader(640, 424);
+    focus.camera_b.DecodedWithHeader(640, 424);
+    focus.camera_a.focus_mode = 3;
+    exchange(focus, "refuse-focus-unavailable");
+    Check(!focus.camera_a.turn.Busy() && !focus.camera_a.af_record.request, "manual focus takes no click and marks nothing");
+    focus.camera_a.focus_mode = 0;
+    focus.lease = false;
+    Refused(SendMoveAf(*focus.dispatcher, focus.Next(), {"CAM-A", 17, 640, 424, 300, 210}), Code::FocusUnavailable);
+    focus.lease = true;
+    focus.writing = true;
+    exchange(focus, "refuse-settings-write-hold");
+    focus.writing = false;
+    focus.live.camera = WpdAgentCameraState::Stopped;
+    focus.live.start_allowed = true;
+    exchange(focus, "refuse-live-not-running");
+    Check(!focus.camera_a.turn.Busy() && !focus.camera_b.turn.Busy() && !focus.camera_a.af_record.request && !focus.camera_b.af_record.request,
+        "no refused click reserved a move or marked a picture");
+}
+
+// The hold the session gives every camera: the settings write that is not confirmed, a Live that stopped, and the cases of the other parts
+// (a capture, the calibration). Each says the sentence of the focus row for the same state.
+void TestProductAfAreaHolds(const fs::path& source) {
+    using Why = capture_stage_text::FocusReason;
+    {
+        ProductAfRig rig;
+        rig.camera_a.DecodedWithHeader();
+        rig.camera_b.DecodedWithHeader();
+        rig.writing = true;
+        auto answer = AfAreaOf(*rig.dispatcher);
+        CheckAfAreaTexts(answer);
+        for (const auto& row : answer.cameras) {
+            Check(!row.click_allowed && row.click_reason == FocusReasonText(Why::SettingsWriteUnconfirmed), "a settings write that is not confirmed holds every camera");
+        }
+        Refused(SendMoveAf(*rig.dispatcher, rig.Next(), {"CAM-A"}), Code::SettingsWriteHold);
+        Check(!rig.camera_a.turn.Busy() && !rig.camera_a.af_record.request, "and no click is taken");
+        rig.writing = false;
+        Check(AfAreaOf(*rig.dispatcher).cameras[0].click_allowed, "the hold ends with the write record");
+        rig.live.camera = WpdAgentCameraState::Stopping;
+        answer = AfAreaOf(*rig.dispatcher);
+        for (const auto& row : answer.cameras) {
+            Check(!row.click_allowed && row.click_reason == FocusReasonText(Why::LiveStopped), "a Live that is not running holds every camera");
+        }
+    }
+    {   // An estimate of the position from the Live View that is asked for or runs holds the cameras (the focus rows say the same).
+        using ViewSession = WpdCameraAgentV3Session<FakeStage2WithView>;
+        using ViewDispatcher = WpdCameraAgentV3Dispatcher<ViewSession>;
+        const Sandbox sandbox;
+        FakeLive live;
+        FakeFocusCamera camera_a("CAM-A"), camera_b("CAM-B");
+        live.focus_cameras = {&camera_a, &camera_b};
+        std::optional<LivePlacementView> view;
+        const std::function<bool()> owns = [] { return true; };
+        WpdAgentStage3Boundaries<FakeStage2WithView> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        InstallProductLiveFocus(boundaries, owns);
+        InstallProductLiveAfArea(boundaries, owns);
+        ViewSession session(boundaries, live, view);
+        ViewDispatcher dispatcher(session, 1, [] { return true; });
+        const auto initial = State(dispatcher);
+        if (!initial.holds.empty()) Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 900).success, "the test root is acknowledged");
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 12;
+        camera_a.DecodedWithHeader();
+        camera_b.DecodedWithHeader();
+        view.emplace();
+        view->source = LivePlacementSource::fixed_condition;
+        view->serial = 3;
+        Check(AfAreaOf(dispatcher).cameras[0].click_allowed, "an idle estimate holds nothing");
+        for (const auto activity : {LivePlacementActivity::requested, LivePlacementActivity::estimating}) {
+            view->activity = activity;
+            const auto answer = AfAreaOf(dispatcher);
+            CheckAfAreaTexts(answer);
+            for (const auto& row : answer.cameras) {
+                Check(!row.click_allowed && row.click_reason == FocusReasonText(Why::EstimateRunning), "an estimate that is asked for or runs holds every camera");
+            }
+            Refused(SendMoveAf(dispatcher, 700 + static_cast<unsigned>(activity), {"CAM-A"}), Code::FocusUnavailable);
+            Check(!camera_a.turn.Busy() && !camera_a.af_record.request, "and no click is taken");
+        }
+    }
+    {   // The calibration's own refusal is the reason, and the code is the one it gives.
+        const Sandbox sandbox;
+        FakeLive live;
+        FakeFocusCamera camera_a("CAM-A"), camera_b("CAM-B");
+        live.focus_cameras = {&camera_a, &camera_b};
+        const std::function<bool()> owns = [] { return true; };
+        RecalibrationProbe probe;
+        bool calibrating = false;
+        WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](FakeStage2&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [](FakeStage2&, const records::RunId&, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) { return std::optional<WpdAgentStillCaptureJob>{}; };
+        boundaries.freeze_calibration_capture = [](FakeStage2&, const records::RunId&, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose) { return std::optional<WpdAgentStillCaptureJob>{}; };
+        boundaries.recalibration = probe.Boundary();
+        boundaries.recalibration.other_press = [&calibrating](WpdAgentRecalibrationPressKind) -> std::optional<WpdAgentRecalibrationRefusal> {
+            if (!calibrating) return std::nullopt;
+            return WpdAgentRecalibrationRefusal{WpdAgentV3PressCode::CaptureRunning, "calibrating"};
+        };
+        InstallProductLiveFocus(boundaries, owns);
+        InstallProductLiveAfArea(boundaries, owns);
+        Session session(boundaries, live);
+        Dispatcher dispatcher(session, 1, [] { return true; });
+        const auto initial = State(dispatcher);
+        if (!initial.holds.empty()) Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 900).success, "the test root is acknowledged");
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 12;
+        camera_a.DecodedWithHeader();
+        camera_b.DecodedWithHeader();
+        Check(AfAreaOf(dispatcher).cameras[0].click_allowed, "without the calibration the cameras take a click");
+        calibrating = true;
+        const auto answer = AfAreaOf(dispatcher);
+        CheckAfAreaTexts(answer);
+        for (const auto& row : answer.cameras) Check(!row.click_allowed && row.click_reason == "calibrating", "the calibration holds every camera with its own sentence");
+        Refused(SendMoveAf(dispatcher, 701, {"CAM-A"}), Code::CaptureRunning);
+        Check(!camera_a.turn.Busy() && !camera_a.af_record.request, "and no click is taken");
+    }
+    // A capture that runs: the answer holds every camera, and the click is refused as the fixture says it.
+    {
+        const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        FakeLive live;
+        live.capture_transitions = true;
+        FakeFocusCamera camera_a("CAM-A"), camera_b("CAM-B");
+        live.focus_cameras = {&camera_a, &camera_b};
+        const std::function<bool()> owns = [] { return true; };
+        bool frozen{}, finished{};
+        const auto left = KnownSettings();
+        auto right = left;
+        right[9] = {4, 0};
+        WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](FakeStage2&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) {
+            frozen = true;
+            WpdAgentStillCaptureJob job;
+            job.run = [&, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion result;
+                result.result.run_id = run;
+                result.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                result.result.camera_side = WpdAgentV3CameraSide::Complete;
+                result.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                result.result.rows = {{"result", "原画像を保存しました"}};
+                result.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                result.settings = WpdAgentStillSettingsObservation{kRegistration, {left, right}};
+                result.may_restart = true;
+                return result;
+            };
+            job.finish = [&](const WpdAgentStillCaptureCompletion&) { finished = true; };
+            return std::optional{std::move(job)};
+        };
+        boundaries.capture_log = [](std::string_view) {};
+        boundaries.before_capture_restart = [] {};
+        InstallProductLiveFocus(boundaries, owns);
+        InstallProductLiveAfArea(boundaries, owns);
+        Session session(boundaries, live);
+        Dispatcher dispatcher(session, 1, [] { return true; });
+        const auto approved = WpdAgentCaptureApprovalRecord(kRegistration, left, right);
+        records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved.begin(), approved.end()),
+            WpdAgentStillClock::now() + std::chrono::seconds{5});
+        Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 1).success, "the synthetic root is acknowledged");
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 12;
+        camera_a.DecodedWithHeader(640, 424);
+        camera_b.DecodedWithHeader(640, 424);
+        Check(SendPress(dispatcher, Press::CapturePair, 0, 3).success && frozen, "a capture is accepted");
+        const auto answer = AfAreaOf(dispatcher);
+        CheckAfAreaTexts(answer);
+        for (const auto& row : answer.cameras) {
+            Check(!row.click_allowed && row.click_reason == FocusReasonText(Why::CaptureRunning), "a capture that runs holds every camera");
+        }
+        const auto wire = dispatcher.Handle(CompactJson(ReadAll(fixtures / "af-area-refuse-capture-running.request.json")));
+        Check(CompactJson(wire) == CompactJson(ReadAll(fixtures / "af-area-refuse-capture-running.response.json")), "the refusal while a capture runs is the fixture's");
+        Check(!camera_a.turn.Busy() && !camera_a.af_record.request, "no click is taken during a capture");
+        live.finish_live_close = true;
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
+            dispatcher.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        Check(finished, "the capture ends");
+    }
+}
+
+// An Agent without the entrance: the focus entrance alone, or the entrance of the AF frame without the focus entrance, offers no move. The
+// operation and the press are refused as unknown (as the fixtures say), the state is the same before and after, and no camera is touched.
+void TestProductAfAreaEmptyEntrance(const fs::path& source) {
+    const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+    {   // The entrance of the AF frame needs the focus entrance: without it nothing is given.
+        const Sandbox sandbox;
+        WpdAgentStage3Boundaries<FakeStage2> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        InstallProductLiveAfArea(boundaries, [] { return true; });
+        Check(!boundaries.af_area_answer && !boundaries.af_area_press && !boundaries.focus_view, "the AF entrance without the focus entrance gives nothing");
+        FakeLive live;
+        Session session(boundaries, live);
+        Check(!session.SupportsAfArea(), "and the session does not offer the move");
+    }
+    ProductAfRig rig(false);
+    auto& dispatcher = *rig.dispatcher;
+    Check(!rig.session->SupportsAfArea() && !rig.boundaries.af_area_answer && !rig.boundaries.af_area_press, "the focus entrance alone does not offer the move");
+    rig.camera_a.DecodedWithHeader();
+    rig.camera_b.DecodedWithHeader();
+    const auto state_request = [] {
+        WpdAgentV3Request request;
+        request.request_id = "test-state";
+        request.operation = WpdAgentV3Operation::State;
+        return BuildWpdAgentV3Request(request);
+    }();
+    const auto before = dispatcher.Handle(state_request);
+    const auto answer = dispatcher.Handle(CompactJson(ReadAll(fixtures / "af-area.request.json")));
+    Check(CompactJson(answer) == CompactJson(ReadAll(fixtures / "af-area-unsupported.response.json")), "the operation afArea is refused as the fixture says");
+    const auto press = dispatcher.Handle(CompactJson(ReadAll(fixtures / "af-area-press-unsupported.request.json")));
+    Check(CompactJson(press) == CompactJson(ReadAll(fixtures / "af-area-press-unsupported.response.json")), "the press MoveAfArea is refused as the fixture says");
+    Check(dispatcher.Handle(state_request) == before, "the bytes of the state are the same after both");
+    Check(!rig.camera_a.turn.Busy() && !rig.camera_b.turn.Busy() && !rig.camera_a.af_record.request && !rig.camera_b.af_record.request &&
+        rig.live.start_count == 0 && rig.live.stop_count == 0, "no camera is touched");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2737,6 +3316,10 @@ int main(int argc, char** argv) {
         TestOneCameraCapture();
         TestRecalibrationOff();
         TestRecalibrationSession();
+        TestProductAfAreaEntrance(argv[1]);
+        TestProductAfAreaRefusals(argv[1]);
+        TestProductAfAreaHolds(argv[1]);
+        TestProductAfAreaEmptyEntrance(argv[1]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';
