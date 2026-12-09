@@ -159,19 +159,25 @@ public static partial class WpdCameraAgentProtocolV3Codec
         return new WpdV3OneCameraCapture { Buttons = buttons };
     }
 
-    // True when the sentence names a camera alias (CAM- and a letter, in any case) at least once and every such name is exactly the
-    // alias. A button that says another camera, or says its camera in another case, is the wrong button.
+    // True when the sentence names a camera alias (CAM- and an ASCII letter, in any case) at least once and every such name is exactly
+    // the alias. A button that says another camera, or says its camera in another case, is the wrong button. Every start position is
+    // tried, so names that overlap (CAM-CAM-A) are both counted. This is the same scan as the C++ codec's, and it compares ASCII only,
+    // so the UTF-16 text here and the UTF-8 bytes there give the same answer.
     private static bool TextNamesOnlyAlias(string text, string alias)
     {
         var named = false;
-        foreach (System.Text.RegularExpressions.Match mention in CamAliasPattern().Matches(text))
+        for (var index = 0; index + 4 < text.Length; index++)
         {
-            if (!string.Equals(mention.Value, alias, StringComparison.Ordinal))
+            if (text[index] is 'C' or 'c' && text[index + 1] is 'A' or 'a' && text[index + 2] is 'M' or 'm' &&
+                text[index + 3] == '-' && char.IsAsciiLetter(text[index + 4]))
             {
-                return false;
-            }
+                if (!text.AsSpan(index, 5).Equals(alias, StringComparison.Ordinal))
+                {
+                    return false;
+                }
 
-            named = true;
+                named = true;
+            }
         }
 
         return named;

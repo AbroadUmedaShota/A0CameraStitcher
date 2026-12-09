@@ -3301,6 +3301,53 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         change(answer);
         Check(CheckWpdAgentV3OneCameraCapture(answer) != nullptr && OneCameraWriterRefuses(answer), "the writer refuses", name);
     }
+    // The names in a button are counted at every start position, so names that overlap (CAM-CAM-A) are both counted. The table is the
+    // same as the one in the C# codec's test (OneCameraButtonNamesAreCountedAtEveryPositionAsync); only ASCII letters make a name, so
+    // characters that fold to an ASCII letter in another alphabet are not part of one. Three cameras are registered so that CAM-C has a button.
+    {
+        const std::vector<std::string> three{"CAM-A", "CAM-B", "CAM-C"};
+        const auto three_expectation = Expectation::ForOneCameraCapture(id, three);
+        const std::string kelvin = "\xE2\x84\xAA";  // U+212A KELVIN SIGN
+        const std::string long_s = "\xC5\xBF";        // U+017F LATIN SMALL LETTER LONG S
+        struct NameCase {
+            std::string alias;
+            std::string button;
+            bool accepted;
+        };
+        const std::vector<NameCase> names{
+            {"CAM-C", "Placeholder CAM-CAM-A", false},
+            {"CAM-A", "Placeholder CAM-CAM-A", false},
+            {"CAM-C", "Placeholder cam-c only", false},
+            {"CAM-C", "Placeholder CAM-c only", false},
+            {"CAM-C", "Placeholder CAM- only", false},
+            {"CAM-C", "Placeholder CAM-7 only", false},
+            {"CAM-C", "Placeholder CAM-" + kelvin + " only", false},
+            {"CAM-C", "Placeholder CAM-" + long_s + " only", false},
+            {"CAM-C", "Placeholder CAM-A CAM-C", false},
+            {"CAM-C", "Placeholder CAM-CAM-C", true},
+            {"CAM-C", "Placeholder CAM-C CAM-7", true},
+            {"CAM-C", "Placeholder CAM-C and CAM-", true},
+            {"CAM-C", "Placeholder CAM-C CAM-" + kelvin, true},
+            {"CAM-C", "Placeholder CAM-" + long_s + " CAM-C", true},
+            {"CAM-C", "Placeholder " + kelvin + "CAM-C" + long_s, true},
+            {"CAM-C", "CAM-C", true},
+        };
+        for (const auto& [alias, button, accepted] : names) {
+            const WpdAgentV3OneCameraCapture answer{{{alias, button}}};
+            if (accepted) {
+                Check(CheckWpdAgentV3OneCameraCapture(answer) == nullptr && !OneCameraWriterRefuses(answer) &&
+                        ParseWpdAgentV3Response(BuildWpdAgentV3OneCameraCaptureResponse(id, answer), three_expectation).ok,
+                    "a button with only its own name is written and read", button);
+            } else {
+                const std::string plain = "Placeholder button that shoots " + alias + " only";
+                const auto good_bytes = BuildWpdAgentV3OneCameraCaptureResponse(id, WpdAgentV3OneCameraCapture{{{alias, plain}}});
+                Check(CheckWpdAgentV3OneCameraCapture(answer) != nullptr && OneCameraWriterRefuses(answer) &&
+                        !ParseWpdAgentV3Response(OneCameraBreak(good_bytes, plain, button), three_expectation).ok,
+                    "a button with another name or none is refused by the writer and the reader", button);
+            }
+        }
+    }
+
     // A button may name its camera more than once, and may name it anywhere in the sentence.
     auto twice_named = good;
     twice_named.cameras[0].button = "CAM-A: shoot CAM-A only";

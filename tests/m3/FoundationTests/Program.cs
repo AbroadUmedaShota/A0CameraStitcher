@@ -152,6 +152,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 CaptureOne answers are read against the press that was sent (#351)", WpdCameraAgentProtocolV3Tests.CaptureOneAnswersAreReadAgainstThePressThatWasSentAsync),
     ("WPD dual v3 oneCameraCapture answer is read as the Agent said it (#351)", WpdCameraAgentProtocolV3Tests.OneCameraAnswerIsReadAsTheAgentSaidItAsync),
     ("WPD dual v3 oneCameraCapture answer broken in one place is a violation (#351)", WpdCameraAgentProtocolV3Tests.BrokenOneCameraAnswersAreViolationsAsync),
+    ("WPD dual v3 oneCameraCapture button names are counted at every position (#351)", WpdCameraAgentProtocolV3Tests.OneCameraButtonNamesAreCountedAtEveryPositionAsync),
     ("WPD dual v3 results of one camera are read as the Agent said them (#351)", WpdCameraAgentProtocolV3Tests.OneCameraResultsAreReadAsTheAgentSaidThemAsync),
     ("WPD dual v3 results of one camera broken in one place are violations (#351)", WpdCameraAgentProtocolV3Tests.BrokenOneCameraResultsAreViolationsAsync),
     ("WPD dual v3 results without the oneCamera field are as they were (#351)", WpdCameraAgentProtocolV3Tests.ResultsWithoutTheOneCameraFieldAreAsTheyWereAsync),

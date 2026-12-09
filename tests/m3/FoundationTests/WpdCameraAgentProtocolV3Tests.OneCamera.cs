@@ -274,6 +274,57 @@ static partial class WpdCameraAgentProtocolV3Tests
         return Task.CompletedTask;
     }
 
+    // The names in a button are counted at every start position, so names that overlap (CAM-CAM-A) are both counted. The table is the same
+    // as the one in the C++ codec's test (CheckOneCameraAnswer); only ASCII letters make a name, so characters that fold to an ASCII
+    // letter in another alphabet (U+212A, U+017F) are not part of one. Three cameras are registered so that CAM-C has a button.
+    public static Task OneCameraButtonNamesAreCountedAtEveryPositionAsync()
+    {
+        string[] three = ["CAM-A", "CAM-B", "CAM-C"];
+        (string Alias, string Button, bool Accepted)[] names =
+        [
+            ("CAM-C", "Placeholder CAM-CAM-A", false),
+            ("CAM-A", "Placeholder CAM-CAM-A", false),
+            ("CAM-C", "Placeholder cam-c only", false),
+            ("CAM-C", "Placeholder CAM-c only", false),
+            ("CAM-C", "Placeholder CAM- only", false),
+            ("CAM-C", "Placeholder CAM-7 only", false),
+            ("CAM-C", "Placeholder CAM-\u212A only", false),
+            ("CAM-C", "Placeholder CAM-\u017F only", false),
+            ("CAM-C", "Placeholder CAM-A CAM-C", false),
+            ("CAM-C", "Placeholder CAM-CAM-C", true),
+            ("CAM-C", "Placeholder CAM-C CAM-7", true),
+            ("CAM-C", "Placeholder CAM-C and CAM-", true),
+            ("CAM-C", "Placeholder CAM-C CAM-\u212A", true),
+            ("CAM-C", "Placeholder CAM-\u017F CAM-C", true),
+            ("CAM-C", "Placeholder \u212ACAM-C\u017F", true),
+            ("CAM-C", "CAM-C", true),
+        ];
+
+        foreach (var (alias, button, accepted) in names)
+        {
+            var payload = new JsonObject { ["cameras"] = new JsonArray(OneCameraButtonJson(alias, button)) };
+            try
+            {
+                if (accepted)
+                {
+                    var reply = WpdCameraAgentProtocolV3Codec.DeserializeOneCameraCaptureResponse(OneCameraAnswer(payload), OneCameraRequestId, three);
+                    Check.True(reply.Succeeded && reply.Value!.Buttons.Count == 1 && reply.Value.Buttons[0].Button == button, "The button is read.");
+                }
+                else
+                {
+                    Check.Throws<HardwareProtocolViolationException>(() =>
+                        WpdCameraAgentProtocolV3Codec.DeserializeOneCameraCaptureResponse(OneCameraAnswer(payload), OneCameraRequestId, three));
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HardwareProtocolViolationException)
+            {
+                throw new InvalidOperationException($"{alias} with '{button}' (accepted: {accepted}): {exception.Message}", exception);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
     // ---- the result -----------------------------------------------------------------------------------
 
     private static WpdV3Reply<WpdV3StateResult> ReadStateAnswer(string json) =>
