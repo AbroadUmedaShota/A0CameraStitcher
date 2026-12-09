@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
 #include <array>
 #include <cstdint>
@@ -437,22 +438,33 @@ inline constexpr std::string_view kNoCompositeRowKind = "noComposite";
 
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
-// that holds an alias and a word the text rules refuse give nothing. The alias is in the structured field of the result only.
+// that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed
+// sentence of the pipe (IsWpdAgentV3DisplayText: no alias, path, time with one digit before the colon, date or run id, and at most
+// 512 bytes), so a word that is fine alone but makes a row the pipe would refuse gives nothing as well. The alias is in the structured
+// field of the result only.
 [[nodiscard]] inline std::optional<std::vector<Row>> DescribeOneCameraResult(
     OneCameraResult reason, std::string_view camera_word) {
     if (!IsWpdAgentV2NonEmptyText(camera_word)) return std::nullopt;
     const std::string camera(camera_word);
+    std::vector<Row> rows;
     switch (reason) {
     case OneCameraResult::Saved:
-        return std::vector<Row>{{"result", camera + "だけを撮影して、原画像を保存しました"},
+        rows = std::vector<Row>{{"result", camera + "だけを撮影して、原画像を保存しました"},
             {kNoCompositeRowKind,
                 "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません"}};
+        break;
     case OneCameraResult::NoPhotograph:
-        return std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};
+        rows = std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};
+        break;
     case OneCameraResult::CaptureUncertain:
-        return std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした"}};
+        rows = std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした"}};
+        break;
     }
-    return std::nullopt;
+    if (rows.empty()) return std::nullopt;
+    for (const Row& row : rows) {
+        if (!IsWpdAgentV3DisplayText(row.text)) return std::nullopt;
+    }
+    return rows;
 }
 
 // The text of the button of the one-camera capture of a registered camera. It names the alias (the button is the one place where a person

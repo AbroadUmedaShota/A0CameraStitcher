@@ -29,6 +29,7 @@ using a0::phase0::experimental::IsWpdAgentV3Text;
 using a0::phase0::experimental::WpdAgentV2PositionWord;
 using a0::phase0::experimental::WpdAgentV2PositionWordKind;
 using a0::phase0::experimental::IsWpdAgentV2NonEmptyText;
+using a0::phase0::experimental::kWpdAgentMaxTextBytes;
 using a0::phase0::experimental::WpdAgentV2TextMentionsCameraAlias;
 
 struct FixtureReader {
@@ -547,6 +548,44 @@ void CheckOneCameraText() {
         for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
             Require(!text::DescribeOneCameraResult(reason, bad).has_value(), "a one-camera result accepted an invalid camera word");
         }
+    }
+
+    // A word that the text rules of the capture stage take, but that makes a row the rules of a displayed sentence of the pipe refuse,
+    // gives no sentence either. The first gate does not see these: the word alone is fine.
+    const auto repeated_kana = [](std::size_t count) {
+        std::string word;
+        for (std::size_t i = 0; i < count; ++i) word += "カ";  // three bytes
+        return word;
+    };
+    // A time with one digit before the colon: the rule of the pipe refuses it and the rule of the capture stage does not.
+    const std::string one_digit_time = "9:30のカメラ";
+    Require(IsWpdAgentV2NonEmptyText(one_digit_time) && !IsWpdAgentV3DisplayText(one_digit_time),
+        "the word with a one-digit time no longer shows the gap between the two rules");
+    // A word over 512 bytes: no row can hold it.
+    const std::string over_limit = repeated_kana(171);
+    Require(over_limit.size() == 513U, "the long word is not 513 bytes");
+    // A word under 512 bytes that is fine alone, whose row passes 512 bytes (about 480 bytes: every reason adds more than 32).
+    const std::string long_word = repeated_kana(160);
+    Require(IsWpdAgentV2NonEmptyText(long_word) && long_word.size() == 480U, "the long word is not a text of 480 bytes");
+    for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+        Require(!text::DescribeOneCameraResult(reason, one_digit_time).has_value(),
+            "a one-camera result accepted a word with a one-digit time");
+        Require(!text::DescribeOneCameraResult(reason, over_limit).has_value(), "a one-camera result accepted a word over 512 bytes");
+        Require(!text::DescribeOneCameraResult(reason, long_word).has_value(),
+            "a one-camera result accepted a word whose row passes 512 bytes");
+        // The edge of the row: the longest run of characters whose row still fits is a result, and one more character is not. The
+        // bytes of the sentence around the word are read from the result of a one-character word.
+        const auto probe = text::DescribeOneCameraResult(reason, repeated_kana(1));
+        Require(probe.has_value() && !probe->empty(), "a one-character camera word gave no sentence");
+        const std::size_t around = probe->front().text.size() - 3U;
+        const std::size_t fits = (kWpdAgentMaxTextBytes - around) / 3U;
+        const auto at_edge = text::DescribeOneCameraResult(reason, repeated_kana(fits));
+        Require(at_edge.has_value() && at_edge->front().text.size() <= kWpdAgentMaxTextBytes &&
+                at_edge->front().text.size() + 3U > kWpdAgentMaxTextBytes,
+            "the longest word whose row fits 512 bytes gave no sentence");
+        Require(IsWpdAgentV2NonEmptyText(repeated_kana(fits + 1U)), "the word one character over the edge is still a word the first gate takes");
+        Require(!text::DescribeOneCameraResult(reason, repeated_kana(fits + 1U)).has_value(),
+            "a one-camera result accepted a word whose row passes 512 bytes by one character");
     }
 
     // The reasons that both captures say go through DescribeResult. None of them says that the two photographs or the composite are
