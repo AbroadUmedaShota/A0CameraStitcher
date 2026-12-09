@@ -1001,9 +1001,13 @@ void TestSourceKeepsTheValueApartFromEveryDecision(const fs::path& root) {
             "FinishCapture only hands the sources to the board: " + line);
     }
     // The capture: only the end of RunWpdAgentStillCapture, inside the branch of a complete and published pair, makes the sources; the
-    // composite, its record, the capture of the pair and the refusals never name the tilt.
+    // composite, its record, the capture of the pair and the refusals never name the tilt. The same holds for the transaction that the pair
+    // and the one-camera capture share (CaptureStillTransaction, where the body of CapturePair lives), for the entrance of one body
+    // (CaptureOne) and for the one-camera capture itself (RunWpdAgentStillCaptureOne): a one-camera capture measures no tilt.
     const auto capture = text_of("wpd_camera_agent_v3_capture.hpp");
-    for (const char* signature : {"inline void AddComposite(", "inline void Compose(", "inline VerifiedStillPair CapturePair(", "inline ResultReason CompositionRefusal("}) {
+    for (const char* signature : {"inline void AddComposite(", "inline void Compose(", "inline VerifiedStillPair CapturePair(", "inline ResultReason CompositionRefusal(",
+            "inline VerifiedStillPair CaptureStillTransaction(", "inline VerifiedStillPair CaptureOne(",
+            "inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne("}) {
         const auto body = FunctionText(capture, signature);
         Check(!body.empty(), std::string("the capture still has ") + signature);
         Check(!MentionsTheTilt(body), std::string("the capture of the pair does not name the tilt: ") + signature);
@@ -1015,6 +1019,16 @@ void TestSourceKeepsTheValueApartFromEveryDecision(const fs::path& root) {
     Check(made != std::string::npos && run.find(made_by, made + 1) == std::string::npos, "the sources are made once, at the end of the capture");
     const auto branch_at = run.rfind(branch, made);
     Check(branch_at != std::string::npos && made - branch_at < 400, "the sources are made only for a pair that is complete and published");
+    // The sources are made in one place of the whole header, and the shared transaction and the one-camera path do not make them.
+    std::size_t makers = 0;
+    for (auto at = capture.find("MatTiltSourcesOf("); at != std::string::npos; at = capture.find("MatTiltSourcesOf(", at + 1)) ++makers;
+    Check(makers == 1, "the capture header calls MatTiltSourcesOf once, in RunWpdAgentStillCapture");
+    for (const char* signature : {"inline VerifiedStillPair CapturePair(", "inline VerifiedStillPair CaptureStillTransaction(", "inline VerifiedStillPair CaptureOne(",
+            "inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne("}) {
+        const auto body = FunctionText(capture, signature);
+        Check(!body.empty(), std::string("the capture still has ") + signature);
+        Check(body.find("MatTiltSourcesOf(") == std::string::npos, std::string("the capture makes no tilt sources here: ") + signature);
+    }
     // The parts that decide the composite, the position, the registration, the hold and the settings do not know the board.
     for (const char* name : {"live_registration_runtime.hpp", "live_placement.hpp", "agent_stage2_composite.hpp", "agent_stage2_condition.hpp", "agent_stage2_hand.hpp",
             "pair_review_registration.hpp", "wpd_product_capture_gate.hpp", "camera_hold.hpp", "capture_hold_signals.hpp", "wpd_camera_agent_v3_press_judge.hpp",

@@ -250,6 +250,7 @@ const char* PurposeName(WpdAgentCapturePurpose purpose) {
     case WpdAgentCapturePurpose::calibration_mat: return "calibration mat";
     case WpdAgentCapturePurpose::calibration_drawing: return "calibration drawing";
     case WpdAgentCapturePurpose::calibration_decided: return "calibration decided";
+    case WpdAgentCapturePurpose::one_camera: return "one camera";
     }
     return "?";
 }

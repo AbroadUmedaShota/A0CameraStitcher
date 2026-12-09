@@ -207,6 +207,31 @@ inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
     (void)ApplyCaptureRecordToLive(&runtime, record);
 }
 
+// The end of a capture's job, run by the host before Live View can start again: the stage 2 session closes its still, and the frozen runtime
+// (when the freeze gave one) takes the verified review of a pair capture (ShouldApplyVerifiedReview) or ends its capture for every other
+// purpose, so a calibration shot and a one-camera capture never give the live view a position corrected from their photos.
+template<class Stage2Session, class RuntimePtr, class Review>
+inline void FinishProductCapture(Stage2Session& stage, const RuntimePtr& frozen_runtime, const std::optional<Review>& verified_review,
+    WpdAgentCapturePurpose purpose) {
+    stage.EndStillClose();
+    if (!frozen_runtime) return;
+    try {
+        if (ShouldApplyVerifiedReview(purpose) && verified_review) ApplyVerifiedReview(*frozen_runtime, *verified_review);
+        else frozen_runtime->EndCapture();
+    } catch (...) {
+        frozen_runtime->EndCapture();
+        throw;
+    }
+}
+
+// The row that says how many presses of the hand that were waiting when the capture froze were dropped (the capture is taken without them).
+// Added to the result of a capture when the room of the rows allows it; a failure to make the row changes nothing of the result.
+inline void AddUnenteredPressRow(WpdAgentStillCaptureCompletion& completion, unsigned unentered) {
+    if (unentered == 0 || completion.result.rows.size() >= kWpdAgentV3MaxRows) return;
+    try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
+    catch (...) {}
+}
+
 // The three boundaries of the tilt against the mat (display only; the session never lets the value decide anything). The measuring reads the
 // verified original again as it is stored, checked against the size and the SHA-256 the capture recorded, and measures it with the profile of
 // its camera by the component the development preview uses; a file that cannot be read or does not match its record throws, and the board says
@@ -228,25 +253,34 @@ inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& bounda
     };
 }
 
-// The freezing of a pair capture: the frozen view of the session, the request of `purpose` and the job that the session runs and finishes.
-// The same for every purpose (the capture path does not change for a calibration shot). Only a pair capture gives its verified review to
-// the frozen runtime (ShouldApplyVerifiedReview); for every other purpose the frozen runtime ends its capture at the finish.
-template<class Stage2Session, class ReadRegistration, class MapDigest>
-[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCapture(Stage2Session& stage, const record_store::RunId& id,
-    const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial,
-    WpdAgentCapturePurpose purpose, const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
+// The freezing of a capture: the frozen view that `freeze_view` gives for the serial the person saw, the request of `purpose` and the job
+// that the session runs and finishes. The same for every purpose (the capture path does not change for a calibration shot). Only a pair
+// capture gives its verified review to the frozen runtime (ShouldApplyVerifiedReview); for every other purpose the frozen runtime ends its
+// capture at the finish. A one-camera capture (`purpose` one_camera, `one_camera_target` 0 or 1) runs RunWpdAgentStillCaptureOne and
+// applies no photo correction at its finish. `freeze_view` is the stage 2 session's freeze for the kind of capture (FreezeStillView for a
+// pair, the calibration and the one-camera capture with the entrance that the session gives each), so that this function does not take the
+// live position machine in a way of its own.
+template<class Stage2Session, class FreezeView, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCaptureWith(Stage2Session& stage, const FreezeView& freeze_view,
+    const record_store::RunId& id, const std::vector<std::string>& aliases, std::string_view digest,
+    WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial, WpdAgentCapturePurpose purpose, int one_camera_target,
+    const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
     const ReadRegistration& read_registration, const MapDigest& map_digest) {
     if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return std::nullopt;
+    if (IsOneCameraCapture(purpose) != (one_camera_target == 0 || one_camera_target == 1)) return std::nullopt;
     const auto registered = read_registration();
     if (!registered || registered->map_sha256 != digest) return std::nullopt;
-    auto view = stage.FreezeStillView(seen_serial);
+    auto view = freeze_view(seen_serial);
     if (!view) return std::nullopt;
     const auto frozen_runtime = view->runtime;
     try {
-        auto setup = CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+        // A one-camera capture composes nothing, so it needs no drawn view or placement of the frozen view: its setup is empty.
+        auto setup = IsOneCameraCapture(purpose) ? WpdAgentStillCaptureSetup{}
+                                                 : CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
         // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
         setup.estimate_button = stage.EstimateConnected();
-        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose};
+        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,
+            one_camera_target};
         using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
         auto verified_review = std::make_shared<std::optional<Review>>();
         WpdAgentStillCaptureJob job;
@@ -273,30 +307,48 @@ template<class Stage2Session, class ReadRegistration, class MapDigest>
                 return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
                     [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
             };
-            auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
+            auto completion = IsOneCameraCapture(request.purpose) ? RunWpdAgentStillCaptureOne(request, io, root, holds, control)
+                                                                  : RunWpdAgentStillCapture(request, io, root, holds, control);
             if (result_transfer_failed) completion.may_restart = false;
-            if (unentered != 0 && completion.result.rows.size() < kWpdAgentV3MaxRows) {
-                try { completion.result.rows.push_back({"handNotice", LiveCaptureUnenteredAskText(unentered)}); }
-                catch (...) {}
-            }
+            AddUnenteredPressRow(completion, unentered);
             return completion;
         };
         job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {
-            stage.EndStillClose();
-            if (!frozen_runtime) return;
-            try {
-                if (ShouldApplyVerifiedReview(purpose) && *verified_review) ApplyVerifiedReview(*frozen_runtime, **verified_review);
-                else frozen_runtime->EndCapture();
-            } catch (...) {
-                frozen_runtime->EndCapture();
-                throw;
-            }
+            FinishProductCapture(stage, frozen_runtime, *verified_review, purpose);
         };
         return job;
     } catch (...) {
         if (frozen_runtime) frozen_runtime->EndCapture();
         throw;
     }
+}
+
+// The freezing of a pair capture or of a calibration shot: the stage 2 session's FreezeStillView. A one-camera purpose is refused here: its
+// freeze is FreezeProductOneCamera.
+template<class Stage2Session, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCapture(Stage2Session& stage, const record_store::RunId& id,
+    const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial,
+    WpdAgentCapturePurpose purpose, const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
+    const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    if (IsOneCameraCapture(purpose)) return std::nullopt;
+    return FreezeProductCaptureWith(stage, [&stage](std::uint32_t serial) { return stage.FreezeStillView(serial); }, id, aliases, digest,
+        deadline, seen_serial, purpose, -1, root, host, read_registration, map_digest);
+}
+
+// The freezing of a one-camera capture of body `target` (0 is CAM-A, 1 is CAM-B). `freeze_view` is the stage 2 session's freeze for it: it
+// gives the same view as FreezeStillView, and it does not stop the live position machine P (nothing of a one-camera capture is composed or
+// corrected from the photos); the presses that are waiting to be taken by hand are dropped and counted in `unentered_presses`. The finish
+// applies no verified review (ShouldApplyVerifiedReview is false for the purpose), and it ends the capture of the view's `runtime` when the
+// view has one, as it does for a calibration shot: a view of a freeze that did not begin a capture on P has no `runtime`, and then its
+// `drawn` and `grant` are not read either (the setup of a one-camera capture is empty). Nothing of the stage 2 session is called until a
+// boundary of the session gives this function its `freeze_view`.
+template<class Stage2Session, class FreezeView, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductOneCamera(Stage2Session& stage, const FreezeView& freeze_view,
+    const record_store::RunId& id, const std::vector<std::string>& aliases, std::string_view digest,
+    WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial, int target, const record_store::TrustedRecordRoot& root,
+    const WpdAgentProductStillHost& host, const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    return FreezeProductCaptureWith(stage, freeze_view, id, aliases, digest, deadline, seen_serial, WpdAgentCapturePurpose::one_camera,
+        target, root, host, read_registration, map_digest);
 }
 
 } // namespace wpd_agent_product_still_detail
