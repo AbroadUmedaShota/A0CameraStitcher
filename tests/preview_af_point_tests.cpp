@@ -277,6 +277,7 @@ void Conversion(){
 struct FakeBody {
     DWORD mode{0};DWORD response{0x2001};bool transport_failure{},command_failure{};
     bool ready_fails{};bool stop{};
+    bool completion_fails{}; // only the DeviceReady that is read for the completion after the send fails
     std::optional<PreviewAfBounds> bounds{PreviewAfBounds{1280,852,kT0}};
     Clock::time_point now{kT0+std::chrono::milliseconds(100)};
     Clock::time_point gate_now{kT0+std::chrono::milliseconds(100)};
@@ -284,7 +285,7 @@ struct FakeBody {
     std::vector<DWORD> sent;std::vector<DWORD> arguments;
     PreviewAfPointHooks Hooks(){
         PreviewAfPointHooks hooks;
-        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails;};
+        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails && !(completion_fails && completion);};
         hooks.read_focus_mode=[this]{++mode_reads;return mode;};
         hooks.bounds=[this]{return bounds;};
         hooks.now=[this]{return now;};
@@ -326,6 +327,14 @@ void Flow(){
     {
         FakeBody body;body.command_failure=true;const auto result=RunPreviewAfPoint(point,body.Hooks());
         CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && body.sent.size()==1 && body.ready_calls==1);
+    }
+    // A completion that cannot be established after the send leaves the result unknown, whether the body
+    // accepted or refused: nothing is sent again, and the caller stops the pair (as for the AF button).
+    for(DWORD code:{0x2001u,0xa00bu}){
+        FakeBody body;body.completion_fails=true;body.response=code;const auto result=RunPreviewAfPoint(point,body.Hooks());
+        CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && !result.ready_confirmed);
+        CHECK(body.sent.size()==1 && body.sent[0]==0x9205 && body.ready_calls==2 && result.command.mtp_response==code);
+        CHECK(LiveAfResultText(result)==L"AF枠の移動の結果が不明です。再送しません");
     }
     // The focus mode: AF-S and AF-F send; manual focus and the rest do not, and say why.
     for(DWORD mode:{0u,2u}){FakeBody body;body.mode=mode;CHECK(RunPreviewAfPoint(point,body.Hooks()).outcome==PreviewAfPointOutcome::Placed && body.sent.size()==1);}
@@ -371,11 +380,95 @@ void Flow(){
         bool only_af_point=true;for(auto opcode:body.sent)only_af_point=only_af_point && opcode==0x9205;CHECK(only_af_point);
     }
 }
+// The parts shared with the camera agent: the JPEG-pixel path of the operator screen and the sentences.
+void Shared(){
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    // A display pixel -> the JPEG pixel that holds its middle; the picture drawn at the JPEG's own size is the identity.
+    {
+        const LiveAfRect same{12,174,640,426};
+        const auto first=LiveAfJpegPixelFromDisplay(same,12,174,640,426),last=LiveAfJpegPixelFromDisplay(same,651,599,640,426);
+        CHECK(first && first->x==0 && first->y==0 && last && last->x==639 && last->y==425);
+        CHECK(!LiveAfJpegPixelFromDisplay(same,11,300,640,426) && !LiveAfJpegPixelFromDisplay(same,652,300,640,426));
+        CHECK(!LiveAfJpegPixelFromDisplay(same,300,173,640,426) && !LiveAfJpegPixelFromDisplay(same,300,600,640,426));
+        CHECK(!LiveAfJpegPixelFromDisplay(LiveAfRect{0,0,0,10},0,0,640,426) && !LiveAfJpegPixelFromDisplay(same,300,300,0,426));
+        // Shown at twice the size and at half the size: every display pixel lies in the JPEG.
+        const LiveAfRect twice{0,0,1280,852},half{0,0,320,213};
+        bool inside=true;
+        for(int x=0;x<1280;x+=7)for(int y=0;y<852;y+=5){const auto p=LiveAfJpegPixelFromDisplay(twice,x,y,640,426);
+            if(!p || p->x!=x/2 || p->y!=y/2)inside=false;}
+        for(int x=0;x<320;++x)for(int y=0;y<213;++y){const auto p=LiveAfJpegPixelFromDisplay(half,x,y,640,426);
+            if(!p || p->x<0 || p->x>=640 || p->y<0 || p->y>=426)inside=false;}
+        CHECK(inside);
+    }
+    // A JPEG pixel -> the header's space is the click conversion on a picture of the JPEG's size.
+    for(const auto& [x,y]:{std::pair{0,0},std::pair{320,213},std::pair{639,425},std::pair{10,400}}){
+        const auto a=LiveAfPointFromJpegPixel(640,426,x,y,h);
+        const auto b=LiveAfPointFromClick(LiveAfRect{0,0,640,426},x,y,h);
+        CHECK(a && b && *a==*b && a->width==1280 && a->height==852);
+    }
+    CHECK(!LiveAfPointFromJpegPixel(640,426,640,10,h) && !LiveAfPointFromJpegPixel(640,426,10,-1,h) && !LiveAfPointFromJpegPixel(0,426,0,0,h));
+    // The same pixel through the two steps and through the one step of the development preview agree to within a pixel.
+    {
+        const LiveAfRect shown{100,200,1280,852};
+        const auto step=LiveAfJpegPixelFromDisplay(shown,100+501,200+301,640,426);
+        const auto two=step?LiveAfPointFromJpegPixel(640,426,step->x,step->y,h):std::nullopt;
+        const auto one=LiveAfPointFromClick(shown,100+501,200+301,h);
+        CHECK(two && one && std::abs(static_cast<int>(two->x)-static_cast<int>(one->x))<=2 && std::abs(static_cast<int>(two->y)-static_cast<int>(one->y))<=2);
+    }
+    // The frame in the JPEG is the frame in a picture of the JPEG's size.
+    {
+        const auto in_jpeg=LiveAfFrameInJpeg(h,640,426);
+        const auto in_rect=LiveAfFrameInRect(h,LiveAfRect{0,0,640,426});
+        CHECK(in_jpeg && in_rect && in_jpeg->left==in_rect->left && in_jpeg->top==in_rect->top && in_jpeg->width==in_rect->width && in_jpeg->height==in_rect->height);
+        CHECK(in_jpeg->left==280 && in_jpeg->top==183 && in_jpeg->width==80 && in_jpeg->height==60);
+        CHECK(!LiveAfFrameInJpeg(h,0,426) && !LiveAfFrameInJpeg(h,640,0));
+    }
+    // The line under the picture: not read, unknown with its reason, the body's report, and the request while it is shown.
+    {
+        const auto t=kT0;
+        LiveAfState state;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠: 未取得");
+        state.frame_at=t;state.reject=D810AfReject::AspectMismatch;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠: 不明（縦横比がJPEGと合わないが使えません）");
+        state.frame=h;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠（本体の報告）: 中心 640,426 / 枠 160x120 / 合焦の印: あり（本体の報告）");
+        auto words=h;words.focus_mark=1;state.frame=words;
+        CHECK(LiveAfStatusText(state,t).find(L"合焦の印: なし")!=std::wstring::npos);
+        state.request=LiveAfMark{300,200,1280,852,t};
+        CHECK(LiveAfRequestVisible(state,t+std::chrono::seconds(9)) && !LiveAfRequestVisible(state,t+std::chrono::seconds(10)));
+        CHECK(LiveAfStatusText(state,t+std::chrono::seconds(1)).find(L" / 要求 300,200")!=std::wstring::npos);
+        CHECK(LiveAfStatusText(state,t+std::chrono::seconds(10)).find(L"要求")==std::wstring::npos);
+        state.request=LiveAfMark{300,200,1024,852,t}; // made in another space
+        CHECK(!LiveAfRequestVisible(state,t) && LiveAfStatusText(state,t).find(L"要求")==std::wstring::npos);
+    }
+    // The sentences of the results.
+    {
+        LiveAfResult result;
+        result.outcome=LiveAfOutcome::Placed;CHECK(LiveAfResultText(result)==L"AF枠の移動コマンド完了（緑の枠で位置を確認。AFは押していません）");
+        result.outcome=LiveAfOutcome::RefusedByBody;result.command.mtp_response=0xa00b;
+        CHECK(LiveAfResultText(result)==L"カメラが枠の移動を拒否: 0xA00B（本体のAFエリア設定を確認）");
+        result.outcome=LiveAfOutcome::Blocked;result.admission=LiveFocusAdmission::NeedsAfSwitch;
+        CHECK(LiveAfResultText(result)==L"本体・レンズのAF/MスイッチをAF側にしてください（MFのため枠は送りません）");
+        result.admission=LiveFocusAdmission::UnsupportedMode;CHECK(LiveAfResultText(result)==L"未対応のフォーカス設定です（枠は送りません）");
+        result.outcome=LiveAfOutcome::NotSent;result.not_sent=LiveAfNotSent::BoundsUnusable;
+        CHECK(LiveAfResultText(result)==L"AF枠の位置情報が古いため、枠は送りませんでした");
+        result.not_sent=LiveAfNotSent::BoundsChanged;CHECK(!LiveAfResultText(result).empty());
+        result.not_sent=LiveAfNotSent::Interrupted;CHECK(LiveAfResultText(result).empty());
+        CHECK(LiveAfRunningText()==L"AF枠を移動しています…" && LiveAfAcceptedText()==L"AF枠の移動を受け付けました…" &&
+            LiveAfHeaderUnknownText()==L"AF枠の位置が不明なため、枠は動かしません");
+    }
+    // The shared flow without a request builder is refused before anything is read or sent.
+    {
+        LiveAfHooks hooks;bool called=false;hooks.wait_ready=[&](DWORD*){called=true;return true;};
+        bool thrown=false;try{RunLiveAfArea(LiveAfPoint{10,10,100,100},hooks);}catch(const std::invalid_argument&){thrown=true;}
+        CHECK(thrown && !called);
+    }
+}
 }
 int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     // An exception inside a section is a failed check, not a crash.
-    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow}){
+    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared}){
         try{section();}catch(const std::exception& error){check(false,error.what());}
     }
     CoUninitialize();

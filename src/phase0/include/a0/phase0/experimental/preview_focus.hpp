@@ -1,4 +1,5 @@
 #pragma once
+#include "a0/phase0/experimental/live_af_area.hpp"
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
 #include <PortableDevice.h>
@@ -15,13 +16,8 @@ inline PreviewFocusAdmission AdmitPreviewFocusMode(PreviewFocusAction action,DWO
 inline constexpr DWORD PreviewFineFocusSteps=LiveFineFocusSteps;
 inline bool ValidPreviewFocusAction(PreviewFocusAction action){return ValidLiveFocusAction(action);}
 inline WpdValues BuildPreviewFocusRequest(PreviewFocusAction action){return BuildLiveFocusRequest(action);}
-// One AF frame position (#426), in the coordinate space of the frame header. The size of that space
-// travels with the position, so the worker can refuse it when the header changed after the click.
-struct PreviewAfPointRequest {
-    std::uint16_t x{},y{},width{},height{};
-    [[nodiscard]] bool Plausible()const{return width>=1 && height>=1 && width<=0x7fff && height<=0x7fff && x<width && y<height;}
-    bool operator==(const PreviewAfPointRequest&)const=default;
-};
+// One AF frame position (#426), in the coordinate space of the frame header (live_af_area.hpp).
+using PreviewAfPointRequest = LiveAfPoint;
 // Single pending action per camera. The worker is the sole command dispatcher.
 // Closing is sticky, so a late completion cannot re-enable a retired session.
 // An AF frame move shares the one slot with AF and fine drive: while any of them is pending or
