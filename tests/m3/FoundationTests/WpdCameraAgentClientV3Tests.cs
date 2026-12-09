@@ -132,6 +132,7 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.CameraSettings => client.CameraSettingsAsync(WpdCameraSettingsPresses.OpenPanel(), cancellationToken),
             WpdV3Press.Recalibration => client.RecalibrationAsync(WpdRecalibrationPresses.Open(), cancellationToken),
             WpdV3Press.MoveAfArea => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, cancellationToken),
+            WpdV3Press.CaptureOne => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 
@@ -187,6 +188,8 @@ static partial class WpdCameraAgentClientV3Tests
         yield return ("Recalibration", client => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open()));
         yield return ("afArea", client => ((IWpdAfAreaClient)client).ReadAfAreaAsync());
         yield return ("MoveAfArea", client => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls));
+        yield return ("oneCameraCapture", client => ((IWpdOneCameraClient)client).ReadOneCameraCaptureAsync());
+        yield return ("CaptureOne", client => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0));
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -895,14 +898,14 @@ static partial class WpdCameraAgentClientV3Tests
             requestTimeout: long5,
             pressTimeout: long5,
             stage3PressTimeout: quick,
-            quickCalls: ["CapturePair", "ReleaseCameraHold", "ApproveCaptureSettings", "Recalibration"]);
+            quickCalls: ["CapturePair", "ReleaseCameraHold", "ApproveCaptureSettings", "Recalibration", "CaptureOne"]);
         await CheckWaitsAsync(
             "hand step, return, state, pictures",
             requestTimeout: quick,
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea"]);
+                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea", "oneCameraCapture"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -985,6 +988,8 @@ static partial class WpdCameraAgentClientV3Tests
         "Recalibration" => ((IWpdCalibrationClient)client).RecalibrationAsync(WpdRecalibrationPresses.Open(), token),
         "afArea" => ((IWpdAfAreaClient)client).ReadAfAreaAsync(token),
         "MoveAfArea" => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, token),
+        "oneCameraCapture" => ((IWpdOneCameraClient)client).ReadOneCameraCaptureAsync(token),
+        "CaptureOne" => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, token),
         _ => throw new InvalidOperationException("No such call."),
     };
 

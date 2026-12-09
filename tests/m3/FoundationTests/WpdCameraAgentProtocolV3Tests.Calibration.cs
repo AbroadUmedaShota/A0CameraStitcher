@@ -125,7 +125,7 @@ static partial class WpdCameraAgentProtocolV3Tests
     public static Task RecalibrationNamesAndTablesAreTheNamesOfTheAgreementAsync()
     {
         // The three names of the frame's slots: the operations and the presses (the names of the first two of each pair are only
-        // names here; the operations and presses of the autofocus area and of the one-camera capture have no type yet).
+        // names here; the operations and presses of the autofocus area and of the one-camera capture have their own types).
         Check.Equal("afArea", WpdCameraAgentProtocolV3.Operations.AfArea);
         Check.Equal("calibration", WpdCameraAgentProtocolV3.Operations.Calibration);
         Check.Equal("oneCameraCapture", WpdCameraAgentProtocolV3.Operations.OneCameraCapture);
@@ -134,7 +134,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal("CaptureOne", WpdCameraAgentProtocolV3.PressNames.CaptureOne);
         Check.Equal("Calibration", WpdCameraAgentProtocolV3.ResultCodes.Calibration);
 
-        // The presses are outside the fixed table of seven, and only the recalibration has a press type so far.
+        // The presses are outside the fixed table of seven, and each has its own press type.
         foreach (var name in new[]
         {
             WpdCameraAgentProtocolV3.PressNames.MoveAfArea, WpdCameraAgentProtocolV3.PressNames.Recalibration, WpdCameraAgentProtocolV3.PressNames.CaptureOne,
@@ -145,7 +145,7 @@ static partial class WpdCameraAgentProtocolV3Tests
 
         Check.True(Enum.GetNames<WpdV3Press>().Contains("Recalibration"), "The recalibration has its press type.");
         Check.True(Enum.GetNames<WpdV3Press>().Contains("MoveAfArea"), "The autofocus area press has its press type (#426).");
-        Check.False(Enum.GetNames<WpdV3Press>().Contains("CaptureOne"), "The one-camera capture press has no type yet.");
+        Check.True(Enum.GetNames<WpdV3Press>().Contains("CaptureOne"), "The one-camera capture press has its press type (#351).");
         Check.False(Enum.GetNames<WpdV3Press>().Contains("Calibration"), "The calibration operation has no press.");
 
         // The refusal codes of the press are the seven of the pair capture, and the total of the codes stays 17.
