@@ -1504,7 +1504,13 @@ public:
                     return reply;
                 },
                 [this, index] { return opened[index]; },
-                [this, index] { opened[index] = false; ++closed[index]; return true; }};
+                [this, index] {
+                    opened[index] = false;
+                    ++closed[index];
+                    if (on_close) on_close(index);
+                    // The close of the session that exposes (the second one of a body) can be made to fail.
+                    return !(fail_capture_close[index] && opens[index][1] != 0);
+                }};
         };
     }
     OneCameraRig(const OneCameraRig&) = delete;
@@ -1533,9 +1539,12 @@ public:
     WpdAgentStillCaptureCompletion RunOne(int target, WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::one_camera) {
         last_run = NextRun();
         WpdAgentStillCaptureControl control;
+        running_control = &control;
         const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
             WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, purpose, target};
-        return RunWpdAgentStillCaptureOne(request, io, root, holds, control);
+        auto completion = RunWpdAgentStillCaptureOne(request, io, root, holds, control);
+        running_control = nullptr;
+        return completion;
     }
 
     WpdAgentStillCaptureCompletion RunPair() {
@@ -1580,6 +1589,9 @@ public:
     std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
     std::function<void(std::string_view)> on_line;
     std::function<void(std::size_t, ProductCaptureSession)> on_open;
+    std::function<void(std::size_t)> on_close;                // called when a body's session is closed
+    std::array<bool, 2> fail_capture_close{};                 // the close of the capture session of a body is not confirmed
+    WpdAgentStillCaptureControl* running_control{};           // the control of the capture that RunOne is running
     unsigned verified_reviews{};
     bool settings_hold{};
     std::string last_run;
@@ -1881,6 +1893,48 @@ void OneCameraHoldsStayWhereTheCaptureFailed() {
     }
 }
 
+// M1: the shutter was sent and the original was published, but the capture does not count it as saved: a stop request that came after the
+// shutter, or a close of the exposing session that was not confirmed. The result says it could not be confirmed (no image, the sentence of an
+// uncertain shot), not that no photograph was made; the shutter went out once; the original stays in the run's folder.
+void OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&, int)> arrange;
+    };
+    const std::vector<Case> cases{
+        {"a stop request after the shutter", [](OneCameraRig& rig, int target) {
+            rig.on_close = [&rig, target](std::size_t index) {
+                if (index == static_cast<std::size_t>(target) && rig.closed[index] == 2 && rig.running_control)
+                    rig.running_control->stop_requested.store(true);
+            };
+        }},
+        {"a close of the exposing session that is not confirmed", [](OneCameraRig& rig, int target) {
+            rig.fail_capture_close[target] = true;
+        }},
+    };
+    for (const auto& item : cases) {
+        for (const int target : {0, 1}) {
+            const int other = 1 - target;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            item.arrange(rig, target);
+            const auto done = rig.RunOne(target);
+            const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[target] + "/original.jpg");
+            Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 && TraceCount(rig.trace, "A:90c0") + TraceCount(rig.trace, "B:90c0") == 1,
+                item.what);
+            Check(fs::exists(original) && synthetic::ReadBytes(original) == rig.body[target].jpeg, item.what);
+            Check(done.one_camera && done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::uncertain &&
+                done.result.camera_side == WpdAgentV3CameraSide::Uncertain && !done.result.record.past_deadline && !done.may_restart, item.what);
+            Check(done.result.images.empty() && done.result.kind == WpdAgentV3ResultKind::None &&
+                done.result.choices == std::vector{WpdAgentV3Choice::Retake}, item.what);
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::CaptureUncertain)) &&
+                !HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::NoPhotograph)), item.what);
+            Check(!rig.opened[0] && !rig.opened[1], item.what);
+        }
+    }
+}
+
 // What a capture that cannot start sends: no command and no run for a target that is not 0 or 1 or for a purpose that is not a one-camera
 // one, and no command when the run's folder cannot be made.
 void OneCameraStartsOnlyWithAValidTargetAndRun() {
@@ -2041,6 +2095,7 @@ int main() {
         OneCameraRefusesWhereThePairRefuses();
         OneCameraApprovalIsCheckedBeforeItsFirstShutter();
         OneCameraHoldsStayWhereTheCaptureFailed();
+        OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain();
         OneCameraStartsOnlyWithAValidTargetAndRun();
         OneCameraFinishLeavesThePositionAlone();
         PairEntranceRefusesTheOneCameraPurpose();

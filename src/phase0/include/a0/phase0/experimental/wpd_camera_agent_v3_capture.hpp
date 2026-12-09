@@ -870,7 +870,13 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         // image column is what was published of the target, as for a pair.
         const bool in_folder = original.published && original.bytes >= 1 && original.bytes <= kWpdAgentV3MaxCounter;
         const bool saved = !uncertain && in_folder && StillOneShutterTargetCaptured(pair, target);
-        completion.one_camera->end = uncertain ? WpdAgentOneCameraEnd::uncertain
+        const bool past_deadline = shutter_sent && WpdAgentStillClock::now() >= request.deadline;
+        // The shutter was sent and the original is in the folder, but the capture does not count it as saved (a stop request or a session
+        // close that failed after the original was published): whether the shot ended cannot be told, so it is not said that no photograph
+        // was made. A deadline keeps its own reading below.
+        const bool unconfirmed_in_folder = shutter_sent && !uncertain && !saved && in_folder && !past_deadline;
+        const bool unconfirmed = uncertain || unconfirmed_in_folder;
+        completion.one_camera->end = unconfirmed ? WpdAgentOneCameraEnd::uncertain
             : saved ? WpdAgentOneCameraEnd::saved : WpdAgentOneCameraEnd::not_captured;
         bool hold_up = true;
         try {
@@ -880,10 +886,10 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         } catch (...) {}
         auto& result = completion.result;
         result.rows.clear();
-        if (shutter_sent && WpdAgentStillClock::now() >= request.deadline) {
+        if (past_deadline) {
             result.camera_side = CameraSide::Deadline;
             result.record.past_deadline = true;
-        } else if (uncertain) {
+        } else if (unconfirmed) {
             result.camera_side = CameraSide::Uncertain;
             failure = ResultReason::CaptureUncertain;
         } else if (saved) {
@@ -892,7 +898,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             result.camera_side = CameraSide::Failed;
             failure = ResultReason::NoPhotograph;
         }
-        if (in_folder && !uncertain) {
+        if (in_folder && !unconfirmed) {
             result.images.push_back({WpdAgentV3ImageRole::Original, aliases[target], original.sha256,
                 static_cast<std::uint32_t>(original.bytes)});
             result.kind = WpdAgentV3ResultKind::OriginalsOnly;

@@ -120,6 +120,7 @@ void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
     }
     CHECK(closed == Session::StillCloseProgress::closed);
     CHECK(!agent.session.CanFreezeStillView());
+    CHECK(!agent.session.CanFreezeStillViewOneCamera());   // Live is closed: no one-camera view either
     agent.session.EndStillClose();
     if (view->runtime) view->runtime->EndCapture();
 }
@@ -1513,8 +1514,12 @@ void OneCameraStops(const fs::path& folder) {
     PumpUntil(agent, [] { return false; }, 300);
     CHECK(encoder_calls == encoded);   // nothing is drawn from the old frame of B
     CHECK(!CompositeFrame(agent).has_value());
+    // The same two seconds guard the freeze of a still view, whole or of one camera: a frame of B that is too old refuses both.
+    CHECK(PumpUntil(agent, [&] { return !agent.session.CanFreezeStillViewOneCamera(); }, 10000));
+    CHECK(!agent.session.CanFreezeStillView() && !agent.session.FreezeStillViewOneCamera());
     world.hold_b = false;
     CHECK(PumpUntil(agent, [&] { return CompositeFrame(agent).has_value(); }, 10000));
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillViewOneCamera(); }, 10000));
     state = State(agent);
     CHECK(state.composite.status == WpdAgentV2CompositeStatus::Drawn && Row(state, "status") == nullptr);
     StopAndWait(agent);
