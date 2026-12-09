@@ -109,7 +109,8 @@ internal static partial class WpdCaptureStageContracts
             $"The size of the picture is only what the frame said {named}.");
     }
 
-    // The conversion of a click to a pixel of the JPEG is the one of the development window: the same inputs and answers are read by the C++ test.
+    // The conversion of a click to a pixel of the JPEG is fixed by a table that this test and the C++ test preview_af_point_tests both read
+    // (LiveAfJpegPixelFromDisplay). This test reads the C# side only; the table says nothing of the path a click takes in the development window.
     private static void AfClickPixelFollowsTheSharedTable()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "fixtures", "live-af-area", "jpeg-pixel-from-display.json");
@@ -146,20 +147,20 @@ internal static partial class WpdCaptureStageContracts
                     $"'{name}' is the pixel the table says, got {actual}.");
             }
 
-            // A picture laid out in the pixels of its own JPEG gives the same pixel from the position the window reads, whatever the
-            // fraction of the position.
-            if (width == jpegWidth && height == jpegHeight && left == 0 && top == 0)
+            // A picture drawn at the size of its own JPEG, wherever its origin is, gives the same pixel from the position the window reads
+            // (relative to the picture), whatever the fraction of the position. A click outside the picture is no pixel on both sides.
+            if (width == jpegWidth && height == jpegHeight)
             {
                 identityRows++;
                 foreach (var fraction in new[] { 0.0, 0.5, 0.999 })
                 {
-                    var fromPosition = WpdAfClickPixel.FromJpegPosition(clickX + fraction, clickY + fraction, jpegWidth, jpegHeight);
+                    var fromPosition = WpdAfClickPixel.FromJpegPosition(clickX - left + fraction, clickY - top + fraction, jpegWidth, jpegHeight);
                     Check.True(Equals(actual, fromPosition), $"'{name}' is the same from the position of the grid (fraction {fraction}).");
                 }
             }
         }
 
-        Check.True(identityRows >= 5, "The table has rows at the JPEG's own size.");
+        Check.True(identityRows >= 5, "The table has rows at the JPEG's own size, at the origin or away from it.");
 
         // The positions the window can report that are not a pixel of the picture.
         Check.True(WpdAfClickPixel.FromJpegPosition(-0.001, 5, 640, 424) is null, "Left of the picture.");
@@ -338,11 +339,27 @@ internal static partial class WpdCaptureStageContracts
             Check.True(!paneB.IsAfReportedVisible && !paneB.IsAfRequestedVisible, "A camera the Agent has no frame of shows no rectangle.");
             Check.Equal(busy.Cameras[1].ClickReason, paneB.AfClickReasonText);
 
-            // A rectangle is in pixels of the Agent's frame: on a picture of another size it is not drawn, and no click is taken there.
-            client.Answer = ready with { Cameras = ready.Cameras.Select(camera => camera with { FrameWidth = camera.FrameWidth + 1 }).ToArray() };
+            // A rectangle is in pixels of the Agent's frame: on a picture of another size it is not drawn. A click there is still taken and
+            // sent once, with the frame number of the entry and the size of the picture that was clicked; whether it applies, and the
+            // sentence that says so, are the Agent's.
+            var otherSize = ready with { Cameras = ready.Cameras.Select(camera => camera with { FrameWidth = camera.FrameWidth + 1 }).ToArray() };
+            client.Answer = otherSize;
             await AfPollAsync(client, stage);
             Check.True(!paneA.IsAfReportedVisible && !paneA.IsAfRequestedVisible, "A frame of another size draws no rectangle.");
-            Check.False(AfCanClick(stage, "CAM-A"), "A frame of another size takes no click.");
+            Check.True(paneA.IsAfPictureActive && paneA.PictureWidth == 640 && paneA.PictureHeight == 424, "The picture on screen keeps its own size.");
+            Check.True(otherSize.Cameras[0].FrameWidth != paneA.PictureWidth, "The entry is of another size than the picture.");
+            Check.True(AfCanClick(stage, "CAM-A", 320.5, 212.7), "A frame of another size still takes the click.");
+            Check.Equal(0, client.AfPresses.Count);
+            AfClick(stage, "CAM-A", 320.5, 212.7);
+            await System.Windows.Threading.Dispatcher.Yield();
+            Check.Equal(1, client.AfPresses.Count);
+            var otherSizePress = client.AfPresses[0];
+            Check.True(otherSizePress.CameraAlias == "CAM-A" && otherSizePress.SeenFrame == otherSize.Cameras[0].FrameNumber &&
+                       otherSizePress.FrameWidth == 640 && otherSizePress.FrameHeight == 424 && otherSizePress.X == 320 && otherSizePress.Y == 212,
+                "The press names the entry's frame number and the size of the picture clicked.");
+            Check.Equal(0, client.Calls.Count);
+            Check.True(!paneA.IsAfReportedVisible && !paneA.IsAfRequestedVisible, "The click draws no rectangle on a picture of another size.");
+            Check.False(AfCanClick(stage, "CAM-A", 100, 100), "No second click before the Agent's next state.");
 
             // The answer is dropped with the picture: the Agent's next frame that is not a picture the screen holds leaves nothing behind.
             client.Answer = ready;
@@ -437,10 +454,30 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(0, paneSource.Split("MoveAfAreaAsync(").Length - 1);
         Check.Equal(0, windowSource.Split("MoveAfAreaAsync(").Length - 1);
         Check.Equal(1, windowSource.Split("AfClickCommand.Execute(").Length - 1);
-        foreach (var source in new[] { stageSource, paneSource, windowSource })
-        {
-            Check.False(source.Contains("DispatcherTimer", StringComparison.Ordinal), "No timer sends or retries an AF area press.");
-        }
+        // No timer sends or retries an AF area press. The stage and the pane hold no timer at all. The window holds one for another purpose
+        // (the lifetime monitor of the dual binding host), so its source is read in two parts: the AF area section holds none, and the
+        // handler of that timer does not reach the AF click.
+        Check.False(stageSource.Contains("DispatcherTimer", StringComparison.Ordinal), "The stage holds no timer that could send or retry an AF area press.");
+        Check.False(paneSource.Contains("DispatcherTimer", StringComparison.Ordinal), "The pane holds no timer that could send or retry an AF area press.");
+        const string AfSectionStart = "// ---- the AF area move";
+        const string AfSectionEnd = "private bool ConfirmWpdCaptureOperation(";
+        var sectionStart = windowSource.IndexOf(AfSectionStart, StringComparison.Ordinal);
+        var sectionEnd = windowSource.IndexOf(AfSectionEnd, StringComparison.Ordinal);
+        Check.True(sectionStart >= 0 && sectionEnd > sectionStart, "The AF area section of the window is found.");
+        var afSection = windowSource[sectionStart..sectionEnd];
+        Check.False(afSection.Contains("DispatcherTimer", StringComparison.Ordinal), "The AF area section of the window holds no timer.");
+        Check.True(afSection.Contains("AfClickCommand.Execute(", StringComparison.Ordinal), "The AF click is sent from the AF area section.");
+
+        const string TickHandlerStart = "private async void OnDualBindingHostLifetimeMonitorTick(";
+        var tickStart = windowSource.IndexOf(TickHandlerStart, StringComparison.Ordinal);
+        Check.True(tickStart >= 0, "The tick handler of the window's timer is found.");
+        var tickEnd = windowSource.IndexOf("\n    }", tickStart, StringComparison.Ordinal);
+        Check.True(tickEnd > tickStart, "The end of the tick handler is found.");
+        var tickHandler = windowSource[tickStart..tickEnd];
+        Check.False(tickHandler.Contains("AfClick", StringComparison.Ordinal) || tickHandler.Contains("MoveAfArea", StringComparison.Ordinal),
+            "The window's timer tick does not reach the AF area press.");
+        Check.Equal(1, windowSource.Split(".Tick +=").Length - 1);
+        Check.Equal(1, windowSource.Split("new DispatcherTimer(").Length - 1);
 
         Console.WriteLine("  wpd-af-area one click is one press");
     }
