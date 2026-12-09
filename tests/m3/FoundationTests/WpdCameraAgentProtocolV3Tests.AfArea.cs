@@ -146,6 +146,16 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Throws<ArgumentOutOfRangeException>(() => WpdAfAreaPresses.Click(camera, 0, -1));
         var noFrame = camera with { FrameNumber = 0, FrameWidth = 0, FrameHeight = 0, ClickAllowed = false, ClickReason = "Placeholder" };
         Check.Throws<InvalidOperationException>(() => WpdAfAreaPresses.Click(noFrame, 0, 0));
+
+        // A picture of another size than the entry's: the press carries the entry's frame number and the size of the picture clicked.
+        var otherSize = WpdAfAreaPresses.Click(camera, 320, 212, 300, 210);
+        Check.True(otherSize.CameraAlias == camera.Alias && otherSize.SeenFrame == camera.FrameNumber &&
+                   otherSize.FrameWidth == 320 && otherSize.FrameHeight == 212 && otherSize.X == 300 && otherSize.Y == 210,
+            "The press of a picture of another size names the picture's own size.");
+        Check.Equal(press, WpdAfAreaPresses.Click(camera, camera.FrameWidth, camera.FrameHeight, 300, 210));
+        Check.Throws<ArgumentOutOfRangeException>(() => WpdAfAreaPresses.Click(camera, 320, 212, 320, 0));
+        Check.Throws<ArgumentOutOfRangeException>(() => WpdAfAreaPresses.Click(camera, 320, 212, 0, 212));
+        Check.Throws<InvalidOperationException>(() => WpdAfAreaPresses.Click(noFrame, 320, 212, 0, 0));
         return Task.CompletedTask;
     }
 

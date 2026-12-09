@@ -32,8 +32,9 @@ internal static class WpdAfActivationClick
 /// <summary>
 /// Which pixel of a frame's JPEG a click on its picture hits (#351, #426). The rounding is the one of
 /// <c>LiveAfJpegPixelFromDisplay</c> in <c>src/phase0/include/a0/phase0/experimental/live_af_area.hpp</c>: the pixel that holds the middle of
-/// the clicked display pixel, computed in whole numbers, so that a click gives the same pixel in the development window and in this app. The
-/// table <c>tests/fixtures/live-af-area/jpeg-pixel-from-display.json</c> holds the same inputs and answers for both.
+/// the clicked display pixel, computed in whole numbers. The table <c>tests/fixtures/live-af-area/jpeg-pixel-from-display.json</c> holds the
+/// same inputs and answers for that function and for this one, so the expression is fixed on both sides. The table does not say which path
+/// a click takes in the development window.
 /// </summary>
 internal static class WpdAfClickPixel
 {

@@ -94,12 +94,24 @@ public static class WpdAfAreaPresses
     public static WpdV3AfAreaPress Click(WpdV3AfAreaCamera camera, int x, int y)
     {
         ArgumentNullException.ThrowIfNull(camera);
+        return Click(camera, camera.FrameWidth, camera.FrameHeight, x, y);
+    }
+
+    /// <summary>
+    /// The press of a click at the pixel (<paramref name="x"/>, <paramref name="y"/>) of a picture of <paramref name="frameWidth"/> by
+    /// <paramref name="frameHeight"/> pixels, the size of the picture that was on the screen when the click was made. It carries the
+    /// number of the frame of <paramref name="camera"/> and the size of that picture as they are; whether the picture is still the
+    /// Agent's newest frame is the Agent's to judge, not the screen's.
+    /// </summary>
+    public static WpdV3AfAreaPress Click(WpdV3AfAreaCamera camera, int frameWidth, int frameHeight, int x, int y)
+    {
+        ArgumentNullException.ThrowIfNull(camera);
         if (!camera.ClickAllowed || camera.FrameNumber < 1)
         {
             throw new InvalidOperationException("The camera does not allow a click.");
         }
 
-        if (x < 0 || y < 0 || x >= camera.FrameWidth || y >= camera.FrameHeight)
+        if (x < 0 || y < 0 || x >= frameWidth || y >= frameHeight)
         {
             throw new ArgumentOutOfRangeException(nameof(x), "The pixel is outside the frame.");
         }
@@ -108,8 +120,8 @@ public static class WpdAfAreaPresses
         {
             CameraAlias = camera.Alias,
             SeenFrame = camera.FrameNumber,
-            FrameWidth = camera.FrameWidth,
-            FrameHeight = camera.FrameHeight,
+            FrameWidth = frameWidth,
+            FrameHeight = frameHeight,
             X = x,
             Y = y,
         };

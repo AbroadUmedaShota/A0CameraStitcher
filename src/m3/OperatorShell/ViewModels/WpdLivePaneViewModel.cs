@@ -149,7 +149,8 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     /// <summary>The height of the JPEG on screen, in its own pixels. 0 without a picture.</summary>
     public int PictureHeight => _pictureHeight;
 
-    // The rectangles and a click are in pixels of the Agent's frame; they belong to the picture on screen only when it has the same size.
+    // The rectangles are in pixels of the Agent's frame; they belong to the picture on screen only when it has the same size. A click is
+    // not held to that: it is sent with the size of the picture that was clicked, and the Agent decides whether it still applies.
     private bool AfEntryMatchesPicture => IsAfPictureActive && _afArea!.FrameNumber > 0 &&
         _afArea.FrameWidth == _pictureWidth && _afArea.FrameHeight == _pictureHeight;
 
@@ -178,12 +179,16 @@ public sealed class WpdLivePaneViewModel : ObservableObject
 
     public bool IsAfClickReasonVisible => AfClickReasonText.Length > 0;
 
-    /// <summary>True when the Agent allows a click on this picture and the picture is the size the Agent measured.</summary>
-    internal bool HasClickableAfEntry => AfEntryMatchesPicture && _afArea!.ClickAllowed;
+    /// <summary>
+    /// True when the Agent allows a click on this camera's picture and a picture is on screen. The picture need not be the size the Agent
+    /// measured: a click on a picture of another size is sent as it is, and the Agent refuses to send it to the body with its own sentence.
+    /// </summary>
+    internal bool HasClickableAfEntry => IsAfPictureActive && _afArea!.FrameNumber > 0 && _afArea.ClickAllowed;
 
     /// <summary>
     /// The press of a click at a position of the picture (in JPEG pixels), or null when the Agent does not take a click on this picture or the
-    /// position is outside it. The press is made from the entry that is on the screen, as the Agent's own rule says.
+    /// position is outside it. The press is made from the entry that is on the screen, as the Agent's own rule says, with the size of the
+    /// picture on the screen.
     /// </summary>
     internal WpdV3AfAreaPress? TryMakeAfPress(double x, double y)
     {
@@ -194,7 +199,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
 
         try
         {
-            return WpdAfAreaPresses.Click(_afArea!, pixel.X, pixel.Y);
+            return WpdAfAreaPresses.Click(_afArea!, _pictureWidth, _pictureHeight, pixel.X, pixel.Y);
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
         {
@@ -211,8 +216,8 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         rect is null ? default : new WpdAfRectView(rect.X, rect.Y, rect.Width, rect.Height);
 
     /// <summary>
-    /// Takes the Agent's entry for this camera. It is kept only with a picture on screen; the rectangles are drawn and a click is taken only
-    /// when the picture is the size the Agent measured.
+    /// Takes the Agent's entry for this camera. It is kept only with a picture on screen; the rectangles are drawn only when the picture is
+    /// the size the Agent measured; a click is taken whatever the size and the Agent judges it.
     /// </summary>
     internal void ApplyAfArea(WpdV3AfAreaCamera? entry)
     {
