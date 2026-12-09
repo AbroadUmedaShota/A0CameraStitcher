@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace a0::phase0::experimental;
@@ -977,6 +978,27 @@ struct AfWorker {
     std::vector<std::string> sent;
     std::optional<LiveAfResult> result;
     std::optional<ProductLiveAfAreaEnd> end;
+    // What a camera keeps about the AF frame (the newest frame stored and the record of the last click), and the surface of a camera that the
+    // entrance of a press reads (ReserveProductLiveAfAreaOn).
+    std::optional<ProductLiveAfAreaFrame> newest;
+    ProductLiveAfAreaRecord record;
+    ProductLiveFocusTurn& FocusTurn() { return turn; }
+    ProductLiveAfAreaKept AfAreaView() {
+        ProductLiveAfAreaKept kept;
+        kept.newest = newest;
+        if (newest) {
+            kept.frame = newest->header;
+            kept.frame_at = newest->at;
+        }
+        kept.request = record.request;
+        kept.result = record.result;
+        kept.end = record.end;
+        kept.notice = record.notice;
+        return kept;
+    }
+    ProductLiveAfAreaMarked AfAreaMark(const LiveAfPoint& point, Time now) { return record.Mark(point, now); }
+    void AfAreaUnmark(const ProductLiveAfAreaMarked& marked) { record.Unmark(marked); }
+    void AfAreaNotice(const std::wstring& text, bool forget_request) { record.Notice(text, forget_request); }
     // ProductLiveFocusWorker
     std::optional<DWORD> FocusReady(Time) { return 0x2001; }
     DWORD FocusMode(Time) { return mode; }
@@ -1014,8 +1036,12 @@ struct AfWorker {
         result = value;
         end = how;
         ++finished;
+        record.Finished(value, how);
     }
-    void AfAreaStopPair() { ++stops; }
+    void AfAreaStopPair() {
+        ++stops;
+        record.Uncertain();
+    }
     bool AfAreaStopping() const { return stopping; }
     void AfAreaBetweenFrames() { (void)ProductLiveAfAreaStep(turn, *this); }
 };
@@ -1035,11 +1061,24 @@ static_assert(ProductLiveFocusWorker<AfWorker> && ProductLiveAfAreaWorker<AfWork
 static_assert(ProductLiveFocusWorker<FocusOnlyWorker> && !ProductLiveAfAreaWorker<FocusOnlyWorker>);
 
 const ProductLiveAfAreaSpot kSpot{600, 400, 1280, 852};
+// The header of the newest frame of the rig: the picture 1280x852 in the space of the header, the AF frame 160x120 around (640, 426), and the
+// JPEG of the frame is 640x426 pixels.
+D810AfHeader RigHeader() {
+    D810AfHeader header;
+    header.image_width = 1280;
+    header.image_height = 852;
+    header.frame_width = 160;
+    header.frame_height = 120;
+    header.center_x = 640;
+    header.center_y = 426;
+    return header;
+}
 // A started gate, its turn with one decoded frame, and a worker whose header space is the spot's.
 struct AfRig {
     AfRig() : worker(gate, turn) {
         StartUp(gate);
         worker.bounds = LiveAfBounds{kSpot.width, kSpot.height, Clock::now()};
+        worker.newest = ProductLiveAfAreaFrame{5, 640, 426, RigHeader(), Clock::now()};
         check(turn.BeginFrame(), "a frame");
         turn.EndFrame(Clock::now());
     }
@@ -1384,6 +1423,9 @@ void AfAreaAgreesWithTheDevelopmentFlow() {
         w.transport_failure = c.transport_failure;
         w.fail_ready_at = c.completion_fails ? 2 : 0;
         w.bounds = bounds;
+        // The mark is set before the move is reserved, as the development window does.
+        (void)w.AfAreaMark(LiveAfPoint{static_cast<std::uint16_t>(kSpot.x), static_cast<std::uint16_t>(kSpot.y),
+            static_cast<std::uint16_t>(kSpot.width), static_cast<std::uint16_t>(kSpot.height)}, Clock::now());
         check(rig.Reserve(), c.name);
         w.AfAreaBetweenFrames();
         check(w.result.has_value(), c.name);
@@ -1395,10 +1437,219 @@ void AfAreaAgreesWithTheDevelopmentFlow() {
         check(w.ready_calls == dev_ready && w.mode_reads == dev_modes, "the same order on the body: DeviceReady, mode, request, DeviceReady");
         check((w.stops == 1) == (dev.outcome == LiveAfOutcome::Uncertain), "the pair stops exactly when the result is not known");
         check(rig.turn.AfAreaRefused() == (dev.outcome == LiveAfOutcome::RefusedByBody), "the refusal is recorded exactly when the body refused");
+        // The red mark of the click stays only while the move is placed (DevPreviewCamera::ApplyAfPoint forgets it for every other outcome).
+        const bool placed = dev.outcome == LiveAfOutcome::Placed;
+        const auto kept = w.AfAreaView();
+        check(kept.request.has_value() == placed, "the red mark stays exactly when the move was placed");
+        check(ProductLiveAfAreaRequestShown(kept, false) == placed, "and is shown exactly then");
+        check(ProductLiveAfAreaRequestShown(kept, true) == placed, "a move that did not end placed has no mark to show, running or not");
     }
 }
 
-// T1 and T2: a click on the JPEG of a frame, in the space of that frame's header; and the frame cut to the picture.
+// The red mark after a move that never ran: a reservation that the turn dropped is no placed move, so it shows nothing (the development
+// window has no such drop; its mark is kept for a placed move only). A click that was not reserved gives back what it replaced.
+void AfAreaRedMarkAfterADrop() {
+    const LiveAfPoint point{static_cast<std::uint16_t>(kSpot.x), static_cast<std::uint16_t>(kSpot.y), static_cast<std::uint16_t>(kSpot.width),
+        static_cast<std::uint16_t>(kSpot.height)};
+    {   // Dropped by a failed frame transfer.
+        AfRig rig;
+        check(rig.turn.BeginFrame(), "a transfer");
+        (void)rig.worker.AfAreaMark(point, Clock::now());
+        check(rig.Reserve(), "the move waits for the END of the transfer");
+        const auto running = rig.worker.AfAreaView();
+        check(ProductLiveAfAreaRequestShown(running, rig.turn.View(Clock::now()).af_area), "the mark is shown while the move waits");
+        rig.turn.EndFrame(std::nullopt);
+        check(rig.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::NotSent && rig.worker.finished == 0, "the transfer failed: dropped, nothing ran");
+        check(!ProductLiveAfAreaRequestShown(rig.worker.AfAreaView(), rig.turn.View(Clock::now()).af_area), "a dropped move shows no mark");
+    }
+    {   // Dropped because the reservation was past its deadline when the worker came to it.
+        AfRig old;
+        const auto past = Clock::now() - std::chrono::seconds(11);
+        check(old.turn.BeginFrame(), "a frame");
+        old.turn.EndFrame(past);
+        (void)old.worker.AfAreaMark(point, past);
+        check(old.turn.ReserveAfArea(kSpot, false, false, past), "reserved at the time of that frame");
+        check(old.Step() && old.worker.finished == 0, "dropped without a run");
+        check(!ProductLiveAfAreaRequestShown(old.worker.AfAreaView(), false), "a move past its deadline shows no mark");
+    }
+    {   // A move that ended NotSent through the run itself (nothing was sent).
+        AfRig rig;
+        (void)rig.worker.AfAreaMark(point, Clock::now());
+        check(rig.Reserve(), "reserved");
+        const auto end = rig.turn.RunAfAreaReservation([&](const ProductLiveAfAreaSpot&, Time, auto) { return ProductLiveAfAreaEnd::NotSent; },
+            [] { check(false, "a known result stops nothing"); });
+        check(end == ProductLiveAfAreaEnd::NotSent && !ProductLiveAfAreaRequestShown(rig.worker.AfAreaView(), false), "a run that sent nothing shows no mark");
+    }
+    {   // Not reserved: the click gives back the mark, the result and the end that it replaced.
+        AfRig rig;
+        auto& w = rig.worker;
+        const LiveAfPoint first{10, 20, 1280, 852}, second{30, 40, 1280, 852};
+        (void)w.AfAreaMark(first, Clock::now());
+        check(rig.Reserve(ProductLiveAfAreaSpot{10, 20, 1280, 852}), "the first click");
+        w.AfAreaBetweenFrames();
+        const auto before = w.AfAreaView();
+        check(before.request && before.request->x == 10 && before.end == ProductLiveAfAreaEnd::Placed, "placed");
+        const auto marked = w.AfAreaMark(second, Clock::now() + std::chrono::milliseconds(1));
+        const auto during = w.AfAreaView();
+        check(during.request && during.request->x == 30 && !during.result && !during.end, "the second click takes the mark and clears the result");
+        w.AfAreaUnmark(marked);
+        const auto after = w.AfAreaView();
+        check(after.request && after.request->x == 10 && after.request->at == before.request->at && after.end == ProductLiveAfAreaEnd::Placed &&
+            after.result && after.result->outcome == LiveAfOutcome::Placed, "not reserved: the mark, the result and the end come back");
+        // A move that ended between the mark and the give back keeps its own result.
+        const auto marked_again = w.AfAreaMark(second, Clock::now() + std::chrono::milliseconds(2));
+        w.AfAreaFinished(LiveAfResult{LiveAfOutcome::RefusedByBody}, ProductLiveAfAreaEnd::Refused);
+        w.AfAreaUnmark(marked_again);
+        const auto late = w.AfAreaView();
+        check(!late.request && late.end == ProductLiveAfAreaEnd::Refused && late.result && late.result->outcome == LiveAfOutcome::RefusedByBody,
+            "a result that arrived since is not overwritten, and a refused move has no mark");
+    }
+}
+
+using UnsignedPair = std::pair<std::uint32_t, std::uint32_t>;
+
+// The development window's answer to a click whose header is old, or of another size: the shared flow finds the space unusable and sends
+// nothing. Its sentence is what the operator screen must say too.
+LiveAfResult DevelopmentNotSentFor(const LiveAfBounds& bounds) {
+    PreviewAfPointHooks hooks;
+    hooks.wait_ready = [](DWORD* completion) {
+        if (completion) *completion = 0x2001;
+        return true;
+    };
+    hooks.read_focus_mode = [] { return 0U; };
+    hooks.bounds = [&] { return std::optional<LiveAfBounds>{bounds}; };
+    hooks.now = [] { return LiveAfClock::now(); };
+    hooks.stopping = [] { return false; };
+    hooks.send = [](IPortableDeviceValues*) -> WpdLiveViewExchange {
+        check(false, "the development window sends nothing for a header that is old or of another size");
+        return {E_FAIL, nullptr};
+    };
+    return RunPreviewAfPoint(PreviewAfPointRequest{600, 400, 1280, 852}, hooks);
+}
+
+// H1: the press of one click on the camera's newest frame, as the development window reads a click: the newest header converts it, whatever
+// frame number the click names; an old header, another size and an unknown header send nothing and give the window's sentence.
+void AfAreaPressOfAClick() {
+    const auto header = RigHeader();
+    const auto point = LiveAfPointFromClick(LiveAfRect{0, 0, 640, 426}, 320, 213, header);   // the development window's position
+    check(point.has_value(), "the development window's position for the click");
+    const std::string expected = point ? DumpRequest(BuildPreviewAfPointRequest(point->x, point->y).Get()) : std::string{};
+    // The click names any frame number: only the newest header and the size of the picture count.
+    for (const std::uint32_t number : {0U, 1U, 5U, 6U, 4000000000U}) {
+        AfRig rig;
+        auto& w = rig.worker;
+        const ProductLiveAfAreaClick click{number, 640, 426, 320, 213};
+        check(ReserveProductLiveAfAreaOn(w, 0, click, true, Clock::now()) == ProductLiveAfAreaPress::Reserved, "reserved whatever frame is named");
+        check(rig.turn.Busy() && w.AfAreaView().request.has_value(), "a move is reserved and the red mark is set");
+        w.AfAreaBetweenFrames();
+        check(w.sends == 1 && w.sent.size() == 1 && w.sent[0] == expected, "one request, the development window's, from the newest header");
+        const auto kept = w.AfAreaView();
+        check(w.end == ProductLiveAfAreaEnd::Placed && kept.request.has_value() && ProductLiveAfAreaRequestShown(kept, false),
+            "placed: the red mark stays");
+    }
+    {   // The header of the newest frame converts the click: another header gives another position.
+        AfRig rig;
+        auto& w = rig.worker;
+        auto other = header;
+        other.image_width = 1290;
+        w.newest = ProductLiveAfAreaFrame{3, 640, 426, other, Clock::now()};
+        w.bounds = LiveAfBounds{1290, 852, Clock::now()};
+        const auto other_point = LiveAfPointFromClick(LiveAfRect{0, 0, 640, 426}, 320, 213, other);
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 320, 213}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved &&
+            other_point, "reserved");
+        w.AfAreaBetweenFrames();
+        check(other_point && w.sent.size() == 1 && w.sent[0] == DumpRequest(BuildPreviewAfPointRequest(other_point->x, other_point->y).Get()) &&
+            other_point->width == 1290, "converted with the newest header");
+    }
+    {   // The header is older than two seconds: taken, nothing reserved, nothing sent, the window's sentence; the red mark is forgotten.
+        AfRig rig;
+        auto& w = rig.worker;
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 320, 213}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved, "a first move");
+        w.AfAreaBetweenFrames();
+        check(w.AfAreaView().request.has_value(), "placed, with its mark");
+        const auto later = Clock::now() + std::chrono::seconds(3);
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 100, 100}, true, later) == ProductLiveAfAreaPress::NotSent, "taken, not sent");
+        const auto window = DevelopmentNotSentFor(LiveAfBounds{1280, 852, LiveAfClock::now() - std::chrono::seconds(3)});
+        check(window.outcome == LiveAfOutcome::NotSent && !LiveAfResultText(window).empty(), "the window's flow sends nothing for an old header");
+        const auto kept = w.AfAreaView();
+        check(kept.notice == LiveAfResultText(window), "the sentence is the window's");
+        check(!rig.turn.Busy() && w.sends == 1 && !kept.request.has_value(), "nothing is reserved, nothing more is sent, the mark is forgotten");
+        w.AfAreaBetweenFrames();
+        check(w.sends == 1, "and nothing runs");
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 100, 100}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved &&
+            w.AfAreaView().notice.empty(), "the next click is taken, and the sentence of the earlier one is gone");
+    }
+    {   // The click is on a picture of another size.
+        const auto window = DevelopmentNotSentFor(LiveAfBounds{1024, 852, LiveAfClock::now()});
+        check(window.outcome == LiveAfOutcome::NotSent && window.not_sent == LiveAfNotSent::BoundsChanged, "the window's flow: the space is not the click's");
+        for (const auto& size : {UnsignedPair{639, 426}, UnsignedPair{640, 425}, UnsignedPair{1280, 852}}) {
+            AfRig rig;
+            auto& w = rig.worker;
+            const auto press = ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, size.first, size.second, 10, 10}, true, Clock::now());
+            check(press == ProductLiveAfAreaPress::NotSent && w.AfAreaView().notice == LiveAfResultText(window), "taken, with the window's sentence");
+            check(!rig.turn.Busy() && w.sends == 0 && !w.AfAreaView().request.has_value(), "nothing reserved or sent");
+            w.AfAreaBetweenFrames();
+            check(w.sends == 0 && w.ready_calls == 0, "and nothing reaches the body");
+        }
+    }
+    {   // No usable header: the window's sentence for an unknown position; an earlier red mark is left.
+        AfRig rig;
+        auto& w = rig.worker;
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 320, 213}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved, "a first move");
+        w.AfAreaBetweenFrames();
+        w.newest->header.reset();
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::NotSent, "taken, not sent");
+        const auto kept = w.AfAreaView();
+        check(kept.notice == LiveAfHeaderUnknownText() && kept.request.has_value() && !rig.turn.Busy() && w.sends == 1,
+            "the window's sentence, the mark stays, nothing is reserved or sent");
+        w.newest.reset();
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::NotSent &&
+            w.AfAreaView().notice == LiveAfHeaderUnknownText(), "no frame at all is the same");
+    }
+    {   // A click that cannot be taken changes nothing: manual focus and other modes, a lease that is not ours, a pixel outside the picture.
+        for (const DWORD mode : {3U, 4U, 1U, 99U, 0xffffffffU}) {
+            AfRig rig;
+            check(ReserveProductLiveAfAreaOn(rig.worker, mode, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::Refused &&
+                !rig.turn.Busy() && !rig.worker.record.request && rig.worker.record.notice.empty(), "a mode that is not AF-S or AF-F is refused and changes nothing");
+        }
+        AfRig rig;
+        auto& w = rig.worker;
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, false, Clock::now()) == ProductLiveAfAreaPress::Refused &&
+            !rig.turn.Busy() && !w.record.request, "a settings write lease that is not ours refuses");
+        for (const auto& pixel : {UnsignedPair{640, 10}, UnsignedPair{10, 426}, UnsignedPair{4000000000U, 0}}) {
+            check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, pixel.first, pixel.second}, true, Clock::now()) ==
+                ProductLiveAfAreaPress::Refused && !rig.turn.Busy() && !w.record.request, "a pixel outside the picture is not taken");
+        }
+        // One at a time: a click behind a reservation changes neither the reservation nor its mark.
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved, "one move");
+        const auto first = w.AfAreaView();
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 600, 400}, true, Clock::now()) == ProductLiveAfAreaPress::Refused, "no second move");
+        const auto again = w.AfAreaView();
+        check(first.request && again.request && first.request->x == again.request->x && first.request->y == again.request->y &&
+            first.request->at == again.request->at, "the mark of the first is the one that stays");
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 1280, 852, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::Refused,
+            "even a click on a picture of another size is not answered while a move is reserved");
+    }
+    {   // A retired turn takes nothing; a turn that cannot take the reservation after the mark gives the mark back.
+        AfRig retired;
+        retired.turn.Retire();
+        check(ReserveProductLiveAfAreaOn(retired.worker, 0, ProductLiveAfAreaClick{5, 640, 426, 10, 10}, true, Clock::now()) == ProductLiveAfAreaPress::Refused &&
+            !retired.worker.record.request, "a retired turn refuses");
+        AfRig stale;
+        auto& w = stale.worker;
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 320, 213}, true, Clock::now()) == ProductLiveAfAreaPress::Reserved, "a first move");
+        w.AfAreaBetweenFrames();
+        const auto before = w.AfAreaView();
+        check(stale.turn.BeginFrame(), "a frame");
+        stale.turn.EndFrame(Clock::now() - std::chrono::seconds(3));   // the turn has no fresh frame, but the header of the rig is fresh
+        check(ReserveProductLiveAfAreaOn(w, 0, ProductLiveAfAreaClick{5, 640, 426, 100, 100}, true, Clock::now()) == ProductLiveAfAreaPress::Refused, "the turn does not take it");
+        const auto after = w.AfAreaView();
+        check(!stale.turn.Busy() && before.request && after.request && after.request->at == before.request->at && after.end == before.end &&
+            after.result && after.result->outcome == LiveAfOutcome::Placed, "and the mark and the result of the move before are back");
+    }
+}
+
+// T1 and T2: a click on the JPEG of the newest frame, in the space of that frame's header; and the frame cut to the picture.
 void AfAreaClickAndRectangle() {
     D810AfHeader header;
     header.image_width = 1280;
@@ -1408,9 +1659,13 @@ void AfAreaClickAndRectangle() {
     header.center_x = 640;
     header.center_y = 426;
     const auto at = Clock::now();
-    const ProductLiveAfAreaFrame frame{5, 640, 426, header, at};
+    ProductLiveAfAreaKept kept;
+    kept.newest = ProductLiveAfAreaFrame{5, 640, 426, header, at};
+    const auto read = [&](unsigned width, unsigned height, std::uint32_t x, std::uint32_t y, Time now) {
+        return ProductLiveAfAreaReadClick(kept, width, height, x, y, now);
+    };
     const auto spot = [&](unsigned width, unsigned height, std::uint32_t x, std::uint32_t y, Time now) {
-        return ProductLiveAfAreaSpotFromClick(frame, width, height, x, y, now);
+        return read(width, height, x, y, now).spot;
     };
     // The same position as the click on a picture drawn at the size of the JPEG, which the development window converts in one step.
     const std::uint32_t pixels[][2]{{0, 0}, {320, 213}, {639, 425}, {10, 400}, {600, 5}};
@@ -1423,16 +1678,40 @@ void AfAreaClickAndRectangle() {
     const auto top_left = spot(640, 426, 0, 0, at), bottom_right = spot(640, 426, 639, 425, at);
     check(top_left && top_left->x == 80 && top_left->y == 60 && bottom_right && bottom_right->x == 1200 && bottom_right->y == 792,
         "the corners are moved inside by half the frame");
-    check(!spot(640, 426, 640, 10, at) && !spot(640, 426, 10, 426, at), "a pixel outside the picture is not a position");
-    check(!spot(639, 426, 10, 10, at) && !spot(640, 425, 10, 10, at) && !spot(1280, 852, 10, 10, at), "a size other than the frame's is not its picture");
-    check(!spot(640, 426, 10, 10, at + std::chrono::seconds(2)) && spot(640, 426, 10, 10, at + std::chrono::milliseconds(1999)),
-        "a record older than two seconds is not used");
-    check(!spot(640, 426, 10, 10, at - std::chrono::milliseconds(1)), "a record from the future is not used");
+    check(read(640, 426, 640, 10, at).kind == ProductLiveAfAreaClickKind::Outside && read(640, 426, 10, 426, at).kind == ProductLiveAfAreaClickKind::Outside &&
+        read(0, 426, 0, 0, at).kind == ProductLiveAfAreaClickKind::Outside, "a pixel outside the picture is not a position, and is not an old picture either");
+    // A picture of another size is not the newest frame's: nothing can be sent, and the shared flow's sentence for a changed space is the answer.
+    const auto window_changed = DevelopmentNotSentFor(LiveAfBounds{1024, 852, LiveAfClock::now()});
+    const auto window_old = DevelopmentNotSentFor(LiveAfBounds{1280, 852, LiveAfClock::now() - std::chrono::seconds(3)});
+    check(LiveAfResultText(window_changed) == LiveAfResultText(window_old) && !LiveAfResultText(window_old).empty(), "the window says the same for both");
+    for (const auto& size : {UnsignedPair{639, 426}, UnsignedPair{640, 425}, UnsignedPair{1280, 852}}) {
+        const auto reading = read(size.first, size.second, 10, 10, at);
+        check(reading.kind == ProductLiveAfAreaClickKind::Old && !reading.spot && reading.not_sent == LiveAfNotSent::BoundsChanged &&
+            LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, reading.not_sent}) == LiveAfResultText(window_changed),
+            "a size other than the frame's is taken, sends nothing, and says what the development window says");
+    }
     {
-        auto unusable = frame;
-        unusable.header.reset();
-        check(!ProductLiveAfAreaSpotFromClick(unusable, 640, 426, 10, 10, at) && !ProductLiveAfAreaSpotFromClick(std::nullopt, 640, 426, 10, 10, at),
-            "a frame without a usable header, or none, gives nothing");
+        const auto old = read(640, 426, 10, 10, at + std::chrono::seconds(2));
+        const auto future = read(640, 426, 10, 10, at - std::chrono::milliseconds(1));
+        check(old.kind == ProductLiveAfAreaClickKind::Old && !old.spot && old.not_sent == LiveAfNotSent::BoundsUnusable && future.kind == ProductLiveAfAreaClickKind::Old &&
+            LiveAfResultText(LiveAfResult{LiveAfOutcome::NotSent, old.not_sent}) == LiveAfResultText(window_old),
+            "a header older than two seconds, or from the future, is taken, sends nothing, and says what the development window says");
+        check(read(640, 426, 10, 10, at + std::chrono::milliseconds(1999)).kind == ProductLiveAfAreaClickKind::Position, "one that is younger than two seconds is used");
+    }
+    {   // The number of the frame is not part of the reading, and a header of the newest frame is the one that converts.
+        const auto a = ProductLiveAfAreaReadClick(kept, 640, 426, 320, 213, at);
+        auto renumbered = kept;
+        renumbered.newest->number = 4000000000ULL;
+        const auto b = ProductLiveAfAreaReadClick(renumbered, 640, 426, 320, 213, at);
+        check(a.spot && b.spot && a.spot->x == b.spot->x && a.spot->y == b.spot->y, "the frame number does not change the position");
+    }
+    {
+        auto unusable = kept;
+        unusable.newest->header.reset();
+        const auto none = ProductLiveAfAreaReadClick(ProductLiveAfAreaKept{}, 640, 426, 10, 10, at);
+        const auto unknown = ProductLiveAfAreaReadClick(unusable, 640, 426, 10, 10, at);
+        check(unknown.kind == ProductLiveAfAreaClickKind::HeaderUnknown && none.kind == ProductLiveAfAreaClickKind::HeaderUnknown && !unknown.spot && !none.spot,
+            "a frame without a usable header, or none, is taken as an unknown position (the window's sentence)");
     }
     // Every pixel gives a position that the reservation takes.
     {
@@ -1482,6 +1761,8 @@ int main() {
     AfAreaReservation();
     AfAreaFiveEnds();
     AfAreaAgreesWithTheDevelopmentFlow();
+    AfAreaRedMarkAfterADrop();
+    AfAreaPressOfAClick();
     AfAreaClickAndRectangle();
     AdmittedShapes();
     RefusedOperations();
