@@ -265,7 +265,8 @@ int main(){
         const auto r=CaptureStillPairShutterFirstOnce(steps,[&]{return active;},Clock::now()+std::chrono::seconds(10));
         check(!r.complete && r.error=="pair completed after deadline/admission" && s.calls==Calls{"collect0","collect1"} && r.originals[0].success && r.originals[1].success);}
     // One camera (#351): CaptureStillOneShutterOnce exposes only the target. Both bodies get the read-only preflight in the pair's order;
-    // the other body is then neither opened, exposed, imported nor closed.
+    // the other body is then neither opened, exposed, imported nor closed. The result is not a pair's: `complete` and `published` say a
+    // pair and stay false whatever happens; the target is read with StillOneShutterTargetCaptured and from `originals[target]`.
     {const auto alias=[](int i){return i==0?"CAM-A":"CAM-B";};
         const auto other_untouched=[](const Scripted& s,int other){const auto n=std::to_string(other);
             return !Called(s,"prepare"+n) && !Called(s,"shutter"+n) && !Called(s,"collect"+n) && !Called(s,"rescue"+n) && !Called(s,"close"+n);};
@@ -275,7 +276,7 @@ int main(){
         for(int target:{0,1}){
             const int other=1-target;
             Scripted s;const auto r=RunOne(s,target);
-            check(r.complete && r.preflight_complete && r.error.empty() && r.shutter_dispatched[target] && !r.shutter_dispatched[other] && !r.shutter_gap_ms);
+            check(StillOneShutterTargetCaptured(r,target) && !StillOneShutterTargetCaptured(r,other) && !r.complete && !r.published && r.preflight_complete && r.error.empty() && r.shutter_dispatched[target] && !r.shutter_dispatched[other] && !r.shutter_gap_ms);
             check(s.calls==(target==0?Calls{"preflight0","preflight1","prepare0","shutter0","collect0","close0"}:Calls{"preflight0","preflight1","prepare1","shutter1","collect1","close1"}));
             check(r.originals[target].success && r.originals[target].closed && r.originals[target].path==Original(target).path);
             check(r.originals[other].path.empty() && !r.originals[other].success && !r.originals[other].closed && r.originals[other].error.empty());
@@ -287,34 +288,37 @@ int main(){
             Scripted broken;broken.prepare_ready[other]=false;broken.prepare_throws[other]=true;broken.collect_ok[other]=false;broken.collect_throws[other]=true;
             broken.close_throws[other]=true;broken.shutter[other]=StillShutterState::Uncertain;broken.shutter_throws[other]=true;
             const auto b=RunOne(broken,target);
-            check(b.complete && b.error.empty() && other_untouched(broken,other) && count_shutters(broken)==1 && b.originals[target].path==Original(target).path);
+            check(StillOneShutterTargetCaptured(b,target) && !b.complete && !b.published && b.error.empty() && other_untouched(broken,other) && count_shutters(broken)==1 && b.originals[target].path==Original(target).path);
             // What the other body's preflight read is carried into its facts.
             Scripted carried;auto steps=MakeSteps(carried);const auto preflight=steps.preflight;
             steps.preflight=[=](int i,Clock::time_point end){auto status=preflight(i,end);if(i==other){status.holds.card_image=true;status.holds.object_at_preflight=true;}return status;};
             const auto c=CaptureStillOneShutterOnce(steps,target,[]{return true;},Clock::now()+std::chrono::seconds(10));
-            check(c.complete && c.holds[other].card_image && c.holds[other].object_at_preflight && c.holds[other].shutter_not_sent && !c.holds[target].card_image);
-            // A published original is the target's: `published` and its fact follow it, and the other body's stay false.
+            check(StillOneShutterTargetCaptured(c,target) && !c.complete && !c.published && c.holds[other].card_image && c.holds[other].object_at_preflight && c.holds[other].shutter_not_sent && !c.holds[target].card_image);
+            // A published original is the target's: its `published` and its fact are true and the other body's stay false, and the result's
+            // own `published` (a pair's: both originals) stays false. The other body's original is empty and was never closed.
             Scripted published;auto publishing=MakeSteps(published);
             publishing.collect=[&](int i){published.calls.push_back(StepTag("collect",i));auto o=Original(i);o.published=true;return o;};
             const auto p=CaptureStillOneShutterOnce(publishing,target,[]{return true;},Clock::now()+std::chrono::seconds(10));
-            check(p.complete && p.published && p.holds[target].original_published_and_verified && !p.holds[other].original_published_and_verified);
+            check(StillOneShutterTargetCaptured(p,target) && !p.complete && !p.published && p.originals[target].published && p.holds[target].original_published_and_verified);
+            check(!p.originals[other].published && !p.holds[other].original_published_and_verified && p.originals[other].path.empty() && !p.originals[other].success &&
+                !p.originals[other].closed && !p.preflight[other].holds.card_image && p.preflight[other].closed);
         }
         for(int bad:{-1,2,7}){
             Scripted s;const auto r=RunOne(s,bad);
-            check(!r.complete && s.calls.empty() && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && r.holds[0].shutter_not_sent && r.holds[1].shutter_not_sent && !r.error.empty() && !r.published);
+            check(!StillOneShutterTargetCaptured(r,bad) && !r.complete && s.calls.empty() && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && r.holds[0].shutter_not_sent && r.holds[1].shutter_not_sent && !r.error.empty() && !r.published);
         }
         for(int target:{0,1}){
             {Scripted s;const auto r=RunOne(s,target,[]{return true;},Clock::now()-std::chrono::seconds(1));
-                check(!r.complete && s.calls.empty() && r.error=="one-camera preflight deadline/admission");}
+                check(!StillOneShutterTargetCaptured(r,target) && !r.complete && s.calls.empty() && r.error=="one-camera preflight deadline/admission");}
             {Scripted s;const auto r=RunOne(s,target,[]{return false;});
-                check(!r.complete && s.calls.empty() && r.error=="one-camera preflight deadline/admission");}
+                check(!StillOneShutterTargetCaptured(r,target) && !r.complete && s.calls.empty() && r.error=="one-camera preflight deadline/admission");}
         }
         // T2: a refusal of either body's preflight, by the camera's own state, stops the transaction with no shutter. Both bodies are
         // read first (#430), whichever one is the target.
         for(int target:{0,1})for(int refused:{0,1}){
             Scripted s;s.preflight_ready[refused]=false;s.preflight_kind[refused]=StillPreflightKind::Event;s.preflight_code[refused]=0xc102;
             const auto r=RunOne(s,target);
-            check(s.calls==Calls{"preflight0","preflight1"} && !r.complete && !r.preflight_complete && r.preflight_checked[0] && r.preflight_checked[1]);
+            check(s.calls==Calls{"preflight0","preflight1"} && !StillOneShutterTargetCaptured(r,target) && !r.complete && !r.preflight_complete && r.preflight_checked[0] && r.preflight_checked[1]);
             check(r.error==std::string(alias(refused))+" preflight: preflight not ready" && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && !r.shutter_gap_ms);
             check(!Called(s,"prepare0") && !Called(s,"prepare1") && !Called(s,"shutter0") && !Called(s,"shutter1") && !Called(s,"collect0") && !Called(s,"collect1") &&
                 !Called(s,"close0") && !Called(s,"close1"));
@@ -325,12 +329,12 @@ int main(){
         // A stop that is not the camera's own state leaves the second body unopened; a preflight that throws is a transport stop.
         for(int target:{0,1})for(auto kind:{StillPreflightKind::Identity,StillPreflightKind::Transport,StillPreflightKind::Close,StillPreflightKind::DeadlineStop}){
             Scripted s;s.preflight_ready[0]=false;s.preflight_kind[0]=kind;const auto r=RunOne(s,target);
-            check(s.calls==Calls{"preflight0"} && !r.complete && !r.preflight_checked[1] && r.error=="CAM-A preflight: preflight not ready");
+            check(s.calls==Calls{"preflight0"} && !StillOneShutterTargetCaptured(r,target) && !r.complete && !r.preflight_checked[1] && r.error=="CAM-A preflight: preflight not ready");
             check(s.log.size()==1 && s.log[0].find("a=refused b=not_checked")!=std::string::npos && count_shutters(s)==0);
         }
         for(int target:{0,1})for(int thrower:{0,1}){
             Scripted s;s.preflight_throws[thrower]=true;const auto r=RunOne(s,target);
-            check(!r.complete && r.error=="preflight refused" && r.preflight_checked[thrower] && r.preflight[thrower].kind==StillPreflightKind::Transport && !r.holds[thrower].notification_read_complete);
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.error=="preflight refused" && r.preflight_checked[thrower] && r.preflight[thrower].kind==StillPreflightKind::Transport && !r.holds[thrower].notification_read_complete);
             check(s.calls==(thrower==0?Calls{"preflight0"}:Calls{"preflight0","preflight1"}) && !Called(s,"prepare0") && !Called(s,"prepare1") && count_shutters(s)==0);
         }
         // The preflight of the one-camera transaction reads, stops, logs and reports exactly as the pair's does.
@@ -346,7 +350,7 @@ int main(){
             for(const auto& scenario:scenarios)for(int target:{0,1}){
                 Scripted base;scenario(base);auto pair_script=base;auto one_script=base;
                 const auto p=Run(pair_script);const auto o=RunOne(one_script,target);
-                check(!p.complete && !o.complete && pair_script.calls==one_script.calls && pair_script.log==one_script.log);
+                check(!p.complete && !o.complete && !StillOneShutterTargetCaptured(o,target) && !o.published && pair_script.calls==one_script.calls && pair_script.log==one_script.log);
                 check(p.error==o.error && p.out_of_focus==o.out_of_focus && p.preflight_complete==o.preflight_complete && p.preflight_checked==o.preflight_checked);
                 for(int i=0;i<2;++i)
                     check(p.preflight[i].kind==o.preflight[i].kind && p.preflight[i].event_code==o.preflight[i].event_code &&
@@ -360,7 +364,7 @@ int main(){
             if(failure==1)s.prepare_throws[target]=true;
             if(failure==2){s.prepare_ready[target]=false;s.prepare_out_of_focus[target]=true;}
             const auto r=RunOne(s,target);
-            check(!r.complete && r.preflight_complete && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && count_shutters(s)==0 && !Called(s,"collect"+std::to_string(target)));
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.preflight_complete && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && count_shutters(s)==0 && !Called(s,"collect"+std::to_string(target)));
             check(Called(s,"close"+std::to_string(target)) && other_untouched(s,other) && (failure!=2 || r.out_of_focus));
             check(r.error==std::string(alias(target))+" exposure preflight: "+(failure==1?"open refused":"recheck refused"));
         }
@@ -371,7 +375,7 @@ int main(){
             if(mode==1)s.shutter[target]=StillShutterState::Uncertain;
             if(mode==2)s.shutter_throws[target]=true;
             const auto r=RunOne(s,target);
-            check(!r.complete && r.preflight_complete && !Called(s,"collect"+t) && !r.error.empty() && !r.originals[target].success && !r.shutter_gap_ms);
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.preflight_complete && !Called(s,"collect"+t) && !r.error.empty() && !r.originals[target].success && !r.shutter_gap_ms);
             check(Called(s,"rescue"+t)==(mode!=0) && Called(s,"close"+t) && other_untouched(s,other) && count_shutters(s)==1);
             check(r.shutter_dispatched[target]==(mode!=0) && !r.shutter_dispatched[other] && r.holds[target].shutter_not_sent==(mode==0) && r.holds[target].shutter_uncertain==(mode!=0));
             check(!r.holds[other].shutter_uncertain && r.holds[other].shutter_not_sent);
@@ -381,24 +385,24 @@ int main(){
             const int other=1-target;const auto t=std::to_string(target);Scripted s;
             if(failure==0)s.collect_ok[target]=false;else s.collect_throws[target]=true;
             const auto r=RunOne(s,target);
-            check(!r.complete && Called(s,"collect"+t) && Called(s,"close"+t) && !Called(s,"rescue"+t) && other_untouched(s,other) && count_shutters(s)==1);
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && Called(s,"collect"+t) && Called(s,"close"+t) && !Called(s,"rescue"+t) && other_untouched(s,other) && count_shutters(s)==1);
             check(r.error==(failure==0?"import failed":"collect threw") && r.shutter_dispatched[target] && !r.originals[target].success && r.holds[target].notification_read_complete==(failure==0));
         }
         for(int target:{0,1}){
             Scripted s;s.close_throws[target]=true;const auto r=RunOne(s,target);
-            check(!r.complete && !r.originals[target].success && !r.originals[target].closed && r.originals[target].error.find("session close failed")!=std::string::npos);
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && !r.originals[target].success && !r.originals[target].closed && r.originals[target].error.find("session close failed")!=std::string::npos);
         }
         for(int mutation:{0,1,2,3,4})for(int target:{0,1}){
             Scripted s;auto steps=MakeSteps(s);
             steps.collect=[&](int i){auto o=Original(i);if(mutation==0)o.success=false;if(mutation==2)o.sha256="";if(mutation==3)o.bytes=0;if(mutation==4)o.sha256=std::string(64,'Z');return o;};
             steps.close=[&](int,VerifiedStillOriginal& o){o.closed=mutation!=1;};
             const auto r=CaptureStillOneShutterOnce(steps,target,[]{return true;},Clock::now()+std::chrono::seconds(10));
-            check(!r.complete && !r.error.empty());
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && !r.error.empty());
         }
         {Scripted s;auto steps=MakeSteps(s);
             steps.collect=[](int i){auto o=Original(i);o.success=false;o.out_of_focus=true;o.error="OutOfFocus";return o;};
             const auto r=CaptureStillOneShutterOnce(steps,0,[]{return true;},Clock::now()+std::chrono::seconds(10));
-            check(!r.complete && r.out_of_focus && r.error=="OutOfFocus");}
+            check(!StillOneShutterTargetCaptured(r,0) && !r.complete && r.out_of_focus && r.error=="OutOfFocus");}
         // T3: a stop request or the deadline. Before the shutter nothing is exposed and the opened target closes; a dispatched shutter is
         // still imported, but the transaction is not complete.
         for(int target:{0,1})for(int revoked_at:{0,1,2,3}){
@@ -408,7 +412,7 @@ int main(){
             steps.prepare=[&,prepare](int i,Clock::time_point end){const auto prepared=prepare(i,end);if(revoked_at==2)active=false;return prepared;};
             steps.shutter=[&,shutter](int i){const auto outcome=shutter(i);if(revoked_at==3)active=false;return outcome;};
             const auto r=CaptureStillOneShutterOnce(steps,target,[&]{return active;},Clock::now()+std::chrono::seconds(10));
-            check(!r.complete && Called(s,"close"+t)==Called(s,"prepare"+t) && other_untouched(s,other));
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && Called(s,"close"+t)==Called(s,"prepare"+t) && other_untouched(s,other));
             if(revoked_at<=2)check(count_shutters(s)==0 && !r.shutter_dispatched[target]);
             if(revoked_at==0)check(!Called(s,"preflight1") && r.error=="one-camera preflight deadline/admission");
             if(revoked_at==1)check(Called(s,"preflight1") && !Called(s,"prepare"+t) && r.error=="one-camera shutter deadline/admission");

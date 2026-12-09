@@ -249,6 +249,11 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
     if(!admission() || Clock::now()>=deadline){result.error="pair completed after deadline/admission";return finished();}
     result.complete=true;return finished();
 }
+// The saved original is whole: imported, hashed and closed.
+[[nodiscard]] inline bool StillOriginalVerifiedAndClosed(const VerifiedStillOriginal& original){
+    return original.success && original.closed && !original.path.empty() && original.bytes && original.sha256.size()==64 &&
+        original.sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
+}
 // One transaction for one body (the one-camera capture, #351): `target` is 0 for CAM-A or 1 for CAM-B. It runs the same steps in the
 // same order as CaptureStillPairShutterFirstOnce, with one difference: only the target is exposed.
 //   preflight+Close A, preflight+Close B          (both bodies are read whichever is the target; a refusal stops both, and B is
@@ -260,10 +265,13 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
 // hold facts say `shutter_not_sent` and carry what its preflight read, and its original stays empty. No shutter is ever resent, no old or
 // other image is substituted, and nothing starts after the deadline. A stop request prevents a shutter that has not been dispatched; the
 // import of a dispatched one continues.
-// Result: `complete` means the target's original was verified and closed (it says nothing about the other body); `published` is the
-// target's; `shutter_dispatched` holds the target only; `shutter_gap_ms` stays empty. `steps.shutter` is called at most once, with
-// the target, and that call is always the first and only shutter of the transaction.
-// An invalid target calls no step.
+// Reading the result: `complete` and `published` say a PAIR (both originals verified, closed and published) and are always false here, so
+// a reader written for the pair never takes this result for one. The target is read from `originals[target]` and `holds[target]`
+// (`original_published_and_verified`), or with StillOneShutterTargetCaptured for "the target was exposed, imported and closed". The other
+// body's `originals[other]` stays empty (`closed` false too: it was never opened) and its `holds[other]` carry what its preflight read;
+// whether its preflight closed is `preflight[other].closed`. `shutter_dispatched` holds the target only; `shutter_gap_ms` stays empty.
+// `steps.shutter` is called at most once, with the target, and that call is always the first and only shutter of the transaction.
+// `error` is empty exactly when the target was captured. An invalid target calls no step.
 inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,int target,const std::function<bool()>& admission,
     std::chrono::steady_clock::time_point deadline){
     using Clock=std::chrono::steady_clock;
@@ -272,7 +280,6 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
     const auto may_start=[&]{return admission() && Clock::now()<deadline;};
     const auto log=[&](const std::string& line){if(steps.log)steps.log(line);};
     const auto finished=[&]{
-        result.published=(target==0 || target==1) && result.originals[target].published;
         for(int i=0;i<2;++i){
             const auto& preflight=result.preflight[i].holds;
             const auto& original=result.originals[i];
@@ -361,12 +368,18 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
     }
     original.out_of_focus=original.out_of_focus || shutter.out_of_focus;
     close_target();
-    if(!original.success || !original.closed || original.path.empty() || !original.bytes || original.sha256.size()!=64 ||
-        original.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos){
+    if(!StillOriginalVerifiedAndClosed(original)){
         result.out_of_focus=original.out_of_focus;
         result.error=original.error.empty()?"one-camera original not fully verified and closed":original.error;return finished();
     }
     if(!admission() || Clock::now()>=deadline){result.error="one-camera completed after deadline/admission";return finished();}
-    result.complete=true;return finished();
+    // The target is captured; `complete` and `published` stay false because they say a pair (see the contract above).
+    return finished();
+}
+// Whether the result of CaptureStillOneShutterOnce says the target was exposed, imported and closed in time: no error, and the target's
+// original verified and closed. It is the one-camera reading of what `complete` is for the pair. It does not say the original was
+// published: that is `originals[target].published` (and `holds[target].original_published_and_verified`).
+[[nodiscard]] inline bool StillOneShutterTargetCaptured(const VerifiedStillPair& result,int target){
+    return (target==0 || target==1) && result.error.empty() && StillOriginalVerifiedAndClosed(result.originals[target]);
 }
 }
