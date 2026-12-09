@@ -41,6 +41,9 @@ struct LiveAfHooks {
     std::function<std::optional<LiveAfBounds>()> bounds;              // from the latest frame header
     std::function<LiveAfClock::time_point()> now;
     std::function<bool()> stopping;
+    // Optional. Called once, after every check and right before the request is built and sent: false when the move is no longer
+    // allowed (nothing is sent). The camera agent puts its reservation into the armed state here; the development window sets none.
+    std::function<bool()> arm;
     std::function<WpdValues(DWORD x,DWORD y)> build_request;          // the request for a position
     std::function<WpdLiveViewExchange(IPortableDeviceValues*)> send;  // the caller's gate and the transport
 };
@@ -57,6 +60,7 @@ inline LiveAfResult RunLiveAfArea(const LiveAfPoint& point,const LiveAfHooks& ho
     if(!LiveAfBoundsUsable(bounds,hooks.now())){out.not_sent=LiveAfNotSent::BoundsUnusable;return out;}
     if(bounds->width!=point.width || bounds->height!=point.height){out.not_sent=LiveAfNotSent::BoundsChanged;return out;}
     if(hooks.stopping()){out.not_sent=LiveAfNotSent::Interrupted;return out;}
+    if(hooks.arm && !hooks.arm()){out.not_sent=LiveAfNotSent::Interrupted;return out;}
     auto request=hooks.build_request(point.x,point.y);
     auto reply=hooks.send(request.Get());
     out.dispatches=1;

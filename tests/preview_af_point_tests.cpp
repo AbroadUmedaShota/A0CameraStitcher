@@ -1,6 +1,7 @@
 // AF frame of the development preview (#426). Synthetic bytes and a fake body only: no camera, no device.
 #include "a0/phase0/experimental/preview_af_point.hpp"
 #include <iostream>
+#include <string>
 #include <vector>
 using namespace a0::phase0::experimental;
 namespace {
@@ -464,11 +465,50 @@ void Shared(){
         CHECK(thrown && !called);
     }
 }
+// The optional `arm` step of the shared flow (the camera agent readies its reservation there; the development window sets none): it is
+// called once, after every check and right before the request is built, and a refusal sends nothing.
+void ArmStep(){
+    const PreviewAfPointRequest point{600,400,1280,852};
+    const auto flow=[&](FakeBody& body,bool arm_answer,std::vector<std::string>& order,unsigned& arms){
+        auto hooks=body.Hooks();
+        hooks.arm=[&]{++arms;order.push_back("arm");return arm_answer;};
+        hooks.build_request=[&](DWORD x,DWORD y){order.push_back("build");return BuildPreviewAfPointRequest(x,y);};
+        return RunPreviewAfPoint(point,hooks);
+    };
+    {
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        const auto result=flow(body,true,order,arms);
+        CHECK(result.outcome==PreviewAfPointOutcome::Placed && result.dispatches==1 && arms==1);
+        CHECK(order==std::vector<std::string>{"arm","build"} && body.sent==std::vector<DWORD>{0x9205} && body.mode_reads==1);
+    }
+    {
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        const auto result=flow(body,false,order,arms);
+        CHECK(result.outcome==PreviewAfPointOutcome::NotSent && result.not_sent==PreviewAfPointNotSent::Interrupted && result.dispatches==0);
+        CHECK(arms==1 && order==std::vector<std::string>{"arm"} && body.sent.empty() && LiveAfResultText(result).empty());
+    }
+    // Nothing that stops the flow earlier reaches the step.
+    for(int variant=0;variant<5;++variant){
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        if(variant==0)body.mode=3;
+        if(variant==1)body.mode=99;
+        if(variant==2)body.bounds.reset();
+        if(variant==3)body.stop=true;
+        if(variant==4)body.ready_fails=true;
+        const auto result=flow(body,true,order,arms);
+        CHECK(result.dispatches==0 && arms==0 && order.empty() && body.sent.empty());
+    }
+    // Without the step the flow is the one of the development window.
+    {
+        FakeBody body;const auto result=RunPreviewAfPoint(point,body.Hooks());
+        CHECK(result.outcome==PreviewAfPointOutcome::Placed && result.dispatches==1 && body.sent==std::vector<DWORD>{0x9205});
+    }
+}
 }
 int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     // An exception inside a section is a failed check, not a crash.
-    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared}){
+    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,ArmStep}){
         try{section();}catch(const std::exception& error){check(false,error.what());}
     }
     CoUninitialize();
