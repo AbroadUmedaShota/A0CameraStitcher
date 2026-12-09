@@ -285,13 +285,11 @@ endif()
 # its libraries. ON builds the translation unit that puts the desk of the development window's calibration behind that boundary and links the
 # four libraries of the calibration. The two translation units are the only switch: no source file of the Agent has a conditional compilation
 # for it. The unit of the option is chosen in cmake/a0_wpd_camera_agent_isolation.cmake; the source, map and object checks read the unit of
-# the option (-DRECALIBRATION_ENABLED below). As in the development window, the calibration is never built together with the settings write.
+# the option (-DRECALIBRATION_ENABLED below). Unlike the development window, whose ban stands on a window width check, the Agent has no
+# window: the owner decided on 2026-12-09 that the operator app carries the calibration and the settings write in one build.
 option(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION "Enable the operator one-button recalibration in the dedicated WPD Agent build" OFF)
 if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION AND NOT A0_BUILD_WPD_CAMERA_AGENT)
     message(FATAL_ERROR "The one-button recalibration requires the WPD Camera Agent build.")
-endif()
-if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION AND A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
-    message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION cannot be combined with A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE.")
 endif()
 if(A0_BUILD_WPD_CAMERA_AGENT)
     include(cmake/a0_wpd_camera_agent_isolation.cmake)
