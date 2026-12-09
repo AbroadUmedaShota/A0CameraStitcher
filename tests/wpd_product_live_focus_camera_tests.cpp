@@ -759,13 +759,13 @@ struct AfRig {
         camera.OnFrameStored(std::nullopt);
         return true;
     }
-    // A click on the newest frame, as the session turns it into a reservation. False when nothing was reserved.
-    bool Move(std::uint32_t x, std::uint32_t y) {
-        const auto kept = camera.AfAreaView();
-        if (!kept.newest) return false;
-        const auto spot = ProductLiveAfAreaSpotFromClick(camera.AfAreaFrameNumbered(kept.newest->number), 640, 426, x, y, Clock::now());
-        return spot && camera.FocusTurn().ReserveAfArea(*spot, false, false, Clock::now());
+    // A click as the entrance of the session takes it (ReserveProductLiveAfAreaOn on this camera). `mode` is the focus mode word that the camera
+    // read before the click; what the body answers later is the worker's to judge.
+    ProductLiveAfAreaPress Press(const ProductLiveAfAreaClick& click, Clock::time_point now = Clock::now(), DWORD mode = 0) {
+        return ReserveProductLiveAfAreaOn(camera, mode, click, true, now);
     }
+    // A click on the 640x426 picture of the newest frame. False when nothing was reserved.
+    bool Move(std::uint32_t x, std::uint32_t y) { return Press(ProductLiveAfAreaClick{0, 640, 426, x, y}) == ProductLiveAfAreaPress::Reserved; }
     std::vector<Seen> Drives() const {
         std::vector<Seen> drives;
         for (const auto& seen : fake->sent) if (seen.what == "drive") drives.push_back(seen);
@@ -792,12 +792,17 @@ Seen AfPreviewDrive(std::uint32_t x, std::uint32_t y) {
 // One move per click on the real send port: DeviceReady, the mode read, one request, DeviceReady. The request is the one that the
 // development window sends for the same click. What the body answers decides the end, as in the development window.
 void AfCameraMovesTheFrame() {
-    struct Case { Answer answer; LiveAfOutcome outcome; ProductLiveAfAreaEnd end; bool stops; const char* what; };
+    // `order` is what the body saw. After a request the flow asks DeviceReady for the completion only when the body answered it (done or
+    // refused); an answer that does not say whether the move was done, or a transport failure, ends the flow at the request.
+    struct Case { Answer answer; LiveAfOutcome outcome; ProductLiveAfAreaEnd end; bool stops; const char* what; std::vector<std::string> order; };
     const Case cases[]{
-        {Answer::Done, LiveAfOutcome::Placed, ProductLiveAfAreaEnd::Placed, false, "a done move is placed"},
-        {Answer::Refused, LiveAfOutcome::RefusedByBody, ProductLiveAfAreaEnd::Refused, false, "a refusal is shown and the pair runs on"},
-        {Answer::Unclear, LiveAfOutcome::Uncertain, ProductLiveAfAreaEnd::Uncertain, true, "an answer that does not say whether it was done"},
-        {Answer::Threw, LiveAfOutcome::Uncertain, ProductLiveAfAreaEnd::Uncertain, true, "a transport failure during the move"}};
+        {Answer::Done, LiveAfOutcome::Placed, ProductLiveAfAreaEnd::Placed, false, "a done move is placed", {"ready", "property", "drive", "ready"}},
+        {Answer::Refused, LiveAfOutcome::RefusedByBody, ProductLiveAfAreaEnd::Refused, false, "a refusal is shown and the pair runs on",
+            {"ready", "property", "drive", "ready"}},
+        {Answer::Unclear, LiveAfOutcome::Uncertain, ProductLiveAfAreaEnd::Uncertain, true, "an answer that does not say whether it was done",
+            {"ready", "property", "drive"}},
+        {Answer::Threw, LiveAfOutcome::Uncertain, ProductLiveAfAreaEnd::Uncertain, true, "a transport failure during the move",
+            {"ready", "property", "drive"}}};
     for (const auto& c : cases) {
         Pair pair;
         AfRig a(pair, "CAM-A"), b(pair, "CAM-B");
@@ -807,8 +812,11 @@ void AfCameraMovesTheFrame() {
         a.Frame();   // BetweenFrames runs the move; the frame follows unless the pair stopped
         const auto kept = a.camera.AfAreaView();
         check(a.Drives().size() == 1 && a.Drives().front() == AfPreviewDrive(320, 213), "one request, and it is the development window's");
-        check(a.Order() == std::vector<std::string>{"ready", "property", "drive", "ready"}, c.what);
+        check(a.Order() == c.order, c.what);
         check(kept.end == c.end && kept.result && kept.result->outcome == c.outcome, c.what);
+        // The red mark of the click stays only while the move is placed (the development window forgets it for every other outcome).
+        check(kept.request.has_value() == (c.outcome == LiveAfOutcome::Placed) && ProductLiveAfAreaRequestShown(kept, false) == (c.outcome == LiveAfOutcome::Placed),
+            "the red mark stays exactly when the move was placed");
         check(pair.stop_flag.load() == c.stops && a.camera.failed.load() == c.stops && a.camera.FocusTurn().Retired() == c.stops,
             "only a result that is not known stops the pair, fails the camera and retires its turn");
         check(!b.camera.FocusTurn().Retired() && !b.camera.failed.load(), "the other camera is not touched");
@@ -821,7 +829,7 @@ void AfCameraMovesTheFrame() {
             const auto before = a.Drives().size();
             check(a.Move(100, 100) && a.Frame() && a.Drives().size() == before + 1, "the next click is taken and sent, also after a refusal");
         }
-        check(!a.Move(5, 5) || !c.stops, "a retired turn takes no move");
+        if (c.stops) check(!a.Move(5, 5), "a retired turn takes no move");
         a.camera.BetweenFrames();
         check(a.Drives().size() == (c.stops ? 1U : 2U), "a result that is not known sends nothing again");
     }
@@ -838,6 +846,7 @@ void AfCameraSendsNothingInManualFocus() {
         const auto kept = a.camera.AfAreaView();
         check(a.Drives().empty() && a.Order() == std::vector<std::string>{"ready", "property"}, "no request in a mode that is not AF-S or AF-F");
         check(kept.end == ProductLiveAfAreaEnd::NotSent && kept.result && kept.result->outcome == LiveAfOutcome::Blocked, "blocked");
+        check(!kept.request && !ProductLiveAfAreaRequestShown(kept, false), "a move that was blocked leaves no red mark");
         check(!pair.stop_flag.load() && !a.camera.failed.load() && !a.camera.FocusTurn().Busy(), "the pair runs on");
     }
 }
@@ -866,14 +875,12 @@ void AfCameraKeepsFocusAndPorts() {
     check(threw && a.Drives().size() == 2, "the entrance of a press does not take a move");
 }
 
-// What the camera keeps of the header words: the newest eight frames with their number, picture size and header; a header that does not
-// fit the picture is unknown, and a click on it gives no position.
+// What the camera keeps of the header words: the newest frame with its number, picture size and header; a header that does not fit the
+// picture is unknown, and a click on it is taken as an unknown position (nothing is reserved).
 void AfCameraKeepsTheHeaderWords() {
     Pair pair;
     AfRig a(pair, "CAM-A");
     for (int i = 0; i < 10; ++i) check(a.Frame(), "a frame");
-    check(!a.camera.AfAreaFrameNumbered(1) && !a.camera.AfAreaFrameNumbered(2) && a.camera.AfAreaFrameNumbered(3) && a.camera.AfAreaFrameNumbered(10) &&
-        !a.camera.AfAreaFrameNumbered(11), "the newest eight frames are kept");
     const auto kept = a.camera.AfAreaView();
     check(kept.newest && kept.newest->number == 10 && kept.newest->width == 640 && kept.newest->height == 426, "the newest frame with its number and size");
     check(kept.frame && kept.frame->center_x == 500 && kept.frame->center_y == 300 && kept.frame->frame_width == 160 && kept.frame->image_width == 1280,
@@ -883,15 +890,133 @@ void AfCameraKeepsTheHeaderWords() {
     check(a.Frame(600), "a frame whose header does not fit its picture");   // 600x852 against 640x426: another aspect ratio
     const auto unknown = a.camera.AfAreaView();
     check(!unknown.frame && unknown.reject == D810AfReject::AspectMismatch && !a.camera.AfAreaBounds(), "is unknown, and gives no space");
-    check(unknown.newest && !unknown.newest->header && !ProductLiveAfAreaSpotFromClick(a.camera.AfAreaFrameNumbered(unknown.newest->number), 640, 426, 10, 10, Clock::now()) &&
-        !a.Move(10, 10), "a click on it gives no position and nothing is reserved");
+    check(unknown.newest && !unknown.newest->header && a.Press(ProductLiveAfAreaClick{0, 640, 426, 10, 10}) == ProductLiveAfAreaPress::NotSent &&
+        a.camera.AfAreaView().notice == LiveAfHeaderUnknownText() && !a.camera.FocusTurn().Busy() && a.Drives().empty(),
+        "a click on it is taken as an unknown position, with the development window's sentence, and nothing is reserved");
     check(a.Frame() && a.Move(10, 10), "the next frame with a usable header is clicked again");
+}
+
+// The development window's answer when the header is old or the space is not the click's: the shared flow finds the space unusable and sends
+// nothing. The sentence is what the operator screen says for the same state.
+std::wstring DevelopmentNotSentSentence(const LiveAfBounds& bounds) {
+    PreviewAfPointHooks hooks;
+    hooks.wait_ready = [](DWORD* completion) {
+        if (completion) *completion = 0x2001;
+        return true;
+    };
+    hooks.read_focus_mode = [] { return 0U; };
+    hooks.bounds = [&] { return std::optional<LiveAfBounds>{bounds}; };
+    hooks.now = [] { return LiveAfClock::now(); };
+    hooks.stopping = [] { return false; };
+    hooks.send = [](IPortableDeviceValues*) -> WpdLiveViewExchange {
+        check(false, "the development window sends nothing for an old header or another space");
+        return {E_FAIL, nullptr};
+    };
+    const auto result = RunPreviewAfPoint(LiveAfPoint{600, 400, 1280, 852}, hooks);
+    check(result.outcome == LiveAfOutcome::NotSent, "the development window's flow ends not sent");
+    return LiveAfResultText(result);
+}
+
+// A click is converted with the newest header of the camera, whatever frame it names, as the development window converts it. The headers of the
+// first three frames differ from the newest, and the frame numbers named are old, dropped, newer than any, or absurd.
+void AfCameraClickUsesTheNewestFrame() {
+    for (const std::uint32_t number : {0U, 1U, 2U, 3U, 4U, 12U, 13U, 4000000000U}) {
+        Pair pair;
+        AfRig a(pair, "CAM-A");
+        for (int i = 0; i < 3; ++i) check(a.Frame(1290), "an early frame with another header");
+        for (int i = 0; i < 9; ++i) check(a.Frame(), "a frame");
+        check(a.Press(ProductLiveAfAreaClick{number, 640, 426, 320, 213}) == ProductLiveAfAreaPress::Reserved, "reserved, whatever frame it names");
+        check(a.camera.FocusTurn().View(Clock::now()).af_area && a.camera.AfAreaView().request.has_value(), "a move is reserved and its red mark is set");
+        check(a.Frame(), "the move runs between two frames");
+        check(a.Drives().size() == 1 && a.Drives().front() == AfPreviewDrive(320, 213), "one request, and it is the development window's for the newest header");
+        check(a.Order() == std::vector<std::string>{"ready", "property", "drive", "ready"}, "the order on the body");
+        const auto kept = a.camera.AfAreaView();
+        check(kept.end == ProductLiveAfAreaEnd::Placed && kept.request.has_value() && ProductLiveAfAreaRequestShown(kept, false), "placed, and the red mark stays");
+    }
+}
+
+// A click that is taken and sends nothing: the header is older than two seconds, the picture is not the newest frame's, or the position is
+// unknown. The sentence is the development window's; nothing is reserved; the body sees nothing; a mark of an earlier move is forgotten for the
+// first two (the window forgets it when the move does not end placed) and left for the third.
+void AfCameraClickThatSendsNothing() {
+    const auto old_sentence = DevelopmentNotSentSentence(LiveAfBounds{1280, 852, LiveAfClock::now() - std::chrono::seconds(3)});
+    const auto changed_sentence = DevelopmentNotSentSentence(LiveAfBounds{1024, 852, LiveAfClock::now()});
+    check(!old_sentence.empty() && old_sentence == changed_sentence, "the development window says the same for both");
+    Pair pair;
+    AfRig a(pair, "CAM-A");
+    check(a.Frame() && a.Move(320, 213) && a.Frame(), "a first move, placed");
+    check(a.Drives().size() == 1 && a.camera.AfAreaView().request.has_value(), "its red mark stays");
+    {   // The newest header is older than two seconds.
+        const auto later = Clock::now() + std::chrono::seconds(3);
+        check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 100, 100}, later) == ProductLiveAfAreaPress::NotSent, "taken, not sent");
+        const auto kept = a.camera.AfAreaView();
+        check(kept.notice == old_sentence && !kept.request && !a.camera.FocusTurn().Busy(), "the window's sentence, the mark is forgotten, nothing is reserved");
+    }
+    check(a.Frame() && a.Move(320, 213) && a.Frame() && a.Drives().size() == 2, "the next click is taken and sent");
+    check(a.camera.AfAreaView().notice.empty() && a.camera.AfAreaView().request.has_value(), "the sentence of the click before is gone, the new mark is set");
+    const auto seen_by_the_body = a.fake->sent.size();
+    {   // The picture is not the size of the newest frame's JPEG.
+        for (const auto& size : {std::pair<std::uint32_t, std::uint32_t>(639, 426), std::pair<std::uint32_t, std::uint32_t>(640, 425),
+                 std::pair<std::uint32_t, std::uint32_t>(1280, 852)}) {
+            check(a.Press(ProductLiveAfAreaClick{0, size.first, size.second, 10, 10}) == ProductLiveAfAreaPress::NotSent, "taken, not sent");
+            const auto kept = a.camera.AfAreaView();
+            check(kept.notice == changed_sentence && !kept.request && !a.camera.FocusTurn().Busy(), "the window's sentence, nothing is reserved");
+        }
+    }
+    a.camera.BetweenFrames();
+    check(a.Drives().size() == 2 && a.fake->sent.size() == seen_by_the_body, "nothing more reached the body");
+    check(a.Frame() && a.Move(320, 213) && a.Frame() && a.Drives().size() == 3, "a click that can be taken is still taken afterwards");
+    {   // The position is unknown: the mark of the move before stays.
+        check(a.Frame(600), "a frame whose header is unusable");
+        const auto before = a.camera.AfAreaView();
+        check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 10, 10}) == ProductLiveAfAreaPress::NotSent, "taken, not sent");
+        const auto kept = a.camera.AfAreaView();
+        check(kept.notice == LiveAfHeaderUnknownText() && kept.request.has_value() == before.request.has_value() && !a.camera.FocusTurn().Busy(),
+            "the window's sentence for an unknown position, nothing is reserved");
+        check(a.Drives().size() == 3, "and nothing is sent");
+    }
+}
+
+// A click that cannot be taken changes nothing: a mode that is not AF-S or AF-F, a pixel outside the picture, a move already reserved.
+void AfCameraClickThatCannotBeTaken() {
+    Pair pair;
+    AfRig a(pair, "CAM-A");
+    check(a.Frame(), "a frame");
+    for (const DWORD mode : {3U, 4U, 1U, 99U, 0xffffffffU}) {
+        check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 10, 10}, Clock::now(), mode) == ProductLiveAfAreaPress::Refused, "manual focus and other modes are refused");
+    }
+    check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 640, 10}) == ProductLiveAfAreaPress::Refused &&
+        a.Press(ProductLiveAfAreaClick{0, 640, 426, 10, 426}) == ProductLiveAfAreaPress::Refused, "a pixel outside the picture is refused");
+    {
+        const auto kept = a.camera.AfAreaView();
+        check(!kept.request && kept.notice.empty() && !a.camera.FocusTurn().Busy(), "none of them changed anything");
+    }
+    check(a.Move(10, 10), "a move");
+    const auto first = a.camera.AfAreaView();
+    check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 600, 400}) == ProductLiveAfAreaPress::Refused, "no second move behind it");
+    const auto second = a.camera.AfAreaView();
+    check(first.request && second.request && first.request->x == second.request->x && first.request->at == second.request->at,
+        "the mark of the move that is reserved is the one that stays");
+    // A move that was dropped before it ran shows no red mark: its transfer failed.
+    Pair other_pair;
+    AfRig b(other_pair, "CAM-A");
+    check(b.Frame(), "a frame");
+    check(b.camera.FocusTurn().BeginFrame(), "a frame transfer is under way");
+    check(b.Move(10, 10), "a move during the transfer waits for its END");
+    b.camera.FocusTurn().EndFrame(std::nullopt);
+    const auto dropped = b.camera.AfAreaView();
+    check(dropped.request.has_value() && !dropped.end && !ProductLiveAfAreaRequestShown(dropped, b.camera.FocusTurn().View(Clock::now()).af_area),
+        "a move that the failed transfer dropped shows no red mark");
+    check(b.Drives().empty(), "and nothing was sent");
 }
 } // namespace
 
 int main() {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     AfCameraMovesTheFrame();
+    AfCameraClickUsesTheNewestFrame();
+    AfCameraClickThatSendsNothing();
+    AfCameraClickThatCannotBeTaken();
     AfCameraSendsNothingInManualFocus();
     AfCameraKeepsFocusAndPorts();
     AfCameraKeepsTheHeaderWords();
