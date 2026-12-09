@@ -34,6 +34,15 @@ internal static partial class WpdCaptureStageContracts
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
         await SeamReviewLineStaysOffTheExportAsync();
+        AfClickPixelFollowsTheSharedTable();
+        AfActivationClickIsEatenOnlyOverAPicture();
+        await AfAreaClientShapesAsync();
+        await AfAreaOfAnAgentWithoutItShowsAndSendsNothingAsync();
+        await AfAreaShowsTheAgentsWordsAndRectanglesAsync();
+        await AfAreaClickIsOnePressAsync();
+        await AfAreaClickIsNotSentWhereTheAgentDoesNotAllowAsync();
+        await AfAreaRefusalsAndFailuresStayOnTheScreenAsync();
+        await AfAreaWindowAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
         await CalibrationFlowAndLostStateAsync();
@@ -877,8 +886,12 @@ internal static partial class WpdCaptureStageContracts
             throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(int seenSerial, CancellationToken cancellationToken = default) =>
             Record(WpdV3Press.AutoAdjust, seenSerial);
+        // The picture of a camera in the per-camera view. Nothing set: the test does not ask for one.
+        public Func<string, WpdFrameResult>? FrameFor { get; set; }
         public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            FrameFor is { } frame
+                ? Task.FromResult(WpdV3Reply<WpdFrameResult>.Accepted(frame(cameraAlias)))
+                : throw new NotSupportedException();
         public Task<WpdV3Reply<WpdV3CompositeFrameResult>> GetCompositeFrameAsync(CancellationToken cancellationToken = default)
         {
             CompositeReads++;
