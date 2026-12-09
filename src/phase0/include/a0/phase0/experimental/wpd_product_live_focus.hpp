@@ -15,6 +15,10 @@
 // inside a transfer. A press made during a transfer waits for the END of that frame only: it runs between that frame and the next when
 // the frame ended with its END confirmed within kProductLiveFocusFrameWait of the press, and is dropped (nothing sent, not carried to a
 // later frame) when the transfer failed, the pair stopped, the turn was retired or the wait was longer. While it waits the turn is busy.
+//
+// The same reservation also carries the move of the AF frame (ReserveAfArea, RunAfAreaReservation, WpdProductLiveGate::AdmitAfArea). Those
+// three are declared here and defined in wpd_product_live_af_area.hpp, which only the build with that move reads. RunReserved never runs
+// a reservation of that kind; the worker of that build runs it first, between two frames (AfAreaBetweenFrames).
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include <concepts>
@@ -29,6 +33,14 @@ inline constexpr std::chrono::seconds kProductLiveFocusDeadline{10};
 // The longest a press made during a frame transfer waits for the END of that frame.
 inline constexpr std::chrono::milliseconds kProductLiveFocusFrameWait{300};
 
+// The position of an AF frame move, in the coordinate space of the frame header of the camera: the size of that space travels with it.
+struct ProductLiveAfAreaSpot {
+    unsigned x{}, y{}, width{}, height{};
+};
+// How an AF frame move ended. NotSent: nothing reached the camera. Refused: the camera answered with a refusal code. Uncertain: the camera
+// may or may not have moved the frame; the turn is retired.
+enum class ProductLiveAfAreaEnd { NotSent, Placed, Refused, Uncertain };
+
 // What the state of one camera says about its turn, read under the turn's lock in one piece.
 struct ProductLiveFocusSnapshot {
     bool fresh{};    // a frame was decoded less than kProductLiveFocusFreshFrame ago
@@ -37,6 +49,8 @@ struct ProductLiveFocusSnapshot {
     bool retired{};
     std::optional<LiveFocusAction> action;   // the press that runs, or the last one
     std::optional<LiveFocusOutcome> outcome; // the result of the last press of this turn
+    bool af_area{};                          // the press that is reserved or running is the move of the AF frame
+    std::optional<ProductLiveAfAreaEnd> af_end; // how the last move of the AF frame of this turn ended
 };
 
 class ProductLiveFocusTurn final {
@@ -78,6 +92,7 @@ public:
         if ((phase_ != Phase::Idle && phase_ != Phase::Frame) || capture || writing || !ValidLiveFocusAction(action) ||
             !FreshLocked(now)) return false;
         phase_ = phase_ == Phase::Frame ? Phase::FrameWaiting : Phase::Pending;
+        kind_ = Kind::Focus;
         action_ = action;
         last_action_ = action;
         last_.reset();
@@ -102,12 +117,26 @@ public:
         snapshot.running = snapshot.busy && !snapshot.retired;
         snapshot.action = last_action_;
         snapshot.outcome = last_;
+        snapshot.af_area = snapshot.running && kind_ == Kind::AfArea;
+        snapshot.af_end = af_end_;
         return snapshot;
     }
     // Camera switch, stop and end: the turn is discarded. A press that waits is dropped and nothing is reserved again.
     void Retire() {
         std::lock_guard lock(mutex_);
         phase_ = Phase::Retired;
+    }
+    // The move of the AF frame. Declared here, defined in wpd_product_live_af_area.hpp: a build that does not read that header and calls
+    // either of them does not link. ReserveAfArea takes the same one place as Reserve (the same conditions); RunAfAreaReservation
+    // is called by the worker of that build between two frames. run(spot, deadline, arm) makes the move and returns how it ended; it calls
+    // arm() once, right before the request is built. An exception that leaves run before the request was sent ends the move as NotSent.
+    bool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);
+    template<class Run, class StopPair>
+    std::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);
+    // Whether the camera refused a move of the AF frame at some time in the life of this turn. It is a record only: it keeps nothing out.
+    bool AfAreaRefused() const {
+        std::lock_guard lock(mutex_);
+        return af_refused_;
     }
     // The target's worker calls this between frames. send uses the camera's sole send port:
     // under the I/O lock it must call gate.AdmitFocus(*this,request,now) immediately before sending.
@@ -117,7 +146,7 @@ public:
         Clock::time_point deadline;
         {
             std::lock_guard lock(mutex_);
-            if (phase_ != Phase::Pending) return {};
+            if (phase_ != Phase::Pending || kind_ != Kind::Focus) return {};
             const auto now = Clock::now();
             if (now >= deadline_ || !FreshLocked(now)) {
                 phase_ = Phase::Idle;
@@ -163,10 +192,12 @@ public:
 private:
     friend class WpdProductLiveGate;
     // FrameWaiting: the worker holds the lane for a frame transfer and a press waits for the END of that frame.
-    enum class Phase { Idle, Frame, FrameWaiting, Pending, Checking, Armed, Consumed, Retired };
+    // ArmedAfArea is Armed for the move of the AF frame: AdmitFocus does not take it, and AdmitAfArea takes nothing else.
+    enum class Phase { Idle, Frame, FrameWaiting, Pending, Checking, Armed, ArmedAfArea, Consumed, Retired };
+    enum class Kind { Focus, AfArea };
     bool BusyLocked() const {
         return phase_ == Phase::FrameWaiting || phase_ == Phase::Pending || phase_ == Phase::Checking || phase_ == Phase::Armed ||
-            phase_ == Phase::Consumed || phase_ == Phase::Retired;
+            phase_ == Phase::ArmedAfArea || phase_ == Phase::Consumed || phase_ == Phase::Retired;
     }
     // The end of a frame transfer. A press that waits for it becomes pending only when the frame ended properly, within
     // kProductLiveFocusFrameWait of the press and before its deadline; otherwise it is dropped as cancelled and nothing is sent.
@@ -181,6 +212,10 @@ private:
             return;
         }
         phase_ = Phase::Idle;
+        if (kind_ == Kind::AfArea) {
+            af_end_ = ProductLiveAfAreaEnd::NotSent;
+            return;
+        }
         last_ = LiveFocusOutcome{LiveFocusResult::Stopped};
     }
     bool FreshLocked(Clock::time_point now) const {
@@ -189,6 +224,10 @@ private:
     mutable std::mutex mutex_;
     WpdProductLiveGate& gate_;
     Phase phase_{Phase::Idle};
+    Kind kind_{Kind::Focus};
+    ProductLiveAfAreaSpot spot_;
+    bool af_refused_{};
+    std::optional<ProductLiveAfAreaEnd> af_end_;
     LiveFocusAction action_{LiveFocusAction::AutoFocus};
     std::optional<LiveFocusAction> last_action_;
     std::optional<LiveFocusOutcome> last_;
@@ -228,6 +267,8 @@ concept ProductLiveFocusWorker = requires(Worker& worker, WpdValues request, Wpd
 template<ProductLiveFocusWorker Worker>
 bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
     for (;;) {
+        // A worker with the move of the AF frame runs a reservation of that kind first: RunReserved does not run it.
+        if constexpr (requires { worker.AfAreaBetweenFrames(); }) worker.AfAreaBetweenFrames();
         (void)turn.RunReserved(
             [&](WpdProductLiveGate::Clock::time_point deadline) { return worker.FocusReady(deadline); },
             [&](WpdProductLiveGate::Clock::time_point deadline) { return static_cast<DWORD>(worker.FocusMode(deadline)); },

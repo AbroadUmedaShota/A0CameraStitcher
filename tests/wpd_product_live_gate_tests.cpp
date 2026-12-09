@@ -1,11 +1,17 @@
 // Contracts of the product Live View send gate (ADR-0036 decision 2, item 1-a).
 // In-process WPD value objects only: no device, no camera, no transport.
 #include "a0/phase0/experimental/wpd_product_live_focus.hpp"
+#include "a0/phase0/experimental/wpd_product_live_af_area.hpp"
 #include "a0/phase0/experimental/d810_preview.hpp"
 #include "a0/phase0/experimental/preview_focus.hpp"
+#include "a0/phase0/experimental/preview_af_point.hpp"
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <initializer_list>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -931,6 +937,539 @@ void FocusBetweenFrames() {
     }
 }
 
+// ---- The move of the AF frame (#426, wpd_product_live_af_area.hpp) ------------------------------------------------------------------
+// The request as the body would see it, in one string: the number of fields, whether the command is the one without a data phase, the
+// operation code and every argument with its type. Two requests with the same string are the same request.
+std::string DumpRequest(IPortableDeviceValues* request) {
+    std::ostringstream out;
+    DWORD fields{}, id{}, opcode{}, count{};
+    GUID category{};
+    request->GetCount(&fields);
+    request->GetGuidValue(WPD_PROPERTY_COMMON_COMMAND_CATEGORY, &category);
+    request->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID, &id);
+    request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, &opcode);
+    out << "fields=" << fields << " without_data=" << (category == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.fmtid &&
+        id == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid) << " opcode=0x" << std::hex << opcode << std::dec;
+    Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> arguments;
+    if (request->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &arguments) == S_OK && arguments &&
+        arguments->GetCount(&count) == S_OK) {
+        for (DWORD index = 0; index < count; ++index) {
+            PROPVARIANT value{};
+            if (arguments->GetAt(index, &value) == S_OK) out << " arg" << index << "=" << value.vt << ":" << value.ulVal;
+            PropVariantClear(&value);
+        }
+    }
+    return out.str();
+}
+
+// What the worker of a camera gives the move of the AF frame (ProductLiveAfAreaWorker), without a camera. It sends through the gate of its
+// own turn, as the camera's send port does: AdmitAfArea right before the one send.
+struct AfWorker {
+    AfWorker(WpdProductLiveGate& gate_in, ProductLiveFocusTurn& turn_in) : gate(gate_in), turn(turn_in) {}
+    WpdProductLiveGate& gate;
+    ProductLiveFocusTurn& turn;
+    DWORD mode{0};
+    std::optional<LiveAfBounds> bounds;
+    DWORD response{0x2001};
+    bool transport_failure{}, port_refuses{}, stopping{}, throw_after_send{};
+    unsigned fail_ready_at{}, throw_ready_at{};   // the n-th DeviceReady (counted from 1) answers empty / throws
+    unsigned ready_calls{}, mode_reads{}, sends{}, stops{}, finished{}, focus_drives{};
+    std::vector<std::string> sent;
+    std::optional<LiveAfResult> result;
+    std::optional<ProductLiveAfAreaEnd> end;
+    // ProductLiveFocusWorker
+    std::optional<DWORD> FocusReady(Time) { return 0x2001; }
+    DWORD FocusMode(Time) { return mode; }
+    std::optional<WpdLiveViewCommandResult> FocusDrive(WpdValues, Time) {
+        ++focus_drives;
+        return {};
+    }
+    void FocusStopPair() { ++stops; }
+    bool FocusStopping() const { return stopping; }
+    // ProductLiveAfAreaWorker
+    std::optional<DWORD> AfAreaReady(Time) {
+        ++ready_calls;
+        if (throw_ready_at == ready_calls) throw std::runtime_error("DeviceReady failed");
+        if (fail_ready_at == ready_calls) return {};
+        return 0x2001;
+    }
+    DWORD AfAreaMode(Time) {
+        ++mode_reads;
+        return mode;
+    }
+    std::optional<LiveAfBounds> AfAreaBounds() { return bounds; }
+    std::optional<WpdLiveViewExchange> AfAreaDrive(IPortableDeviceValues* request, Time) {
+        if (port_refuses || !gate.AdmitAfArea(turn, request, Clock::now())) return {};
+        ++sends;
+        sent.push_back(DumpRequest(request));
+        if (throw_after_send) {
+            gate.TransportFailed();
+            throw std::runtime_error("transport failure");
+        }
+        const auto reply = transport_failure ? WpdLiveViewExchange{E_FAIL, nullptr} : FinalReply(response);
+        gate.Observe(reply);
+        return reply;
+    }
+    void AfAreaFinished(const LiveAfResult& value, ProductLiveAfAreaEnd how) {
+        result = value;
+        end = how;
+        ++finished;
+    }
+    void AfAreaStopPair() { ++stops; }
+    bool AfAreaStopping() const { return stopping; }
+    void AfAreaBetweenFrames() { (void)ProductLiveAfAreaStep(turn, *this); }
+};
+// A worker with the focus press alone.
+struct FocusOnlyWorker {
+    unsigned drives{};
+    std::optional<DWORD> FocusReady(Time) { return 0x2001; }
+    DWORD FocusMode(Time) { return 0; }
+    std::optional<WpdLiveViewCommandResult> FocusDrive(WpdValues, Time) {
+        ++drives;
+        return {};
+    }
+    void FocusStopPair() {}
+    bool FocusStopping() const { return false; }
+};
+static_assert(ProductLiveFocusWorker<AfWorker> && ProductLiveAfAreaWorker<AfWorker>);
+static_assert(ProductLiveFocusWorker<FocusOnlyWorker> && !ProductLiveAfAreaWorker<FocusOnlyWorker>);
+
+const ProductLiveAfAreaSpot kSpot{600, 400, 1280, 852};
+// A started gate, its turn with one decoded frame, and a worker whose header space is the spot's.
+struct AfRig {
+    AfRig() : worker(gate, turn) {
+        StartUp(gate);
+        worker.bounds = LiveAfBounds{kSpot.width, kSpot.height, Clock::now()};
+        check(turn.BeginFrame(), "a frame");
+        turn.EndFrame(Clock::now());
+    }
+    bool Reserve(const ProductLiveAfAreaSpot& spot = kSpot) { return turn.ReserveAfArea(spot, false, false, Clock::now()); }
+    // The shared worker step of the camera; the frame that it takes is finished at once, as the next BetweenFrames needs the place free.
+    bool Step() {
+        const bool taken = ProductLiveFocusBetweenFrames(turn, worker);
+        if (taken) turn.EndFrame(Clock::now());
+        return taken;
+    }
+    WpdProductLiveGate gate;
+    ProductLiveFocusTurn turn{gate};
+    AfWorker worker;
+};
+
+// T3: the request of the product and the request of the development window are the same request, and each side admits the other's.
+void AfAreaRequestAndAdmission() {
+    const DWORD points[][2]{{0, 0}, {600, 400}, {1279, 851}, {1, 0}, {0, 1}};
+    for (const auto& p : points) {
+        const auto product = BuildLiveAfAreaRequest(p[0], p[1]);
+        const auto development = BuildPreviewAfPointRequest(p[0], p[1]);
+        check(DumpRequest(product.Get()) == DumpRequest(development.Get()), "the product request is the development window's request");
+        check(DumpRequest(product.Get()) == DumpRequest(Exec(Kind::WithoutData, 0x9205, {p[0], p[1]}).Get()),
+            "and a command without a data phase with two UINT32 values");
+        const auto now = Clock::now();
+        check(AllowedPreviewAfPointRequest(product.Get(), PreviewAfBounds{1280, 852, now}, now),
+            "the development window's gate admits the product's request");
+        AfRig rig;
+        check(rig.Reserve(ProductLiveAfAreaSpot{p[0], p[1], 1280, 852}), "reserved");
+        const auto end = rig.turn.RunAfAreaReservation(
+            [&](const ProductLiveAfAreaSpot&, Time, auto arm) -> ProductLiveAfAreaEnd {
+                check(arm(), "armed");
+                check(rig.gate.AdmitAfArea(rig.turn, development.Get(), Clock::now()), "the product gate admits the development window's request");
+                rig.gate.Observe(FinalReply());
+                return ProductLiveAfAreaEnd::Placed;
+            },
+            [] { check(false, "a known result stops nothing"); });
+        check(end == ProductLiveAfAreaEnd::Placed, "placed");
+    }
+}
+
+// What AdmitAfArea refuses: every request but the one of the reservation, and every other state of the turn. A refused request spends
+// the reservation: a second request, even the right one, is refused.
+void AfAreaAdmissionIsExact() {
+    const auto valid = Exec(Kind::WithoutData, 0x9205, {kSpot.x, kSpot.y});
+    for (int variant = 0; variant < 12; ++variant) {
+        AfRig rig;
+        check(rig.Reserve(), "reserved");
+        const auto end = rig.turn.RunAfAreaReservation(
+            [&](const ProductLiveAfAreaSpot&, Time deadline, auto arm) -> ProductLiveAfAreaEnd {
+                check(arm(), "armed");
+                auto changed = Exec(Kind::WithoutData, 0x9205, {kSpot.x, kSpot.y});
+                Time at = Clock::now();
+                switch (variant) {
+                case 0: changed = Exec(Kind::WithoutData, 0x9205, {kSpot.x + 1, kSpot.y}); break;
+                case 1: changed = Exec(Kind::WithoutData, 0x9205, {kSpot.x, kSpot.y + 1}); break;
+                case 2: changed = Exec(Kind::WithoutData, 0x9205, {kSpot.x, kSpot.y, 0}); break;
+                case 3: changed = Exec(Kind::WithoutData, 0x9205, {kSpot.x}); break;
+                case 4: changed = Exec(Kind::ToWrite, 0x9205, {kSpot.x, kSpot.y}); break;
+                case 5: changed = Exec(Kind::WithoutData, 0x9204, {kSpot.x, kSpot.y}); break;
+                case 6: changed = Exec(Kind::WithoutData, 0x90c1, {}); break;
+                case 7: changed = Exec(Kind::WithoutData, (1U << 16) | 0x9205U, {kSpot.x, kSpot.y}); break;
+                case 8: {
+                    changed = Exec(Kind::WithoutData, 0x9205, {});
+                    Microsoft::WRL::ComPtr<IPortableDevicePropVariantCollection> arguments;
+                    changed->GetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS, &arguments);
+                    for (const unsigned number : {kSpot.x, kSpot.y}) {
+                        PROPVARIANT value{};
+                        value.vt = VT_I4;
+                        value.lVal = static_cast<LONG>(number);
+                        arguments->Add(&value);
+                    }
+                    break;
+                }
+                case 9: at = deadline; break;   // the exact request, at its deadline
+                case 10: changed.Reset(); break;   // no request at all
+                case 11: changed->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_TO_READ, 10); break;
+                }
+                check(!rig.gate.AdmitAfArea(rig.turn, changed.Get(), at), "a request other than the exact one is refused");
+                check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "a failed admission spends the reservation");
+                return ProductLiveAfAreaEnd::NotSent;
+            },
+            [] { check(false, "an unsent request has a known result"); });
+        check(end == ProductLiveAfAreaEnd::NotSent && !rig.turn.AfAreaRefused(), "a local refusal sends nothing and is no refusal of the body");
+    }
+    {   // The turn must be armed for the move, by the thread of the worker, and for this gate only.
+        AfRig rig;
+        WpdProductLiveGate other_gate;
+        StartUp(other_gate);
+        check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "nothing is reserved");
+        check(rig.Reserve(), "reserved");
+        check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "a reservation that is not armed is not admitted");
+        const auto end = rig.turn.RunAfAreaReservation(
+            [&](const ProductLiveAfAreaSpot&, Time, auto arm) -> ProductLiveAfAreaEnd {
+                check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "it is not admitted while it is checked");
+                check(arm(), "armed");
+                check(!rig.gate.AdmitFocus(rig.turn, valid.Get(), Clock::now()), "the entrance of the focus press does not take it");
+                check(!other_gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "another camera's gate does not take it");
+                bool other_thread = true;
+                std::thread other([&] { other_thread = rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()); });
+                other.join();
+                check(!other_thread, "another thread cannot spend the worker's reservation");
+                check(rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "the worker's armed move is admitted");
+                rig.gate.Observe(FinalReply());
+                check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "and only once");
+                return ProductLiveAfAreaEnd::Placed;
+            },
+            [] { check(false, "a known result stops nothing"); });
+        check(end == ProductLiveAfAreaEnd::Placed, "placed");
+    }
+    {   // A focus press that is armed is not taken by the entrance of the move.
+        AfRig rig;
+        check(rig.turn.Reserve(LiveFocusAction::AutoFocus, false, false, Clock::now()), "AF reserved");
+        const auto drive = Exec(Kind::WithoutData, 0x90c1, {});
+        const auto result = rig.turn.RunReserved(
+            [](Time) -> std::optional<DWORD> { return 0x2001; }, [](Time) { return 0U; },
+            [&](const WpdValues& request, Time) -> std::optional<WpdLiveViewCommandResult> {
+                check(!rig.gate.AdmitAfArea(rig.turn, valid.Get(), Clock::now()), "the entrance of the move does not take a focus press");
+                check(!rig.gate.AdmitAfArea(rig.turn, drive.Get(), Clock::now()), "not even with the request of the press");
+                check(rig.gate.AdmitFocus(rig.turn, request.Get(), Clock::now()), "the press is admitted by its own entrance");
+                rig.gate.Observe(FinalReply());
+                return InspectWpdLiveViewCommand(S_OK, FinalReply().results.Get(), true);
+            },
+            [] { check(false, "a known result stops nothing"); });
+        check(result && result->result == LiveFocusResult::Completed, "the press completes");
+    }
+}
+
+// The reservation: the conditions of a focus press, one place for both, a position inside its own space, and the order of the turn.
+void AfAreaReservation() {
+    AfRig rig;
+    auto& turn = rig.turn;
+    const auto now = Clock::now();
+    check(!turn.ReserveAfArea(kSpot, true, false, now), "no move during a capture");
+    check(!turn.ReserveAfArea(kSpot, false, true, now), "no move while a settings write may be running");
+    check(!turn.ReserveAfArea(kSpot, false, false, now + std::chrono::seconds(2)), "no move on a stale frame");
+    for (const auto& bad : {ProductLiveAfAreaSpot{0, 0, 0, 852}, ProductLiveAfAreaSpot{0, 0, 1280, 0}, ProductLiveAfAreaSpot{1280, 0, 1280, 852},
+             ProductLiveAfAreaSpot{0, 852, 1280, 852}, ProductLiveAfAreaSpot{0, 0, 0x8000, 852}, ProductLiveAfAreaSpot{0, 0, 1280, 0x8000}}) {
+        check(!turn.ReserveAfArea(bad, false, false, now), "a position outside its own space is not reserved");
+    }
+    check(turn.ReserveAfArea(kSpot, false, false, now) && turn.Busy(), "one move");
+    const auto view = turn.View(now);
+    check(view.running && view.af_area && !view.outcome && !view.action, "it is shown as running, as a move, and no focus result is made");
+    check(!turn.ReserveAfArea(kSpot, false, false, now) && !turn.Reserve(LiveFocusAction::AutoFocus, false, false, now),
+        "one place: nothing else is reserved behind it");
+    // A focus press is not run by the turn's focus step, and its reservation stays.
+    bool ran = false;
+    const auto none = turn.RunReserved([&](Time) -> std::optional<DWORD> { ran = true; return 0x2001; }, [&](Time) { ran = true; return 0U; },
+        [&](const WpdValues&, Time) -> std::optional<WpdLiveViewCommandResult> { ran = true; return {}; }, [&] { ran = true; });
+    check(!none && !ran && turn.Busy(), "the focus step does not run a move and does not drop it");
+    const auto end = turn.RunAfAreaReservation([&](const ProductLiveAfAreaSpot&, Time, auto) -> ProductLiveAfAreaEnd {
+        return ProductLiveAfAreaEnd::Placed;
+    }, [&] { ran = true; });
+    check(end == ProductLiveAfAreaEnd::Placed && !ran && !turn.Busy(), "the move runs once and frees the place");
+    check(turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::Placed && !turn.View(Clock::now()).af_area, "its end is kept");
+    {   // And the step of the move does not run a focus press.
+        AfRig focus;
+        check(focus.turn.Reserve(LiveFocusAction::Near, false, false, Clock::now()), "a focus press");
+        check(!focus.turn.ReserveAfArea(kSpot, false, false, Clock::now()), "no move behind a press");
+        bool af_ran = false;
+        const auto not_run = focus.turn.RunAfAreaReservation([&](const ProductLiveAfAreaSpot&, Time, auto) -> ProductLiveAfAreaEnd {
+            af_ran = true;
+            return ProductLiveAfAreaEnd::Placed;
+        }, [&] { af_ran = true; });
+        check(!not_run && !af_ran && focus.turn.Busy(), "the step of the move does not run a focus press");
+    }
+    {   // During a frame transfer the move waits for the END of that frame; a failed transfer drops it, and says nothing about focus.
+        AfRig waiting;
+        check(waiting.turn.BeginFrame() && waiting.Reserve() && waiting.turn.Busy(), "a move during a transfer waits");
+        waiting.turn.EndFrame(std::nullopt);
+        const auto dropped = waiting.turn.View(Clock::now());
+        check(!dropped.busy && !dropped.outcome && dropped.af_end == ProductLiveAfAreaEnd::NotSent, "a failed transfer drops it: not sent, no focus result");
+        AfRig kept;
+        check(kept.turn.BeginFrame() && kept.Reserve(), "a move during a transfer");
+        kept.turn.TransferEnded();
+        check(kept.Step() && kept.worker.sends == 1 && kept.worker.end == ProductLiveAfAreaEnd::Placed,
+            "it runs between that frame and the next, and the next frame can be taken");
+    }
+    {   // Past its deadline nothing is sent, not even DeviceReady.
+        AfRig old;
+        const auto past = Clock::now() - std::chrono::seconds(11);
+        check(old.turn.BeginFrame(), "a frame");
+        old.turn.EndFrame(past);
+        check(old.turn.ReserveAfArea(kSpot, false, false, past), "reserved at the time of that frame");
+        check(old.Step(), "the frame is taken");
+        check(old.worker.ready_calls == 0 && old.worker.sends == 0 && old.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::NotSent,
+            "a move past its deadline sends nothing");
+    }
+    {   // A retired turn takes no move and runs none.
+        AfRig retired;
+        check(retired.Reserve(), "reserved");
+        retired.turn.Retire();
+        check(!retired.Step() && retired.worker.sends == 0 && !retired.Reserve(), "a retired turn sends nothing and takes nothing");
+    }
+    {   // A worker without the step of the move still runs a focus press through the shared worker step.
+        WpdProductLiveGate gate;
+        StartUp(gate);
+        ProductLiveFocusTurn focus_turn(gate);
+        FocusOnlyWorker worker;
+        check(focus_turn.BeginFrame(), "a frame");
+        focus_turn.EndFrame(Clock::now());
+        check(focus_turn.Reserve(LiveFocusAction::AutoFocus, false, false, Clock::now()), "a press");
+        check(ProductLiveFocusBetweenFrames(focus_turn, worker) && worker.drives == 1, "the press runs and the frame is taken");
+    }
+}
+
+// T4: the five ends of a move on the shared flow, and what each leaves behind. One request at most for one click, in every case.
+void AfAreaFiveEnds() {
+    const std::string expected_sent = DumpRequest(BuildPreviewAfPointRequest(kSpot.x, kSpot.y).Get());
+    {   // Placed: DeviceReady, the mode, one request, DeviceReady.
+        AfRig rig;
+        auto& w = rig.worker;
+        check(rig.Reserve(), "reserved");
+        check(rig.Step(), "the frame is taken");
+        check(w.end == ProductLiveAfAreaEnd::Placed && w.result && w.result->outcome == LiveAfOutcome::Placed, "placed");
+        check(w.ready_calls == 2 && w.mode_reads == 1 && w.sends == 1 && w.sent.size() == 1 && w.sent[0] == expected_sent,
+            "ready, mode, one request, ready; the request is the development window's");
+        check(w.stops == 0 && !rig.turn.AfAreaRefused() && !rig.turn.Retired() && !rig.turn.Busy(), "nothing else happens");
+        check(rig.Reserve(), "the next click is taken");
+    }
+    for (const DWORD code : {0xa00bU, 0xa004U, 0x2002U, 0x2019U}) {   // refused by the body, each with its own code kept
+        AfRig rig;
+        auto& w = rig.worker;
+        w.response = code;
+        check(rig.Reserve(), "a move that the body refuses");
+        check(rig.Step(), "the frame is taken");
+        check(w.end == ProductLiveAfAreaEnd::Refused && w.result && w.result->outcome == LiveAfOutcome::RefusedByBody &&
+            w.result->command.mtp_response == code, "refused with its code");
+        check(w.sends == 1 && w.ready_calls == 2 && w.stops == 0 && !rig.turn.Retired(), "one request, readiness settled, the pair runs on");
+        check(rig.turn.AfAreaRefused() && rig.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::Refused, "the refusal is kept as a record");
+        // The development window does not close the move after a refusal, so neither does the turn: the next click is taken and sent.
+        check(rig.Reserve(), "after a refusal the next click is taken");
+        w.AfAreaBetweenFrames();
+        check(w.sends == 2, "and sent as well");
+    }
+    for (int variant = 0; variant < 4; ++variant) {   // not known: the pair stops, the turn is retired, nothing is sent again
+        AfRig rig;
+        auto& w = rig.worker;
+        if (variant == 0) w.transport_failure = true;
+        if (variant == 1) w.throw_after_send = true;
+        if (variant == 2) w.fail_ready_at = 2;      // the completion cannot be established after the request was sent
+        if (variant == 3) w.throw_ready_at = 2;
+        check(rig.Reserve(), "a move whose result is not known");
+        check(!rig.Step(), "the turn is retired: no frame is taken");
+        check(w.end == ProductLiveAfAreaEnd::Uncertain || variant == 1 || variant == 3, "uncertain");
+        check(w.sends == 1 && w.stops == 1, "one request and one stop of the pair");
+        check(rig.turn.Retired() && rig.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::Uncertain, "the turn is retired and says so");
+        check(!rig.Reserve() && !rig.turn.BeginFrame(), "nothing is reserved again");
+        w.AfAreaBetweenFrames();
+        check(w.sends == 1, "and nothing is sent again");
+    }
+    for (const DWORD mode : {3U, 4U, 1U, 5U, 99U, 0xffffffffU}) {   // manual focus and every mode that is not AF-S or AF-F: no request
+        AfRig rig;
+        auto& w = rig.worker;
+        w.mode = mode;
+        check(rig.Reserve() && rig.Step(), "a move in a mode that is not AF-S or AF-F");
+        check(w.end == ProductLiveAfAreaEnd::NotSent && w.result && w.result->outcome == LiveAfOutcome::Blocked && w.sends == 0 &&
+            w.ready_calls == 1 && w.stops == 0, "blocked: nothing is sent");
+        check(!rig.turn.Busy() && !rig.turn.Retired(), "the place is free again");
+    }
+    for (const DWORD mode : {0U, 2U}) {
+        AfRig rig;
+        rig.worker.mode = mode;
+        check(rig.Reserve() && rig.Step() && rig.worker.sends == 1, "AF-S and AF-F send");
+    }
+    for (int variant = 0; variant < 7; ++variant) {   // not sent: the space changed, the header is too old, stop, the port, the DeviceReady
+        AfRig rig;
+        auto& w = rig.worker;
+        if (variant == 0) w.bounds = LiveAfBounds{1024, 852, Clock::now()};
+        if (variant == 1) w.bounds = LiveAfBounds{1280, 768, Clock::now()};
+        if (variant == 2) w.bounds = LiveAfBounds{1280, 852, Clock::now() - std::chrono::seconds(3)};
+        if (variant == 3) w.bounds.reset();
+        if (variant == 4) w.stopping = true;
+        if (variant == 5) w.port_refuses = true;
+        if (variant == 6) w.fail_ready_at = 1;
+        check(rig.Reserve(), "reserved");
+        w.AfAreaBetweenFrames();
+        check(w.sends == 0 && w.stops == 0 && !rig.turn.Retired() && !rig.turn.Busy(), "not sent, and the pair runs on");
+        check(w.end == ProductLiveAfAreaEnd::NotSent, "not sent");
+        check(rig.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::NotSent, "the turn says so");
+    }
+    {   // An exception before the request is not an uncertain result.
+        AfRig rig;
+        rig.worker.throw_ready_at = 1;
+        check(rig.Reserve(), "reserved");
+        rig.worker.AfAreaBetweenFrames();
+        check(rig.worker.sends == 0 && rig.worker.stops == 0 && !rig.turn.Retired() && !rig.turn.Busy(),
+            "a failure before the request sends nothing and stops nothing");
+    }
+    {   // A hundred clicks are a hundred requests, one each, and every one is the request for its own position.
+        AfRig rig;
+        for (DWORD i = 0; i < 100; ++i) {
+            check(rig.Reserve(ProductLiveAfAreaSpot{i, 99 - i, 1280, 852}), "reserved");
+            rig.worker.AfAreaBetweenFrames();
+        }
+        check(rig.worker.sends == 100 && rig.worker.sent.size() == 100 && rig.worker.sent[7] == DumpRequest(BuildLiveAfAreaRequest(7, 92).Get()),
+            "one request for each click");
+    }
+}
+
+// T7 (camera-free half): the move through the turn and the move through the development window's flow, on the same fake body. The
+// sentence, the order of the body's requests, the request and whether the pair stops are the same.
+void AfAreaAgreesWithTheDevelopmentFlow() {
+    struct Case {
+        const char* name;
+        DWORD mode{0};
+        DWORD response{0x2001};
+        bool transport_failure{}, completion_fails{}, bounds_changed{}, bounds_stale{};
+    };
+    const Case cases[]{{"placed"}, {"refused", 0, 0xa00b}, {"refused as busy", 0, 0x2019}, {"transport failure", 0, 0x2001, true},
+        {"completion lost", 0, 0x2001, false, true}, {"refused and completion lost", 0, 0xa00b, false, true}, {"manual focus", 3},
+        {"unsupported mode", 99}, {"space changed", 0, 0x2001, false, false, true}, {"header too old", 0, 0x2001, false, false, false, true},
+        {"AF-F", 2}};
+    for (const auto& c : cases) {
+        const auto at = Clock::now();
+        const LiveAfBounds bounds{c.bounds_changed ? 1024U : 1280U, 852, c.bounds_stale ? at - std::chrono::seconds(3) : at};
+        // The development window.
+        std::vector<std::string> dev_sent;
+        unsigned dev_ready = 0, dev_modes = 0;
+        PreviewAfPointHooks hooks;
+        hooks.wait_ready = [&](DWORD* completion) {
+            ++dev_ready;
+            if (completion) *completion = 0x2001;
+            return !(c.completion_fails && completion);
+        };
+        hooks.read_focus_mode = [&] { ++dev_modes; return c.mode; };
+        hooks.bounds = [&] { return std::optional<LiveAfBounds>{bounds}; };
+        hooks.now = [] { return LiveAfClock::now(); };
+        hooks.stopping = [] { return false; };
+        hooks.send = [&](IPortableDeviceValues* request) -> WpdLiveViewExchange {
+            dev_sent.push_back(DumpRequest(request));
+            if (c.transport_failure) return {E_FAIL, nullptr};
+            return FinalReply(c.response);
+        };
+        const auto dev = RunPreviewAfPoint(PreviewAfPointRequest{static_cast<std::uint16_t>(kSpot.x), static_cast<std::uint16_t>(kSpot.y),
+            static_cast<std::uint16_t>(kSpot.width), static_cast<std::uint16_t>(kSpot.height)}, hooks);
+        // The operator screen.
+        AfRig rig;
+        auto& w = rig.worker;
+        w.mode = c.mode;
+        w.response = c.response;
+        w.transport_failure = c.transport_failure;
+        w.fail_ready_at = c.completion_fails ? 2 : 0;
+        w.bounds = bounds;
+        check(rig.Reserve(), c.name);
+        w.AfAreaBetweenFrames();
+        check(w.result.has_value(), c.name);
+        if (!w.result) continue;
+        check(w.result->outcome == dev.outcome && w.result->not_sent == dev.not_sent && w.result->admission == dev.admission,
+            "the same outcome as the development window");
+        check(LiveAfResultText(*w.result) == LiveAfResultText(dev), "the same sentence as the development window");
+        check(w.sent == dev_sent, "the same requests, in the same bytes");
+        check(w.ready_calls == dev_ready && w.mode_reads == dev_modes, "the same order on the body: DeviceReady, mode, request, DeviceReady");
+        check((w.stops == 1) == (dev.outcome == LiveAfOutcome::Uncertain), "the pair stops exactly when the result is not known");
+        check(rig.turn.AfAreaRefused() == (dev.outcome == LiveAfOutcome::RefusedByBody), "the refusal is recorded exactly when the body refused");
+    }
+}
+
+// T1 and T2: a click on the JPEG of a frame, in the space of that frame's header; and the frame cut to the picture.
+void AfAreaClickAndRectangle() {
+    D810AfHeader header;
+    header.image_width = 1280;
+    header.image_height = 852;
+    header.frame_width = 160;
+    header.frame_height = 120;
+    header.center_x = 640;
+    header.center_y = 426;
+    const auto at = Clock::now();
+    const ProductLiveAfAreaFrame frame{5, 640, 426, header, at};
+    const auto spot = [&](unsigned width, unsigned height, std::uint32_t x, std::uint32_t y, Time now) {
+        return ProductLiveAfAreaSpotFromClick(frame, width, height, x, y, now);
+    };
+    // The same position as the click on a picture drawn at the size of the JPEG, which the development window converts in one step.
+    const std::uint32_t pixels[][2]{{0, 0}, {320, 213}, {639, 425}, {10, 400}, {600, 5}};
+    for (const auto& pixel : pixels) {
+        const auto point = spot(640, 426, pixel[0], pixel[1], at);
+        const auto one_step = LiveAfPointFromClick(LiveAfRect{0, 0, 640, 426}, static_cast<int>(pixel[0]), static_cast<int>(pixel[1]), header);
+        check(point && one_step && point->x == one_step->x && point->y == one_step->y && point->width == 1280 && point->height == 852,
+            "the click is the development window's position for the same pixel");
+    }
+    const auto top_left = spot(640, 426, 0, 0, at), bottom_right = spot(640, 426, 639, 425, at);
+    check(top_left && top_left->x == 80 && top_left->y == 60 && bottom_right && bottom_right->x == 1200 && bottom_right->y == 792,
+        "the corners are moved inside by half the frame");
+    check(!spot(640, 426, 640, 10, at) && !spot(640, 426, 10, 426, at), "a pixel outside the picture is not a position");
+    check(!spot(639, 426, 10, 10, at) && !spot(640, 425, 10, 10, at) && !spot(1280, 852, 10, 10, at), "a size other than the frame's is not its picture");
+    check(!spot(640, 426, 10, 10, at + std::chrono::seconds(2)) && spot(640, 426, 10, 10, at + std::chrono::milliseconds(1999)),
+        "a record older than two seconds is not used");
+    check(!spot(640, 426, 10, 10, at - std::chrono::milliseconds(1)), "a record from the future is not used");
+    {
+        auto unusable = frame;
+        unusable.header.reset();
+        check(!ProductLiveAfAreaSpotFromClick(unusable, 640, 426, 10, 10, at) && !ProductLiveAfAreaSpotFromClick(std::nullopt, 640, 426, 10, 10, at),
+            "a frame without a usable header, or none, gives nothing");
+    }
+    // Every pixel gives a position that the reservation takes.
+    {
+        bool all = true;
+        for (std::uint32_t x = 0; x < 640; x += 13) {
+            for (std::uint32_t y = 0; y < 426; y += 13) {
+                const auto point = spot(640, 426, x, y, at);
+                AfRig rig;
+                if (!point || !rig.Reserve(*point)) all = false;
+            }
+        }
+        check(all, "every pixel of the picture is a position that can be reserved");
+    }
+    // The frame of the header in the pixels of the JPEG, cut to the JPEG.
+    const auto inside = LiveAfFrameInJpeg(header, 640, 426);
+    check(inside && inside->left == 280 && inside->top == 183 && inside->width == 80 && inside->height == 60, "the frame in the JPEG");
+    const auto same = ProductLiveAfAreaClip(inside, 640, 426);
+    check(same && inside && same->left == inside->left && same->top == inside->top && same->width == inside->width && same->height == inside->height,
+        "a frame inside the picture is not changed");
+    const int centers[][2]{{0, 0}, {1279, 851}, {0, 851}, {1279, 0}, {5, 600}, {640, 3}};
+    for (const auto& center : centers) {
+        auto edge = header;
+        edge.center_x = center[0];
+        edge.center_y = center[1];
+        const auto raw = LiveAfFrameInJpeg(edge, 640, 426);
+        const auto cut = ProductLiveAfAreaClip(raw, 640, 426);
+        check(raw && cut && cut->width >= 1 && cut->height >= 1 && cut->left >= 0 && cut->top >= 0 && cut->left + cut->width <= 640 &&
+            cut->top + cut->height <= 426, "a frame at the edge is cut to the picture");
+        check(raw && cut && cut->left == std::max(raw->left, 0) && cut->top == std::max(raw->top, 0) &&
+            cut->left + cut->width == std::min(raw->left + raw->width, 640) && cut->top + cut->height == std::min(raw->top + raw->height, 426),
+            "and is the part of it that lies inside");
+    }
+    check(!ProductLiveAfAreaClip(LiveAfRect{640, 0, 10, 10}, 640, 426) && !ProductLiveAfAreaClip(LiveAfRect{-20, 0, 10, 10}, 640, 426) &&
+        !ProductLiveAfAreaClip(LiveAfRect{0, 0, 0, 10}, 640, 426) && !ProductLiveAfAreaClip(std::nullopt, 640, 426),
+        "a rectangle with no pixel inside, or none, gives nothing");
+}
+
 } // namespace
 
 int main() {
@@ -938,6 +1477,12 @@ int main() {
     MalformedFocusDrives();
     FocusAdmissionRequiresChecksAndOwningWorker();
     FocusBetweenFrames();
+    AfAreaRequestAndAdmission();
+    AfAreaAdmissionIsExact();
+    AfAreaReservation();
+    AfAreaFiveEnds();
+    AfAreaAgreesWithTheDevelopmentFlow();
+    AfAreaClickAndRectangle();
     AdmittedShapes();
     RefusedOperations();
     KindAndArguments();
