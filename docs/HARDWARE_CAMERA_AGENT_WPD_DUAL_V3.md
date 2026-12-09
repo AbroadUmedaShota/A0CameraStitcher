@@ -22,13 +22,13 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- |
 | `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration` は表の外。下の「記録先の準備」「カメラの設定」「校正」。名前だけ決めた `MoveAfArea`・`CaptureOne` も表の外） |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration`・`MoveAfArea` は表の外。下の「記録先の準備」「カメラの設定」「校正」「AF 枠の移動」。名前だけ決めた `CaptureOne` も表の外） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
 | `cameraSettings` | v3 で増えた任意の操作。設定の書き込みを組み込んだ Agent だけが受ける（下の「カメラの設定」） |
 | `seamView` | v3 で増えた任意の操作。最後に保存した合成の継ぎ目の窓の中身を持つ Agent だけが受ける（下の「原寸で継ぎ目を見る」） |
-| `afArea` | 名前だけ決めた任意の操作（AF の枠）。欄と答えは、その部を足す時に決める（※未定）。持たない Agent は `UnsupportedOperation` |
+| `afArea` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent だけが受ける（下の「AF 枠の移動」）。持たない Agent は `UnsupportedOperation` |
 | `calibration` | v3 で増えた任意の操作。校正を組み込んだ Agent だけが受ける（下の「校正」） |
 | `oneCameraCapture` | 名前だけ決めた任意の操作（片台の撮影）。欄と答えは、その部を足す時に決める（※未定）。持たない Agent は `UnsupportedOperation` |
 
@@ -429,6 +429,53 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 結果の行の `calibrationMark`・`calibration`・`calibrationRevision` の順と、16 行の上限で落とさない扱いは、下の「結果の行」。
 
+### AF 枠の移動（任意の操作と押下。#351、#426）
+
+撮影用アプリのカメラ別の画像の上で押した所へ、そのカメラの AF 枠を動かす。WPF が送るのは、カメラ・押した画像の番号とその大きさ・押した画素だけで、枠の位置・大きさ・命令の引数は送らない。画面の座標から JPEG の画素への換算は WPF がして、その先（本体の座標への換算・枠の範囲の丸め・命令の組み立て・送信）は全部 Agent が持つ。画面に出す文は Agent が 1 回だけ作り、WPF は作らない。組み込んでいない Agent は `afArea` を `UnsupportedOperation`、`MoveAfArea` を `UnknownPress` で断り、撮影用アプリはこの入口を出さない。`hello` と `state` は変えない。
+
+#### `afArea`（読む）
+
+欄を持たない（`payload` は `{}`。欄を足した要求は `UnexpectedField`）。何も変えない。答えの `resultCode` は `AfArea`。`payload` は `mergedHint` と `cameras`。
+
+| 項目 | 中身 |
+| --- | --- |
+| `mergedHint` | 合成の画像の上ではこの枠を動かせない、と画面が出す文。空にしない |
+| `cameras` | `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台） |
+
+`cameras[]` の要素は次の 9 項目（この順）。
+
+| 項目 | 中身 |
+| --- | --- |
+| `alias` | 登録のカメラ名 |
+| `frameNumber`・`frameWidth`・`frameHeight` | 下の 2 つの枠と、押下の `seenFrame` が指す画像の番号（1〜2,147,483,647）とその JPEG の大きさ（1〜1,024）。Agent がまだ画像を持たないカメラは 3 つとも 0 |
+| `click` | `allowed`（真偽）と `reason`（文）。押せない時だけ `reason` に文が入り、押せる時は空。画像が無いカメラは押せない |
+| `line` | AF 枠の移動の間にフォーカスの行へ出す文。空でもよい |
+| `status` | AF 枠の状態の文。空でもよい |
+| `reported` | カメラが報告した枠（緑）。`x`・`y`・`width`・`height` の画素。無い時は `null` |
+| `requested` | 頼んだ場所（赤）。同じ形。無い時は `null` |
+
+- 枠は、その画像の中に収まる（幅・高さが 1 以上、右端と下端が `frameWidth`・`frameHeight` を超えない）。画像が無いカメラは枠も持たない
+- 文は「文の決まり」に従う（カメラ名・時刻・日付・run ID・パスを含まない。512 バイトまで）
+- 押せるかどうかは `state` の押下の表と別の読みで、間に状態が変わりうる。`click.allowed` が真でも、押した時にフォーカス系の押下の `code` で断られる事はあり、それは壊れた取り決めではない
+
+#### `MoveAfArea`（押す）
+
+欄は `press`・`pressId`・`cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y` の順で、全部が要る（過不足は `UnexpectedField`）。
+
+| 欄 | 範囲 |
+| --- | --- |
+| `cameraAlias` | `hello` の登録のカメラ名 |
+| `seenFrame` | 押した時に画面に出ていた画像の番号。`afArea` の `frameNumber`（1〜2,147,483,647） |
+| `frameWidth`・`frameHeight` | その画像の JPEG の大きさ（1〜1,024）。`afArea` の `frameWidth`・`frameHeight` |
+| `x`・`y` | 押した画素。`0〜frameWidth − 1`・`0〜frameHeight − 1` |
+
+- 読む順: (1) 押下の名前が表と任意の押下に無い（組み込んでいない Agent）→ `UnknownPress`。(2) 欄の組が違う → `UnexpectedField`。(3) 数が整数でない・範囲の外・画素が画像の外 → `InvalidFieldType`（範囲の外の数は、v3 のほかの所と同じく型の違いとして断る）。(4) `pressId` の形が違う → `InvalidPressId`。(5) `cameraAlias` が登録に無い → `UnknownCameraAlias`
+- 受けた答えは `PressAccepted` で、頼みの欄をそのまま返す。枠が動いたかどうかは次の `afArea` で読む
+- 帳簿: `pressId` はフォーカス系の押下の表（65,536 件）に入れる。満杯の時は `PressIdTableFull`
+- 断りの `code` は `AutoFocus`・`FocusNear`・`FocusFar` と同じ 4 つ（`liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable`）だけで、新しい符号は作らない。文は `hello` の `pressRefusals` を `code` で引く
+- 押した時に画像の番号が古くなっていた時の断りの符号は、Agent の側の票で決める（※未定）。取り決めの側は、符号を足さずに 4 つの内で足りるかを、その票が確かめる
+- 押下は、人が撮影用アプリのカメラ別の画像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -449,6 +496,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `PrepareRecordingDestination`（任意・表の外） | `liveRunning`・`captureRunning`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 | `CameraSettings`（任意・表の外） | `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` |
 | `Recalibration`（任意・表の外） | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
+| `MoveAfArea`（任意・表の外） | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
 
 | `code` | いつ |
 | --- | --- |
@@ -683,6 +731,8 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 16. `AutoAdjust` が許されるのは、ライブが動いていて、撮影の途中でない時だけ
 17. `calibration`（任意）: 項目が 9 つ（`phase`・`flowSerial`・`entryRows`・`rows`・`busy`・`choices`・`outcome`・`inForce`・`suggest`）で、値が「校正」の節の表の範囲。同じ答えの中だけで決まる物を見る: `phase` と `choices`・`busy`・`outcome` が段ごとの組の表のとおり、`enabled` が偽 ⇔ `reason` が空でない（偽になれるのは `open`・`shootMat`・`shootDrawing`・`abort` だけ）、`safe` が真になれるのは `quit` だけ（`quit` が偽でも読み手は拒まない）、`outcome` があるのは `result`・`committing` の時だけ、`unverifiedKind` が `none` 以外 ⇔ `verdict` が `usableUnverified`、`images` の `part` が重ならない、`seamColumns` に値がある ⇔ `images` に `sample` がある、`verdict` が `unusable` でない時は `sample` がある、`runId` と `sha256` の形、`inForce` の `chip` が空でない ⇔ `mark` が `unchecked`・`lineNotMet`・`unknown`、`inForce.rows` は `chip` が空でない時だけ 1 行、`sequence` が `null` なら `mark` は `notCalibrated`、`suggest` が `null` でないのは `idle` の時だけ、行は 16 行まで、文は台の名前を書かず 512 バイトまで
 18. `Recalibration`（任意）の答え: `PressAccepted` は送った `action` と番号をそのまま返す。`PressNotAllowed` の `code` は `CapturePair` の 7 つのどれか。`seenFlowSerial`・`seenOutcomeId` の 0 は `InvalidFieldType`（要求の側）
+19. `afArea`（任意）: 項目が 2 つ（`mergedHint`・`cameras`）で、`cameras` は `hello` の `cameras` と同じ順・同じ数。1 台の項目が 9 つで、番号・大きさは「AF 枠の移動」の表の範囲（画像が無い時は 3 つとも 0）。`click.reason` は押せない時だけ空でなく、画像が無いカメラは押せない。枠は画像の中に収まり、画像が無いカメラは枠を持たない。文は文の決まりに従い、`mergedHint` は空でない
+20. `MoveAfArea`（任意）の答え: `PressAccepted` は送った 6 つの欄（`cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y`）をそのまま返す。`PressNotAllowed` の `code` は `AutoFocus` と同じ 4 つのどれか。数の範囲と画素が画像の中にある事は、要求の側で `InvalidFieldType`
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 
@@ -692,7 +742,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。
 
 ## 決めていない所・※要確認
 
@@ -706,7 +756,8 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `retake` の後にも図面の組を合成するか。閉じた候補の v4 の文書は `retake` を含め、開発用の窓の注は `use` と `quit` だけを名指しする（※未確認。Agent の票が芯の決めに従い、試験で見る）
 - 校正の撮影の前の確かめ（撮影の設定・止め）で止まった時は、v3 の両台撮影と同じにライブが止まったままになる（人が `StartLive` を押す）。校正の設計の初めの案は「ライブはそのまま」だった
 - `flowSerial`・`outcomeId` を乱数から始める事と、段ごとに 1 進む事。校正の押下の `pressId` を制御の表に入れる件数（1,024 件。※仮の値）
+- `MoveAfArea` を押した時に、画面の画像の番号が Agent の今の画像と違っていた時の断りの符号。4 つの符号（`liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable`）で足りるかは、Agent の側の票で決める。足りない時は固定の表（17）を増やすので、`pressRefusals` の文と合わせて直す（※未定）
 
 ## この schema に無い物
 
-前の校正へ戻す押下（最初の版は無し。ADR-0048）、1 組の道（開発用プレビューに残る）、レンズの校正、条件の最初の 1 枚の作成、許容を選ぶ画面（校正は許容＝警告の線を動かさない）、4 台（2×2）の校正、撮影とAFの一体操作、AF枠の移動、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
+前の校正へ戻す押下（最初の版は無し。ADR-0048）、1 組の道（開発用プレビューに残る）、レンズの校正、条件の最初の 1 枚の作成、許容を選ぶ画面（校正は許容＝警告の線を動かさない）、4 台（2×2）の校正、撮影とAFの一体操作、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
