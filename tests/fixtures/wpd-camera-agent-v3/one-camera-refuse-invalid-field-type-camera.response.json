@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8425",
+  "success": false,
+  "resultCode": "InvalidFieldType",
+  "payload": {
+    "detail": "a field has a type that is not allowed"
+  }
+}

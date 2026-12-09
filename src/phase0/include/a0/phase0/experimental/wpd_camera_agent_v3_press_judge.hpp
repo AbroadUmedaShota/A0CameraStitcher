@@ -50,7 +50,8 @@ namespace a0::phase0::experimental {
 // Three tables, the first two as in v2:
 //   - the control presses (StartLive, StopLive, CapturePair, ReturnToAutomatic,
 //     ReleaseCameraHold, ApproveCaptureSettings, and the optional Recalibration,
-//     whatever its action): at most
+//     whatever its action, and CaptureOne, which is refused with the codes of
+//     CapturePair and is counted with it): at most
 //     kWpdAgentV3ControlLedgerCapacity. When it is full a new press is refused
 //     (fail closed), except a StopLive, which is not remembered but is still to
 //     be judged, so that a full table never keeps the live or the shutters that
@@ -110,8 +111,8 @@ public:
             focus_.insert(std::move(key));
             return Outcome::Fresh;
         }
-        // Every other press is a control press, the optional Recalibration among them: its ids are few (one for each button the
-        // operator presses) and a refused one must not be pressed again with the same id.
+        // Every other press is a control press, the optional Recalibration and CaptureOne among them: its ids are few (one for each
+        // button the operator presses) and a refused one must not be pressed again with the same id.
         if (control_.size() >= kWpdAgentV3ControlLedgerCapacity) {
             return press == WpdAgentV3Press::StopLive ? Outcome::FreshNotRemembered : Outcome::TableFull;
         }
@@ -175,7 +176,7 @@ template <typename RefusalNow>
         return judgment;
     }
     if ((request.press == WpdAgentV3Press::StepPosition || wpd_agent_v3_detail::IsFocusPress(request.press) ||
-         request.press == WpdAgentV3Press::MoveAfArea) &&
+         request.press == WpdAgentV3Press::MoveAfArea || request.press == WpdAgentV3Press::CaptureOne) &&
         std::find(registered_aliases.begin(), registered_aliases.end(), request.camera_alias) ==
             registered_aliases.end()) {
         judgment.rejection = WpdAgentV3Rejection::UnknownCameraAlias;

@@ -17,6 +17,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v2_response_reader.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -48,7 +49,7 @@ struct WpdAgentV3Response {
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
-                 WpdAgentV3Calibration, WpdAgentV3AfArea>
+                 WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture>
         payload;
 };
 
@@ -133,6 +134,15 @@ struct WpdAgentV3ResponseExpectation {
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForAfArea(
         std::string request_id, std::vector<std::string> registered_aliases) {
         WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::AfArea, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
+    // `hello` (not all of them need be there). An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForOneCameraCapture(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::OneCameraCapture, std::move(request_id));
         expectation.registered_aliases = std::move(registered_aliases);
         return expectation;
     }
@@ -310,8 +320,12 @@ namespace wpd_agent_v3_detail {
 }
 
 [[nodiscard]] inline const char* ReadResult(const JsonValue& value, WpdAgentV3Result& out) {
-    if (!HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
-                              "seamColumn"})) {
+    // A result of a capture of one camera has one more field, `oneCamera`, as its last; every other result has the nine it always had.
+    const bool one_camera = value.kind == JsonKind::object && value.object.contains("oneCamera");
+    if (one_camera ? !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
+                                           "seamColumn", "oneCamera"})
+                   : !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
+                                           "seamColumn"})) {
         return "the result fields are not the documented fields";
     }
     const JsonValue* run_id = Member(value, "runId", JsonKind::string);
@@ -426,6 +440,11 @@ namespace wpd_agent_v3_detail {
         const auto column = ReadCount(seam, 0U, kWpdAgentV3MaxCounter);
         if (!column.has_value()) return "the seam column is not null or a whole number in range";
         out.seam_column = *column;
+    }
+    if (one_camera) {
+        const JsonValue* camera = Member(value, "oneCamera", JsonKind::string);
+        if (camera == nullptr) return "the camera of a one-camera result has the wrong type";
+        out.one_camera = camera->string;
     }
     return nullptr;
 }
@@ -784,6 +803,11 @@ namespace wpd_agent_v3_detail {
         out.direction = *known_direction;
         out.size = *known_size;
     }
+    if (*known_press == WpdAgentV3Press::CaptureOne) {
+        const JsonValue* alias = Member(payload, "cameraAlias", JsonKind::string);
+        if (alias == nullptr || !IsWpdAgentCameraAlias(alias->string)) return "the camera alias has the wrong shape";
+        out.camera_alias = alias->string;
+    }
     if (PressHasSeenSerial(*known_press)) {
         const auto seen = ReadCount(payload.object.at("seenSerial"), 0U, kWpdAgentV3MaxCounter);
         if (!seen.has_value()) return "the seen serial is out of range";
@@ -862,9 +886,8 @@ namespace wpd_agent_v3_detail {
         return left.camera_alias == right.camera_alias && left.af_seen_frame == right.af_seen_frame &&
                left.af_frame_width == right.af_frame_width && left.af_frame_height == right.af_frame_height &&
                left.af_x == right.af_x && left.af_y == right.af_y;
-    // Named as a frame only: no answer to it is a valid answer until its part defines its fields.
     case WpdAgentV3Press::CaptureOne:
-        return false;
+        return left.camera_alias == right.camera_alias && left.seen_serial == right.seen_serial;
     }
     return false;
 }
@@ -1251,6 +1274,50 @@ namespace wpd_agent_v3_detail {
     }
 }
 
+// The refusals an answer to oneCameraCapture or to a CaptureOne press may carry: the same set as the AF area has, for the same
+// reasons. The operation has no camera, so UnknownCameraAlias can only be the press's own.
+[[nodiscard]] constexpr bool IsOneCameraRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    switch (refusal) {
+    case WpdAgentV3Rejection::RequestTooLarge:
+    case WpdAgentV3Rejection::MalformedEnvelope:
+    case WpdAgentV3Rejection::UnexpectedField:
+    case WpdAgentV3Rejection::InvalidFieldType:
+    case WpdAgentV3Rejection::WpdDualProtocolRequired:
+    case WpdAgentV3Rejection::InvalidRequestId:
+    case WpdAgentV3Rejection::UnsupportedOperation:
+    case WpdAgentV3Rejection::AgentFailure:
+        return true;
+    case WpdAgentV3Rejection::UnknownPress:
+    case WpdAgentV3Rejection::InvalidPressId:
+    case WpdAgentV3Rejection::UnknownCameraAlias:
+    case WpdAgentV3Rejection::PressAlreadySeen:
+    case WpdAgentV3Rejection::PressIdTableFull:
+    case WpdAgentV3Rejection::PressNotAllowed:
+        return is_press;
+    default:
+        return false;
+    }
+}
+
+// The reader of the answer to oneCameraCapture: the documented fields only, each of its type. The rules that tie one field to another
+// (the cameras, the sentence of each button) are CheckWpdAgentV3OneCameraCapture, which the caller applies after this. That the cameras
+// are cameras of hello is the caller's too: it has hello.
+[[nodiscard]] inline const char* ReadOneCameraCaptureState(const JsonValue& payload, WpdAgentV3OneCameraCapture& out) {
+    out = WpdAgentV3OneCameraCapture{};
+    if (!HasExactKeys(payload, {"cameras"})) return "the one-camera fields are not the documented fields";
+    const JsonValue* cameras = Member(payload, "cameras", JsonKind::array);
+    if (cameras == nullptr) return "a one-camera field has the wrong type";
+    if (cameras->array.size() > kWpdAgentMaxCameras) return "there are more cameras than the limit";
+    for (const auto& element : cameras->array) {
+        if (!HasExactKeys(element, {"alias", "button"})) return "a camera of the one-camera answer has fields that are not the documented fields";
+        const JsonValue* alias = Member(element, "alias", JsonKind::string);
+        const JsonValue* button = Member(element, "button", JsonKind::string);
+        if (alias == nullptr || button == nullptr) return "a camera field of the one-camera answer has the wrong type";
+        out.cameras.push_back(WpdAgentV3OneCameraButton{alias->string, button->string});
+    }
+    return nullptr;
+}
+
 // The reader of the answer to afArea: the documented fields only, each of its type and range. The rules that tie one field to
 // another (the reason of a click that is not allowed, the rectangles inside their frame, the sentences) are CheckWpdAgentV3AfArea,
 // which the caller applies after this. That the cameras are the cameras of hello is the caller's too: it has hello.
@@ -1619,6 +1686,11 @@ namespace wpd_agent_v3_detail {
             !IsAfAreaRefusal(*rejection, af_area_press)) {
             return violation("the refusal code is not a code of the AF area");
         }
+        const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
+        if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
+            !IsOneCameraRefusal(*rejection, one_camera_press)) {
+            return violation("the refusal code is not a code of the capture of one camera");
+        }
         const bool not_allowed = *rejection == WpdAgentV3Rejection::PressNotAllowed;
         const bool fields = not_allowed ? HasExactKeys(*payload, {"detail", "code"}) : HasExactKeys(*payload, {"detail"});
         if (!fields) return violation("the refusal payload fields are not the documented fields");
@@ -1658,7 +1730,8 @@ namespace wpd_agent_v3_detail {
              {WpdAgentV3Operation::Hello, WpdAgentV3Operation::State, WpdAgentV3Operation::Press,
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
-              WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration}) {
+              WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
+              WpdAgentV3Operation::OneCameraCapture}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -1776,9 +1849,23 @@ namespace wpd_agent_v3_detail {
         response.payload = std::move(af_area);
         break;
     }
-    // The one-camera capture has no answer defined yet, so no success code of its own was found above.
-    case WpdAgentV3Operation::OneCameraCapture:
-        return violation("the answer of this operation is not defined");
+    case WpdAgentV3Operation::OneCameraCapture: {
+        WpdAgentV3OneCameraCapture one_camera;
+        if (const char* reason = ReadOneCameraCaptureState(*payload, one_camera)) return violation(reason);
+        if (expectation.registered_aliases.empty()) return violation("the expectation does not hold the registered cameras");
+        if (const char* reason = CheckWpdAgentV3OneCameraCapture(one_camera)) return violation(reason);
+        // The cameras are cameras of hello, once each, in its order: the list is hello's list with cameras left out, never reordered.
+        auto from = expectation.registered_aliases.begin();
+        for (const WpdAgentV3OneCameraButton& camera : one_camera.cameras) {
+            from = std::find(from, expectation.registered_aliases.end(), camera.alias);
+            if (from == expectation.registered_aliases.end()) {
+                return violation("the one-camera answer does not list registered cameras in the order of hello");
+            }
+            ++from;
+        }
+        response.payload = std::move(one_camera);
+        break;
+    }
     }
     result.ok = true;
     result.verdict = WpdAgentV3ReaderVerdict::Valid;

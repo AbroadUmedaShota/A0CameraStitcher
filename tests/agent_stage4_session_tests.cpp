@@ -355,8 +355,11 @@ WpdAgentV3Request PressOf(Press press, std::uint32_t seen_serial = 0) {
     case Press::MoveAfArea: request.camera_alias = "CAM-A"; break;
     case Press::CapturePair:
     case Press::ReturnToAutomatic:
-    case Press::AutoAdjust:
-    case Press::CaptureOne: request.seen_serial = seen_serial; break;
+    case Press::AutoAdjust: request.seen_serial = seen_serial; break;
+    case Press::CaptureOne:
+        request.camera_alias = "CAM-A";
+        request.seen_serial = seen_serial;
+        break;
     case Press::ReleaseCameraHold: request.seen_hold_serial = 1; break;
     case Press::ApproveCaptureSettings: request.seen_settings_serial = 1; break;
     case Press::CameraSettings:
@@ -900,7 +903,7 @@ void RunOtherPressRow(const OtherPressRow& row, std::vector<std::string>& failur
     }
     if (rig.gate_on.calls.load() != 0) fail("PrepareRecordingDestination", "a preparation was begun");
 
-    // MoveAfArea and CaptureOne: names only (their parts are not offered by this Agent, so the reader refuses them as unknown presses). The code
+    // MoveAfArea and CaptureOne: their parts are not offered by this Agent, so the reader refuses them as unknown presses. The code
     // the table gives them must be one they may carry when their parts come.
     for (const auto press : {Press::MoveAfArea, Press::CaptureOne}) {
         if (row.fixed != Rule::own && !IsWpdAgentV3PressCodeOf(press, Code::CaptureRunning))

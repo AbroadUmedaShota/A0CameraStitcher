@@ -85,8 +85,8 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 
 // The base operations follow v2. Recording destination preparation, the camera settings, the seam view, the AF area, the
 // calibration and the one-camera capture are optional: an Agent that does not offer them refuses them as an operation it does not
-// know. The AF area has its fields here and its answer in wpd_camera_agent_v3_af_area.hpp; the one-camera capture is named here as a
-// frame only, and its fields and answer come with its own part of the document.
+// know. The AF area has its fields here and its answer in wpd_camera_agent_v3_af_area.hpp; the one-camera capture has its press fields
+// and the `oneCamera` field of a result here and its answer in wpd_camera_agent_v3_one_camera.hpp.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
     OneCameraCapture };
@@ -122,7 +122,7 @@ enum class WpdAgentV3Press {
     // Outside the fixed press table as well, and optional, each with its own part of the document: the AF area move (one press; it
     // names a camera, the frame that was clicked, the size of that frame and the clicked pixel, never a value of the camera), the
     // one-button recalibration (one press; its `action` says which, see WpdAgentV3RecalibrationAction) and the capture of one
-    // camera. The last is named here as a frame; its fields come with its own ticket.
+    // camera (one press; it names the camera and the serial of the picture on the screen, as the pair capture names the serial).
     MoveAfArea,
     Recalibration,
     CaptureOne,
@@ -282,6 +282,9 @@ inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
 // The AF area (optional, #351, #426): the name of the answer to `afArea`, written by wpd_camera_agent_v3_af_area.hpp. It is here for the
 // same reason. The press `MoveAfArea` is answered with the ordinary answer of a press.
 inline constexpr std::string_view kWpdAgentV3ResultAfArea = "AfArea";
+// The capture of one camera (optional, #351): the name of the answer to `oneCameraCapture`, written by
+// wpd_camera_agent_v3_one_camera.hpp. The press `CaptureOne` is answered with the ordinary answer of a press.
+inline constexpr std::string_view kWpdAgentV3ResultOneCameraCapture = "OneCameraCapture";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -491,8 +494,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     case WpdAgentV3Operation::SeamView: return kWpdAgentV3ResultSeamView;
     case WpdAgentV3Operation::Calibration: return kWpdAgentV3ResultCalibration;
     case WpdAgentV3Operation::AfArea: return kWpdAgentV3ResultAfArea;
-    // The one-camera capture has no answer of its own yet: its ticket gives it one.
-    case WpdAgentV3Operation::OneCameraCapture: return {};
+    case WpdAgentV3Operation::OneCameraCapture: return kWpdAgentV3ResultOneCameraCapture;
     }
     return {};
 }
@@ -761,16 +763,12 @@ inline void RequireBuild(bool allowed) {
     return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
 }
 
-// The press that is named as a frame only (the capture of one camera): no set of fields is defined for it yet, so none is read,
-// written or answered. Its part of the document gives it its fields.
-[[nodiscard]] constexpr bool PressIsFrameOnly(WpdAgentV3Press press) noexcept {
-    return press == WpdAgentV3Press::CaptureOne;
-}
-
-// The presses that carry the serial of the picture on the screen.
+// The presses that carry the serial of the picture on the screen. The capture of one camera is the capture of a pair that is
+// asked for one camera, so it carries the serial as the pair capture does.
 [[nodiscard]] constexpr bool PressHasSeenSerial(WpdAgentV3Press press) noexcept {
     return press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::CapturePair ||
-           press == WpdAgentV3Press::ReturnToAutomatic || press == WpdAgentV3Press::AutoAdjust;
+           press == WpdAgentV3Press::ReturnToAutomatic || press == WpdAgentV3Press::AutoAdjust ||
+           press == WpdAgentV3Press::CaptureOne;
 }
 
 } // namespace wpd_agent_v3_detail
@@ -785,12 +783,12 @@ struct WpdAgentV3Request {
     // press only
     WpdAgentV3Press press{WpdAgentV3Press::StartLive};
     std::string press_id;
-    // frame, and StepPosition
+    // frame, StepPosition, the focus presses, MoveAfArea (the camera that was clicked) and CaptureOne (the camera to shoot)
     std::string camera_alias;
     // StepPosition only
     WpdAgentV2Direction direction{WpdAgentV2Direction::Left};
     WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
-    // StepPosition, CapturePair, ReturnToAutomatic and AutoAdjust: the serial of
+    // StepPosition, CapturePair, ReturnToAutomatic, AutoAdjust and CaptureOne: the serial of
     // the picture on the screen (0 to 2,147,483,647). Whether it is stale is for
     // the session.
     std::uint32_t seen_serial{0};
@@ -897,9 +895,8 @@ namespace wpd_agent_v3_detail {
         // The clicked pixel of a frame of a camera, and nothing else: no place of the camera, no opcode, no value.
         return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "seenFrame", "frameWidth", "frameHeight", "x", "y"});
     case WpdAgentV3Press::CaptureOne:
-        // Named as a frame only: the fields come with the part of the document that offers the press, so until then a request
-        // for one has no field set that matches.
-        return false;
+        // The camera to shoot and the serial of the picture on the screen, and nothing else: no value, no number of shots.
+        return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "seenSerial"});
     }
     return false;
 }
@@ -1153,7 +1150,8 @@ namespace wpd_agent_v3_detail {
         const JsonValue* alias = nullptr;
         const JsonValue* direction = nullptr;
         const JsonValue* size = nullptr;
-        if (step || IsFocusPress(*known_press) || *known_press == WpdAgentV3Press::MoveAfArea) {
+        if (step || IsFocusPress(*known_press) || *known_press == WpdAgentV3Press::MoveAfArea ||
+            *known_press == WpdAgentV3Press::CaptureOne) {
             alias = Member(*payload, "cameraAlias", JsonKind::string);
             if (!alias) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
         }
@@ -1742,6 +1740,10 @@ struct WpdAgentV3Result {
     std::vector<WpdAgentV3Image> images;
     // There exactly when the kind is Composite.
     std::optional<std::uint32_t> seam_column;
+    // The camera of a capture of one camera (optional, #351): there only for that result, as the last field of the result on the
+    // wire; a result of a pair has no such field and is written and read as it always was. The result then has no composite and
+    // holds at most the original of that camera (CheckOneCameraResult).
+    std::optional<std::string> one_camera;
 };
 
 struct WpdAgentV3Capture {
@@ -1954,11 +1956,48 @@ namespace wpd_agent_v3_detail {
     return std::find(result.choices.begin(), result.choices.end(), choice) != result.choices.end();
 }
 
+// The rules of the result of a capture of one camera (it names its camera in `oneCamera`). Such a result is never a composite and
+// is never offered for output or calibration: it has the choice to retake and nothing else, no composite image, no gate, tolerance,
+// seam column or warning, and no decision on a composite. It is originalsOnly with the one original of its camera, or none with no
+// image. The rules that every result keeps (the run id, the rows, the sentences, the deadline) are those of CheckResult.
+[[nodiscard]] inline const char* CheckOneCameraResult(
+    const WpdAgentV3Result& result, const std::vector<WpdAgentCameraStatus>& cameras) {
+    if (!result.one_camera.has_value()) return nullptr;
+    const std::string& camera = *result.one_camera;
+    if (!IsWpdAgentCameraAlias(camera)) return "the camera of a one-camera result has the wrong shape";
+    const bool listed = std::any_of(cameras.begin(), cameras.end(), [&camera](const WpdAgentCameraStatus& status) {
+        return status.alias == camera;
+    });
+    if (!listed) return "the camera of a one-camera result is not listed";
+    if (result.kind == WpdAgentV3ResultKind::Composite) return "a one-camera result is a composite";
+    if (result.choices.size() != 1U || result.choices.front() != WpdAgentV3Choice::Retake) {
+        return "a one-camera result offers the retake choice and no other";
+    }
+    if (!result.warnings.empty()) return "a one-camera result has a warning";
+    if (result.seam_column.has_value() || result.record.gate.has_value() || result.record.tolerance.has_value()) {
+        return "a one-camera result has a gate, a tolerance or a seam column";
+    }
+    if (result.record.decision != WpdAgentV3RecordDecision::None ||
+        result.record.photo_correction != WpdAgentV3PhotoCorrection::NotGiven || result.record.over_line) {
+        return "a one-camera result has the decision or the photo correction of a composite";
+    }
+    const bool saved = result.kind == WpdAgentV3ResultKind::OriginalsOnly;
+    if (result.images.size() != (saved ? 1U : 0U)) {
+        return "a one-camera result has its one original exactly when it is originalsOnly";
+    }
+    if (saved && (result.images.front().role != WpdAgentV3ImageRole::Original ||
+                  !result.images.front().camera_alias.has_value() || *result.images.front().camera_alias != camera)) {
+        return "the original of a one-camera result is not the original of its camera";
+    }
+    return nullptr;
+}
+
 // Checks 6, 7, 8 and 14 (the shapes) for the result of an ended capture.
 [[nodiscard]] inline const char* CheckResult(
     const WpdAgentV3Result& result, const std::vector<WpdAgentCameraStatus>& cameras) {
     if (!IsWpdAgentV3RunId(result.run_id)) return "the run id does not have the form run-<digits>-<digits>";
     if (const char* reason = CheckRows(result.rows, true)) return reason;
+    if (const char* reason = CheckOneCameraResult(result, cameras)) return reason;
 
     // Check 6: the choices and the warnings.
     const bool composite = result.kind == WpdAgentV3ResultKind::Composite;
@@ -2410,7 +2449,6 @@ inline void AppendMoveAfAreaPressFields(
         break;
     case WpdAgentV3Operation::Press:
         RequireBuild(IsWpdAgentPressId(request.press_id));
-        RequireBuild(!PressIsFrameOnly(request.press));
         payload = "{\"press\":" + Quote(WpdAgentV3PressName(request.press)) + ",\"pressId\":" + Quote(request.press_id);
         if (request.press == WpdAgentV3Press::CameraSettings) {
             AppendCameraSettingsPressFields(payload, request.settings_action, request.camera_alias, request.settings_item,
@@ -2424,7 +2462,8 @@ inline void AppendMoveAfAreaPressFields(
             AppendMoveAfAreaPressFields(payload, request.camera_alias, request.af_seen_frame, request.af_frame_width,
                 request.af_frame_height, request.af_x, request.af_y);
         }
-        if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press)) {
+        if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press) ||
+            request.press == WpdAgentV3Press::CaptureOne) {
             RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
             payload += ",\"cameraAlias\":" + Quote(request.camera_alias);
         }
@@ -2551,7 +2590,10 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
         output += ",\"bytes\":" + Number(image.bytes) + "}";
     }
     output += "],\"seamColumn\":" +
-              (result.seam_column.has_value() ? Number(*result.seam_column) : std::string("null")) + "}";
+              (result.seam_column.has_value() ? Number(*result.seam_column) : std::string("null"));
+    // The field of a capture of one camera comes last, and only there: a result of a pair is written as it always was.
+    if (result.one_camera.has_value()) output += ",\"oneCamera\":" + Quote(*result.one_camera);
+    output += "}";
 }
 
 } // namespace wpd_agent_v3_detail
@@ -2894,7 +2936,6 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     using namespace wpd_agent_v3_detail;
     RequireBuild(IsWpdAgentRequestId(request_id));
     RequireBuild(IsWpdAgentPressId(press.press_id));
-    RequireBuild(!PressIsFrameOnly(press.press));
     std::string output = ResponsePrefix(request_id, true, kWpdAgentV2ResultPress);
     output += "{\"press\":" + Quote(WpdAgentV3PressName(press.press)) + ",\"pressId\":" + Quote(press.press_id);
     if (press.press == WpdAgentV3Press::CameraSettings) {
@@ -2908,7 +2949,8 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
         AppendMoveAfAreaPressFields(output, press.camera_alias, press.af_seen_frame, press.af_frame_width, press.af_frame_height,
             press.af_x, press.af_y);
     }
-    if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press)) {
+    if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press) ||
+        press.press == WpdAgentV3Press::CaptureOne) {
         RequireBuild(IsWpdAgentCameraAlias(press.camera_alias));
         output += ",\"cameraAlias\":" + Quote(press.camera_alias);
     }
