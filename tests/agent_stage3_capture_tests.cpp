@@ -1424,9 +1424,10 @@ bool HasAllRows(const RowList& all, const RowList& wanted) {
     return std::ranges::all_of(wanted, [&](const auto& row) { return std::ranges::find(all, row) != all.end(); });
 }
 
+// The first entry for the command `entry` ("<tag>:<opcode>"), with or without an argument (the shutter is sent as "<tag>:90c0(ffffffff)").
 std::size_t TraceIndex(const std::vector<std::string>& trace, std::string_view entry) {
     for (std::size_t i = 0; i < trace.size(); ++i) {
-        if (trace[i] == entry) return i;
+        if (trace[i] == entry || (trace[i].starts_with(entry) && trace[i][entry.size()] == '(')) return i;
     }
     return std::string::npos;
 }

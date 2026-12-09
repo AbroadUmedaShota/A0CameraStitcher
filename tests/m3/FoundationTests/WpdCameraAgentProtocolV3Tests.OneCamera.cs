@@ -210,9 +210,9 @@ static partial class WpdCameraAgentProtocolV3Tests
         noneAllowed["cameras"]![0] = OneCameraButtonJson("CAM-A", allowed: false, reason: OneCameraReason);
         Check.True(ReadOneCameraAnswer(OneCameraAnswer(noneAllowed)).Value!.Buttons.All(button => !button.CaptureAllowed), "Every capture not allowed is read.");
 
-        // A reason of 512 bytes is the longest.
+        // A reason of 512 bytes is the longest. The letter is not a hex digit: a run of 32 hex digits is an identifier, never a sentence.
         var longest = OneCameraPayload();
-        longest["cameras"]![1] = OneCameraButtonJson("CAM-B", allowed: false, reason: new string('a', 512));
+        longest["cameras"]![1] = OneCameraButtonJson("CAM-B", allowed: false, reason: new string('z', 512));
         Check.True(ReadOneCameraAnswer(OneCameraAnswer(longest)).Succeeded, "A reason of the byte limit is read.");
 
         // A camera may be left out; the cameras that are listed stay in the order of hello.
@@ -290,7 +290,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken("a button with a time", payload => ButtonOf(payload, 0)["button"] = "Placeholder button for CAM-A at 10:25");
         Broken("a button with a date", payload => ButtonOf(payload, 0)["button"] = "Placeholder button for CAM-A on 2026-12-09");
         Broken("a button with a run id", payload => ButtonOf(payload, 0)["button"] = "Placeholder button for CAM-A from run-12-3");
-        Broken("a button of 513 bytes", payload => ButtonOf(payload, 0)["button"] = "CAM-A" + new string('a', 508));
+        Broken("a button of 513 bytes", payload => ButtonOf(payload, 0)["button"] = "CAM-A" + new string('z', 508));
         Broken("a camera without its capture", payload => ButtonOf(payload, 0).Remove("capture"));
         Broken("a capture that is not an object", payload => ButtonOf(payload, 0)["capture"] = true);
         Broken("a field added to a capture", payload => ButtonOf(payload, 0)["capture"]!["extra"] = 1);
@@ -305,7 +305,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken("a reason with a time", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason since 10:25");
         Broken("a reason with a date", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason since 2026-12-09");
         Broken("a reason with a run id", payload => ButtonOf(payload, 1)["capture"]!["reason"] = "Placeholder reason of run-12-3");
-        Broken("a reason of 513 bytes", payload => ButtonOf(payload, 1)["capture"]!["reason"] = new string('a', 513));
+        Broken("a reason of 513 bytes", payload => ButtonOf(payload, 1)["capture"]!["reason"] = new string('z', 513));
         return Task.CompletedTask;
     }
 
@@ -491,8 +491,15 @@ static partial class WpdCameraAgentProtocolV3Tests
 
     // ---- the samples ----------------------------------------------------------------------------------
 
+    // The press that the client could have written from the payload of a sample: null when the payload has a field the press does not
+    // have (the client has no way to write it), or when a field is missing or of another type.
     private static (string Alias, int SeenSerial)? OneCameraPressOfSample(JsonObject payload)
     {
+        if (payload.Any(field => field.Key is not ("press" or "pressId" or "cameraAlias" or "seenSerial")))
+        {
+            return null;
+        }
+
         if (payload["cameraAlias"] is not JsonValue alias || !alias.TryGetValue<string>(out var cameraAlias) ||
             payload["seenSerial"] is not JsonValue serial || !serial.TryGetValue<int>(out var seenSerial))
         {
@@ -546,11 +553,23 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.False(IndexList(document.RootElement, "presses").Contains(WpdCameraAgentProtocolV3.PressNames.CaptureOne), "The press table of hello does not hold CaptureOne.");
 
         // Every one-camera file of the folder is listed once, and every listed file is there.
+        // A state sample reads the state request of the cases (state.request.json): it is a file of the folder that is not a
+        // one-camera file, and it must be there.
         var listed = new SortedSet<string>(StringComparer.Ordinal) { "one-camera.request.json" };
         foreach (var item in section.GetProperty("cases").EnumerateArray())
         {
-            listed.Add(item.GetProperty("request").GetString()!);
-            listed.Add(item.GetProperty("response").GetString()!);
+            foreach (var field in new[] { "request", "response" })
+            {
+                var name = item.GetProperty(field).GetString()!;
+                if (name.StartsWith("one-camera", StringComparison.Ordinal))
+                {
+                    listed.Add(name);
+                }
+                else
+                {
+                    Check.True(File.Exists(Path.Combine(FixtureDirectory, name)), $"{name}: a listed file that is not a one-camera file is in the folder.");
+                }
+            }
         }
 
         var inFolder = new SortedSet<string>(

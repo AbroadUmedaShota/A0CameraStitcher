@@ -3301,7 +3301,7 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         {"a button that names its camera in another case", [](auto& a) { a.cameras[0].button = "Placeholder button that shoots cam-a only"; }},
         {"a button with a time", [](auto& a) { a.cameras[0].button = "Placeholder button for CAM-A at 10:25"; }},
         {"a button with a date", [](auto& a) { a.cameras[0].button = "Placeholder button for CAM-A on 2026-12-09"; }},
-        {"a button past the byte limit", [](auto& a) { a.cameras[0].button = "CAM-A" + std::string(kWpdAgentMaxTextBytes, 'a'); }},
+        {"a button past the byte limit", [](auto& a) { a.cameras[0].button = "CAM-A" + std::string(kWpdAgentMaxTextBytes, 'z'); }},
         {"a capture that is allowed and has a reason", [](auto& a) { a.cameras[0].capture_reason = kOneCameraReason; }},
         {"a capture that is not allowed and has no reason", [](auto& a) { a.cameras[1].capture_reason.clear(); }},
         {"a reason that names a camera", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason about CAM-A"; }},
@@ -3309,7 +3309,7 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
         {"a reason with a time", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason since 10:25"; }},
         {"a reason with a date", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason since 2026-12-09"; }},
         {"a reason with a run id", [](auto& a) { a.cameras[1].capture_reason = "Placeholder reason of run-12-3"; }},
-        {"a reason past the byte limit", [](auto& a) { a.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes + 1U, 'a'); }},
+        {"a reason past the byte limit", [](auto& a) { a.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes + 1U, 'z'); }},
     };
     for (const auto& [name, change] : breaks) {
         auto answer = good;
@@ -3365,7 +3365,8 @@ void CheckOneCameraAnswer(const std::vector<std::string>& aliases) {
 
     // A reason may be any display sentence, however it ends; the reason of a camera is the one the Agent says for the press it would refuse.
     auto long_reason = good;
-    long_reason.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes, 'a');
+    // The letter is not a hex digit: a run of 32 hex digits is an identifier and is never a sentence.
+    long_reason.cameras[1].capture_reason = std::string(kWpdAgentMaxTextBytes, 'z');
     Check(CheckWpdAgentV3OneCameraCapture(long_reason) == nullptr && !OneCameraWriterRefuses(long_reason), "a reason of the byte limit is written");
     auto both_refused = good;
     both_refused.cameras[0].capture_allowed = false;
@@ -3616,11 +3617,15 @@ void CheckOneCameraSamples(const JsonValue& index, const fs::path& fixtures, con
     const auto hello = ReadFile(fixtures / "hello.response.json");
     Check(hello.find("CaptureOne") == std::string::npos && hello.find("oneCameraCapture") == std::string::npos, "hello does not name the capture of one camera");
 
-    // Every oneCamera file of the folder is listed once, and every listed file is there.
+    // Every oneCamera file of the folder is listed once, and every listed file is there. A state sample reads the state request
+    // of the cases (state.request.json): it is a file of the folder that is not a oneCamera file, and it must be there.
     std::set<std::string> listed;
     for (const auto& item : section.at("cases").array) {
-        listed.insert(item.object.at("request").string);
-        listed.insert(item.object.at("response").string);
+        for (const auto* field : {"request", "response"}) {
+            const auto& name = item.object.at(field).string;
+            if (name.starts_with("one-camera")) listed.insert(name);
+            else Check(fs::exists(fixtures / name), "a listed file that is not a oneCamera file is in the folder", name);
+        }
     }
     std::set<std::string> in_folder;
     for (const auto& file : fs::directory_iterator(fixtures)) {
@@ -3648,7 +3653,9 @@ void CheckOneCameraSamples(const JsonValue& index, const fs::path& fixtures, con
             const auto answer = ReadFile(fixtures / fields.at("response").string);
             const auto compact_answer = Compact(answer);
             Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
-            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            // One violation answer carries the forbidden sentence on purpose (a time in a reason): it is the point of that sample, and it
+            // is the only answer that is not asked to be clean.
+            if (id != "one-camera-invalid-capture-reason-time") Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
             const std::string result_code = fields.at("resultCode").string;
 
             if (operation == "state") {

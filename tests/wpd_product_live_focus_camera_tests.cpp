@@ -963,7 +963,9 @@ void AfCameraClickThatSendsNothing() {
             check(kept.notice == changed_sentence && !kept.request && !a.camera.FocusTurn().Busy(), "the window's sentence, nothing is reserved");
         }
     }
-    a.camera.BetweenFrames();
+    // One whole frame turn of the worker (BetweenFrames takes the lane for the frame and the frame gives it back). BetweenFrames alone
+    // would leave the lane taken, and a second BetweenFrames would then wait for it for ever.
+    check(a.Frame(), "a frame turn passes");
     check(a.Drives().size() == 2 && a.fake->sent.size() == seen_by_the_body, "nothing more reached the body");
     check(a.Frame() && a.Move(320, 213) && a.Frame() && a.Drives().size() == 3, "a click that can be taken is still taken afterwards");
     {   // The position is unknown: the mark of the move before stays.

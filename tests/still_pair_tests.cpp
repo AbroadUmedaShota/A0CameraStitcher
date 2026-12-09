@@ -59,7 +59,7 @@ using Calls=std::vector<std::string>;
 bool Called(const Scripted& s,const std::string& call){for(const auto& c:s.calls)if(c==call)return true;return false;}
 }
 int main(){
-    int checks=0,failures=0;auto check=[&](bool value){++checks;if(!value)++failures;};
+    int checks=0,failures=0;auto check=[&](bool value,int line=__builtin_LINE()){++checks;if(!value){++failures;std::cerr<<"check failed at line "<<line<<"\n";}};
     // Order: preflight both, open+recheck both, shutter A then B, import A then B,
     // close both. Both shutters precede either import.
     {Scripted s;const auto r=Run(s);
@@ -332,9 +332,10 @@ int main(){
             check(s.calls==Calls{"preflight0"} && !StillOneShutterTargetCaptured(r,target) && !r.complete && !r.preflight_checked[1] && r.error=="CAM-A preflight: preflight not ready");
             check(s.log.size()==1 && s.log[0].find("a=refused b=not_checked")!=std::string::npos && count_shutters(s)==0);
         }
+        // As in the pair's transaction, a preflight that throws as the first refusal ends it before the body is marked as checked.
         for(int target:{0,1})for(int thrower:{0,1}){
             Scripted s;s.preflight_throws[thrower]=true;const auto r=RunOne(s,target);
-            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.error=="preflight refused" && r.preflight_checked[thrower] && r.preflight[thrower].kind==StillPreflightKind::Transport && !r.holds[thrower].notification_read_complete);
+            check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.error=="preflight refused" && !r.preflight_checked[thrower] && r.preflight[thrower].kind==StillPreflightKind::Transport && !r.holds[thrower].notification_read_complete);
             check(s.calls==(thrower==0?Calls{"preflight0"}:Calls{"preflight0","preflight1"}) && !Called(s,"prepare0") && !Called(s,"prepare1") && count_shutters(s)==0);
         }
         // The preflight of the one-camera transaction reads, stops, logs and reports exactly as the pair's does.
