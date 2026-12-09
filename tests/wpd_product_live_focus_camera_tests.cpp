@@ -827,11 +827,25 @@ void AfCameraMovesTheFrame() {
         } else {
             check(!a.camera.FocusTurn().Busy(), "the place is free again");
             const auto before = a.Drives().size();
-            check(a.Move(100, 100) && a.Frame() && a.Drives().size() == before + 1, "the next click is taken and sent, also after a refusal");
+            if (c.answer == Answer::Refused) {
+                // The camera that refused takes no more moves of the AF frame until its Live View starts again; the other camera does.
+                check(a.camera.FocusTurn().View(Clock::now()).af_refused, "the turn says that the camera refused");
+                check(a.Press(ProductLiveAfAreaClick{0, 640, 426, 100, 100}) == ProductLiveAfAreaPress::Refused, "after a refusal the next click is not taken");
+                a.Frame();
+                check(a.Drives().size() == before && !a.camera.FocusTurn().Busy(), "and nothing is sent for it");
+                check(a.camera.AfAreaView().notice.empty(), "and nothing is said or marked for it");
+                const auto other_before = b.Drives().size();
+                check(b.Move(100, 100) && b.Frame() && b.Drives().size() == other_before + 1, "the other camera takes its click and sends it");
+                Pair pair_again;
+                AfRig again(pair_again, "CAM-A");
+                check(again.Frame() && again.Move(100, 100) && again.Frame() && again.Drives().size() == 1, "a camera of a new Live View takes and sends it again");
+            } else {
+                check(a.Move(100, 100) && a.Frame() && a.Drives().size() == before + 1, "the next click is taken and sent");
+            }
         }
         if (c.stops) check(!a.Move(5, 5), "a retired turn takes no move");
         a.camera.BetweenFrames();
-        check(a.Drives().size() == (c.stops ? 1U : 2U), "a result that is not known sends nothing again");
+        check(a.Drives().size() == (c.stops || c.answer == Answer::Refused ? 1U : 2U), "a result that is not known, or a refusal, sends nothing again");
     }
 }
 

@@ -113,6 +113,11 @@ inline WpdAgentV3AfAreaCamera DescribeProductLiveAfArea(const std::string& alias
         if (reason.empty()) reason = kProductLiveFocusWaitingForFrame;
     } else if (snapshot->running) {
         reason = kProductLiveFocusBusy;
+    } else if (snapshot->af_refused) {
+        // The camera refused a move of the AF frame: it takes no more until its Live View starts again. The sentence is the one of the refusal.
+        reason = ProductLiveAfAreaSentence(LiveAfResultText(kept.result && kept.result->outcome == LiveAfOutcome::RefusedByBody
+            ? *kept.result : LiveAfResult{LiveAfOutcome::RefusedByBody}));
+        if (reason.empty()) reason = kProductLiveFocusWaitingForFrame;
     } else if (!snapshot->fresh || !header_fresh) {
         reason = kProductLiveFocusWaitingForFrame;
     } else if (!owns_writer_lease) {

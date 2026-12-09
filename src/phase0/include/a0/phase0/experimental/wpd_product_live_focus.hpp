@@ -51,6 +51,7 @@ struct ProductLiveFocusSnapshot {
     std::optional<LiveFocusOutcome> outcome; // the result of the last press of this turn
     bool af_area{};                          // the press that is reserved or running is the move of the AF frame
     std::optional<ProductLiveAfAreaEnd> af_end; // how the last move of the AF frame of this turn ended
+    bool af_refused{};                       // the camera refused a move of the AF frame: this turn takes no more of them
 };
 
 class ProductLiveFocusTurn final {
@@ -119,6 +120,7 @@ public:
         snapshot.outcome = last_;
         snapshot.af_area = snapshot.running && kind_ == Kind::AfArea;
         snapshot.af_end = af_end_;
+        snapshot.af_refused = af_refused_;
         return snapshot;
     }
     // Camera switch, stop and end: the turn is discarded. A press that waits is dropped and nothing is reserved again.
@@ -133,7 +135,8 @@ public:
     bool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);
     template<class Run, class StopPair>
     std::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);
-    // Whether the camera refused a move of the AF frame at some time in the life of this turn. It is a record only: it keeps nothing out.
+    // Whether the camera refused a move of the AF frame at some time in the life of this turn. After a refusal this turn takes no move of the
+    // AF frame (ReserveAfArea says no) until the Live View starts again, which makes a new turn. AF, near and far are not affected.
     bool AfAreaRefused() const {
         std::lock_guard lock(mutex_);
         return af_refused_;

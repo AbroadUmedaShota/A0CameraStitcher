@@ -1326,10 +1326,21 @@ void AfAreaFiveEnds() {
             w.result->command.mtp_response == code, "refused with its code");
         check(w.sends == 1 && w.ready_calls == 2 && w.stops == 0 && !rig.turn.Retired(), "one request, readiness settled, the pair runs on");
         check(rig.turn.AfAreaRefused() && rig.turn.View(Clock::now()).af_end == ProductLiveAfAreaEnd::Refused, "the refusal is kept as a record");
-        // The development window does not close the move after a refusal, so neither does the turn: the next click is taken and sent.
-        check(rig.Reserve(), "after a refusal the next click is taken");
+        // The camera that refused takes no more moves of the AF frame until its Live View starts again: nothing is reserved or sent.
+        check(!rig.Reserve(), "after a refusal the next click is not taken");
         w.AfAreaBetweenFrames();
-        check(w.sends == 2, "and sent as well");
+        check(w.sends == 1 && !rig.turn.Busy() && rig.turn.View(Clock::now()).af_refused, "and nothing is sent for it");
+        check(!rig.turn.Retired() && w.stops == 0, "the turn is not retired and the pair runs on");
+        // The other camera is not touched by it.
+        AfRig other;
+        check(other.Reserve(), "the other camera takes its click");
+        other.worker.AfAreaBetweenFrames();
+        check(other.worker.sends == 1, "and sends it");
+        // A Live View that starts again makes a new turn: the move is taken and sent again.
+        AfRig again;
+        check(again.Reserve(), "a new turn takes the click");
+        again.worker.AfAreaBetweenFrames();
+        check(again.worker.sends == 1, "and sends it");
     }
     for (int variant = 0; variant < 4; ++variant) {   // not known: the pair stops, the turn is retired, nothing is sent again
         AfRig rig;
