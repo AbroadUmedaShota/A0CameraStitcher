@@ -183,6 +183,26 @@ public interface IWpdAfAreaMarksClient
 }
 
 /// <summary>
+/// The hand adjustment of the result screen (#445, optional). A refusal with UnsupportedOperation means the Agent has no such part, and
+/// the screen shows no hand adjustment. Reading changes nothing in the Agent; the Agent sends nothing to a camera for it.
+/// </summary>
+public interface IWpdResultAdjustClient
+{
+    /// <summary>
+    /// Whether the adjustment is offered for the result on the screen, what the Agent is doing, the amount entered, the sentences and
+    /// which buttons may be pressed. It changes nothing in the Agent.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3ResultAdjust>> ReadResultAdjustAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A step, back to no hand amount, or make the composite again from the saved photos, made by a person. The answer comes when the
+    /// Agent has taken the press (or refused it); the remake itself is not waited for, and its progress and result are read from
+    /// <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> AdjustResultAsync(WpdV3AdjustResultPress press, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The capture of one camera of an Agent built with it (#351, optional). The first read tells whether the Agent has it: a refusal with
 /// <c>UnsupportedOperation</c> means this Agent has no capture of one camera, and the app shows none. The read lists the cameras and
 /// the sentence of each button; it does not say whether a button may be pressed now, which is the capture permission of
@@ -234,7 +254,7 @@ public interface IWpdOneCameraClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -662,6 +682,35 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(requestId, pressId);
         var sent = new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = pressId };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3ResultAdjust>> ReadResultAdjustAsync(CancellationToken cancellationToken = default)
+    {
+        RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateResultAdjustRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeResultAdjustResponse(json, requestId),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent answers when it has taken the press, as it does for a hand step: a
+    /// remake goes on afterwards and is read from <see cref="ReadResultAdjustAsync"/> and from <c>state</c>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> AdjustResultAsync(
+        WpdV3AdjustResultPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateAdjustResultPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.AdjustResult, PressId = pressId, AdjustResult = press };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 

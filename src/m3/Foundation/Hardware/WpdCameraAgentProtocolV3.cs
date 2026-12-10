@@ -70,6 +70,9 @@ public static partial class WpdCameraAgentProtocolV3
     /// <summary>The largest value of a counter on the wire (serials, frame numbers).</summary>
     public const int MaximumCounter = int.MaxValue;
 
+    /// <summary>The largest version of a composite made again from the saved photos (#445). The smallest on the wire is 2: version 1 is the capture's own composite and has no field.</summary>
+    public const int MaximumResultRevision = 999;
+
     /// <summary>The largest placement serial of the joined picture on the wire (#442): the largest whole number a JSON number holds exactly, 2^53 - 1.</summary>
     public const long MaximumJoinedSerial = 9_007_199_254_740_991L;
 
@@ -124,6 +127,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// <c>UnsupportedOperation</c>, and the app then draws the frame of each camera without a mark.
         /// </summary>
         public const string AfAreaMarks = "afAreaMarks";
+
+        /// <summary>
+        /// Optional (#445): the hand adjustment of the result screen (whether it is offered for the result on the screen, what the Agent
+        /// is doing, the amount entered, the sentences and which buttons may be pressed). It takes no field. An Agent built without it
+        /// refuses with <c>UnsupportedOperation</c>, and the app then shows no hand adjustment on the result screen.
+        /// </summary>
+        public const string ResultAdjust = "resultAdjust";
     }
 
     public static class PressNames
@@ -182,6 +192,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// </summary>
         public const string FocusAfterJoinedMove = "FocusAfterJoinedMove";
 
+        /// <summary>
+        /// Optional (#445) and not in <see cref="Required"/>: one press for the three actions of the hand adjustment of the result screen
+        /// (a step, back to no hand amount, make the composite again from the saved photos), with its <c>action</c>. It names the run and the
+        /// serial of the answer that was on the screen, and for a step a direction and a size, never an amount.
+        /// </summary>
+        public const string AdjustResult = "AdjustResult";
+
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
         [
@@ -221,6 +238,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string OneCameraCapture = "OneCameraCapture";
         public const string AfAreaJoined = "AfAreaJoined";
         public const string AfAreaMarks = "AfAreaMarks";
+        public const string ResultAdjust = "ResultAdjust";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -358,6 +376,9 @@ public static partial class WpdCameraAgentProtocolV3
 
             // The capture of one camera is judged like the pair capture and refused with the same seven codes (#351).
             [PressNames.CaptureOne] = CapturePairCodes,
+
+            // The hand adjustment of the result screen is refused with three of the codes that exist (#445).
+            [PressNames.AdjustResult] = Array.AsReadOnly(["captureRunning", "seenSerialChanged", "compositeNotReady"]),
         };
 
     // ---- the camera settings (optional, #416) ----
@@ -570,6 +591,9 @@ public enum WpdV3Press
 
     // Optional (#442), not in the hello table either.
     FocusAfterJoinedMove,
+
+    // Optional (#445), not in the hello table either.
+    AdjustResult,
 }
 
 public enum WpdV3CameraSettingsAction
@@ -1023,6 +1047,12 @@ public sealed record WpdV3CaptureResult
     /// choice only, and holds the original of that camera when it was saved (kind originalsOnly) and no image when it was not (kind none).
     /// </summary>
     public string? OneCamera { get; init; }
+
+    /// <summary>
+    /// The version of a composite made again from the saved photos (#445): 2 to 999. Null for the capture's own composite (version 1) and
+    /// for every other result. Never together with <see cref="OneCamera"/>, and only for a composite.
+    /// </summary>
+    public int? Revision { get; init; }
 }
 
 public sealed record WpdV3Capture
@@ -1145,6 +1175,9 @@ public sealed record WpdV3PressResult
 
     /// <summary>MoveAfAreaJoined only: the joined picture that was clicked (number, placement serial, size) and the clicked pixel.</summary>
     public WpdV3AfAreaJoinedPress? AfAreaJoined { get; init; }
+
+    /// <summary>AdjustResult only: the action, the run and the serial that were on the screen.</summary>
+    public WpdV3AdjustResultPress? AdjustResult { get; init; }
 }
 
 /// <summary>
@@ -1621,6 +1654,17 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
         WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
         WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    // The refusals of the operation resultAdjust: it takes no field and names no camera.
+    private static readonly string[] ResultAdjustRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the press AdjustResult: the ones of the joined AF area (no camera is named), and the two of a step's direction and size (#445).
+    private static readonly string[] AdjustResultPressRefusalCodes =
+    [
+        .. AfAreaJoinedPressRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownStepSize,
     ];
 
     private static readonly string[] FrameRefusalCodes =
@@ -2826,6 +2870,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.MoveAfArea => MoveAfAreaPressRefusalCodes,
                 WpdV3Press.CaptureOne => CaptureOnePressRefusalCodes,
                 WpdV3Press.MoveAfAreaJoined or WpdV3Press.FocusAfterJoinedMove => AfAreaJoinedPressRefusalCodes,
+                WpdV3Press.AdjustResult => AdjustResultPressRefusalCodes,
                 _ => PressRefusalCodes,
             };
             return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
@@ -2841,6 +2886,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.MoveAfArea => MoveAfAreaFieldNames(),
                 WpdV3Press.CaptureOne => CaptureOneFieldNames(),
                 WpdV3Press.MoveAfAreaJoined => MoveAfAreaJoinedFieldNames(),
+                WpdV3Press.AdjustResult => AdjustResultFieldNames(sent.AdjustResult!),
                 _ => AcceptedFieldNames(sent.Press),
             }]);
         var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
@@ -2883,6 +2929,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.MoveAfAreaJoined:
                 mismatch |= MoveAfAreaJoinedAnswerDiffers(fields, sent.AfAreaJoined!);
+                break;
+            case WpdV3Press.AdjustResult:
+                mismatch |= AdjustResultAnswerDiffers(fields, sent.AdjustResult!);
                 break;
         }
 
@@ -3027,6 +3076,11 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null && sent.Recalibration is null &&
                 sent.CameraAlias is null && sent.Direction is null && sent.Size is null && sent.SeenSerial is null &&
                 sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null,
+            WpdV3Press.AdjustResult =>
+                sent.AdjustResult is not null && sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null &&
+                sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
+                sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
+                AdjustResultShapeIsValid(sent.AdjustResult),
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -3541,6 +3595,10 @@ public static partial class WpdCameraAgentProtocolV3Codec
         // The field oneCamera (#351) is there only in the result of a capture of one camera. A result without it has the nine fields it
         // always had, and is read as it always was.
         var hasOneCamera = element.ValueKind == JsonValueKind.Object && element.TryGetProperty("oneCamera", out _);
+
+        // The field revision (#445) is there only in the result of a composite made again from the saved photos, as its last field. No
+        // result has both oneCamera and revision: with both, the field that is not in the list below is an extra field.
+        var hasRevision = element.ValueKind == JsonValueKind.Object && element.TryGetProperty("revision", out _);
         var names = new List<string>
         {
             "runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images", "seamColumn",
@@ -3548,6 +3606,10 @@ public static partial class WpdCameraAgentProtocolV3Codec
         if (hasOneCamera)
         {
             names.Add("oneCamera");
+        }
+        else if (hasRevision)
+        {
+            names.Add("revision");
         }
 
         var fields = ReadExactObject(element, [.. names]);
@@ -3602,10 +3664,28 @@ public static partial class WpdCameraAgentProtocolV3Codec
             Images = images,
             SeamColumn = seamColumn,
             OneCamera = hasOneCamera ? ReadOneCameraAlias(fields["oneCamera"]) : null,
+            Revision = hasRevision ? ReadResultRevision(fields["revision"]) : null,
         };
         RequireResultAgrees(result);
         RequireOneCameraResult(result, registeredAliases);
+        if (result.Revision is not null && result.Kind != WpdV3ResultKind.Composite)
+        {
+            throw Violation("InvalidPayload", "A version is there only for a composite.");
+        }
+
         return result;
+    }
+
+    // The version of a composite made again from the saved photos (#445): a whole number from 2 to 999.
+    private static int ReadResultRevision(JsonElement element)
+    {
+        var revision = ReadInt(element, "revision");
+        if (revision is < 2 or > WpdCameraAgentProtocolV3.MaximumResultRevision)
+        {
+            throw Violation("InvalidPayload", "The version of a result is not a whole number from 2 to 999.");
+        }
+
+        return revision;
     }
 
     private static List<WpdV3Warning> ReadWarnings(JsonElement element)
@@ -4208,6 +4288,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.CaptureOne => WpdCameraAgentProtocolV3.PressNames.CaptureOne,
         WpdV3Press.MoveAfAreaJoined => WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined,
         WpdV3Press.FocusAfterJoinedMove => WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove,
+        WpdV3Press.AdjustResult => WpdCameraAgentProtocolV3.PressNames.AdjustResult,
         _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
     };

@@ -56,6 +56,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
     private readonly AsyncRelayCommand<WpdJoinedAfClick> _joinedMove;
     private readonly AsyncRelayCommand<string> _oneCamera;
+    private readonly AsyncRelayCommand<string> _adjustStep;
+    private readonly AsyncRelayCommand _adjustReset;
+    private readonly AsyncRelayCommand _adjustRemake;
     private readonly RelayCommand _retake;
     private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
@@ -107,6 +110,23 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private WpdV3OneCameraCapture? _oneCameraAnswer;
     private bool? _supportsOneCamera;
     private ImageSource? _oneCameraImage;
+
+    // The hand adjustment of the result on the screen (#445, optional): the Agent's answer as it came. An Agent without it answers
+    // UnsupportedOperation to the first read and is not asked again, and the screen shows nothing of it. While a composite result is held
+    // it is read about once a second, and at once after every press of the adjustment.
+    private WpdV3ResultAdjust? _adjustAnswer;
+    private bool? _supportsResultAdjust;
+    private DateTimeOffset _adjustReadAt;
+    private bool _adjustReadWanted = true;
+    private string[] _adjustRows = [];
+    private string[] _adjustDetailRows = [];
+    private bool _adjustExpanded;
+
+    // The version that the Agent shows and the screen could not check; it is not tried again until another version comes.
+    private (string RunId, int Revision)? _rejectedVersion;
+
+    // True while a version that the Agent made again is being checked (#445). The output, the export and the retake wait for it.
+    private bool _takingVersion;
     private WpdCompositeViewMode _viewMode;
     private string _movableAlias = string.Empty;
     private WpdV3StepSize _stepSize = WpdV3StepSize.Coarse;
@@ -189,7 +209,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _automatic = new AsyncRelayCommand(ReturnToAutomaticAsync,
             () => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.ReturnToAutomatic));
         _autoAdjust = new AsyncRelayCommand(AutoAdjustAsync, () => CanAutoAdjust);
-        _retake = new RelayCommand(Retake, () => !_busy && CanRetake);
+        _adjustStep = new AsyncRelayCommand<string>(AdjustStepAsync,
+            direction => ParseDirection(direction) is not null && CanAdjustStep);
+        _adjustReset = new AsyncRelayCommand(AdjustResetAsync, () => CanAdjust(allowed => allowed.Reset));
+        _adjustRemake = new AsyncRelayCommand(AdjustRemakeAsync, () => CanAdjust(allowed => allowed.Remake));
+        _retake = new RelayCommand(Retake, () => !_busy && CanRetake && !IsAdjustRemaking && !ShownVersionBehind);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
         _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration && CanOpenCalibrationPage);
         _openSettings = new RelayCommand(() => SetSettings(true),
@@ -650,6 +674,248 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             canSend: () => JoinedMoveAllowed());
     }
 
+    // ---- the hand adjustment of the result (#445) ----
+    // The Agent makes every sentence, every amount and every permission of it: the heading, the amount entered, the refusal of a step,
+    // the progress of a remake and what may be pressed now. The screen reads the answer, shows it as it came and forwards the presses of
+    // a person: one press sends one request, nothing is sent again, and nothing is computed here. The answer is shown only while it names
+    // the result and the version that are on the screen. A version that the Agent has made and the screen has not checked yet is not
+    // shown with the answer of another one.
+
+    internal static readonly TimeSpan ResultAdjustReadInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>One hand step of the result (the parameter is the direction, as for <see cref="StepCommand"/>), by the size picked in <see cref="StepSize"/>.</summary>
+    public ICommand AdjustStepCommand => _adjustStep;
+
+    /// <summary>Back to no hand amount.</summary>
+    public ICommand AdjustResetCommand => _adjustReset;
+
+    /// <summary>Makes the composite again from the saved photos with the amount entered.</summary>
+    public ICommand AdjustRemakeCommand => _adjustRemake;
+
+    private static int VersionOf(WpdV3CaptureResult result) => result.Revision ?? 1;
+
+    private WpdV3ResultAdjust? AdjustOfShown =>
+        ResultOnScreen && _adjustAnswer is { RunId: { } runId, Revision: { } revision } answer &&
+        _result is { } shown && runId == shown.RunId && revision == VersionOf(shown) ? answer : null;
+
+    // The screen has not caught up with the version of its result that the Agent holds: a new version is being checked, the Agent's state
+    // names another version of the same run, or the Agent's answer names a newer one (a remake that has ended while the state read has not
+    // brought its version yet). Until the screen has taken that version, or has refused it and said so, nothing that writes or puts away the
+    // result can be pressed, so a press never writes a version other than the one that is shown when it ends. Only the numbers are compared.
+    private bool ShownVersionBehind =>
+        _takingVersion || (_result is { } shown &&
+        ((_state?.Capture.Result is { } held && held.RunId == shown.RunId && VersionOf(held) != VersionOf(shown) &&
+          _rejectedVersion != (held.RunId, VersionOf(held))) ||
+         (_adjustAnswer is { RunId: { } runId, Revision: { } revision } && runId == shown.RunId && revision > VersionOf(shown) &&
+          _rejectedVersion != (runId, revision))));
+
+    /// <summary>Something of the adjustment is shown: its controls, or the Agent's sentence that says why they are not.</summary>
+    public bool IsAdjustVisible => AdjustOfShown is { } answer && (answer.Available || _adjustRows.Length > 0);
+
+    /// <summary>The Agent offers the adjustment for this result: the heading, the amount and the controls are shown.</summary>
+    public bool IsAdjustOffered => AdjustOfShown is { Available: true };
+
+    /// <summary>The Agent does not offer it and says why: its sentences are shown, with no control.</summary>
+    public bool IsAdjustNotOffered => AdjustOfShown is { Available: false } && _adjustRows.Length > 0;
+
+    public IReadOnlyList<string> AdjustNotOfferedRows => IsAdjustNotOffered ? _adjustRows : [];
+
+    /// <summary>The Agent's first sentence of an offered adjustment, shown as the title of the folded part.</summary>
+    public string AdjustHeading => IsAdjustOffered && _adjustRows.Length > 0 ? _adjustRows[0] : string.Empty;
+
+    /// <summary>The Agent's other sentences (a check, a refusal of a step, the progress, a failure), as they came.</summary>
+    public IReadOnlyList<string> AdjustDetailRows => IsAdjustOffered ? _adjustDetailRows : [];
+
+    /// <summary>The Agent's sentence about the amount entered by hand.</summary>
+    public string AdjustEntered => AdjustOfShown is { Available: true } answer ? answer.Entered : string.Empty;
+
+    public bool HasAdjustEntered => AdjustEntered.Length > 0;
+
+    /// <summary>True while the Agent makes the composite again. The output and the retake cannot be pressed then.</summary>
+    public bool IsAdjustRemaking => _adjustAnswer is { Status: WpdV3ResultAdjustStatus.Remaking, RunId: { } runId } &&
+        _result?.RunId == runId;
+
+    /// <summary>The folded part is open. Folded when a result comes; the screen opens it while a remake is under way or has failed.</summary>
+    public bool IsAdjustExpanded
+    {
+        get => _adjustExpanded;
+        set => SetProperty(ref _adjustExpanded, value);
+    }
+
+    // The permission is the Agent's own (its allowed); the screen adds only what it alone knows: a press is being sent or answered, a capture
+    // is under way, the calibration flow is open, and the shown result is not the one the answer names.
+    private bool CanAdjust(Func<WpdV3ResultAdjustAllowed, bool> allows) =>
+        ReadyForAgentPress && _client is IWpdResultAdjustClient && !CaptureUnderWay &&
+        AdjustOfShown is { Available: true } answer && allows(answer.Allowed);
+
+    private bool CanAdjustStep => CanAdjust(allowed => allowed.Step) && StepSizes.Any(option => option.Size == StepSize);
+
+    // Checked again after the Agent lock is taken, when a state read that finished while the press waited may have changed the answer.
+    private bool CanSendAdjust(Func<WpdV3ResultAdjustAllowed, bool> allows) =>
+        !_closing && TrustedStage && _client is IWpdResultAdjustClient && _screenAllowsActions && _sentAgainst is null &&
+        !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && !CaptureUnderWay &&
+        AdjustOfShown is { Available: true } answer && allows(answer.Allowed);
+
+    private Task AdjustStepAsync(string direction)
+    {
+        if (ParseDirection(direction) is not { } move || !CanAdjustStep || AdjustOfShown is not { RunId: { } runId } answer)
+            return Task.CompletedTask;
+        return SendAdjustAsync(new WpdV3AdjustResultPress
+        {
+            Action = WpdV3ResultAdjustAction.Step,
+            RunId = runId,
+            SeenAdjustSerial = answer.AdjustSerial,
+            Direction = move,
+            Size = StepSize,
+        }, allowed => allowed.Step);
+    }
+
+    private Task AdjustResetAsync() => AdjustActionAsync(WpdV3ResultAdjustAction.Reset, allowed => allowed.Reset);
+
+    private Task AdjustRemakeAsync() => AdjustActionAsync(WpdV3ResultAdjustAction.Remake, allowed => allowed.Remake);
+
+    private Task AdjustActionAsync(WpdV3ResultAdjustAction action, Func<WpdV3ResultAdjustAllowed, bool> allows)
+    {
+        if (!CanAdjust(allows) || AdjustOfShown is not { RunId: { } runId } answer)
+            return Task.CompletedTask;
+        return SendAdjustAsync(new WpdV3AdjustResultPress
+        {
+            Action = action,
+            RunId = runId,
+            SeenAdjustSerial = answer.AdjustSerial,
+        }, allows);
+    }
+
+    // The press names the answer that was on the screen when it was made (its run and its serial); the Agent decides whether that is still
+    // the current one and refuses with its own sentence if not. What the press did is read at once, in the same hold of the Agent lock, so
+    // that the amount, the progress and the permissions on the screen are the ones after it.
+    private Task SendAdjustAsync(WpdV3AdjustResultPress press, Func<WpdV3ResultAdjustAllowed, bool> allows) =>
+        SendAsync(async (client, token) =>
+            {
+                var reply = await ((IWpdResultAdjustClient)client).AdjustResultAsync(press, token).ConfigureAwait(true);
+                _adjustReadWanted = true;
+                try
+                {
+                    await ReadResultAdjustAsync(client, token).ConfigureAwait(true);
+                }
+                catch (Exception exception) when (exception is IOException or TimeoutException)
+                {
+                    // The press was answered; the answer to the read comes with the next pass.
+                    _adjustReadWanted = true;
+                }
+
+                return reply;
+            },
+            canSend: () => CanSendAdjust(allows), namesOwnSerial: true);
+
+    // The answer is read for a composite result that the screen has not put away, once a second and when a press has just been answered.
+    private bool WantsResultAdjustRead(WpdV3StateResult state) =>
+        _supportsResultAdjust != false && !_closing && !_trustLost && _client is IWpdResultAdjustClient &&
+        !_calibrationPage.IsFlowOpen &&
+        state.Capture.Result is { Kind: WpdV3ResultKind.Composite, OneCamera: null } held && held.RunId != _dismissedRunId;
+
+    private bool ResultAdjustReadIsDue()
+    {
+        var now = _options.UtcNow();
+        return _adjustReadWanted || now < _adjustReadAt || now - _adjustReadAt >= ResultAdjustReadInterval;
+    }
+
+    private async Task ReadResultAdjustAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsResultAdjust == false || client is not IWpdResultAdjustClient adjust)
+            return;
+
+        _adjustReadAt = _options.UtcNow();
+        _adjustReadWanted = false;
+        var reply = await adjust.ReadResultAdjustAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsResultAdjust != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsResultAdjust = false;
+            SetAdjustAnswer(null);
+            return;
+        }
+
+        _supportsResultAdjust = true;
+        SetAdjustAnswer(answer);
+    }
+
+    // The one place the answer is taken or dropped. The lists keep their instance while their contents are the same, so the screen does not
+    // lay its lines out again at every read.
+    private void SetAdjustAnswer(WpdV3ResultAdjust? answer)
+    {
+        _adjustAnswer = answer;
+        string[] rows = answer is null ? [] : answer.Rows.ToArray();
+        string[] detail = answer is { Available: true } ? rows.Skip(1).ToArray() : [];
+        if (!rows.SequenceEqual(_adjustRows, StringComparer.Ordinal))
+            _adjustRows = rows;
+        if (!detail.SequenceEqual(_adjustDetailRows, StringComparer.Ordinal))
+            _adjustDetailRows = detail;
+        if (answer is { Available: true, Status: not WpdV3ResultAdjustStatus.Idle })
+            _adjustExpanded = true;
+    }
+
+    private void ClearResultAdjust()
+    {
+        SetAdjustAnswer(null);
+        _adjustExpanded = false;
+        _adjustReadWanted = true;
+        _rejectedVersion = null;
+    }
+
+    // The Agent shows another version of the result that is on the screen (a composite it made again from the saved photos). It is checked
+    // like the first one (its files, its length and SHA-256, its record) before anything of it is shown; until then the screen keeps the
+    // version it has, whole, and nothing that writes or puts away the result can be pressed (ShownVersionBehind). A version that cannot be
+    // checked is left and said so once, and the version on the screen can then be written.
+    private async Task TakeNewVersionAsync(WpdV3CaptureResult ended)
+    {
+        var key = (ended.RunId, VersionOf(ended));
+        if (_closed || _closing || _busy || _rejectedVersion == key)
+            return;
+
+        WpdPairReview? review = null;
+        ImageSource? image = null;
+        _takingVersion = true;
+        NotifyControls();
+        try
+        {
+            review = await _reviews.OpenAsync(ended, _lifetime.Token).ConfigureAwait(true);
+            image = TryDecode(review.CompositeJpeg);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Not checked, or the window is closing: nothing of the new version is taken.
+        }
+        finally
+        {
+            _takingVersion = false;
+        }
+
+        // A press that began while the version was checked (an output, an export, a press sent to the Agent) keeps the version it was made
+        // on. Nothing of the new version is taken now and it is not marked as refused, so the state read after the press takes it.
+        if (_busy)
+            return;
+        if (_closed || _result is not { } shown || shown.RunId != ended.RunId)
+            return;
+        if (image is null || review is null)
+        {
+            _rejectedVersion = key;
+            _notice = ReviewUnavailable;
+            return;
+        }
+
+        _result = ended;
+        _resultImage = image;
+        _verifiedReview = review;
+        _exportedToFolder = false;
+        _rejectedVersion = null;
+        _notice = string.Empty;
+        _adjustReadWanted = true;
+        ClearSeamReview();
+        NotifyControls();
+        await ReadSeamViewAsync(ended).ConfigureAwait(true);
+    }
+
     public ICommand CaptureCommand => _capture;
     public ICommand OutputCommand => _output;
     public ICommand ExportCommand => _export;
@@ -818,7 +1084,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public bool ShowOutput => _result?.Choices.Contains(WpdV3Choice.Output) == true;
     public bool ShowCalibration => _result?.Choices.Contains(WpdV3Choice.Calibrate) == true;
     public bool HasAcceptedReview => _verifiedReview?.Record.State == "Accepted";
-    public bool CanExport => !_closed && !_busy && HasAcceptedReview;
+    public bool CanExport => !_closed && !_busy && HasAcceptedReview && !ShownVersionBehind;
     public string LiveAction => LivePress == WpdV3Press.StopLive ? "ライブを止める" : "ライブを始める";
     public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
     public string Notice => _notice;
@@ -848,7 +1114,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, _state, _displayedPlacementSerial, _screenAllowsActions);
 
     // A pending result is adopted and written; an adopted one that this screen has not written yet (the write stopped) is only written.
-    private bool CanOutput => !_closed && !_busy && ShowOutput &&
+    // The version on the screen is the one that is written; while the Agent makes another from the saved photos, and until the screen has
+    // taken the version the Agent holds, nothing is written.
+    private bool CanOutput => !_closed && !_busy && ShowOutput && !IsAdjustRemaking && !ShownVersionBehind &&
         (_verifiedReview?.Record.State == "Pending" || (HasAcceptedReview && !_exportedToFolder));
     private bool CanApprove => IsSettingsVisible && ReadyForAgentPress && HasSettingsAction && _state?.Settings.SettingsSerial > 0 &&
         AgentAllows(WpdV3Press.ApproveCaptureSettings);
@@ -974,6 +1242,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     checkpoint = "read one camera capture";
                     await ReadOneCameraAsync(client, token).ConfigureAwait(true);
                 }
+            }
+            if (state is not null && !_trustLost && WantsResultAdjustRead(state) && ResultAdjustReadIsDue())
+            {
+                checkpoint = "read result adjust";
+                await ReadResultAdjustAsync(client, token).ConfigureAwait(true);
             }
             if (!CurrentAgentIsRunning() || _closing)
             {
@@ -1272,6 +1545,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             ApplyOneCameraToPanes();
             _recordingDestinationPreparation = null;
             _settingsPanel.Reset();
+            // The adjustment's answer goes with the state it was read beside, and is read again when a state is back.
+            SetAdjustAnswer(null);
+            _adjustReadWanted = true;
         }
         if (!IsJoinedView || _state is null || _state.Composite.Status == WpdV3CompositeStatus.Unavailable)
         {
@@ -1330,6 +1606,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         else if (_result is not null && ended?.RunId == _result.RunId)
         {
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
+            // The Agent made another version of this result (#445). It is shown only after it is checked; the result of a run that was
+            // put away is never taken again.
+            if (VersionOf(ended!) != VersionOf(_result))
+                await TakeNewVersionAsync(ended!).ConfigureAwait(true);
         }
         SetFocusLines();
         NotifyControls();
@@ -1535,7 +1815,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
         bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false,
-        FocusAtFramesRun? focusRun = null)
+        FocusAtFramesRun? focusRun = null, bool namesOwnSerial = false)
     {
         // A press of any other kind ends a Ctrl+F that is waiting to send to its next camera.
         if (focusRun is null)
@@ -1560,8 +1840,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     return;
                 if (recordingDestinationPreparation && !CanStartRecordingDestinationPreparation)
                     return;
-                // A settings press names its own serials, which the Agent checks; it does not wait for the next state.
-                if (!settings)
+                // A settings press names its own serials, which the Agent checks; it does not wait for the next state. So does a press of
+                // the result's hand adjustment, whose answer is read again in the same hold.
+                if (!settings && !namesOwnSerial)
                     _sentAgainst = _state;
                 if (recordingDestinationPreparation)
                 {
@@ -1622,7 +1903,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private void Retake()
     {
-        if (_busy || !CanRetake)
+        // While the Agent makes the composite again, or the screen has not taken the version it made, a retake would put away the result
+        // that its answer is about.
+        if (_busy || !CanRetake || IsAdjustRemaking || ShownVersionBehind)
             return;
         ClearResult();
         NotifyControls();
@@ -1638,6 +1921,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _resultImage = null;
         _oneCameraImage = null;
         ClearSeamReview();
+        ClearResultAdjust();
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
@@ -1742,6 +2026,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 try
                 {
                     var accepted = await _reviews.AcceptAsync(displayed.Record, _lifetime.Token).ConfigureAwait(true);
+                    // The screen may hold another version than the one this press was made on. Then nothing is put back and nothing
+                    // is written: only the version shown at the press is ever written.
+                    if (!ReferenceEquals(_verifiedReview, displayed))
+                        return;
                     displayed = displayed with { Record = accepted };
                     _verifiedReview = displayed;
                 }
@@ -1784,7 +2072,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return reason + SaveUnavailable;
         }
 
-        _exportedToFolder = true;
+        // The mark goes with the version that was written, not with one the screen may have taken since.
+        if (ReferenceEquals(_verifiedReview, displayed))
+            _exportedToFolder = true;
         naming.AfterExport();
         FileSaved?.Invoke(path);
         return $"書き出しました: {name.FileName}";
@@ -1910,6 +2200,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _focusAtFrames.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _oneCamera.NotifyCanExecuteChanged();
+        _adjustStep.NotifyCanExecuteChanged();
+        _adjustReset.NotifyCanExecuteChanged();
+        _adjustRemake.NotifyCanExecuteChanged();
         _joinedMove.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();

@@ -60,7 +60,8 @@ namespace a0::phase0::experimental {
 //     table of their own. When it is full only these two are refused and
 //     nothing is forgotten. AutoAdjust is here because a press of it while an
 //     estimate runs is taken and does nothing: many of them must not fill the
-//     control table that a capture and a start need.
+//     control table that a capture and a start need. The optional AdjustResult (#445) is
+//     here too: a step of the result screen is pressed as often as a step of the live.
 //   - the focus presses (AutoFocus, FocusNear, FocusFar) and the optional
 //     MoveAfArea, MoveAfAreaJoined and FocusAfterJoinedMove, which are refused with
 //     the codes of the focus presses: at most
@@ -102,7 +103,8 @@ public:
             settings_.insert(std::move(key));
             return Outcome::Fresh;
         }
-        if (press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::AutoAdjust) {
+        // AdjustResult (#445) is pressed as often as a step is, so its ids go in the table of the steps as well.
+        if (press == WpdAgentV3Press::StepPosition || press == WpdAgentV3Press::AutoAdjust || press == WpdAgentV3Press::AdjustResult) {
             if (step_.size() >= kWpdAgentV3StepLedgerCapacity) return Outcome::TableFull;
             step_.insert(std::move(key));
             return Outcome::Fresh;

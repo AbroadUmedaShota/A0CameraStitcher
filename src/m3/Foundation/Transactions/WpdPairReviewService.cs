@@ -23,8 +23,10 @@ internal sealed class WpdPairReviewService
     {
         ArgumentNullException.ThrowIfNull(result);
         var metadata = WpdPairReviewMetadata.FromResult(result);
-        using var images = await _files.VerifyAsync(result.RunId, metadata, token).ConfigureAwait(false);
-        var record = await GetOrCreatePendingAsync(result.RunId, metadata, token).ConfigureAwait(false);
+        // A result without a revision is the capture's own composite (version 1); a remade one names its version (#445).
+        var revision = result.Revision ?? WpdPairRevision.First;
+        using var images = await _files.VerifyAsync(result.RunId, revision, metadata, token).ConfigureAwait(false);
+        var record = await GetOrCreatePendingAsync(result.RunId, revision, metadata, token).ConfigureAwait(false);
         return new WpdPairReview(record, await images.ReadCompositeAsync(token).ConfigureAwait(false));
     }
 
@@ -37,11 +39,14 @@ internal sealed class WpdPairReviewService
         return await lease.ReadAsync(token).ConfigureAwait(false);
     }
 
-    private async Task<OperatorReviewRecord> GetOrCreatePendingAsync(string runId, WpdPairReviewMetadata metadata, CancellationToken token)
+    // One record for each version of a capture's composite. A later version never replaces the record of an earlier one: it has its own
+    // result identity, so the earlier record stays as it was, Pending or Accepted.
+    private async Task<OperatorReviewRecord> GetOrCreatePendingAsync(string runId, int revision, WpdPairReviewMetadata metadata,
+        CancellationToken token)
     {
         try
         {
-            var existing = await _store.ReadWpdPairAsync(runId, token).ConfigureAwait(false);
+            var existing = await _store.ReadWpdPairAsync(runId, revision, token).ConfigureAwait(false);
             if (!metadata.SameAs(existing.WpdPair))
                 throw new InvalidDataException("The current capture does not match its review record.");
             return existing;
@@ -49,16 +54,18 @@ internal sealed class WpdPairReviewService
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
 
+        var first = revision == WpdPairRevision.First;
         var pending = new OperatorReviewRecord
         {
-            Version = 2,
+            Version = first ? 2 : 3,
             CaptureRoute = "WpdDual",
-            ResultId = runId,
+            ResultId = WpdPairRevision.ResultIdOf(runId, revision),
             TransactionId = runId,
             ReviewKind = "UnconfirmedPair",
             State = "Pending",
             UpdatedAtUtc = DateTimeOffset.UtcNow,
-            WpdPair = metadata
+            WpdPair = metadata,
+            Revision = first ? null : revision
         };
         await _store.SaveAsync(pending, token).ConfigureAwait(false);
         return pending;
@@ -67,7 +74,8 @@ internal sealed class WpdPairReviewService
     internal async Task<OperatorReviewRecord> AcceptAsync(OperatorReviewRecord displayed, CancellationToken token = default)
     {
         var metadata = displayed.WpdPair ?? throw new InvalidDataException("A WPD pair must be verified before acceptance.");
-        using var images = await _files.VerifyAsync(displayed.ResultId, metadata, token).ConfigureAwait(false);
+        using var images = await _files.VerifyAsync(displayed.TransactionId, displayed.Revision ?? WpdPairRevision.First, metadata, token)
+            .ConfigureAwait(false);
         return await _store.AcceptPendingAsync(displayed, token).ConfigureAwait(false);
     }
 
@@ -77,10 +85,11 @@ internal sealed class WpdPairReviewService
         ArgumentNullException.ThrowIfNull(displayed);
         if (displayed.State != "Accepted" || displayed.WpdPair is not { } metadata)
             throw new InvalidDataException("Only an accepted composite can be exported.");
-        var record = await _store.ReadWpdPairAsync(displayed.ResultId, token).ConfigureAwait(false);
-        if (record.State != "Accepted" || !metadata.SameAs(record.WpdPair))
+        var revision = displayed.Revision ?? WpdPairRevision.First;
+        var record = await _store.ReadWpdPairAsync(displayed.TransactionId, revision, token).ConfigureAwait(false);
+        if (record.State != "Accepted" || record.ResultId != displayed.ResultId || !metadata.SameAs(record.WpdPair))
             throw new InvalidDataException("The accepted composite does not match the displayed review.");
-        using var images = await _files.VerifyAsync(displayed.ResultId, metadata, token).ConfigureAwait(false);
+        using var images = await _files.VerifyAsync(displayed.TransactionId, revision, metadata, token).ConfigureAwait(false);
 
         var path = WpdPairReviewFiles.FixedLocalPath(destination);
         if (_files.IsEvidencePath(path))

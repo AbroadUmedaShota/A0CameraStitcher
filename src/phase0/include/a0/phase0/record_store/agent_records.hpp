@@ -224,6 +224,23 @@ void CreateRunPart(
 // CreateRunPart does.
 [[nodiscard]] bool CreateRunPartExclusive(const RecordRun& run, RunPart part);
 
+// The number of a remade composite of one run (#445): 2 to 999. Made by Check only. Version 1 is the capture's own review/.
+// (Not the RevisionNumber of agent_settings.hpp, which numbers the approved settings.)
+class ReviewRevisionNumber final {
+public:
+    static constexpr std::uint32_t kMinimum = 2;
+    static constexpr std::uint32_t kMaximum = 999;
+    [[nodiscard]] static std::optional<ReviewRevisionNumber> Check(std::uint32_t value) noexcept;
+    [[nodiscard]] std::uint32_t Value() const noexcept;
+private:
+    explicit ReviewRevisionNumber(std::uint32_t value) noexcept;
+    std::uint32_t value_;
+};
+// <run>/review-r0002 ... <run>/review-r0999: four digits, next to review/ and review-fallback/.
+[[nodiscard]] std::filesystem::path RevisionReviewPath(const RecordRun& run, ReviewRevisionNumber revision);
+// Makes exactly <run>/review-rNNNN, empty. False, and nothing made, when it is there already. The only maker of that folder.
+[[nodiscard]] bool CreateRevisionReviewExclusive(const RecordRun& run, ReviewRevisionNumber revision);
+
 // Writes one new file in a part, exclusively: fails when anything exists under the name, and never follows a link.
 void WriteRunFileExclusive(
     const RecordRun& run,

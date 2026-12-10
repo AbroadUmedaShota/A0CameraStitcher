@@ -173,6 +173,7 @@ struct LiveRuntimeSetup {
     if(setup.design)config.design=*setup.design;
     config.base_pose=loaded.condition.base_pose;
     config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
+    config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
     config.condition_sha256=loaded.file_sha256;
     config.placement=std::move(setup.placement);

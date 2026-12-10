@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8501",
+  "success": false,
+  "resultCode": "UnsupportedOperation",
+  "payload": {
+    "detail": "the operation is not supported"
+  }
+}

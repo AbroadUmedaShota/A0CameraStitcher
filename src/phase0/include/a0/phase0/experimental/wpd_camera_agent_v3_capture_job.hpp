@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -115,6 +116,9 @@ struct WpdAgentStillCaptureSetup {
     // The Agent has the button "自動調整" (the stage 2 session was given the entrance of the estimate, #437): the registration rows of the
     // result say the development preview's sentences, which name the button. False: the sentences that do not name it.
     bool estimate_button{false};
+    // #445: the base of the hand steps of a manual position (the live placement machine's hand base when the shot froze the view).
+    // Empty for every other position. The result screen solves its hand amount on this base, as the live hand does.
+    std::optional<a0::m2::experimental::RegisteredMapping> hand_base;
 };
 
 // What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,
@@ -224,6 +228,112 @@ inline void MakeCalibrationShotFailure(WpdAgentV3Result& result) {
     result.warnings.clear();
 }
 
+// ---- The remake of a saved composite from its two photos (#445) ----
+// Where the hand amount of a result starts (the root): the position the capture's composite was made with, split into a base and the hand
+// count that the position already had on it. One row of the table of design 3 each:
+//   photo_corrected  the capture corrected the position from the photos: the corrected position, count 0, base after-capture
+//   hand             the capture was given a position set by hand: that position's hand base and count, and its base source
+//   confirmed        the capture was given a position not set by hand and composed with it: that position, count 0, its source
+//   condition        the capture composed with the condition's own position (level g4): that position, count 0, base fixed-condition
+enum class WpdAgentResultRootKind { photo_corrected, hand, confirmed, condition };
+[[nodiscard]] constexpr std::string_view WpdAgentResultRootKindCode(WpdAgentResultRootKind kind) {
+    switch (kind) {
+    case WpdAgentResultRootKind::photo_corrected: return "photo-corrected";
+    case WpdAgentResultRootKind::hand: return "hand";
+    case WpdAgentResultRootKind::confirmed: return "confirmed";
+    case WpdAgentResultRootKind::condition: return "condition";
+    }
+    return {};
+}
+struct WpdAgentResultRoot {
+    WpdAgentResultRootKind kind{WpdAgentResultRootKind::confirmed};
+    a0::m2::experimental::RegisteredMapping base;      // pose and surface, no layer 2
+    a0::m2::experimental::HandCounts counts;           // the hand count of the capture's position on `base` (0 but for `hand`)
+    // The source of `base`: never manual.
+    a0::m2::experimental::ConfirmedPositionSource base_source{a0::m2::experimental::ConfirmedPositionSource::fixed_condition};
+};
+
+// How the remake of one version ended. saved: composed, saved and verified, and its result made. The others name what failed, in the words
+// of the result screen (result_adjust_text::RemakeFailure): the saved photos or the capture's report are not what the capture recorded, no
+// composite could be made of them, a record could not be written, or anything else.
+enum class WpdAgentRemakeEnd { saved, prior_changed, composite_unavailable, write_failed, internal };
+struct WpdAgentRemakeOutcome {
+    WpdAgentRemakeEnd end{WpdAgentRemakeEnd::internal};
+    std::optional<WpdAgentV3Result> result;            // saved only: the result of the version, with its revision
+    std::optional<WpdAgentV3SeamView> seam_view;       // saved only, and only when the seam window can show the version
+};
+// What the making of the folder of a version and of its intent record came to. exists: the folder was there already and nothing was written.
+enum class WpdAgentRemakePrepared { created, exists, failed };
+
+// What a pair capture leaves for remaking its composite from the two saved photos (#445). Set by the capture when it saved and verified its
+// composite; empty for every other end and every other purpose. The session keeps it while the capture's result is shown. Nothing in it reads
+// or sends anything to a camera.
+struct WpdAgentRemakeBasis {
+    std::string run_id;
+    // The root of the hand amount. Empty: the hand adjustment is not offered for this composite (levels g1 to g3, a position set by hand without
+    // its hand base, a position corrected from the photos without its record).
+    std::optional<WpdAgentResultRoot> root;
+    std::string condition_sha256;                      // the condition of the capture's report: a remake needs the same one in force
+    std::string prior_report_sha256;                   // the SHA-256 of the capture's report (review/uncalibrated-review.json)
+    std::optional<a0::m2::experimental::ConfirmedPosition> given;   // the position the capture was given (empty: none)
+    // The condition the capture composed with: the check of a hand step runs on it.
+    std::shared_ptr<const a0::m2::experimental::LoadedFixedCompositeConditionV3> condition;
+    // Makes the folder of version `revision` (exclusively, through the record store) and then writes `intent` as state/revision-NNNN.json.
+    std::function<WpdAgentRemakePrepared(record_store::ReviewRevisionNumber, const std::vector<unsigned char>& intent)> prepare;
+    // Composes version `revision` into its folder from the two saved photos with `position`, by `deadline`, and verifies it. Called by a worker
+    // of the session, after `prepare` gave created. Never throws.
+    std::function<WpdAgentRemakeOutcome(record_store::ReviewRevisionNumber, const a0::m2::experimental::ConfirmedPosition& position,
+        WpdAgentStillClock::time_point deadline)> compose;
+};
+
+// The position version `revision` is composed with (design 3): the total is the root's count and `delta`. A total of 0 is the root's base with
+// the base's source (a hand position needs a count that is not 0). Any other total is a hand position: `solved` (the base solved for the total
+// by the check of the hand step), the base's source and the total. The serial is the one of the position the capture was given (0: none) and
+// the condition the report's. Throws std::out_of_range when the total leaves the range of the counts.
+[[nodiscard]] inline a0::m2::experimental::ConfirmedPosition WpdAgentRemakePositionOf(const WpdAgentRemakeBasis& basis,
+    const WpdAgentResultRoot& root, const a0::m2::experimental::HandCounts& delta, const a0::m2::experimental::RegisteredMapping& solved) {
+    namespace m2 = a0::m2::experimental;
+    const auto total = m2::AddHandCounts(root.counts, delta);
+    m2::ConfirmedPosition position;
+    position.serial = basis.given ? basis.given->serial : 0;
+    position.condition_sha256 = basis.condition_sha256;
+    if (total.IsZero()) {
+        position.mapping = m2::RegisteredMapping{root.base.pose, root.base.surface, std::nullopt};
+        position.source = root.base_source;
+        return position;
+    }
+    position.mapping = m2::RegisteredMapping{solved.pose, solved.surface, std::nullopt};
+    position.source = m2::ConfirmedPositionSource::manual;
+    position.base_source = root.base_source;
+    position.manual_entered = total;
+    return position;
+}
+
+// The intent record of version `revision` (state/revision-NNNN.json, design 1.6 of the seams): written before the version is composed, never
+// read by the Agent. UTF-8, no line end, the fields in this order; the numbers of the pose and the surface as a record writes them
+// (FormatRecordNumber), the counts as integers. `shown_revision` is the version on the screen when the remake was pressed.
+[[nodiscard]] inline std::string WpdAgentRevisionIntentText(const WpdAgentRemakeBasis& basis, const WpdAgentResultRoot& root,
+    std::uint32_t revision, std::uint32_t shown_revision, const a0::m2::experimental::HandCounts& delta) {
+    namespace m2 = a0::m2::experimental;
+    const auto number = [](double value) { return m2::FormatRecordNumber(value); };
+    const auto counts = [](const m2::HandCounts& c) {
+        return "{\"seamDx\":" + std::to_string(c.seam_dx) + ",\"seamDy\":" + std::to_string(c.seam_dy) + ",\"rotation\":" +
+            std::to_string(c.rotation) + "}";
+    };
+    const auto& pose = root.base.pose;
+    const auto& surface = root.base.surface;
+    std::string text = "{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + basis.run_id + "\",\"revision\":" + std::to_string(revision) +
+        ",\"shownRevision\":" + std::to_string(shown_revision) + ",\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" +
+        basis.prior_report_sha256 + "\"},\"conditionSha256\":\"" + basis.condition_sha256 + "\",\"root\":{\"kind\":\"" +
+        std::string(WpdAgentResultRootKindCode(root.kind)) + "\",\"baseSource\":\"" + std::string(m2::ConfirmedPositionSourceCode(root.base_source)) +
+        "\",\"pose\":{\"rxDeg\":" + number(pose.rx_deg) + ",\"ryDeg\":" + number(pose.ry_deg) + ",\"rzDeg\":" + number(pose.rz_deg) +
+        ",\"txMm\":" + number(pose.tx_mm) + ",\"tyMm\":" + number(pose.ty_mm) + ",\"tzPercent\":" + number(pose.tz_percent) +
+        "},\"surface\":{\"h0Mm\":" + number(surface.h0_mm) + ",\"slopeX\":" + number(surface.slope_x) + ",\"slopeY\":" + number(surface.slope_y) +
+        "}},\"counts\":{\"root\":" + counts(root.counts) + ",\"delta\":" + counts(delta) + ",\"total\":" +
+        counts(m2::AddHandCounts(root.counts, delta)) + "}}";
+    return text;
+}
+
 struct WpdAgentStillCaptureCompletion {
     WpdAgentV3Result result;
     std::optional<WpdAgentStillSettingsObservation> settings;
@@ -237,6 +347,8 @@ struct WpdAgentStillCaptureCompletion {
     std::optional<record_store::RecordRun> run;                  // the run folder of the capture, when it was made (every purpose; M4's record)
     std::optional<WpdAgentCalibrationShot> calibration;          // set for the two calibration purposes only
     std::optional<WpdAgentOneCameraShot> one_camera;             // set for a one-camera capture only (which body, how it ended)
+    // #445: what the remake of the composite needs; set only when a pair capture saved and verified its composite.
+    std::optional<WpdAgentRemakeBasis> remake;
 };
 
 // Once a press freezes the displayed position, the worker owns the capture

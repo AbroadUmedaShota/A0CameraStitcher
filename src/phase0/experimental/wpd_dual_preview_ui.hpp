@@ -4894,7 +4894,7 @@ int RunLiveCUiSmoke(){
     start(true,false);
     check(live_runtime!=nullptr && live_runtime->Enabled());
     check(wait_for(picture_ready));
-    check(wait_for([&]{return contains(state_text(),"位置を決められませんでした");}));
+    check(wait_for([&]{return contains(state_text(),"映像からは位置を合わせ直せませんでした");}));
     {
         const auto plan=drawn_plan();
         check(plan.live!=nullptr && plan.live->baked.pose.IsZero() && plan.lens_aware);
@@ -4931,7 +4931,7 @@ int RunLiveCUiSmoke(){
             check(merged.revision==revision && !merged.auto_requested && merged.position_refusal.empty());    // the automatic button is taken: one estimate
         }
         check(wait_for([&]{const auto status=live_runtime->Status();return status.placement.counters.jobs==2 && status.placement.activity==LivePlacementActivity::idle;}));
-        check(live_runtime->Status().placement.counters.asked==1 && contains(state_text(),"位置を決められませんでした"));
+        check(live_runtime->Status().placement.counters.asked==1 && contains(state_text(),"映像からは位置を合わせ直せませんでした"));
         wait_for([&]{return false;},500);
         check(live_runtime->Status().placement.counters.jobs==2);
     }
@@ -4990,7 +4990,7 @@ int RunLiveCUiSmoke(){
     check(wait_for([&]{return live_runtime->Status().rebake_failures>=1 && live_runtime->Status().placement.activity==LivePlacementActivity::idle;}));
     {
         const auto status=live_runtime->Status();
-        check(contains(status.state_text,"位置を決められませんでした") && contains(status.state_text,"描けませんでした") && contains(status.state_text,"前の位置のまま"));
+        check(contains(status.state_text,"映像からは位置を合わせ直せませんでした") && contains(status.state_text,"描けませんでした") && contains(status.state_text,"いまの位置のまま"));
         check(status.placement.mapping.pose.tx_mm==pose_b.tx_mm && status.placement.source==LivePlacementSource::auto_button);
         const auto plan=drawn_plan();
         check(plan.live && plan.live->baked.pose.tx_mm==pose_b.tx_mm);
@@ -5007,8 +5007,8 @@ int RunLiveCUiSmoke(){
     // why, B's direction is still the one of the position, and nothing is asked for again.
     script->mode=1;
     press(304);
-    check(wait_for([&]{return contains(state_text(),"位置を決められませんでした");}));
-    check(contains(state_text(),"前の位置のままです（出どころ: ボタンの自動）"));
+    check(wait_for([&]{return contains(state_text(),"映像からは位置を合わせ直せませんでした");}));
+    check(contains(state_text(),"いまの位置のまま撮影できます（出どころ: ボタンの自動）"));
     {
         const int calls=script->calls;
         wait_for([&]{return false;},1500);   // longer than the holding time that the shortened design used to have
@@ -5856,7 +5856,7 @@ int RunLiveCUiSmoke(){
         const auto after=live_runtime->Status();
         check(after.placement.outcome==LivePlacementOutcomeKind::not_decided && after.placement.serial==before.placement.serial && LivePlacementSameMapping(after.placement.mapping,before.placement.mapping));
         check(after.rebakes==before.rebakes && after.rebake_failures==before.rebake_failures && !after.bake_failed);
-        check(contains(after.state_text,"位置を決められませんでした（理由: 継ぎ目が重なりの外に出ます）") || contains(after.state_text,"位置を決められませんでした（理由: 出力の端が覆われません）"));
+        check(contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 継ぎ目が重なりの外に出ます）") || contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 出力の端が覆われません）"));
         const auto plan=drawn_plan();
         check(plan.live && plan.live->baked.pose.tx_mm==pose_a.tx_mm);
         finish();live_runtime.reset();

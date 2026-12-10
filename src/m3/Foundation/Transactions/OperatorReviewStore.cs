@@ -18,6 +18,10 @@ public sealed record OperatorReviewRecord
     public string? CaptureRoute { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WpdPairReviewMetadata? WpdPair { get; init; }
+
+    // The version of a composite remade from the saved photos (#445), 2 to 999. Absent for the capture's own composite (version 1).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Revision { get; init; }
 }
 
 public interface IOperatorReviewStore
@@ -113,11 +117,15 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
         return await ReadOneAsync(resultId, cancellationToken).ConfigureAwait(false);
     }
 
-    internal Task<OperatorReviewRecord> ReadWpdPairAsync(string runId, CancellationToken cancellationToken)
+    internal Task<OperatorReviewRecord> ReadWpdPairAsync(string runId, CancellationToken cancellationToken) =>
+        ReadWpdPairAsync(runId, WpdPairRevision.First, cancellationToken);
+
+    // The record of one version of the capture's composite: the capture's own (revision 1) or one remade from the saved photos.
+    internal Task<OperatorReviewRecord> ReadWpdPairAsync(string runId, int revision, CancellationToken cancellationToken)
     {
-        if (!_wpdPairs || !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(runId))
+        if (!_wpdPairs || !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(runId) || !WpdPairRevision.IsKnown(revision))
             throw new ArgumentException("WPD pair identity is invalid.", nameof(runId));
-        return ReadOneAsync(runId, cancellationToken);
+        return ReadOneAsync(WpdPairRevision.ResultIdOf(runId, revision), cancellationToken);
     }
 
     private async Task<OperatorReviewRecord> ReadOneAsync(string resultId, CancellationToken cancellationToken)
@@ -265,13 +273,24 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
         if (!_wpdPairs)
         {
             if (record.ReviewKind is not ("Product" or "OriginalsOnly" or "Simulated") ||
-                record.Version is not (null or 1) || record.CaptureRoute is not null || record.WpdPair is not null)
+                record.Version is not (null or 1) || record.CaptureRoute is not null || record.WpdPair is not null ||
+                record.Revision is not null)
                 throw new InvalidDataException("Review record is invalid.");
             return;
         }
-        if (record.Version != 2 || record.CaptureRoute != "WpdDual" || record.ReviewKind != "UnconfirmedPair" ||
-            record.ResultId != record.TransactionId || !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(record.ResultId) ||
-            record.WpdPair is null)
+        if (record.CaptureRoute != "WpdDual" || record.ReviewKind != "UnconfirmedPair" ||
+            !Hardware.WpdCameraAgentProtocolV3Codec.IsValidRunId(record.TransactionId) || record.WpdPair is null)
+            throw new InvalidDataException("WPD pair review record is invalid.");
+        // Version 2 is the capture's own composite (the result is the capture); Version 3 is a composite remade from the saved photos
+        // (#445), one record for each version of one capture.
+        var identity = record.Version switch
+        {
+            2 => record.Revision is null && record.ResultId == record.TransactionId,
+            3 => record.Revision is { } revision && WpdPairRevision.IsValid(revision) &&
+                record.ResultId == WpdPairRevision.ResultIdOf(record.TransactionId, revision),
+            _ => false,
+        };
+        if (!identity)
             throw new InvalidDataException("WPD pair review record is invalid.");
         record.WpdPair.Validate();
     }
@@ -282,6 +301,6 @@ public sealed class FileOperatorReviewStore : IOperatorReviewStore
         SameEvidence(left, right);
 
     private static bool SameEvidence(OperatorReviewRecord left, OperatorReviewRecord right) =>
-        left.Version == right.Version && left.CaptureRoute == right.CaptureRoute &&
+        left.Version == right.Version && left.CaptureRoute == right.CaptureRoute && left.Revision == right.Revision &&
         (left.WpdPair is null ? right.WpdPair is null : left.WpdPair.SameAs(right.WpdPair));
 }

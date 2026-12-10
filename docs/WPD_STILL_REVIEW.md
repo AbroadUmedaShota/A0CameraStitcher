@@ -915,6 +915,47 @@ B の傾き 0.4°（許容 1°）、回転 0.8°（許容 2°）、高さ +3 mm�
 
 読み方の目安: 時間が足りないと `skipped=` に `fine-and-fit` などが並び、`level=` が G3 か G4 に下がる。`gate=not-run` で `skipped=` に `gate` が出ていれば、ゲートまで時間が届かなかった。`level=G4` で `estimate=undetermined` なら、推定が確かでなかった（理由は `pair_review_registration_pose` の `text=`）。
 
+### 結果の画面での作り直し（撮影用アプリ、#445）
+
+撮影用アプリのカメラ用プログラムは、両台撮影の合成を上と同じ書き手で作り、run のフォルダ（記録の置き場の `pairs\<runId>\`）に置く。撮影そのものの合成（版 1）は今までどおり `review\`（または `review-fallback\`）に 1 回だけ書く。結果の画面で人が位置を手で直して［作り直す］を押した時だけ、保存した 2 枚の原画像から合成を作り直し、版ごとに別のフォルダへ書く。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 17、画面と取り決めは `docs/OPERATOR_UI_SPEC.md` と `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「結果の画面の手直し」。開発用プレビューには、この入口は無い。
+
+run のフォルダの中（作り直しで増える物だけ）:
+
+```
+pairs\<runId>\
+  capture\<alias>\original.jpg       元の写真（読むだけ。書き換えない）
+  review\                            版 1（撮影の合成と報告。書き換えない）
+  review-fallback\                   版 1 の置き場のもう 1 つ（今までどおり）
+  review-r0002\                      版 2 の合成と報告
+    uncalibrated-review.jpg
+    uncalibrated-review.json         報告 v11
+  review-r0003\                      版 3 …（review-r0999 まで）
+  state\revision-0002.json           版 2 の意図の記録
+  state\revision-0003.json           …
+```
+
+- 版のフォルダ: 名前は `review-r` と 4 桁の版の番号（2〜999）。`review\`・`review-fallback\` と同じ所に並ぶ。作るのは記録の置き場の入口 `CreateRevisionReviewExclusive`（`src/phase0/record_store/agent_records.cpp`。番号は `ReviewRevisionNumber`、道は `RevisionReviewPath`）だけで、空のフォルダを排他で作る。もう在れば作らず、その版の作り直しを断る（番号は使った事にして次へ進む）。`RunPart` の列挙は増やしていない
+- 版の番号: 結果ごとに 1 つずつ増え、使い直さない。失敗した版のフォルダと意図の記録も残す。報告の無い合成の扱いは、撮影の合成と同じ決まり（`RemoveReportlessComposite`）に従う
+- 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v1`）
+- 書き手（`WriteUncalibratedStillReview`）に渡す物: 版の位置（`fixed_composite_registration` の `confirmed_position`）と、版 1 の報告の絶対の道とその SHA-256（`StillReviewRequest::prior_stages`）。期限は押した時刻から 180 秒で、過ぎても合成と報告は保存し、警告を出す
+- 書き手が親（版 1 の報告）と照らす物: schema が v11、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
+- 推定はやり直さない: 推定の段 1〜3（粗の段・細の段と当てはめ・層 2・折り目の当て直し）は版 1 の報告から写し（`PrepareCaptureRegistrationFromPrior`）、段 4〜5（段の選び・合成）とゲートを回す。撮影の道と作り直しの道は段 4〜5 を同じ関数（`FinishFromStages`）で回す
+- 報告: 版 2 以上も報告 v11 のまま（書式は変えない）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
+- 消さない・書き換えない物: `review\`、前の版の `review-rNNNN\`、元の写真、条件、profile、止めの記録、校正の印。作り直しが新しく作るのは、版のフォルダと意図の記録だけ
+- ログ: 作り直し 1 回ごとに `pair_review_revision_ms revision=<n> total_ms=<> composite_ms=<> gate_ms=<>` の 1 行。run ID も道も書かない
+
+撮影用アプリの画面が合成を確かめる所（`src/m3/Foundation/Transactions/WpdPairReviewFiles.cs` の `VerifyAsync(runId, revision, …)`）:
+
+| 版 | 見る所 |
+| --- | --- |
+| 1 | 今までどおり `review\uncalibrated-review.jpg` と `review-fallback\uncalibrated-review.jpg`。両方で当たれば、どちらか決められないとして断る |
+| 2〜999 | `review-rNNNN\uncalibrated-review.jpg` だけ。`review\` と `review-fallback\` は見ない（版 2 以上に予備の置き場は無い） |
+| それ以外 | `InvalidDataException` で断る |
+
+元の写真は、どの版でも `capture\<alias>\original.jpg` を見る。画面の確認記録は版ごとに分け、版 1 は今までの形（Version 2）、版 2 以上は Version 3（`TransactionId` は runId、`ResultId` は `<runId>-r<4 桁>`、`Revision` は版の番号）。前の版の記録は確認待ちのまま残し、消さない。
+
+状態: 書き手と速い道（m2）、記録の置き場の入口、画面の確かめは書いた。カメラ用プログラムの作り直しの係は作っている最中で、この節は継ぎ目の取り決めを正として書いた（※未実装の部分あり）。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。
+
 ## カメラの間隔を変えた後の校正のやり直し（開発用の入口、#434）
 
 設計は `docs/design/recalibration-from-pair.md`。CMake の option `A0_BUILD_WPD_RECALIBRATION`（既定 OFF）を ON にしたビルドの StillReview だけが、次の入口を持つ。OFF のビルドにこのコマンドは無い（ソースを入れず、ライブラリも結ばない）。

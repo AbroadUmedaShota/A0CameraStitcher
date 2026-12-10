@@ -516,7 +516,20 @@ struct LiveHandRetryContext {
 // criterion, and none says that a composite cannot be saved. `bake_failed`: the position in force could not be drawn (the table of B could not
 // be made for it), so C keeps the last mapping that could.
 namespace live_state_detail {
-inline std::string Body(const LivePlacementView& view, bool bake_failed) {
+// The sentence of a position that the video could not decide (#445), in three parts. The first says what happened and what stays. The second
+// says what the shot does after the capture: a position corrected from the photos only where the condition has the lower limit of that
+// correction and the position was not set by hand (a hand position is never corrected), otherwise only the seam difference measured from the
+// photos. The third names the button only where the button works (the condition has a live estimate).
+inline std::string NotDecidedText(const LivePlacementView& view, bool photo_correction_offered) {
+    std::string text = "映像からは位置を合わせ直せませんでした（理由: " + LiveEstimateReasonText(view.last_failure) + "）。いまの位置のまま撮影できます（出どころ: " +
+        LivePlacementSourceText(view.source) + "）。";
+    text += photo_correction_offered && view.source != LivePlacementSource::manual
+        ? "撮影の後、写真でずれが大きいと分かった時は、写真から位置を直します。"
+        : "撮影の後、写真でつなぎ目のずれを測って結果に出します。";
+    if (view.live_enabled) text += "図面の模様が写る所で［自動調整］を押すと、もう一度合わせます。";
+    return text;
+}
+inline std::string Body(const LivePlacementView& view, bool bake_failed, bool photo_correction_offered) {
     // The button is refused when the condition has no registration.live, so it is named only when it works.
     const std::string hint = view.live_enabled ? "。紙を替えた時は「自動調整」を押してください" : std::string();
     if (view.capturing) return "撮影中は位置を動かせません。撮影が終わると動かせます";
@@ -527,9 +540,7 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
     if (bake_failed) return view.source == LivePlacementSource::after_capture ? "撮影JPEGの位置ではCを描けませんでした。直前に描けた位置のまま表示しています"
                           : view.source == LivePlacementSource::manual      ? "手で直した位置ではCを描けませんでした。直前に描けた位置のまま表示しています"
                                                                               : "推定した位置ではCを描けませんでした。直前に描けた位置のまま表示しています";
-    if (view.outcome == LivePlacementOutcomeKind::not_decided)
-        return "位置を決められませんでした（理由: " + LiveEstimateReasonText(view.last_failure) + "）。前の位置のままです（出どころ: " + LivePlacementSourceText(view.source) +
-            "）。模様のある所で「自動調整」を押してください";
+    if (view.outcome == LivePlacementOutcomeKind::not_decided) return NotDecidedText(view, photo_correction_offered);
     if (view.source == LivePlacementSource::manual) return LiveManualStateText(view);
     // A position corrected from the photos that could not be drawn: the JPEG of that shot has it, the live C the position before.
     if (view.photo_corrected_not_drawn) return LivePhotoCorrectionNotDrawnText() + hint;
@@ -551,8 +562,10 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
     return "Cは条件の位置で描いています" + hint;
 }
 }
-[[nodiscard]] inline std::string LivePlacementStateText(const LivePlacementView& view, bool bake_failed = false) {
-    std::string text = live_state_detail::Body(view, bake_failed);
+// `photo_correction_offered`: the condition has the lower limit of the correction from the photos (registration.photo_correction), which is what the
+// sentence of an undecided position says of the shot after the capture. The hosts that take the photo correction at a pair capture pass it from the condition.
+[[nodiscard]] inline std::string LivePlacementStateText(const LivePlacementView& view, bool bake_failed = false, bool photo_correction_offered = false) {
+    std::string text = live_state_detail::Body(view, bake_failed, photo_correction_offered);
     // A condition that changed after a hand step: the hand-set position is gone and, when the condition has a live estimate, one estimate is asked
     // for (said in front of the rest).
     if (view.hand_discarded_by_condition)
@@ -564,7 +577,7 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
 // condition dropped the hand position. Empty otherwise, so a host that makes no estimate (a camera agent with no estimate connected) does not say the sentences that the window
 // keeps in its state row at all times ("Cは条件の位置で描いています" and the like). The words are LivePlacementStateText's: the same branch of it is taken, in
 // the same order, and the sentence of a branch that is no event is left out.
-[[nodiscard]] inline std::string LivePlacementEventText(const LivePlacementView& view, bool bake_failed = false) {
+[[nodiscard]] inline std::string LivePlacementEventText(const LivePlacementView& view, bool bake_failed = false, bool photo_correction_offered = false) {
     bool event = false;
     if (view.capturing) event = true;
     else if (view.activity != LivePlacementActivity::idle) event = false;
@@ -577,8 +590,8 @@ inline std::string Body(const LivePlacementView& view, bool bake_failed) {
     else if (view.capture) event = true;
     else if (view.hand_returned) event = true;
     // What LivePlacementStateText puts in front of the branch's sentence (the dropped hand position) is an event of its own.
-    const std::string body = live_state_detail::Body(view, bake_failed);
-    const std::string full = LivePlacementStateText(view, bake_failed);
+    const std::string body = live_state_detail::Body(view, bake_failed, photo_correction_offered);
+    const std::string full = LivePlacementStateText(view, bake_failed, photo_correction_offered);
     return full.substr(0, full.size() - body.size()) + (event ? body : std::string());
 }
 

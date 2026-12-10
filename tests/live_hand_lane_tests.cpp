@@ -1194,6 +1194,17 @@ void RuntimeConfigForASession(){
         auto checked=with_checks();checked.estimate_connected=false;
         CHECK(!LiveRuntimeConfigFor(condition,checked).live_enabled);
     }
+    // The sentence of a position the video could not decide says what the shot does after the capture (#445): the field follows the condition's
+    // lower limit of the correction from the photos, whatever the host's entrance of the estimate.
+    {
+        auto without=condition;without.condition.registration.photo_correction.reset();
+        CHECK(!LiveRuntimeConfigFor(without,with_checks()).photo_correction_offered);
+        auto with=condition;
+        with.condition.registration.photo_correction=ex::FixedCompositeConditionV3::Registration::PhotoCorrection{4};
+        CHECK(LiveRuntimeConfigFor(with,with_checks()).photo_correction_offered);
+        LiveRuntimeSetup unconnected;unconnected.estimate_connected=false;
+        CHECK(LiveRuntimeConfigFor(with,unconnected).photo_correction_offered);
+    }
     // A live estimate without one of its checks is a mistake of the setup, as it was in the window.
     {
         const auto throws=[&](LiveRuntimeSetup setup){

@@ -2,6 +2,7 @@
 
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/live_capture_handoff.hpp"
+#include "a0/phase0/experimental/live_hand_lane.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still_host.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
@@ -195,6 +196,8 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);
     setup.selection.loaded = *condition.source.loaded_v3;
     setup.position = Confirmed(*grant);
+    // #445: the hand base of a position set by hand, for the hand adjustment of the result (empty for every other position).
+    setup.hand_base = grant->hand_base;
     return setup;
 }
 
@@ -416,6 +419,15 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         if (!host.parent_alive || !host.parent_alive() || WpdAgentStillClock::now() >= host.expires || !host.log)
             throw std::runtime_error("capture restart unavailable");
         host.log("capture_live_restart=1");
+    };
+    // The hand adjustment of the result (#445): the check of a hand step on the condition the capture composed with, through a cover gate of
+    // its own, so that a check of the result screen never waits for the live view's check (and the other way). The gate lives as long as
+    // the last check made with it.
+    boundaries.result_hand_checker = [](const a0::m2::experimental::LoadedFixedCompositeConditionV3& loaded) -> LiveHandChecker {
+        auto gate = std::make_shared<LiveCoverGate>();
+        auto check = MakeLiveHandChecker(loaded, *gate);
+        return [gate, check = std::move(check)](const a0::m2::experimental::RegisteredMapping& hand_base,
+            const a0::m2::experimental::HandCounts& total) { return check(hand_base, total); };
     };
     AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;

@@ -20,6 +20,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -51,7 +52,8 @@ struct WpdAgentV3Response {
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
-                 WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks>
+                 WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks,
+                 WpdAgentV3ResultAdjust>
         payload;
 };
 
@@ -156,6 +158,12 @@ struct WpdAgentV3ResponseExpectation {
         WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::AfAreaMarks, std::move(request_id));
         expectation.registered_aliases = std::move(registered_aliases);
         return expectation;
+    }
+
+    // The hand adjustment of the result screen of an Agent that offers it (#445). It needs nothing of the request: the registered cameras
+    // are not in it. An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForResultAdjust(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ResultAdjust, std::move(request_id));
     }
 
     // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
@@ -340,12 +348,16 @@ namespace wpd_agent_v3_detail {
 }
 
 [[nodiscard]] inline const char* ReadResult(const JsonValue& value, WpdAgentV3Result& out) {
-    // A result of a capture of one camera has one more field, `oneCamera`, as its last; every other result has the nine it always had.
+    // A result of a capture of one camera has one more field, `oneCamera`, as its last, and a composite made again from the saved photos
+    // (#445) has one more field, `revision`, as its last; no result has both. Every other result has the nine it always had.
     const bool one_camera = value.kind == JsonKind::object && value.object.contains("oneCamera");
+    const bool revised = value.kind == JsonKind::object && value.object.contains("revision");
     if (one_camera ? !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
                                            "seamColumn", "oneCamera"})
-                   : !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
-                                           "seamColumn"})) {
+                   : revised ? !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
+                                                     "seamColumn", "revision"})
+                             : !HasExactKeys(value, {"runId", "kind", "cameraSide", "rows", "choices", "warnings", "record", "images",
+                                                     "seamColumn"})) {
         return "the result fields are not the documented fields";
     }
     const JsonValue* run_id = Member(value, "runId", JsonKind::string);
@@ -465,6 +477,11 @@ namespace wpd_agent_v3_detail {
         const JsonValue* camera = Member(value, "oneCamera", JsonKind::string);
         if (camera == nullptr) return "the camera of a one-camera result has the wrong type";
         out.one_camera = camera->string;
+    }
+    if (revised && !one_camera) {
+        const auto revision = ReadCount(value.object.at("revision"), 2U, kWpdAgentV3MaxResultRevision);
+        if (!revision.has_value()) return "the version of a result is not a whole number in range";
+        out.revision = *revision;
     }
     return nullptr;
 }
@@ -797,6 +814,37 @@ namespace wpd_agent_v3_detail {
         }
         return nullptr;
     }
+    if (*known_press == WpdAgentV3Press::AdjustResult) {
+        const JsonValue* action = Member(payload, "action", JsonKind::string);
+        if (action == nullptr) return "the adjust result press has no action";
+        const auto known_action = WpdAgentV3ResultAdjustActionFromName(action->string);
+        if (!known_action.has_value()) return "the adjust result action is not a known action";
+        if (!AdjustResultFieldsMatch(payload, *known_action)) return "the press payload fields are not the documented fields";
+        const JsonValue* adjust_press_id = Member(payload, "pressId", JsonKind::string);
+        if (adjust_press_id == nullptr || !IsWpdAgentPressId(adjust_press_id->string)) return "the press id is not a valid press id";
+        const JsonValue* run_id = Member(payload, "runId", JsonKind::string);
+        if (run_id == nullptr || !IsWpdAgentV3RunId(run_id->string)) return "the run id of the adjust result press has the wrong shape";
+        const auto seen = ReadCount(payload.object.at("seenAdjustSerial"), 0U, kWpdAgentV3MaxCounter);
+        if (!seen.has_value()) return "the seen adjust serial is out of range";
+        out = WpdAgentV3PressPayload{};
+        out.press = *known_press;
+        out.press_id = adjust_press_id->string;
+        out.adjust_action = *known_action;
+        out.adjust_run_id = run_id->string;
+        out.seen_adjust_serial = *seen;
+        if (*known_action == WpdAgentV3ResultAdjustAction::Step) {
+            const JsonValue* direction = Member(payload, "direction", JsonKind::string);
+            const JsonValue* size = Member(payload, "size", JsonKind::string);
+            if (direction == nullptr || size == nullptr) return "a press field has the wrong type";
+            const auto known_direction = WpdAgentV2DirectionFromName(direction->string);
+            if (!known_direction.has_value()) return "a direction is not in the direction table";
+            const auto known_size = WpdAgentV2StepSizeFromName(size->string);
+            if (!known_size.has_value()) return "a step size is not in the size table";
+            out.direction = *known_direction;
+            out.size = *known_size;
+        }
+        return nullptr;
+    }
     if (!PressFieldsMatch(payload, *known_press)) return "the press payload fields are not the documented fields";
     const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
     if (press_id == nullptr) return "a press field has the wrong type";
@@ -932,6 +980,11 @@ namespace wpd_agent_v3_detail {
                left.af_x == right.af_x && left.af_y == right.af_y;
     case WpdAgentV3Press::FocusAfterJoinedMove:
         return true;
+    case WpdAgentV3Press::AdjustResult:
+        return left.adjust_action == right.adjust_action && left.adjust_run_id == right.adjust_run_id &&
+               left.seen_adjust_serial == right.seen_adjust_serial &&
+               (left.adjust_action != WpdAgentV3ResultAdjustAction::Step ||
+                (left.direction == right.direction && left.size == right.size));
     }
     return false;
 }
@@ -1329,6 +1382,13 @@ namespace wpd_agent_v3_detail {
     return IsAfAreaJoinedRefusal(refusal, false);
 }
 
+// The refusals an answer to resultAdjust or to an AdjustResult press may carry (#445): the set of the joined AF area (neither the
+// operation nor the press names a camera), and for the press the two refusals of a step's direction and size.
+[[nodiscard]] constexpr bool IsResultAdjustRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    if (is_press && (refusal == WpdAgentV3Rejection::UnknownDirection || refusal == WpdAgentV3Rejection::UnknownStepSize)) return true;
+    return IsAfAreaJoinedRefusal(refusal, is_press);
+}
+
 // The refusals an answer to oneCameraCapture or to a CaptureOne press may carry: the same set as the AF area has, for the same
 // reasons. The operation has no camera, so UnknownCameraAlias can only be the press's own.
 [[nodiscard]] constexpr bool IsOneCameraRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
@@ -1540,6 +1600,56 @@ namespace wpd_agent_v3_detail {
         }
         out.cameras.push_back(std::move(camera));
     }
+    return nullptr;
+}
+
+// The reader of the answer to resultAdjust (#445): the eight documented fields only, each of its type and range. The rules that tie one
+// field to another (the result there or not, the buttons that follow the status, the sentences) are CheckWpdAgentV3ResultAdjust, which
+// the caller applies after this.
+[[nodiscard]] inline const char* ReadResultAdjustState(const JsonValue& payload, WpdAgentV3ResultAdjust& out) {
+    out = WpdAgentV3ResultAdjust{};
+    if (!HasExactKeys(payload, {"runId", "revision", "available", "status", "adjustSerial", "entered", "rows", "allowed"})) {
+        return "the result adjust fields are not the documented fields";
+    }
+    const JsonValue* available = Member(payload, "available", JsonKind::boolean);
+    const JsonValue* status = Member(payload, "status", JsonKind::string);
+    const JsonValue* entered = Member(payload, "entered", JsonKind::string);
+    const JsonValue* rows = Member(payload, "rows", JsonKind::array);
+    const JsonValue* allowed = Member(payload, "allowed", JsonKind::object);
+    if (available == nullptr || status == nullptr || entered == nullptr || rows == nullptr || allowed == nullptr) {
+        return "a result adjust field has the wrong type";
+    }
+    const JsonValue& run_id = payload.object.at("runId");
+    if (run_id.kind == JsonKind::string) {
+        out.run_id = run_id.string;
+    } else if (run_id.kind != JsonKind::null_value) {
+        return "the run of the result adjust is neither null nor a string";
+    }
+    const JsonValue& revision = payload.object.at("revision");
+    if (revision.kind != JsonKind::null_value) {
+        const auto version = ReadCount(revision, 1U, kWpdAgentV3MaxResultRevision);
+        if (!version.has_value()) return "the version of the result adjust is neither null nor a whole number in range";
+        out.revision = *version;
+    }
+    const auto known_status = WpdAgentV3ResultAdjustStatusFromName(status->string);
+    if (!known_status.has_value()) return "the status of the result adjust is not a known status";
+    const auto serial = ReadCount(payload.object.at("adjustSerial"), 0U, kWpdAgentV3MaxCounter);
+    if (!serial.has_value()) return "the adjust serial is out of range";
+    out.available = available->boolean;
+    out.status = *known_status;
+    out.adjust_serial = *serial;
+    out.entered = entered->string;
+    if (rows->array.size() > kWpdAgentV3MaxRows) return "there are more rows than the limit";
+    for (const auto& element : rows->array) {
+        if (element.kind != JsonKind::string) return "a row of the result adjust is not a string";
+        out.rows.push_back(element.string);
+    }
+    if (!HasExactKeys(*allowed, {"step", "reset", "remake"})) return "the buttons of the result adjust are not the documented fields";
+    const JsonValue* step = Member(*allowed, "step", JsonKind::boolean);
+    const JsonValue* reset = Member(*allowed, "reset", JsonKind::boolean);
+    const JsonValue* remake = Member(*allowed, "remake", JsonKind::boolean);
+    if (step == nullptr || reset == nullptr || remake == nullptr) return "a button of the result adjust has the wrong type";
+    out.allowed = WpdAgentV3ResultAdjustAllowed{step->boolean, reset->boolean, remake->boolean};
     return nullptr;
 }
 
@@ -1857,6 +1967,11 @@ namespace wpd_agent_v3_detail {
         if (expectation.operation == WpdAgentV3Operation::AfAreaMarks && !IsAfAreaMarksRefusal(*rejection)) {
             return violation("the refusal code is not a code of the AF area marks");
         }
+        const bool result_adjust_press = expectation.refused_press == WpdAgentV3Press::AdjustResult;
+        if ((result_adjust_press || expectation.operation == WpdAgentV3Operation::ResultAdjust) &&
+            !IsResultAdjustRefusal(*rejection, result_adjust_press)) {
+            return violation("the refusal code is not a code of the result adjust");
+        }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
             !IsOneCameraRefusal(*rejection, one_camera_press)) {
@@ -1902,7 +2017,8 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
-              WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks}) {
+              WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks,
+              WpdAgentV3Operation::ResultAdjust}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -2069,6 +2185,13 @@ namespace wpd_agent_v3_detail {
             ++from;
         }
         response.payload = std::move(one_camera);
+        break;
+    }
+    case WpdAgentV3Operation::ResultAdjust: {
+        WpdAgentV3ResultAdjust adjust;
+        if (const char* reason = ReadResultAdjustState(*payload, adjust)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3ResultAdjust(adjust)) return violation(reason);
+        response.payload = std::move(adjust);
         break;
     }
     }

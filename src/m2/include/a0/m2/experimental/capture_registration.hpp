@@ -701,6 +701,11 @@ struct PreparedCaptureRegistration {
 // a lambda that cannot be made or is not finite), GeometryLevelUnavailable when not even G4 can be drawn, and what
 // RenderMappedFixedSeam throws.
 [[nodiscard]] PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistrationRequest& request);
+// #445: stages 4 and 5 from the estimate of an earlier capture of the same pair. `prior` is the registration of that capture's
+// report (SavedFixedCompositeRegistration::registration). Stages 1 to 3 are copied from it and never run, so
+// CaptureEstimateRunsForTest() does not change. Throws std::invalid_argument when request.confirmed_position is empty.
+[[nodiscard]] PreparedCaptureRegistration PrepareCaptureRegistrationFromPrior(const CaptureRegistrationRequest& request,
+    const CaptureRegistration& prior);
 // The gate on Omega with prepared.mapped (entry (b) of registration_gate.hpp: Omega and, when the time allows, the band measured
 // here, then decided). Fills prepared.capture.gate and the time budget; the gate is not_run when the time does not allow it. When
 // layer 2 is applied, Omega is first aligned to layer 2's rows (AlignGateOmegaToRows) and, when layer 2 split its rows, split the

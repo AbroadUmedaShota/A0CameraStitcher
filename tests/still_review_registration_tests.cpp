@@ -482,6 +482,123 @@ void EntranceRefusesSlopedPosition(const Settings& s){
     }
 }
 
+// #445: a remake from the saved photos (the hand adjustment of the result screen) copies the estimate of the pair's first composite (stages 1 to 3)
+// and runs stages 4 and 5 only.
+//  T1: the same pair and the same position give the remake and a full capture the same JPEG, byte for byte, and the same record, and the remake runs
+//      no estimate; for a caller that does not take the photo correction and for one that does (a hand position, and a position it corrects).
+//  T2: the first composite's own position gives the first composite again.
+//  T9: the remake's report is read by the strict reader; a first composite of another condition, profile, seam, raster, originals or pair is refused
+//      (std::invalid_argument) before anything is created.
+std::string RecordJson(const Outcome& o){return FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v11);}
+bool ReadStrictly(const Outcome& o){try{(void)ReadFixedCompositeRegistrationReport(o.text,kHash);}catch(const std::exception&){return false;}return true;}
+bool RefusedBeforeOutput(const StillReviewRequest& q){
+    bool refused=false;
+    try{(void)WriteUncalibratedStillReview(q);}
+    catch(const std::invalid_argument&){refused=true;}
+    catch(const std::exception& e){std::cerr<<"  another exception: "<<e.what()<<'\n';}
+    return refused && !fs::exists(q.output_directory);
+}
+void RemakeFromSavedPhotos(const Settings& s,const Frames& textured){
+    std::cout<<"a remake from the saved photos\n";
+    constexpr double kLowerLimit=0.05;   // a made-up number of this test
+    auto limited=s;
+    limited.loaded.condition.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+    // The position the live view gave the first capture (the condition's own), a hand position, and a moved position the photo correction corrects.
+    ConfirmedPosition first;
+    first.mapping=RegisteredMapping{s.loaded.condition.base_pose,SurfacePlane{},std::nullopt};
+    first.source=ConfirmedPositionSource::after_capture;first.serial=3;first.condition_sha256=s.loaded.file_sha256;
+    const auto hand=HandPosition(s);
+    ConfirmedPosition moved;
+    moved.mapping=RegisteredMapping{content_registration::PoseParameters{0.1,0,0.05,0.5,0.25,0},SurfacePlane{0.5,0.0,0},std::nullopt};
+    moved.source=ConfirmedPositionSource::after_capture;moved.serial=4;moved.condition_sha256=s.loaded.file_sha256;
+    int counter=0;
+    const auto request=[&](const Settings& condition,bool caller_takes_it,const ConfirmedPosition& p,const char* kind){
+        const auto name="remake-"+std::string(kind)+"-"+std::to_string(++counter);
+        auto q=RequestFor(textured,name.c_str(),condition,4);
+        q.fixed_composite_registration->confirmed_position=p;
+        q.fixed_composite_registration->live_takes_photo_correction=caller_takes_it;
+        return q;
+    };
+    const auto prior_of=[](const Outcome& o){return PriorCaptureStages{o.result.report,o.saved.report_sha256};};
+    const auto registration=[](const Outcome& o)->const CaptureRegistration&{return o.saved.fixed_composite_registration->registration;};
+    std::optional<Outcome> plain_first;
+    for(const bool takes:{false,true}){
+        const auto& condition=takes?limited:s;
+        const auto first_capture=Run(request(condition,takes,first,"first"));
+        std::cout<<"  first capture"<<(takes?" (a caller that takes the photo correction)":"")<<": "<<Describe(first_capture)<<'\n';
+        const auto prior=prior_of(first_capture);
+        if(!takes)plain_first=first_capture;
+        // T2: the first composite's position again.
+        {
+            auto q=request(condition,takes,first,"again");q.prior_stages=prior;
+            const auto runs=CaptureEstimateRunsForTest();
+            const auto again=Run(q);
+            CHECK(CaptureEstimateRunsForTest()==runs);
+            CHECK(again.saved.jpeg_sha256==first_capture.saved.jpeg_sha256 && RecordJson(again)==RecordJson(first_capture));
+            CHECK(ReadStrictly(again));
+        }
+        // T1: the remake against a full capture with the same position.
+        std::vector<const ConfirmedPosition*> positions{&hand};
+        if(takes)positions.push_back(&moved);
+        for(const auto* p:positions){
+            const auto before_full=CaptureEstimateRunsForTest();
+            const auto full=Run(request(condition,takes,*p,"full"));
+            CHECK(CaptureEstimateRunsForTest()==before_full+1);
+            auto q=request(condition,takes,*p,"fast");q.prior_stages=prior;
+            const auto before_fast=CaptureEstimateRunsForTest();
+            const auto fast=Run(q);
+            CHECK(CaptureEstimateRunsForTest()==before_fast);
+            std::cout<<"  full capture: "<<Describe(full)<<"\n  remake: "<<Describe(fast)<<'\n';
+            CHECK(fast.saved.jpeg_sha256==full.saved.jpeg_sha256);
+            CHECK(RecordJson(fast)==RecordJson(full));
+            CHECK(RegistrationWarningsJson(fast.saved.fixed_composite_registration->warnings)==RegistrationWarningsJson(full.saved.fixed_composite_registration->warnings) &&
+                RegistrationAssessmentJson(fast.saved.fixed_composite_registration->assessment)==RegistrationAssessmentJson(full.saved.fixed_composite_registration->assessment));
+            CHECK(ReadStrictly(fast));
+            if(p==&hand)CHECK(registration(fast).level.level==GeometryLevel::confirmed && fast.saved.jpeg_sha256!=first_capture.saved.jpeg_sha256);
+            if(p==&moved)CHECK(registration(fast).photo_correction && registration(fast).photo_correction->outcome=="corrected" &&
+                registration(fast).level.level==GeometryLevel::photo_corrected);
+        }
+    }
+    // T9: a first composite that does not match is refused before anything is created.
+    std::cout<<"  a first composite of another condition, profile, seam, raster, originals or pair is refused\n";
+    CHECK(plain_first.has_value());
+    if(!plain_first)return;
+    const auto prior=prior_of(*plain_first);
+    const auto remake=[&](const Settings& condition,const ConfirmedPosition& p){auto q=request(condition,false,p,"refused");q.prior_stages=prior;return q;};
+    {   // Another condition file (the request and its position name it).
+        auto q=remake(s,hand);
+        const std::string other(64,'d');
+        q.fixed_composite_registration->condition_sha256=other;q.fixed_composite_registration->confirmed_position->condition_sha256=other;
+        CHECK(RefusedBeforeOutput(q));
+    }
+    {   // Another profile: its file and the condition's reference to it changed together in memory, the condition file claimed the same.
+        auto other=s;
+        other.loaded.profile.profile_file_sha256=std::string(64,'a');other.loaded.condition.source.profile_file_sha256=std::string(64,'a');
+        CHECK(RefusedBeforeOutput(remake(other,hand)));
+    }
+    {   // Another seam column.
+        auto other=s;other.loaded.condition.seam.column=kSeam+8;
+        CHECK(RefusedBeforeOutput(remake(other,hand)));
+    }
+    {   // Another raster: the condition's and the profile's, changed together.
+        auto other=s;
+        const auto raster=Raster(560000,10000,740000,480000,254);
+        other.loaded.condition.raster=raster;other.loaded.profile.parameters.raster=raster;
+        CHECK(RefusedBeforeOutput(remake(other,hand)));
+    }
+    {   // Other originals under the same pair id.
+        const auto other_frames=MakeFrames(root,"remake-other-originals",Flat(128),Flat(128));
+        auto q=RequestFor(other_frames,"refused",s,4);q.fixed_composite_registration->confirmed_position=hand;q.prior_stages=prior;
+        CHECK(RefusedBeforeOutput(q));
+    }
+    {auto q=remake(s,hand);q.pair_id="another-pair";CHECK(RefusedBeforeOutput(q));}
+    // The first composite's report is not the bytes named; no position; a position of another condition; no registered composite.
+    {auto q=remake(s,hand);q.prior_stages->report_sha256=std::string(64,'0');CHECK(RefusedBeforeOutput(q));}
+    {auto q=remake(s,hand);q.fixed_composite_registration->confirmed_position.reset();CHECK(RefusedBeforeOutput(q));}
+    {auto q=remake(s,hand);q.fixed_composite_registration->confirmed_position->condition_sha256=std::string(64,'e');CHECK(RefusedBeforeOutput(q));}
+    {auto q=remake(s,hand);q.fixed_composite_registration.reset();CHECK(RefusedBeforeOutput(q));}
+}
+
 }
 
 int main(int argc,char** argv){
@@ -517,6 +634,7 @@ int main(int argc,char** argv){
         ConfirmedThroughTheWriter(upright,frames,four);
         EntranceRefusesSlopedPosition(upright);
         PhotoCorrectionThroughTheWriter(upright,frames);
+        RemakeFromSavedPhotos(upright,frames);
         std::cout<<"checks="<<checks<<" failures="<<failures<<" seconds="<<Since(started)<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

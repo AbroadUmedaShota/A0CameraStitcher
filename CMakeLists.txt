@@ -339,8 +339,9 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         # /utf-8: the Live worker's sentences are Japanese. /fp:precise (the compiler's default, written out): the header-only arithmetic of the
         # lanes is compiled with the option of the window, the host tests and the m2 libraries.
         target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
-        # The Debug camera entry point exceeds the standard COFF section limit.
-        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE "$<$<CONFIG:Debug>:/bigobj>")
+        # The camera entry point exceeds the standard COFF section limit: in Debug first, and in Release too since the hand adjustment of the
+        # result (#445).
+        target_compile_options(A0CameraStitcher.WpdCameraAgent PRIVATE /bigobj)
         # The map of the linked executable is read after the build to check that no development symbol is present.
         target_link_options(A0CameraStitcher.WpdCameraAgent PRIVATE /MAP)
     else()
@@ -1375,9 +1376,11 @@ if(BUILD_TESTING)
             a0_m2_fixed_composite_condition_writer a0_live_view_map_nominal ole32 PortableDeviceGuids)
         # The product's measuring of the tilt against the mat calls the component (a0_m2_grid_sheet_tilt, which this target may link).
         target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_m2_grid_sheet_tilt)
+        # The product's check of a hand step on the result screen (#445) calls the check of the confirmed position (CheckHandStep).
+        target_link_libraries(a0_agent_stage3_capture_tests PRIVATE a0_m2_confirmed_position)
         target_compile_definitions(a0_agent_stage3_capture_tests PRIVATE UNICODE _UNICODE NOMINMAX)
         if(MSVC)
-            target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+            target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /bigobj)
         endif()
         add_test(NAME agent_stage3_capture_contracts COMMAND a0_agent_stage3_capture_tests)
         set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 300)
@@ -2855,7 +2858,7 @@ if(BUILD_TESTING)
 
     # Stage 3 protocol contract shared with the C# reader. This target needs no camera or Agent process.
     add_executable(a0_wpd_camera_agent_protocol_v3_tests tests/wpd_camera_agent_protocol_v3_tests.cpp)
-    target_include_directories(a0_wpd_camera_agent_protocol_v3_tests PRIVATE src/phase0/include src/common/include)
+    target_include_directories(a0_wpd_camera_agent_protocol_v3_tests PRIVATE src/phase0/include src/m2/include src/common/include)
     if(MSVC)
         target_compile_options(a0_wpd_camera_agent_protocol_v3_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
     else()

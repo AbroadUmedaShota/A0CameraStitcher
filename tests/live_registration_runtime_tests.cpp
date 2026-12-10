@@ -133,10 +133,10 @@ struct Rig {
     std::vector<std::pair<ex::RegisteredMapping,ex::HandCounts>> hand_checks;
     // `carry`: the machine of the session before. `sha`: the condition's sha; it is the condition's own unless a case says otherwise.
     explicit Rig(bool live=true,const Pose& base=Pose{},ex::MountOrientation mount=ex::MountOrientation::normal,
-        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha)
+        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha,bool photo_correction_offered=false)
         :condition(MakeCondition(live,base,mount)){
         LiveRegistrationRuntime::Config config;
-        config.base_pose=base;config.live_enabled=live;config.mount=mount;
+        config.base_pose=base;config.live_enabled=live;config.mount=mount;config.photo_correction_offered=photo_correction_offered;
         config.condition_sha256=sha;config.placement=std::move(carry);
         config.log=[this](const std::string& line){log.push_back(line);};
         config.hand_check=[this](const ex::RegisteredMapping& base,const ex::HandCounts& total){
@@ -207,8 +207,8 @@ void NotConnected(){
     CHECK(first.job_ran && first.kind==LiveJobKind::full && first.accept==LiveAcceptKind::kept_previous && !first.rebaked);
     status=rig.runtime->Status();
     CHECK(status.placement.outcome==LivePlacementOutcomeKind::not_decided && status.placement.activity==LivePlacementActivity::idle);
-    CHECK(Contains(status.state_text,"位置を決められませんでした") && Contains(status.state_text,"未接続") && Contains(status.state_text,"条件の位置"));
-    CHECK(Contains(status.state_text,"「自動調整」") && !Contains(status.state_text,"自動位置合わせ"));
+    CHECK(Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && Contains(status.state_text,"未接続") && Contains(status.state_text,"条件の位置"));
+    CHECK(Contains(status.state_text,"［自動調整］") && !Contains(status.state_text,"自動位置合わせ"));
     CHECK(Contains(status.orientation.b_short,"B: 向きを測れていません"));
     CHECK(Contains(status.orientation.a_short,"A（校正時）: 回転なし") || Contains(status.orientation.a_short,"A（校正時）: 右回りに") || Contains(status.orientation.a_short,"A（校正時）: 左回りに"));
     CHECK(Contains(status.orientation_line,"Aに対する今の値") && Contains(status.orientation_line,"A（校正時）") && Contains(status.orientation_line,"B: 向きを測れていません"));
@@ -369,6 +369,24 @@ void SeamAndWhole(){
     REJECT(LiveSeamMappingDifferenceOutputPx(rig.plan,zero,ex::RegisteredMapping{Pose{std::numeric_limits<double>::quiet_NaN(),0,0,0,0,0},{},std::nullopt}));
 }
 
+// The sentence of an undecided position says what the shot does after the capture: a position corrected from the photos only where the condition has
+// the lower limit of that correction, which the runtime is told by its configuration (#445).
+void NotDecidedSaysWhatTheShotDoesAfterTheCapture(){
+    for(const bool offered:{false,true}){
+        Rig rig(true,Pose{},ex::MountOrientation::normal,std::nullopt,kSha,offered);
+        if(!Usable(rig)){Check(false,"plan");return;}
+        rig.PlaceFirst(Pose{0.3,-0.2,0.5,1.5,-1.0,0.0});
+        rig.script={Unusable("too-dark")};
+        CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        (void)rig.Pass();
+        const auto text=rig.runtime->Status().state_text;
+        CHECK(Contains(text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）"));
+        CHECK(Contains(text,"写真から位置を直します")==offered);
+        CHECK(Contains(text,"写真でつなぎ目のずれを測って結果に出します")==!offered);
+        CHECK(Contains(text,"［自動調整］を押すと、もう一度合わせます"));
+    }
+}
+
 // An estimate that decides nothing: P and the plan stay, the sentence says why, nothing is asked for again, and the next press is a new try.
 void NotDecided(){
     Rig rig;
@@ -384,7 +402,7 @@ void NotDecided(){
     CHECK(pass.job_ran && pass.accept==LiveAcceptKind::kept_previous && !pass.rebaked);
     auto status=rig.runtime->Status();
     CHECK(rig.runtime->CurrentPlan()==held && SameNine(status.placement.mapping,before.placement.mapping) && status.placement.serial==before.placement.serial);
-    CHECK(Contains(status.state_text,"位置を決められませんでした（理由: 暗すぎます）") && Contains(status.state_text,"前の位置のままです（出どころ: 開始時の自動）"));
+    CHECK(Contains(status.state_text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）") && Contains(status.state_text,"いまの位置のまま撮影できます（出どころ: 開始時の自動）"));
     CHECK(Contains(rig.LogText(),"accept=kept-previous failure=too-dark"));
     for(int k=0;k<100;++k)CHECK(!rig.Pass().job_ran);
     CHECK(rig.jobs.size()==2);
@@ -421,7 +439,7 @@ void BakeFails(){
     const auto bad=rig.Pass();
     CHECK(bad.job_ran && bad.accept==LiveAcceptKind::applied && !bad.rebaked && bad.rebake_failed);
     auto status=rig.runtime->Status();
-    CHECK(status.rebake_failures==1 && Contains(status.state_text,"位置を決められませんでした") && Contains(status.state_text,"描けませんでした") && Contains(status.state_text,"前の位置のまま"));
+    CHECK(status.rebake_failures==1 && Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && Contains(status.state_text,"描けませんでした") && Contains(status.state_text,"いまの位置のまま"));
     CHECK(status.placement.serial==before.placement.serial && SameNine(status.placement.mapping,before.placement.mapping) && status.placement.last_failure==std::vector<std::string>{"bake-failed"});
     CHECK(rig.runtime->CurrentPlan()==held && !status.bake_failed);
     CHECK(Contains(rig.LogText(),"ok=0"));
@@ -461,7 +479,7 @@ void Frames(){
     const auto thrown=rig.Pass();
     CHECK(thrown.job_ran && thrown.accept==LiveAcceptKind::kept_previous);
     CHECK(Contains(rig.LogText(),"estimator-exception") && Contains(rig.LogText(),"scripted failure"));
-    CHECK(Contains(rig.runtime->Status().state_text,"位置を決められませんでした（理由: 推定の処理が途中で失敗しました）"));
+    CHECK(Contains(rig.runtime->Status().state_text,"映像からは位置を合わせ直せませんでした（理由: 推定の処理が途中で失敗しました）"));
     for(int k=0;k<20;++k)CHECK(!rig.Pass().job_ran);
 }
 
@@ -1858,6 +1876,7 @@ int main(){
         PlacesAfterTheDraw();
         SeamAndWhole();
         NotDecided();
+        NotDecidedSaysWhatTheShotDoesAfterTheCapture();
         BakeFails();
         Frames();
         Stopped();

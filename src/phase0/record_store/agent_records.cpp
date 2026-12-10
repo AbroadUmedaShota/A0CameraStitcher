@@ -473,6 +473,40 @@ bool CreateRunPartExclusive(const RecordRun& run, RunPart part) {
     });
 }
 
+std::optional<ReviewRevisionNumber> ReviewRevisionNumber::Check(std::uint32_t value) noexcept {
+    if (value < kMinimum || value > kMaximum) return std::nullopt;
+    return ReviewRevisionNumber(value);
+}
+
+std::uint32_t ReviewRevisionNumber::Value() const noexcept { return value_; }
+
+ReviewRevisionNumber::ReviewRevisionNumber(std::uint32_t value) noexcept : value_(value) {}
+
+fs::path RevisionReviewPath(const RecordRun& run, ReviewRevisionNumber revision) {
+    // Four digits: 0002 to 0999 (the number is 999 at most).
+    std::string name = "review-r";
+    const std::string digits = std::to_string(revision.Value());
+    name.append(4 - digits.size(), '0');
+    name += digits;
+    return run.Path() / name;
+}
+
+bool CreateRevisionReviewExclusive(const RecordRun& run, ReviewRevisionNumber revision) {
+    return detail::Guarded([&] {
+        const fs::path directory = RevisionReviewPath(run, revision);
+        detail::CheckPathLength(directory);
+        detail::RequireReparseFreeDirectory(run.RootPath(), run.Path());
+        try {
+            // Makes exactly this folder: the run folder must be there, and a folder that is there is not made again.
+            detail::CreateDirectoryExclusive(run.RootPath(), directory);
+        } catch (const std::system_error& error) {
+            if (error.code().value() == static_cast<int>(ERROR_ALREADY_EXISTS)) return false;
+            throw;
+        }
+        return true;
+    });
+}
+
 void WriteRunFileExclusive(
     const RecordRun& run,
     RunPart part,

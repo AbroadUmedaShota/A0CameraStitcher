@@ -96,10 +96,12 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // on the merged picture moves the AF area of both cameras) has its operation `afAreaJoined` and its two presses here and its answer in
 // wpd_camera_agent_v3_af_area_joined.hpp; the per-camera `afArea` and `MoveAfArea` above are not changed by it. The operation
 // `afAreaMarks` (#442: the focus mark of each camera's own frame, for the colour of that frame on the picture of the camera) has its answer
-// in wpd_camera_agent_v3_af_area_marks.hpp; it takes no field and changes no answer of the others.
+// in wpd_camera_agent_v3_af_area_marks.hpp; it takes no field and changes no answer of the others. The operation `resultAdjust` (#445: the
+// hand adjustment of the result screen, which makes the composite again from the saved photos) takes no field either; its answer is in
+// wpd_camera_agent_v3_result_adjust.hpp and its press `AdjustResult` and the `revision` of a result are here.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture, AfAreaJoined, AfAreaMarks };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -141,6 +143,9 @@ enum class WpdAgentV3Press {
     // click (move done, then one AF for each camera). Neither names a camera.
     MoveAfAreaJoined,
     FocusAfterJoinedMove,
+    // Optional (#445), not in the hello table either: the hand adjustment of the result screen (one step, back to no hand amount, or the
+    // composite again from the saved photos). Its `action` says which, see WpdAgentV3ResultAdjustAction.
+    AdjustResult,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -202,6 +207,8 @@ enum class WpdAgentV3SeamCropSlot { Top, Middle, Bottom };
 // The one-button recalibration (optional, #351, #439): the actions of its press, in the order and the spelling of the choices of the
 // answer to `calibration` (wpd_camera_agent_v3_calibration.hpp), so that a choice's action is sent back as it is.
 enum class WpdAgentV3RecalibrationAction { Open, ShootMat, ShootDrawing, Abort, Use, UseUnchecked, Retake, Quit, Leave };
+// The action of an AdjustResult press (#445): one hand step, back to no hand amount, or make the composite again from the saved photos.
+enum class WpdAgentV3ResultAdjustAction { Step, Reset, Remake };
 enum class WpdAgentV3CaptureStatus { None, StoppingLive, Capturing, Composing, Ended };
 enum class WpdAgentV3ResultKind { Composite, OriginalsOnly, None };
 enum class WpdAgentV3CameraSide { NotSent, Complete, Deadline, Failed, Uncertain };
@@ -288,9 +295,9 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 13> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 14> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
-    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks"};
+    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -305,12 +312,16 @@ inline constexpr std::string_view kWpdAgentV3ResultOneCameraCapture = "OneCamera
 inline constexpr std::string_view kWpdAgentV3ResultAfAreaJoined = "AfAreaJoined";
 // The marks of the AF frames (optional, #442): the name of the answer to `afAreaMarks`, written by wpd_camera_agent_v3_af_area_marks.hpp.
 inline constexpr std::string_view kWpdAgentV3ResultAfAreaMarks = "AfAreaMarks";
+// The hand adjustment of the result screen (optional, #445): the name of the answer to `resultAdjust`, written by
+// wpd_camera_agent_v3_result_adjust.hpp. The press `AdjustResult` is answered with the ordinary answer of a press.
+inline constexpr std::string_view kWpdAgentV3ResultResultAdjust = "ResultAdjust";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
 inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaJoinedPressName = "MoveAfAreaJoined";
 inline constexpr std::string_view kWpdAgentV3FocusAfterJoinedMovePressName = "FocusAfterJoinedMove";
+inline constexpr std::string_view kWpdAgentV3AdjustResultPressName = "AdjustResult";
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
 inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
 // The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
@@ -349,6 +360,7 @@ inline constexpr std::string_view kWpdAgentV3PrepareRecordingDestinationPressNam
     "PrepareRecordingDestination";
 inline constexpr std::array<std::string_view, 9> kWpdAgentV3RecalibrationActionNames{
     "open", "shootMat", "shootDrawing", "abort", "use", "useUnchecked", "retake", "quit", "leave"};
+inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultAdjustActionNames{"step", "reset", "remake"};
 // The fixed press table: the seven presses of v2, the three focus presses and
 // the estimate button, added at the end so that the presses before it keep
 // their places. PrepareRecordingDestination is not in it.
@@ -451,6 +463,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsStep, kWpdAgentV3CameraSettingsSte
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettingsControlNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3SeamCropSlot, kWpdAgentV3SeamCropSlotNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationActionNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActionNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
 
@@ -462,6 +475,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     if (press == WpdAgentV3Press::CaptureOne) return kWpdAgentV3CaptureOnePressName;
     if (press == WpdAgentV3Press::MoveAfAreaJoined) return kWpdAgentV3MoveAfAreaJoinedPressName;
     if (press == WpdAgentV3Press::FocusAfterJoinedMove) return kWpdAgentV3FocusAfterJoinedMovePressName;
+    if (press == WpdAgentV3Press::AdjustResult) return kWpdAgentV3AdjustResultPressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
@@ -473,6 +487,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     if (name == kWpdAgentV3CaptureOnePressName) return WpdAgentV3Press::CaptureOne;
     if (name == kWpdAgentV3MoveAfAreaJoinedPressName) return WpdAgentV3Press::MoveAfAreaJoined;
     if (name == kWpdAgentV3FocusAfterJoinedMovePressName) return WpdAgentV3Press::FocusAfterJoinedMove;
+    if (name == kWpdAgentV3AdjustResultPressName) return WpdAgentV3Press::AdjustResult;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
 }
 
@@ -523,6 +538,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     case WpdAgentV3Operation::OneCameraCapture: return kWpdAgentV3ResultOneCameraCapture;
     case WpdAgentV3Operation::AfAreaJoined: return kWpdAgentV3ResultAfAreaJoined;
     case WpdAgentV3Operation::AfAreaMarks: return kWpdAgentV3ResultAfAreaMarks;
+    case WpdAgentV3Operation::ResultAdjust: return kWpdAgentV3ResultResultAdjust;
     }
     return {};
 }
@@ -544,8 +560,9 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::Recalibration) == kWpdAg
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgentV3Presses.size() + 4U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::AfAreaMarks) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -594,6 +611,10 @@ inline constexpr std::array<C, 5> kPrepareRecordingDestinationCodes{
 // be stopped, or the record of an earlier write holds what is asked for.
 inline constexpr std::array<C, 4> kCameraSettingsCodes{
     C::LiveRunning, C::CaptureRunning, C::SeenSerialChanged, C::SettingsWriteHold};
+// The hand adjustment of the result screen (#445): a capture or a remake runs (or a step is being checked), the answer the operator saw
+// is not the one now, or the result cannot be adjusted (no composite on the screen, a different run, not offered, or no version number
+// is left). No code of its own is added.
+inline constexpr std::array<C, 3> kAdjustResultCodes{C::CaptureRunning, C::SeenSerialChanged, C::CompositeNotReady};
 
 } // namespace wpd_agent_v3_detail
 
@@ -623,6 +644,7 @@ inline constexpr std::array<C, 4> kCameraSettingsCodes{
     // The joined AF area presses are refused with the codes of the focus presses, as MoveAfArea is (#442).
     case WpdAgentV3Press::MoveAfAreaJoined:
     case WpdAgentV3Press::FocusAfterJoinedMove: return kFocusCodes;
+    case WpdAgentV3Press::AdjustResult: return kAdjustResultCodes;
     }
     return {};
 }
@@ -877,6 +899,11 @@ struct WpdAgentV3Request {
     // `af_y`; the picture is the composite picture, so its size is at most kWpdAgentV3MaxJoinedFrameDimension), no camera, and the
     // placement serial of that picture (0 to kWpdAgentV3MaxJoinedSerial).
     std::uint64_t af_joined_seen_serial{0};
+    // AdjustResult only (#445): the action, the run of the result on the screen and the adjustSerial of the resultAdjust answer on
+    // the screen. A step also has `direction` and `size` (the fields of StepPosition).
+    WpdAgentV3ResultAdjustAction adjust_action{WpdAgentV3ResultAdjustAction::Step};
+    std::string adjust_run_id;
+    std::uint32_t seen_adjust_serial{0};
 };
 
 // The fields of a MoveAfAreaJoined press, as the Agent's session takes them (#442). Made from the request by
@@ -901,6 +928,21 @@ struct WpdAgentV3FocusAfterJoinedMovePress {
         request.af_frame_height, request.af_x, request.af_y};
 }
 
+// The fields of an AdjustResult press, as the Agent's session takes them (#445). `direction` and `size` mean something for Step only.
+struct WpdAgentV3AdjustResultPress {
+    WpdAgentV3ResultAdjustAction action{WpdAgentV3ResultAdjustAction::Step};
+    std::string run_id;
+    std::uint32_t seen_adjust_serial{0};
+    WpdAgentV2Direction direction{WpdAgentV2Direction::Left};
+    WpdAgentV2StepSize size{WpdAgentV2StepSize::Fine};
+    friend bool operator==(const WpdAgentV3AdjustResultPress&, const WpdAgentV3AdjustResultPress&) = default;
+};
+
+[[nodiscard]] inline WpdAgentV3AdjustResultPress WpdAgentV3AdjustResultPressOf(const WpdAgentV3Request& request) {
+    return WpdAgentV3AdjustResultPress{request.adjust_action, request.adjust_run_id, request.seen_adjust_serial, request.direction,
+        request.size};
+}
+
 // The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
 // preparation, camera settings, seam view): the AF area, the one-button recalibration, the capture of one camera and the two joined
 // AF area parts (#442). A part that is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press
@@ -908,6 +950,7 @@ struct WpdAgentV3FocusAfterJoinedMovePress {
 // offers the operation `afAreaJoined` and the press MoveAfAreaJoined; `af_area_joined_focus` offers the press FocusAfterJoinedMove (an
 // Agent offers it only together with `af_area_joined`: that is the caller's rule, this reader does not tie the two). `af_area_marks`
 // offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
+// `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445).
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
@@ -915,6 +958,7 @@ struct WpdAgentV3OptionalParts {
     bool af_area_joined{false};
     bool af_area_joined_focus{false};
     bool af_area_marks{false};
+    bool result_adjust{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -988,6 +1032,9 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::FocusAfterJoinedMove:
         // No field: it names no picture, no camera and no place.
         return HasExactKeys(payload, {"press", "pressId"});
+    case WpdAgentV3Press::AdjustResult:
+        // The fields depend on the action: AdjustResultFieldsMatch.
+        return false;
     }
     return false;
 }
@@ -1126,6 +1173,72 @@ namespace wpd_agent_v3_detail {
     return accepted;
 }
 
+// The fields of an AdjustResult press of `action`: press, pressId, action, runId and seenAdjustSerial, then direction and size for a
+// step only (#445). A step names a direction and a size, never an amount of pixels or degrees.
+[[nodiscard]] inline std::vector<std::string_view> AdjustResultFieldNames(WpdAgentV3ResultAdjustAction action) {
+    std::vector<std::string_view> names{"press", "pressId", "action", "runId", "seenAdjustSerial"};
+    if (action == WpdAgentV3ResultAdjustAction::Step) {
+        names.push_back("direction");
+        names.push_back("size");
+    }
+    return names;
+}
+
+[[nodiscard]] inline bool AdjustResultFieldsMatch(const JsonValue& payload, WpdAgentV3ResultAdjustAction action) {
+    const auto names = AdjustResultFieldNames(action);
+    if (payload.kind != JsonKind::object || payload.object.size() != names.size()) return false;
+    return std::all_of(names.begin(), names.end(), [&payload](std::string_view name) {
+        return payload.object.contains(std::string(name));
+    });
+}
+
+// Steps 8 to 10 of an AdjustResult press (the press name was read and the press is offered), in the order of the recalibration press:
+// the action, then the fields of the action (a missing or an extra field), their types and ranges, then the values.
+[[nodiscard]] inline WpdAgentV3RequestParse ParseAdjustResultPress(const JsonValue& payload, WpdAgentV3Request request) {
+    const std::string id = request.request_id;
+    // 8. The action is part of the name of the press: a missing action is a missing field, an unknown one an unknown press.
+    if (!payload.object.contains("action")) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* action = Member(payload, "action", JsonKind::string);
+    if (action == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const auto known_action = WpdAgentV3ResultAdjustActionFromName(action->string);
+    if (!known_action.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
+    // 9. The fields of this action, then their types and ranges (a number out of range and a number that is not whole are the wrong
+    // type).
+    if (!AdjustResultFieldsMatch(payload, *known_action)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+    const JsonValue* press_id = Member(payload, "pressId", JsonKind::string);
+    if (press_id == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const JsonValue* run_id = Member(payload, "runId", JsonKind::string);
+    if (run_id == nullptr || !IsWpdAgentV3RunId(run_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const auto seen = ReadCount(payload.object.at("seenAdjustSerial"), 0U, kWpdAgentV3MaxCounter);
+    if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    const JsonValue* direction = nullptr;
+    const JsonValue* size = nullptr;
+    if (*known_action == WpdAgentV3ResultAdjustAction::Step) {
+        direction = Member(payload, "direction", JsonKind::string);
+        size = Member(payload, "size", JsonKind::string);
+        if (direction == nullptr || size == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+    }
+    // 10. The values, in this order: the press id, then the direction and the size of a step.
+    if (!IsWpdAgentPressId(press_id->string)) return RefuseRequest(WpdAgentV3Rejection::InvalidPressId, id);
+    if (direction != nullptr) {
+        const auto known_direction = WpdAgentV2DirectionFromName(direction->string);
+        if (!known_direction.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownDirection, id);
+        const auto known_size = WpdAgentV2StepSizeFromName(size->string);
+        if (!known_size.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownStepSize, id);
+        request.direction = *known_direction;
+        request.size = *known_size;
+    }
+    request.press = WpdAgentV3Press::AdjustResult;
+    request.press_id = press_id->string;
+    request.adjust_action = *known_action;
+    request.adjust_run_id = run_id->string;
+    request.seen_adjust_serial = *seen;
+    WpdAgentV3RequestParse accepted;
+    accepted.ok = true;
+    accepted.request = std::move(request);
+    return accepted;
+}
+
 [[nodiscard]] inline WpdAgentV3RequestParse ParseRequestChecked(
     std::string_view json, const std::vector<std::string>& registered_aliases,
     bool allow_recording_destination_preparation, bool allow_camera_settings, bool allow_seam_view,
@@ -1180,7 +1293,8 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::Calibration && !optional_parts.calibration) ||
         (*known_operation == WpdAgentV3Operation::OneCameraCapture && !optional_parts.one_camera_capture) ||
         (*known_operation == WpdAgentV3Operation::AfAreaJoined && !optional_parts.af_area_joined) ||
-        (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks)) {
+        (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks) ||
+        (*known_operation == WpdAgentV3Operation::ResultAdjust && !optional_parts.result_adjust)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1204,6 +1318,8 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::OneCameraCapture:
     case WpdAgentV3Operation::AfAreaJoined:
     case WpdAgentV3Operation::AfAreaMarks:
+    // The hand adjustment of the result screen (#445) is read without a field as well: the run it speaks of is in its answer.
+    case WpdAgentV3Operation::ResultAdjust:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -1230,7 +1346,8 @@ namespace wpd_agent_v3_detail {
             (*known_press == WpdAgentV3Press::Recalibration && !optional_parts.calibration) ||
             (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture) ||
             (*known_press == WpdAgentV3Press::MoveAfAreaJoined && !optional_parts.af_area_joined) ||
-            (*known_press == WpdAgentV3Press::FocusAfterJoinedMove && !optional_parts.af_area_joined_focus)) {
+            (*known_press == WpdAgentV3Press::FocusAfterJoinedMove && !optional_parts.af_area_joined_focus) ||
+            (*known_press == WpdAgentV3Press::AdjustResult && !optional_parts.result_adjust)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
@@ -1238,6 +1355,9 @@ namespace wpd_agent_v3_detail {
         }
         if (*known_press == WpdAgentV3Press::Recalibration) {
             return ParseRecalibrationPress(*payload, std::move(request));
+        }
+        if (*known_press == WpdAgentV3Press::AdjustResult) {
+            return ParseAdjustResultPress(*payload, std::move(request));
         }
         // 9. The fields of this press (a missing or an extra field), then their
         // types and ranges (a serial of the wrong type, or 0 where 1 is the least).
@@ -1863,7 +1983,14 @@ struct WpdAgentV3Result {
     // wire; a result of a pair has no such field and is written and read as it always was. The result then has no composite and
     // holds at most the original of that camera (CheckOneCameraResult).
     std::optional<std::string> one_camera;
+    // The version of a composite made again from the saved photos (optional, #445): 2 to kWpdAgentV3MaxResultRevision, as the last field
+    // of the result on the wire. There only for a composite that is not the capture's own (version 1), and never together with
+    // `one_camera`; every other result has no such field and is written and read as it always was.
+    std::optional<std::uint32_t> revision;
 };
+
+// The largest version number of a result (#445): 999, the four digits of the folder of a version (review-r0002 to review-r0999).
+inline constexpr std::uint32_t kWpdAgentV3MaxResultRevision = 999;
 
 struct WpdAgentV3Capture {
     WpdAgentV3CaptureStatus status{WpdAgentV3CaptureStatus::None};
@@ -1958,6 +2085,11 @@ struct WpdAgentV3PressPayload {
     // MoveAfAreaJoined only (#442): the serial of the composite picture that was clicked; the other fields of the press are the `af_`
     // fields above.
     std::uint64_t af_joined_seen_serial{0};
+    // AdjustResult only (#445): the action, the run of the result on the screen and the adjustSerial of the resultAdjust answer on the
+    // screen. A step also has `direction` and `size` (the fields of StepPosition).
+    WpdAgentV3ResultAdjustAction adjust_action{WpdAgentV3ResultAdjustAction::Step};
+    std::string adjust_run_id;
+    std::uint32_t seen_adjust_serial{0};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -1984,6 +2116,9 @@ struct WpdAgentV3PressPayload {
     press.af_x = request.af_x;
     press.af_y = request.af_y;
     press.af_joined_seen_serial = request.af_joined_seen_serial;
+    press.adjust_action = request.adjust_action;
+    press.adjust_run_id = request.adjust_run_id;
+    press.seen_adjust_serial = request.seen_adjust_serial;
     return press;
 }
 
@@ -2121,6 +2256,14 @@ namespace wpd_agent_v3_detail {
     if (!IsWpdAgentV3RunId(result.run_id)) return "the run id does not have the form run-<digits>-<digits>";
     if (const char* reason = CheckRows(result.rows, true)) return reason;
     if (const char* reason = CheckOneCameraResult(result, cameras)) return reason;
+    // The version of a composite made again from the saved photos (#445): 2 to 999, for a composite only, never with `oneCamera`.
+    if (result.revision.has_value()) {
+        if (*result.revision < 2U || *result.revision > kWpdAgentV3MaxResultRevision) {
+            return "the version of a result is out of range";
+        }
+        if (result.kind != WpdAgentV3ResultKind::Composite) return "a version is there only for a composite";
+        if (result.one_camera.has_value()) return "a one-camera result has a version";
+    }
 
     // Check 6: the choices and the warnings.
     const bool composite = result.kind == WpdAgentV3ResultKind::Composite;
@@ -2570,6 +2713,25 @@ inline void AppendMoveAfAreaJoinedPressFields(
     payload += ",\"y\":" + Number(y);
 }
 
+// The fields of an AdjustResult press after its id, in the order of AdjustResultFieldNames: the action, the run and the serial of the
+// answer that was on the screen, then the direction and the size of a step. There is no place for an amount. The same rules as the
+// reader.
+inline void AppendAdjustResultPressFields(
+    std::string& payload, WpdAgentV3ResultAdjustAction action, std::string_view run_id, std::uint32_t seen_adjust_serial,
+    WpdAgentV2Direction direction, WpdAgentV2StepSize size) {
+    RequireBuild(!WpdAgentV3ResultAdjustActionName(action).empty());
+    RequireBuild(IsWpdAgentV3RunId(run_id));
+    RequireBuild(seen_adjust_serial <= kWpdAgentV3MaxCounter);
+    payload += ",\"action\":" + Quote(WpdAgentV3ResultAdjustActionName(action));
+    payload += ",\"runId\":" + Quote(run_id);
+    payload += ",\"seenAdjustSerial\":" + Number(seen_adjust_serial);
+    if (action == WpdAgentV3ResultAdjustAction::Step) {
+        RequireBuild(!WpdAgentV2DirectionName(direction).empty() && !WpdAgentV2StepSizeName(size).empty());
+        payload += ",\"direction\":" + Quote(WpdAgentV2DirectionName(direction));
+        payload += ",\"size\":" + Quote(WpdAgentV2StepSizeName(size));
+    }
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2588,6 +2750,7 @@ inline void AppendMoveAfAreaJoinedPressFields(
     case WpdAgentV3Operation::OneCameraCapture:
     case WpdAgentV3Operation::AfAreaJoined:
     case WpdAgentV3Operation::AfAreaMarks:
+    case WpdAgentV3Operation::ResultAdjust:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -2608,6 +2771,10 @@ inline void AppendMoveAfAreaJoinedPressFields(
         if (request.press == WpdAgentV3Press::MoveAfAreaJoined) {
             AppendMoveAfAreaJoinedPressFields(payload, request.af_seen_frame, request.af_joined_seen_serial, request.af_frame_width,
                 request.af_frame_height, request.af_x, request.af_y);
+        }
+        if (request.press == WpdAgentV3Press::AdjustResult) {
+            AppendAdjustResultPressFields(payload, request.adjust_action, request.adjust_run_id, request.seen_adjust_serial,
+                request.direction, request.size);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press) ||
             request.press == WpdAgentV3Press::CaptureOne) {
@@ -2740,6 +2907,8 @@ inline void AppendResult(std::string& output, const WpdAgentV3Result& result) {
               (result.seam_column.has_value() ? Number(*result.seam_column) : std::string("null"));
     // The field of a capture of one camera comes last, and only there: a result of a pair is written as it always was.
     if (result.one_camera.has_value()) output += ",\"oneCamera\":" + Quote(*result.one_camera);
+    // The version of a composite made again from the saved photos (#445) is the last field of all.
+    if (result.revision.has_value()) output += ",\"revision\":" + Number(*result.revision);
     output += "}";
 }
 
@@ -3099,6 +3268,10 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     if (press.press == WpdAgentV3Press::MoveAfAreaJoined) {
         AppendMoveAfAreaJoinedPressFields(output, press.af_seen_frame, press.af_joined_seen_serial, press.af_frame_width,
             press.af_frame_height, press.af_x, press.af_y);
+    }
+    if (press.press == WpdAgentV3Press::AdjustResult) {
+        AppendAdjustResultPressFields(output, press.adjust_action, press.adjust_run_id, press.seen_adjust_serial, press.direction,
+            press.size);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press) ||
         press.press == WpdAgentV3Press::CaptureOne) {

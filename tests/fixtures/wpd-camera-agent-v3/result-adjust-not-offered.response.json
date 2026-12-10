@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8501",
+  "success": true,
+  "resultCode": "ResultAdjust",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "available": false,
+    "status": "idle",
+    "adjustSerial": 0,
+    "entered": "",
+    "rows": [
+      "この合成は手直しの対象外です（撮影の時に位置が決まっていなかったため）。撮り直す前に、ライブの映像で位置を直してください"
+    ],
+    "allowed": {
+      "step": false,
+      "reset": false,
+      "remake": false
+    }
+  }
+}

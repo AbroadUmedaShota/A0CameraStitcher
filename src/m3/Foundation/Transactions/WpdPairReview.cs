@@ -93,3 +93,22 @@ public sealed record WpdPairReviewMetadata
 }
 
 internal sealed record WpdPairReview(OperatorReviewRecord Record, byte[] CompositeJpeg);
+
+// The versions of one capture's composite (#445). Version 1 is the capture's own composite in review/; a composite remade from the
+// saved photos is version 2 to 999 and lives in review-rNNNN/ next to it. The record of version 1 is Version 2 of the store's format
+// and has no revision; the record of a later version is Version 3 with its revision.
+internal static class WpdPairRevision
+{
+    internal const int First = 1;
+    internal const int Minimum = 2;
+    internal const int Maximum = 999;
+
+    internal static bool IsValid(int revision) => revision is >= Minimum and <= Maximum;
+
+    internal static bool IsKnown(int revision) => revision == First || IsValid(revision);
+
+    internal static string ResultIdOf(string runId, int revision) =>
+        revision == First ? runId : $"{runId}-r{revision:D4}";
+
+    internal static string FolderOf(int revision) => $"review-r{revision:D4}";
+}

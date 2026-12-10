@@ -2760,6 +2760,61 @@
                                                                 <Button Content="校正" Command="{Binding CalibrationCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdCalibration"
                                                                         Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 位置の手直し（Issue #445）。見出し・入れた量・断り・進みの文と、押せるかどうかはカメラ用プログラムの物。
+                                                                     ふだんは折りたたんだまま、結果の下に静かに置く。持たないカメラ用プログラムでは何も出ない。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_ResultAdjust" Margin="0,16,0,0"
+                                                                            Visibility="{Binding IsAdjustVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <ItemsControl x:Name="WpdCaptureStage_ResultAdjustNotOffered" ItemsSource="{Binding AdjustNotOfferedRows}"
+                                                                                  Visibility="{Binding IsAdjustNotOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                                           Style="{StaticResource MutedTextStyle}" />
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <Expander x:Name="WpdCaptureStage_ResultAdjustFold" IsExpanded="{Binding IsAdjustExpanded, Mode=TwoWay}"
+                                                                              AutomationProperties.Name="{Binding AdjustHeading}"
+                                                                              Visibility="{Binding IsAdjustOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Expander.Header>
+                                                                            <TextBlock Text="{Binding AdjustHeading}" TextWrapping="Wrap" />
+                                                                        </Expander.Header>
+                                                                        <StackPanel>
+                                                                            <TextBlock x:Name="WpdCaptureStage_ResultAdjustEntered" Text="{Binding AdjustEntered}" TextWrapping="Wrap"
+                                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                       Visibility="{Binding HasAdjustEntered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <ItemsControl x:Name="WpdCaptureStage_ResultAdjustRows" ItemsSource="{Binding AdjustDetailRows}" Margin="0,4,0,0">
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate>
+                                                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                                    </DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                            <ComboBox Margin="0,6,0,0" ItemsSource="{Binding StepSizes}" DisplayMemberPath="Text"
+                                                                                      SelectedValuePath="Size" SelectedValue="{Binding StepSize, Mode=TwoWay}"
+                                                                                      AutomationProperties.Name="位置合わせの刻み" />
+                                                                            <UniformGrid Columns="2" Margin="0,6,0,0">
+                                                                                <Button Content="← 左へ" Command="{Binding AdjustStepCommand}" CommandParameter="Left" Margin="0,0,4,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustLeft" />
+                                                                                <Button Content="右へ →" Command="{Binding AdjustStepCommand}" CommandParameter="Right" Margin="0,0,0,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRight" />
+                                                                                <Button Content="↑ 上へ" Command="{Binding AdjustStepCommand}" CommandParameter="Up" Margin="0,0,4,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustUp" />
+                                                                                <Button Content="下へ ↓" Command="{Binding AdjustStepCommand}" CommandParameter="Down" Margin="0,0,0,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustDown" />
+                                                                                <Button Content="↺ 左に回す" Command="{Binding AdjustStepCommand}" CommandParameter="RotateCcw" Margin="0,0,4,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRotateCcw" />
+                                                                                <Button Content="右に回す ↻" Command="{Binding AdjustStepCommand}" CommandParameter="RotateCw" Margin="0,0,0,4"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRotateCw" />
+                                                                            </UniformGrid>
+                                                                            <Button Content="元に戻す" Command="{Binding AdjustResetCommand}" Margin="0,4,0,0"
+                                                                                    AutomationProperties.AutomationId="WpdAdjustReset" />
+                                                                            <Button Content="作り直す" Command="{Binding AdjustRemakeCommand}" Margin="0,4,0,0"
+                                                                                    AutomationProperties.AutomationId="WpdAdjustRemake" />
+                                                                        </StackPanel>
+                                                                    </Expander>
+                                                                </StackPanel>
                                                             </StackPanel>
                                                             <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                        Foreground="{StaticResource TextPrimaryBrush}"

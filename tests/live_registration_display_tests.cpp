@@ -312,7 +312,7 @@ void PlacementTexts(){
     // An estimate that decided nothing: the reason in plain words, what is kept, where it came from, and what to do.
     view.outcome=LivePlacementOutcomeKind::not_decided;view.last_failure={"too-dark"};
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"位置を決められませんでした（理由: 暗すぎます）") && Contains(text,"前の位置のままです（出どころ: ボタンの自動）") && Contains(text,"「自動調整」を押してください") && !Contains(text,"自動位置合わせ") &&
+    CHECK(Contains(text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）") && Contains(text,"いまの位置のまま撮影できます（出どころ: ボタンの自動）") && Contains(text,"図面の模様が写る所で［自動調整］を押すと、もう一度合わせます。") && !Contains(text,"自動位置合わせ") &&
         one_line(text) && no_verdict(text));
     view.source=LivePlacementSource::fixed_condition;
     CHECK(Contains(LivePlacementStateText(view),"出どころ: 条件の位置"));
@@ -597,7 +597,7 @@ void HandTexts(){
     // A hand position after an estimate that decided nothing says where the position came from.
     view.outcome=LivePlacementOutcomeKind::not_decided;view.last_failure={"repeating-only"};
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"前の位置のままです（出どころ: 手で直した位置）") && Contains(text,"「自動調整」を押してください"));
+    CHECK(Contains(text,"いまの位置のまま撮影できます（出どころ: 手で直した位置）") && Contains(text,"［自動調整］を押すと、もう一度合わせます") && !Contains(text,"写真から位置を直します"));
     view.outcome=LivePlacementOutcomeKind::none;view.last_failure.clear();
     // Back to what it was before the hand steps (the sum came back to 0): said once.
     view.source=LivePlacementSource::auto_button;view.base_source.reset();view.hand_entered.reset();view.hand_returned=true;
@@ -892,6 +892,62 @@ void PhotoCorrectionTexts(){
 // happened to P (a shot holds it, a hand or a corrected position waits, the bake failed, a corrected position was not drawn, a shot left its note, the hand
 // sum came back to 0, the condition dropped the hand position), and empty for every other state (the condition's position, a settled hand position, an
 // estimate's position, the position after a shot) whose sentence the state row keeps saying for a window that has the estimate.
+// The sentence of a position that the video could not decide (#445): three parts. The second says what the shot does after the capture and is told by
+// the condition's lower limit of the correction from the photos and by where the position came from (a hand position is never corrected); the third
+// names the button only where the button works. No sentence says that the position is corrected from the photos where that cannot happen.
+void UndecidedPositionTexts(){
+    const auto undecided=[](LivePlacementSource source,bool live_enabled){
+        LivePlacementView view;
+        view.outcome=LivePlacementOutcomeKind::not_decided;view.last_failure={"too-dark"};
+        view.source=source;view.live_enabled=live_enabled;
+        return view;
+    };
+    const std::string corrected="撮影の後、写真でずれが大きいと分かった時は、写真から位置を直します。";
+    const std::string measured="撮影の後、写真でつなぎ目のずれを測って結果に出します。";
+    const std::string button="図面の模様が写る所で［自動調整］を押すと、もう一度合わせます。";
+    const auto first=[](const char* source){
+        return std::string("映像からは位置を合わせ直せませんでした（理由: 暗すぎます）。いまの位置のまま撮影できます（出どころ: ")+source+"）。";
+    };
+
+    // The three parts, word for word.
+    const auto automatic=undecided(LivePlacementSource::auto_button,true);
+    CHECK(LivePlacementStateText(automatic,false,true)==first("ボタンの自動")+corrected+button);
+    CHECK(LivePlacementStateText(automatic,false,false)==first("ボタンの自動")+measured+button);
+    CHECK(LivePlacementStateText(automatic)==LivePlacementStateText(automatic,false,false));
+    CHECK(LivePlacementStateText(undecided(LivePlacementSource::auto_button,false),false,true)==first("ボタンの自動")+corrected);
+    CHECK(LivePlacementStateText(undecided(LivePlacementSource::auto_button,false),false,false)==first("ボタンの自動")+measured);
+    // A hand position is not corrected from the photos, whatever the condition says.
+    CHECK(LivePlacementStateText(undecided(LivePlacementSource::manual,true),false,true)==first("手で直した位置")+measured+button);
+
+    // Every source, every condition, with and without the button: the sentence that promises the correction is said exactly where it can happen.
+    for(const auto source:{LivePlacementSource::fixed_condition,LivePlacementSource::auto_start,LivePlacementSource::auto_button,LivePlacementSource::after_capture,
+            LivePlacementSource::manual}){
+        for(const bool offered:{false,true}){
+            for(const bool live:{false,true}){
+                const auto view=undecided(source,live);
+                const auto text=LivePlacementStateText(view,false,offered);
+                const bool correction=offered && source!=LivePlacementSource::manual;
+                CHECK(Contains(text,"写真から位置を直します")==correction);
+                CHECK(Contains(text,"写真でつなぎ目のずれを測って結果に出します")==!correction);
+                CHECK(Contains(text,"［自動調整］")==live);
+                CHECK(Contains(text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）") && Contains(text,"いまの位置のまま撮影できます（出どころ: "));
+                CHECK(!Contains(text,"前の位置のままです") && !Contains(text,"模様のある所で") && !Contains(text,"見送りました") && !Contains(text,"合わせ直します"));
+                CHECK(!text.empty() && text.find('\n')==std::string::npos && text.ends_with("。"));
+                // An undecided position is not an event that a host without an estimate says.
+                CHECK(LivePlacementEventText(view,false,offered).empty());
+            }
+        }
+    }
+
+    // The argument changes nothing else: a placed position, a shot in progress and a bake that failed are said as they were.
+    LivePlacementView placed;
+    placed.live_enabled=true;placed.source=LivePlacementSource::auto_button;placed.outcome=LivePlacementOutcomeKind::placed;placed.outcome_ask=LiveEstimateAsk::button;
+    CHECK(LivePlacementStateText(placed,false,true)==LivePlacementStateText(placed,false,false) && Contains(LivePlacementStateText(placed,false,true),"位置を確定しました"));
+    CHECK(LivePlacementStateText(placed,true,true)==LivePlacementStateText(placed,true,false));
+    auto capturing=automatic;capturing.capturing=true;
+    CHECK(LivePlacementStateText(capturing,false,true)==LivePlacementStateText(capturing,false,false));
+}
+
 void PlacementEventTexts(){
     const std::string sha(64,'a'),other(64,'b');
     const ex::content_registration::PoseParameters base{0.1,-0.2,0.3,1.0,-2.0,0.4};
@@ -1018,6 +1074,7 @@ int main(){
         StateTextFollowsMachine();
         PhotoCorrectionTexts();
         PlacementEventTexts();
+        UndecidedPositionTexts();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

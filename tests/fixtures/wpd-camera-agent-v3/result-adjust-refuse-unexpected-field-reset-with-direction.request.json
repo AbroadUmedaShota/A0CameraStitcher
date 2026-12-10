@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8533",
+  "operation": "press",
+  "payload": {
+    "press": "AdjustResult",
+    "pressId": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "action": "reset",
+    "runId": "run-111-1",
+    "seenAdjustSerial": 3,
+    "direction": "right",
+    "size": "fine"
+  }
+}

@@ -58,6 +58,7 @@ public:
             parts.af_area_joined = !stopping && AfAreaJoinedEnabled();
             parts.af_area_joined_focus = parts.af_area_joined && AfAreaJoinedFocusEnabled();
             parts.af_area_marks = !stopping && AfAreaMarksEnabled();
+            parts.result_adjust = !stopping && ResultAdjustEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -247,6 +248,21 @@ private:
         return false;
     }
 
+    // The hand adjustment of the result and its remake from the saved photos (optional, #445): offered only by a session that has it and says
+    // so. Otherwise the operation resultAdjust is refused with UnsupportedOperation and the press AdjustResult with UnknownPress, as by an
+    // Agent built without it. The press itself goes to the session's Press.
+    static constexpr bool kSessionSupportsResultAdjust = requires(Session& session) {
+        { session.SupportsResultAdjust() } -> std::same_as<bool>;
+        { session.ResultAdjust() } -> std::same_as<WpdAgentV3ResultAdjust>;
+    };
+
+    bool ResultAdjustEnabled() {
+        if constexpr (kSessionSupportsResultAdjust) {
+            return session_.SupportsResultAdjust();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -355,6 +371,11 @@ private:
         case WpdAgentV3Operation::AfAreaMarks:
             if constexpr (kSessionSupportsAfAreaMarks) {
                 if (AfAreaMarksEnabled()) return session_.AfAreaMarksResponse(request.request_id);
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::ResultAdjust:
+            if constexpr (kSessionSupportsResultAdjust) {
+                if (ResultAdjustEnabled()) return BuildWpdAgentV3ResultAdjustResponse(request.request_id, session_.ResultAdjust());
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }

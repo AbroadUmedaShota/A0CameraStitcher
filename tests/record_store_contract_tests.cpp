@@ -564,6 +564,66 @@ void TestRecalibrationParts() {
     }
 }
 
+// T8 (#445): the folder of a remade version of a run's composite. The number is 2 to 999 and is made by Check only; the folder is
+// review-rNNNN next to review, made exclusively and empty; a folder that is there (or a junction under the name) is not made again and
+// nothing is written through it; the version 1 folder (review) is never touched.
+void TestRevisionReviewFolders() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-4"));
+
+    // The range of the number: 0, 1 and 1000 have no number; 2 and 999 have one.
+    for (const std::uint32_t outside : {0U, 1U, 1000U, 4294967295U})
+        Check(!ReviewRevisionNumber::Check(outside), "a version number outside 2..999 is not made");
+    const auto two = ReviewRevisionNumber::Check(2);
+    const auto last = ReviewRevisionNumber::Check(999);
+    Check(two && two->Value() == 2U && last && last->Value() == 999U, "the numbers 2 and 999 are made with their value");
+
+    // The path: four digits, next to review.
+    Check(RevisionReviewPath(run, *two) == run.Path() / "review-r0002", "version 2 is review-r0002 in the run");
+    Check(RevisionReviewPath(run, *last) == run.Path() / "review-r0999", "version 999 is review-r0999 in the run");
+
+    // Version 1 is the capture's own review folder, with its report: it stays as it is.
+    CreateRunPart(run, RunPart::review);
+    const auto v1_report = Bytes("{\"version\":1}\n");
+    {
+        std::ofstream out(run.Path() / "review" / "uncalibrated-review.json", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(v1_report.data()), static_cast<std::streamsize>(v1_report.size()));
+    }
+    const auto v1_before = Snapshot(run.Path() / "review");
+
+    // Exclusive: made once, empty; the second time false and the folder and what is in it stay.
+    Check(CreateRevisionReviewExclusive(run, *two), "version 2's folder is made");
+    Check(fs::is_directory(run.Path() / "review-r0002") && fs::is_empty(run.Path() / "review-r0002"), "it is made empty");
+    {
+        std::ofstream out(run.Path() / "review-r0002" / "uncalibrated-review.json", std::ios::binary);
+        out << "{\"version\":2}\n";
+    }
+    const auto v2_before = Snapshot(run.Path() / "review-r0002");
+    Check(!CreateRevisionReviewExclusive(run, *two), "a version folder that is there is not made again (false)");
+    Check(Snapshot(run.Path() / "review-r0002") == v2_before, "and what is in it stays");
+
+    // A later version is made next to it, and neither the earlier version nor version 1 changes.
+    const auto three = ReviewRevisionNumber::Check(3);
+    Check(three && CreateRevisionReviewExclusive(run, *three), "version 3's folder is made");
+    Check(Snapshot(run.Path() / "review-r0002") == v2_before && Snapshot(run.Path() / "review") == v1_before,
+        "the earlier versions stay as they were");
+    Check(ReadAll(run.Path() / "review" / "uncalibrated-review.json") == v1_report, "the report of version 1 is the same bytes");
+
+    // A junction under the name of a version counts as there: nothing is made through it.
+    {
+        const auto four = ReviewRevisionNumber::Check(4);
+        const fs::path outside = fixture.Box().Child("outside-revision");
+        fs::create_directory(outside);
+        ScopedDirectoryJunction junction(run.Path() / "review-r0004", outside);
+        bool made = true;
+        try { made = CreateRevisionReviewExclusive(run, *four); } catch (const RecordStoreError&) { made = false; }
+        Check(!made, "a junction under the name of a version is not made into a version");
+        Check(fs::is_empty(outside), "nothing is written through the junction");
+    }
+}
+
 void TestPersistOutcomes() {
     RecordFixture fixture;
     const TrustedRecordRoot root = fixture.Root();
@@ -1921,6 +1981,7 @@ int main() {
     RunTest("TestStreamAndCallbackFailures", TestStreamAndCallbackFailures);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
     RunTest("TestRecalibrationParts", TestRecalibrationParts);
+    RunTest("TestRevisionReviewFolders", TestRevisionReviewFolders);
     RunTest("TestRecalibrationLengths", TestRecalibrationLengths);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);

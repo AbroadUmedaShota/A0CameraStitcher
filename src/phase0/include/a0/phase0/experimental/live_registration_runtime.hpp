@@ -265,6 +265,7 @@ public:
         LiveTrackerDesign design{kLiveTrackerDesignDraft};   // the estimator's connection reads it; the lines of the follow-up and of holding are not used
         a0::m2::experimental::content_registration::PoseParameters base_pose;   // p_b of the condition
         bool live_enabled{false};                                               // the condition has registration.live
+        bool photo_correction_offered{false};                                   // the condition has registration.photo_correction (said by the sentence of an undecided position)
         a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
         std::string condition_sha256;                                           // the file that this session was read from (not empty)
         std::optional<LivePlacementMachine> placement;                          // the machine of the sessions before: P is carried across them
@@ -528,6 +529,7 @@ public:
                 // not decided (P stays), as a position that the JPEG could not be made with would show on the screen what the JPEG cannot have.
                 if(!interrupted && outcome.usable && config_.mapping_check)CheckEstimatedPosition(outcome);
                 std::optional<std::string> line;
+                std::optional<std::string> refused;
                 {
                     std::lock_guard lock(mutex_);
                     if(interrupted){machine_.Release(*job);result.accept=LiveAcceptKind::discarded_stale;}
@@ -536,9 +538,12 @@ public:
                         result.accept=accepted==LivePlacementMachine::AcceptKind::pending_draw?LiveAcceptKind::applied:
                             accepted==LivePlacementMachine::AcceptKind::not_decided?LiveAcceptKind::kept_previous:LiveAcceptKind::discarded_stale;
                         line=JobLineLocked(*job,result.accept,outcome);
+                        // #445 (design 7, S1): an estimate the machine did not take says its codes and the source of the position that stays.
+                        if(accepted==LivePlacementMachine::AcceptKind::not_decided)refused=LiveEstimateRefusedLine(outcome.reasons,machine_.Source());
                     }
                 }
                 if(line)Log(*line);   // with no lock held: a log that blocks must not stop Status() or CurrentPlan()
+                if(refused)Log(*refused);
             }
         }
         if(!(stop && stop()))Rebake(result,stop);
@@ -768,7 +773,7 @@ private:
             }
         }else{orientation_b_.reset();orientation_serial_.reset();}
         next.bake_failed=bake_failed_;
-        next.state_text=LivePlacementStateText(view,bake_failed_);
+        next.state_text=LivePlacementStateText(view,bake_failed_,config_.photo_correction_offered);
         next.orientation=LiveOrientationTextsOf(orientation_a_,orientation_b_);
         next.orientation_line=LiveOrientationRowText(next.orientation);
         next.rebakes=rebakes_;next.rebake_failures=rebake_failures_;next.rebakes_dropped=rebakes_dropped_;

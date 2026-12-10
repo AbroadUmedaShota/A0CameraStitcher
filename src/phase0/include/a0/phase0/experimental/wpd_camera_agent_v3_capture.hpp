@@ -411,8 +411,10 @@ inline void JoinSentence(std::vector<PipeSentence>& list, WpdAgentV3WarningCode 
     else found->second += "。" + sentence;
 }
 
-// `estimate_button`: the Agent has the button "自動調整" (WpdAgentStillCaptureSetup::estimate_button).
-inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved, bool estimate_button = false) {
+// `estimate_button`: the Agent has the button "自動調整" (WpdAgentStillCaptureSetup::estimate_button). `revision`: the version of a composite
+// remade from the saved photos (#445), 2 or more; empty for the capture's own composite.
+inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& saved, bool estimate_button = false,
+    std::optional<std::uint32_t> revision = std::nullopt) {
     const auto& record = saved.fixed_composite_registration.value();
     const auto& capture = record.registration;
     const auto& correction = capture.photo_correction.value();
@@ -470,6 +472,11 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
     // The result sentence is the first row and the unconfirmed row the second, before every row that the limit of the rows can drop: a result
     // that shows a composite says that the composite is unconfirmed (ADR-0050).
     AddRow(result, "unconfirmed", text::AgentUnconfirmedRowText());
+    // A version remade from the saved photos says its number right after the unconfirmed row (#445).
+    if (revision) {
+        result.revision = revision;
+        AddRow(result, "revision", text::AgentRevisionRowText(*revision));
+    }
     // The sentences name the button "自動調整" only when the Agent has it: they name only what the operator app can press.
     for (auto& line : RegistrationStatusLines(record, estimate_button)) AddRow(result, "registration", std::move(line));
     AddRow(result, "tolerance", WarningToleranceText(record));
@@ -565,11 +572,222 @@ inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSki
     return ResultReason::CoverageShort;
 }
 
+// The Agent's one call of the composite writer: the capture and the remake (#445) both come here, so that the wide call stays one.
+[[nodiscard]] inline PairCompositeOutcome ComposeAgentPair(const WpdAgentStillCaptureRequest& request,
+    const m2::StillReviewRequest& parameters) {
+    // Held in a name before it is returned: the caller source test tells a call from a definition by the character before the name.
+    PairCompositeOutcome outcome = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
+        request.setup.position, true, agent_live_takes_photo_correction);
+    return outcome;
+}
+
+// ---- The remake of a saved composite from its two photos (#445) ----
+
+// The root of the hand amount of a pair capture's composite (design 3), read from its verified record and from the setup the capture was made
+// with. Empty for a composite the hand adjustment is not offered for: the levels g1 to g3, a position set by hand without the hand base of the
+// frozen view, a correction from the photos without its position, and a g4 whose condition is not the setup's.
+[[nodiscard]] inline std::optional<WpdAgentResultRoot> ResultRootOf(const m2::SavedFixedCompositeRegistration& record,
+    const WpdAgentStillCaptureSetup& setup) {
+    using Source = m2::ConfirmedPositionSource;
+    const auto& capture = record.registration;
+    const auto level = capture.level.level;
+    const auto plain = [](const m2::RegisteredMapping& mapping) { return m2::RegisteredMapping{mapping.pose, mapping.surface, std::nullopt}; };
+    // Row 1: the position corrected from the photos.
+    if (level == m2::GeometryLevel::photo_corrected) {
+        if (!capture.photo_correction || !capture.photo_correction->corrected_mapping) return std::nullopt;
+        return WpdAgentResultRoot{WpdAgentResultRootKind::photo_corrected, plain(*capture.photo_correction->corrected_mapping), {},
+            Source::after_capture};
+    }
+    const auto& given = capture.confirmed_position;
+    // Row 2: a position set by hand, on the hand base of the live view that the capture froze. Without that base nothing close is used.
+    if (given && given->source == Source::manual) {
+        if (!setup.hand_base || !given->base_source || !given->manual_entered || *given->base_source == Source::manual) return std::nullopt;
+        return WpdAgentResultRoot{WpdAgentResultRootKind::hand, plain(*setup.hand_base), *given->manual_entered, *given->base_source};
+    }
+    // Row 3: a position not set by hand that the composite was made with.
+    if (given && level == m2::GeometryLevel::confirmed)
+        return WpdAgentResultRoot{WpdAgentResultRootKind::confirmed, plain(given->mapping), {}, given->source};
+    // Row 4: the condition's own position, of the condition the capture composed with.
+    if (level == m2::GeometryLevel::g4) {
+        const auto* condition = setup.selection.loaded
+            ? std::get_if<m2::LoadedFixedCompositeConditionV3>(&*setup.selection.loaded) : nullptr;
+        if (!condition || condition->file_sha256 != record.condition_sha256) return std::nullopt;
+        return WpdAgentResultRoot{WpdAgentResultRootKind::condition, plain(ConditionOwnConfirmedPosition(*condition).mapping), {},
+            Source::fixed_condition};
+    }
+    return std::nullopt;
+}
+
+// What the remake of a capture's composite keeps of that capture: its request and the writer's parameters as the capture gave them (before the
+// call), its run folder, its result before the composite was added, the sizes of its originals and its report (the stages that are copied).
+struct RemakeFirst {
+    WpdAgentStillCaptureRequest request;
+    m2::StillReviewRequest parameters;
+    records::RecordRun run;
+    WpdAgentV3Result before_composite;
+    std::uint64_t camera_a_bytes{}, camera_b_bytes{};
+    m2::PriorCaptureStages prior;
+    std::function<void(std::string_view)> log;
+};
+
+// The name of the intent record of a version: revision-0002 ... revision-0999.
+[[nodiscard]] inline std::string RevisionIntentStem(records::ReviewRevisionNumber revision) {
+    const auto digits = std::to_string(revision.Value());
+    return "revision-" + std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits;
+}
+
+// The folder of a version, made exclusively, and then its intent record. Nothing is written when the folder is there already; a folder that was
+// made stays when the record cannot be written (its number is used either way). Never throws.
+[[nodiscard]] inline WpdAgentRemakePrepared PrepareRemake(const records::RecordRun& run, records::ReviewRevisionNumber revision,
+    const std::vector<unsigned char>& intent) noexcept {
+    try {
+        if (!records::CreateRevisionReviewExclusive(run, revision)) return WpdAgentRemakePrepared::exists;
+    } catch (...) {
+        return WpdAgentRemakePrepared::failed;
+    }
+    try {
+        const auto stem = records::SafeName::Check(RevisionIntentStem(revision));
+        if (!stem) return WpdAgentRemakePrepared::failed;
+        records::CreateRunPart(run, records::RunPart::state);
+        records::WriteRunFileExclusive(run, records::RunPart::state, std::nullopt, *stem, records::FileSuffix::json, intent);
+        return WpdAgentRemakePrepared::created;
+    } catch (...) {
+        return WpdAgentRemakePrepared::failed;
+    }
+}
+
+// The capture's report is still the one the capture verified, with the same originals named in it. False when it cannot be read.
+[[nodiscard]] inline bool PriorReportIntact(const RemakeFirst& first) noexcept {
+    try {
+        const auto again = m2::LoadSavedStillReview(first.prior.report);
+        return again.report_sha256 == first.prior.report_sha256 && again.camera_a_sha256 == first.parameters.camera_a_sha256 &&
+            again.camera_b_sha256 == first.parameters.camera_b_sha256 && again.camera_a_bytes == first.camera_a_bytes &&
+            again.camera_b_bytes == first.camera_b_bytes;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Whole milliseconds for the log line of a remake; "none" for a value that is not there.
+[[nodiscard]] inline std::string RemakeMilliseconds(std::optional<double> value) {
+    if (!value || !std::isfinite(*value) || *value < 0) return "none";
+    return std::to_string(std::llround(*value));
+}
+
+// The time of a remake for the log (no run id, no path, no measured position): the whole call, the writer's composite and its seam gate.
+[[nodiscard]] inline std::string RemakeTimeLine(std::uint32_t revision, double total_ms, const m2::StillReviewResult* review) {
+    std::optional<double> gate;
+    if (review && review->registration_milliseconds)
+        gate = review->registration_milliseconds->stage[static_cast<std::size_t>(m2::ReviewStage::gate)];
+    return "pair_review_revision_ms revision=" + std::to_string(revision) + " total_ms=" + RemakeMilliseconds(total_ms) +
+        " composite_ms=" + RemakeMilliseconds(review ? std::optional<double>{review->blend_milliseconds} : std::nullopt) +
+        " gate_ms=" + RemakeMilliseconds(gate);
+}
+
+// Version `revision` of the capture's composite, made again from the two saved photos with `position` (#445): the capture's request and the
+// writer's parameters with the position, the version's folder, the deadline and the capture's own report as the stages to copy (the estimate is
+// never run again). No camera, no hold and no live view is touched, the capture's report is not given to the live view, and only the version's
+// folder is written (by the writer). The saved composite is verified as the capture's is, and the result is the capture's result before its
+// composite with this composite and its version. Never throws.
+[[nodiscard]] inline WpdAgentRemakeOutcome RemakeAgentPair(const RemakeFirst& first, records::ReviewRevisionNumber revision,
+    const m2::ConfirmedPosition& position, WpdAgentStillClock::time_point deadline) noexcept {
+    WpdAgentRemakeOutcome outcome;
+    const auto started = WpdAgentStillClock::now();
+    const auto elapsed_ms = [&] {
+        return std::chrono::duration<double, std::milli>(WpdAgentStillClock::now() - started).count();
+    };
+    const auto say = [&](std::string_view outcome_code, std::string_view reason) {
+        try { LogWpdCapture(first.log, {{"stage", "revision"}, {"outcome", outcome_code}, {"reason", reason}}); } catch (...) {}
+    };
+    std::filesystem::path directory;
+    try {
+        directory = records::RevisionReviewPath(first.run, revision);
+        auto request = first.request;
+        request.setup.position = position;
+        request.deadline = deadline;
+        auto parameters = first.parameters;
+        parameters.output_directory = directory;
+        parameters.deadline = deadline;
+        parameters.prior_stages = first.prior;
+        PairCompositeOutcome review;
+        try {
+            review = ComposeAgentPair(request, parameters);
+        } catch (...) {
+            outcome.end = PriorReportIntact(first) ? WpdAgentRemakeEnd::composite_unavailable : WpdAgentRemakeEnd::prior_changed;
+            say("failed", outcome.end == WpdAgentRemakeEnd::prior_changed ? "prior_changed" : "composite_unavailable");
+            try { (void)RemoveReportlessComposite(directory); } catch (...) {}
+            return outcome;
+        }
+        try { if (first.log) first.log(RemakeTimeLine(revision.Value(), elapsed_ms(), review.review ? &*review.review : nullptr)); } catch (...) {}
+        if (!review.review) {
+            outcome.end = WpdAgentRemakeEnd::composite_unavailable;
+            say("skipped", "composite_unavailable");
+            return outcome;
+        }
+        const auto report_path = directory / "uncalibrated-review.json";
+        const auto jpeg_path = directory / "uncalibrated-review.jpg";
+        if (review.review->report != report_path || review.review->jpeg != jpeg_path)
+            throw std::runtime_error("review writer returned an unexpected artifact");
+        const auto saved = m2::LoadSavedStillReview(report_path);
+        if (saved.pair_id != first.request.id.Str() || saved.jpeg != jpeg_path || saved.jpeg_sha256 != review.review->sha256 ||
+            saved.camera_a_original != first.parameters.camera_a_original || saved.camera_b_original != first.parameters.camera_b_original ||
+            saved.camera_a_sha256 != first.parameters.camera_a_sha256 || saved.camera_b_sha256 != first.parameters.camera_b_sha256 ||
+            saved.camera_a_bytes != first.camera_a_bytes || saved.camera_b_bytes != first.camera_b_bytes) {
+            throw std::runtime_error("review report failed verification");
+        }
+        auto result = first.before_composite;
+        AddComposite(result, saved, request.setup.estimate_button, revision.Value());
+        outcome.seam_view = MakeSeamViewAnswer(saved, result.run_id, request.setup.estimate_button);
+        outcome.result = std::move(result);
+        outcome.end = WpdAgentRemakeEnd::saved;
+        say("saved", "none");
+    } catch (...) {
+        outcome.result.reset();
+        outcome.seam_view.reset();
+        outcome.end = WpdAgentRemakeEnd::composite_unavailable;
+        say("failed", "save_unavailable");
+        try { if (!directory.empty()) (void)RemoveReportlessComposite(directory); } catch (...) {}
+    }
+    return outcome;
+}
+
+// What the remake needs of a pair capture whose composite was saved and verified: made at the end of Compose, from the request and the writer's
+// parameters that the capture used, its run, its result before the composite and the verified report. Empty when it cannot be made (the hand
+// adjustment is then not offered for the result); never throws.
+[[nodiscard]] inline std::optional<WpdAgentRemakeBasis> RemakeBasisOf(const WpdAgentStillCaptureRequest& request,
+    const records::RecordRun& run, const m2::StillReviewRequest& parameters, const WpdAgentV3Result& before_composite,
+    const m2::SavedStillReview& saved, const std::function<void(std::string_view)>& log) noexcept {
+    try {
+        if (!saved.fixed_composite_registration || saved.report_sha256.empty() || !request.setup.selection.loaded ||
+            !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded))
+            return std::nullopt;
+        const auto& record = *saved.fixed_composite_registration;
+        auto first = std::make_shared<const RemakeFirst>(RemakeFirst{request, parameters, run, before_composite, saved.camera_a_bytes,
+            saved.camera_b_bytes, m2::PriorCaptureStages{parameters.output_directory / "uncalibrated-review.json", saved.report_sha256}, log});
+        WpdAgentRemakeBasis basis;
+        basis.run_id = request.id.Str();
+        basis.root = ResultRootOf(record, request.setup);
+        basis.condition_sha256 = record.condition_sha256;
+        basis.prior_report_sha256 = saved.report_sha256;
+        basis.given = record.registration.confirmed_position;
+        basis.condition = std::shared_ptr<const m2::LoadedFixedCompositeConditionV3>(first,
+            &std::get<m2::LoadedFixedCompositeConditionV3>(*first->request.setup.selection.loaded));
+        basis.prepare = [first](records::ReviewRevisionNumber revision, const std::vector<unsigned char>& intent) {
+            return PrepareRemake(first->run, revision, intent);
+        };
+        basis.compose = [first](records::ReviewRevisionNumber revision, const m2::ConfirmedPosition& position,
+            WpdAgentStillClock::time_point deadline) { return RemakeAgentPair(*first, revision, position, deadline); };
+        return basis;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 // `seam_view`: the one place where the answer to seamView of the saved composite is made (the end of the saved branch below); it stays empty
-// for every other end.
+// for every other end. `remake`: given by a pair capture only; set to what the remake of the saved composite needs (#445).
 inline void Compose(const WpdAgentStillCaptureRequest& request, const records::RecordRun& run,
     const VerifiedStillPair& pair, WpdAgentV3Result& result, std::optional<WpdAgentV3SeamView>& seam_view,
-    const WpdAgentStillCaptureBoundaries& io) {
+    const WpdAgentStillCaptureBoundaries& io, std::optional<WpdAgentRemakeBasis>* remake = nullptr) {
     if (!request.setup.selection.loaded ||
         !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"}, {"reason", "no_condition"}});
@@ -589,8 +807,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     parameters.geometry = request.setup.geometry;
     parameters.deadline = request.deadline;
     try {
-        const auto review = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
-            request.setup.position, true, agent_live_takes_photo_correction);
+        const auto review = ComposeAgentPair(request, parameters);
         if (!review.review) {
             const auto reason = CompositionRefusal(review.skip);
             LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"},
@@ -612,6 +829,7 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         }
         auto next = result;
         AddComposite(next, saved, request.setup.estimate_button);
+        if (remake) *remake = RemakeBasisOf(request, run, parameters, result, saved, io.log);
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
         // Made last, from the verified report and the result's own run id, with the value the rows of the result were made with.
@@ -783,7 +1001,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         }
         if (pair.published && ShouldComposeAtCapture(request.purpose)) {
             control.stage.store(WpdAgentV3CaptureStatus::Composing);
-            Compose(request, run, pair, result, completion.seam_view, io);
+            Compose(request, run, pair, result, completion.seam_view, io, &completion.remake);
         } else {
             if (held == HeldPairCaptureResult::record_unwritable) {
                 failure = ResultReason::SaveUnavailable;

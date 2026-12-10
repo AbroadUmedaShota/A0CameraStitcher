@@ -118,7 +118,7 @@ v1 の alias・`pressId`・数の形はそのまま使う。増える物:
   "unconfirmed": true,
   "frameNumber": 7,
   "rows": [
-    { "kind": "unconfirmed", "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）" },
+    { "kind": "unconfirmed", "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません" },
     { "kind": "position", "text": "位置: 校正の時のまま" },
     { "kind": "seamVideo", "text": "継ぎ目のずれ（映像）: この画面では測りません" },
     { "kind": "seamStill", "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません" }

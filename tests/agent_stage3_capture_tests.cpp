@@ -1,19 +1,27 @@
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "record_root_test_seam.hpp"
 #include "wpd_still_fake.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -2074,6 +2082,736 @@ void PairEntranceRefusesTheOneCameraPurpose() {
     }
 }
 
+// ---- The hand adjustment of the result screen and the remake from the two saved photos (#445) ----
+
+// The root of the hand amount of a composite, one row of the table each, and the position and the intent record of a version made from it.
+// Pure: no session, no file.
+void ResultRootFollowsTheCapturesPosition() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Source = m2::ConfirmedPositionSource;
+    const auto same = [](const m2::RegisteredMapping& a, const m2::RegisteredMapping& b) { return LivePlacementSameMapping(a, b); };
+    m2::RegisteredMapping corrected;
+    corrected.pose.tx_mm = 0.5;
+    m2::RegisteredMapping hand_base;
+    hand_base.pose.ty_mm = 0.25;
+    m2::RegisteredMapping given_mapping;
+    given_mapping.pose.rz_deg = 0.1;
+
+    // Row 1: the position corrected from the photos, with count 0 and the base after-capture; none without the corrected position.
+    WpdAgentStillCaptureSetup setup;
+    m2::SavedFixedCompositeRegistration photo;
+    photo.registration.level.level = m2::GeometryLevel::photo_corrected;
+    Check(!capture_detail::ResultRootOf(photo, setup), "a correction from the photos without its position has no root");
+    photo.registration.photo_correction.emplace();
+    photo.registration.photo_correction->corrected_mapping = corrected;
+    auto root = capture_detail::ResultRootOf(photo, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::photo_corrected && same(root->base, corrected) && root->counts.IsZero() &&
+        root->base_source == Source::after_capture, "row 1: the corrected position, count 0, base after-capture");
+
+    // Row 2: a position set by hand: the hand base of the frozen view, the capture's count and the base's source; nothing close without the base.
+    m2::SavedFixedCompositeRegistration manual;
+    manual.registration.level.level = m2::GeometryLevel::confirmed;
+    m2::ConfirmedPosition hand;
+    hand.mapping = given_mapping;
+    hand.source = Source::manual;
+    hand.base_source = Source::auto_start;
+    hand.manual_entered = m2::HandCounts{2, -1, 3};
+    hand.serial = 9;
+    manual.registration.confirmed_position = hand;
+    Check(!capture_detail::ResultRootOf(manual, setup), "a position set by hand without the hand base has no root");
+    setup.hand_base = hand_base;
+    root = capture_detail::ResultRootOf(manual, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{2, -1, 3} &&
+        root->base_source == Source::auto_start, "row 2: the hand base, the capture's count and the base's source");
+    manual.registration.confirmed_position->base_source = Source::manual;
+    Check(!capture_detail::ResultRootOf(manual, setup), "a hand base whose own source is manual has no root");
+
+    // Row 3: a position not set by hand that made the composite; the levels g1 to g3 have no root whatever was given.
+    m2::SavedFixedCompositeRegistration confirmed;
+    confirmed.registration.level.level = m2::GeometryLevel::confirmed;
+    m2::ConfirmedPosition button;
+    button.mapping = given_mapping;
+    button.source = Source::auto_button;
+    confirmed.registration.confirmed_position = button;
+    root = capture_detail::ResultRootOf(confirmed, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::confirmed && same(root->base, given_mapping) && root->counts.IsZero() &&
+        root->base_source == Source::auto_button, "row 3: the given position, count 0, its own source");
+    for (const auto level : {m2::GeometryLevel::g1, m2::GeometryLevel::g2, m2::GeometryLevel::g3}) {
+        confirmed.registration.level.level = level;
+        Check(!capture_detail::ResultRootOf(confirmed, setup), "the levels g1 to g3 have no root");
+    }
+
+    // Row 4: the condition's own position, of the condition the capture composed with only.
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    m2::SavedFixedCompositeRegistration g4;
+    g4.registration.level.level = m2::GeometryLevel::g4;
+    g4.condition_sha256 = settings.loaded.file_sha256;
+    WpdAgentStillCaptureSetup condition_setup;
+    Check(!capture_detail::ResultRootOf(g4, condition_setup), "g4 without the condition of the capture has no root");
+    condition_setup.selection.loaded = settings.loaded;
+    root = capture_detail::ResultRootOf(g4, condition_setup);
+    Check(root && root->kind == WpdAgentResultRootKind::condition && root->counts.IsZero() && root->base_source == Source::fixed_condition,
+        "row 4: the condition's own position, count 0, base fixed-condition");
+    g4.condition_sha256 = std::string(64, 'f');
+    Check(!capture_detail::ResultRootOf(g4, condition_setup), "g4 of another condition has no root");
+
+    // The position of a version: root + delta. A total of 0 is the base with the base's source; any other total is a hand position with the
+    // solved mapping and the total. The serial is the given position's and the condition the report's.
+    WpdAgentRemakeBasis basis;
+    basis.run_id = "run-100-2";
+    basis.condition_sha256 = std::string(64, 'b');
+    basis.prior_report_sha256 = std::string(64, 'e');
+    basis.given = hand;
+    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, -1, 3}, Source::auto_start};
+    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-2, 1, -3}, given_mapping);
+    Check(position.source == Source::auto_start && same(position.mapping, hand_base) && !position.manual_entered && !position.base_source &&
+        position.serial == 9U && position.condition_sha256 == basis.condition_sha256, "a total of 0 is the base with its own source");
+    position = WpdAgentRemakePositionOf(basis, hand_root, {}, given_mapping);
+    Check(position.source == Source::manual && position.base_source == Source::auto_start &&
+        position.manual_entered == m2::HandCounts{2, -1, 3} && same(position.mapping, given_mapping),
+        "a delta of 0 on a hand root is the capture's own hand position");
+    bool refused = false;
+    try {
+        const WpdAgentResultRoot edge{WpdAgentResultRootKind::hand, hand_base,
+            m2::HandCounts{std::numeric_limits<std::int32_t>::max(), 0, 0}, Source::auto_start};
+        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{1, 0, 0}, given_mapping);
+    } catch (const std::out_of_range&) {
+        refused = true;
+    }
+    Check(refused, "a total out of the range of the counts is refused, never rounded to the end");
+
+    // The intent record: one line, the fields in order, the counts of the root, the delta and the total.
+    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{1, 0, 0});
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
+        intent.find("\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" + basis.prior_report_sha256 + "\"}") != std::string::npos &&
+        intent.find("\"kind\":\"hand\",\"baseSource\":\"auto-start\"") != std::string::npos &&
+        intent.find("\"delta\":{\"seamDx\":1,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
+        intent.find("\"total\":{\"seamDx\":3,\"seamDy\":-1,\"rotation\":3}") != std::string::npos &&
+        intent.back() == '}' && intent.find('\n') == std::string::npos, "the intent record says the version, its root and its amounts");
+
+    // The log lines of #445 name no run, no path and no measured position.
+    Check(capture_detail::RemakeTimeLine(2, 1234.4, nullptr) ==
+        "pair_review_revision_ms revision=2 total_ms=1234 composite_ms=none gate_ms=none", "the time line of a remake");
+    Check(LiveEstimateRefusedLine({}, LivePlacementSource::fixed_condition) ==
+        "live_estimate_refused reasons=none source=" + std::string(LivePlacementSourceCode(LivePlacementSource::fixed_condition)),
+        "a refused estimate with no reason says none");
+    Check(LiveEstimateRefusedLine({"no-overlap", "low-texture"}, LivePlacementSource::manual) ==
+        "live_estimate_refused reasons=no-overlap,low-texture source=" + std::string(LivePlacementSourceCode(LivePlacementSource::manual)),
+        "a refused estimate lists its reasons in order");
+}
+
+// A stage 2 for the result screen: Live as RestartStage runs it, and the condition that the live view draws with (ConditionInForce), which a
+// test may change or take away.
+class AdjustStage final {
+public:
+    AdjustStage(RestartCounts& counts, const std::optional<AgentCondition>& condition) : live_(counts), condition_(condition) {}
+    std::vector<std::string> RegisteredAliases() { return live_.RegisteredAliases(); }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return live_.StepSizes(); }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return live_.State(); }
+    bool Press(const WpdAgentV2Request& request) { return live_.Press(request); }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string& alias) { return live_.Frame(alias); }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return live_.CompositeFrame(); }
+    void Tick() { live_.Tick(); }
+    void RequestStop() { live_.RequestStop(); }
+    void StopAndClose() { live_.StopAndClose(); }
+    std::optional<AgentCondition> ConditionInForce() const { return condition_; }
+
+private:
+    RestartStage live_;
+    const std::optional<AgentCondition>& condition_;
+};
+
+void WriteTestText(const fs::path& path, std::string_view text) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    Check(static_cast<bool>(out), "a file of the test was written");
+}
+
+// Every folder and file under `folder`, with the bytes of each file.
+std::map<std::string, std::string> TreeOf(const fs::path& folder) {
+    std::map<std::string, std::string> tree;
+    for (const auto& entry : fs::recursive_directory_iterator(folder)) {
+        tree[fs::relative(entry.path(), folder).generic_string()] = entry.is_directory() ? std::string("<folder>") : synthetic::ReadText(entry.path());
+    }
+    return tree;
+}
+
+std::vector<std::string> NamesIn(const fs::path& folder) {
+    std::vector<std::string> names;
+    for (const auto& entry : fs::directory_iterator(folder)) names.push_back(entry.path().filename().generic_string());
+    std::ranges::sort(names);
+    return names;
+}
+
+// The check of a hand step on the result screen: a total of at most 3 counts along the seam is taken (0.25 mm and 0.05 degree a count), a
+// larger one is outside the envelope.
+LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) {
+    LiveHandCheck check;
+    if (total.seam_dx > 3 || total.seam_dx < -3) {
+        check.status = LiveHandCheck::Status::refused_envelope;
+        check.exceeded = {"position"};
+        return check;
+    }
+    check.status = LiveHandCheck::Status::accepted;
+    check.mapping = m2::RegisteredMapping{base.pose, base.surface, std::nullopt};
+    check.mapping.pose.tx_mm += 0.25 * total.seam_dx;
+    check.mapping.pose.rz_deg += 0.05 * total.rotation;
+    return check;
+}
+
+// A stage 3 session whose pair capture is a fake that makes a real run folder (its two originals and its version 1 report) and the basis of
+// a remake: the real making of a version's folder and intent record (PrepareRemake), and a compose that writes the version's report into its
+// folder, can be held running, and can be told to fail. No camera, no image, no writer.
+struct AdjustRig {
+    CaptureSandbox sandbox;
+    records::TrustedRecordRoot root{records::TrustedRecordRoot::ForKnownFolder()};
+    fs::path settings_folder;
+    AgentCondition condition;
+    std::optional<AgentCondition> in_force;
+    m2::RegisteredMapping base;
+    std::optional<WpdAgentResultRoot> next_root;              // the root the next capture leaves
+    std::optional<m2::ConfirmedPosition> next_given;          // the position the next capture was given
+    RestartCounts counts;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool hold{false};                                         // a remake waits while this is set
+    bool remaking{false};                                     // a remake waits now
+    bool fail{false};                                         // the next remake makes no composite
+    std::vector<m2::ConfirmedPosition> positions;             // the positions the remakes were given, in order
+    std::vector<std::string> log;
+    std::atomic<unsigned> captures{0};
+    std::atomic<unsigned> checkers{0};
+    std::string last_run_id;                                  // written by the capture's worker before `captures` is counted
+    std::optional<records::RecordRun> last_run;
+    std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
+
+    explicit AdjustRig(bool with_checker = true) {
+        const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+        const auto profile = synthetic::ReadText(fixture);
+        Check(!profile.empty(), "the synthetic rig profile fixture is available");
+        const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+            m2::MountOrientation::normal, synthetic::TallRaster());
+        settings_folder = settings.folder;
+        condition = ReadAgentCondition(settings.folder);
+        Check(condition.Read(), "the product condition reader loaded the generated revision");
+        in_force = condition;
+        base = m2::RegisteredMapping{condition.source.loaded_v3->condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        next_root = WpdAgentResultRoot{WpdAgentResultRootKind::confirmed, base, {}, m2::ConfirmedPositionSource::auto_button};
+
+        WpdAgentStage3Boundaries<AdjustStage> boundaries{root, [] { return std::string(64, 'a'); }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](AdjustStage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.before_capture_restart = [] {};
+        boundaries.capture_log = [this](std::string_view line) {
+            const std::lock_guard lock(mutex);
+            log.emplace_back(line);
+        };
+        if (with_checker) {
+            boundaries.result_hand_checker = [this](const m2::LoadedFixedCompositeConditionV3&) {
+                ++checkers;
+                return LiveHandChecker{SmallStepsOnly};
+            };
+        }
+        boundaries.freeze_capture = [this](AdjustStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [this, id](CameraHoldSession&, WpdAgentStillCaptureControl&) { return Captured(id); };
+            job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+            return std::optional{std::move(job)};
+        };
+        session.emplace(std::move(boundaries), counts, in_force);
+        const auto first = session->State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+        Check(state && state->holds.size() == 1, "the new root has its first hold");
+        WpdAgentV3Request release;
+        release.press = WpdAgentV3Press::ReleaseCameraHold;
+        release.seen_hold_serial = state->holds.front().hold_serial;
+        Check(!session->Press(release), "the synthetic root is acknowledged before the capture");
+        counts.camera = WpdAgentCameraState::Live;
+        counts.start_allowed = false;
+    }
+    AdjustRig(const AdjustRig&) = delete;
+    AdjustRig& operator=(const AdjustRig&) = delete;
+    ~AdjustRig() {
+        {
+            const std::lock_guard lock(mutex);
+            hold = false;
+        }
+        changed.notify_all();
+    }
+
+    // The capture's worker: the run folder with the two originals and the version 1 report, the result with its composite, and the basis.
+    WpdAgentStillCaptureCompletion Captured(const records::RunId& id) {
+        const auto run = records::RecordRun::CreateExclusive(root, id);
+        records::CreateRunPart(run, records::RunPart::review);
+        WriteTestText(run.Path() / "review" / "uncalibrated-review.json", "version 1");
+        for (const char* alias : {"CAM-A", "CAM-B"}) {
+            fs::create_directories(run.Path() / "capture" / alias);
+            WriteTestText(run.Path() / "capture" / alias / "original.jpg", alias);
+        }
+        WpdAgentStillCaptureCompletion completion;
+        auto& result = completion.result;
+        result.run_id = id.Str();
+        result.camera_side = WpdAgentV3CameraSide::Complete;
+        result.choices = {WpdAgentV3Choice::Retake};
+        result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+            {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+        const auto before = result;
+        wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}));
+        completion.may_restart = true;
+        WpdAgentRemakeBasis basis;
+        basis.run_id = id.Str();
+        basis.root = next_root;
+        basis.condition_sha256 = condition.sha256;
+        basis.prior_report_sha256 = std::string(64, 'e');
+        basis.given = next_given;
+        basis.condition = std::make_shared<const m2::LoadedFixedCompositeConditionV3>(*condition.source.loaded_v3);
+        basis.prepare = [run](records::ReviewRevisionNumber revision, const std::vector<unsigned char>& intent) {
+            return wpd_agent_still_capture_detail::PrepareRemake(run, revision, intent);
+        };
+        basis.compose = [this, run, before](records::ReviewRevisionNumber revision, const m2::ConfirmedPosition& position,
+            WpdAgentStillClock::time_point) { return Remade(run, before, revision, position); };
+        completion.remake = std::move(basis);
+        last_run_id = id.Str();
+        last_run = run;
+        ++captures;
+        return completion;
+    }
+
+    // The remake's worker: waits while the test holds it, then writes the version's report into the version's folder only.
+    WpdAgentRemakeOutcome Remade(const records::RecordRun& run, const WpdAgentV3Result& before, records::ReviewRevisionNumber revision,
+        const m2::ConfirmedPosition& position) {
+        WpdAgentRemakeOutcome outcome;
+        try {
+            bool failed = false;
+            {
+                std::unique_lock lock(mutex);
+                positions.push_back(position);
+                remaking = true;
+                changed.notify_all();
+                (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !hold; });
+                remaking = false;
+                failed = std::exchange(fail, false);
+            }
+            if (failed) {
+                outcome.end = WpdAgentRemakeEnd::composite_unavailable;
+                return outcome;
+            }
+            WriteTestText(records::RevisionReviewPath(run, revision) / "uncalibrated-review.json", "version " + std::to_string(revision.Value()));
+            auto result = before;
+            wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}), false, revision.Value());
+            outcome.end = WpdAgentRemakeEnd::saved;
+            outcome.result = std::move(result);
+        } catch (...) {
+            outcome = {};
+        }
+        return outcome;
+    }
+
+    // Takes a pair capture and waits until its result is shown and Live runs again.
+    std::string Capture() {
+        const unsigned before = captures.load();
+        const unsigned starts = counts.starts;
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session->Press(capture), "the pair capture is taken");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            if (captures.load() == before + 1U && counts.starts == starts + 1U) {
+                const auto answer = session->ResultAdjust();
+                if (answer.run_id && *answer.run_id == last_run_id) return last_run_id;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the pair capture did not end with Live started again");
+    }
+
+    std::optional<WpdAgentV3PressCode> Adjust(WpdAgentV3ResultAdjustAction action, WpdAgentV2Direction direction = WpdAgentV2Direction::Right,
+        WpdAgentV2StepSize size = WpdAgentV2StepSize::Coarse) {
+        const auto answer = session->ResultAdjust();
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::AdjustResult;
+        request.adjust_action = action;
+        request.adjust_run_id = answer.run_id.value_or(std::string{});
+        request.seen_adjust_serial = answer.adjust_serial;
+        request.direction = direction;
+        request.size = size;
+        return session->Press(request);
+    }
+
+    std::optional<WpdAgentV3PressCode> PressOnly(WpdAgentV3Press press) {
+        WpdAgentV3Request request;
+        request.press = press;
+        return session->Press(request);
+    }
+
+    // Ticks until no check of a step and no remake runs, and gives the answer; every answer on the way keeps the rules of the client.
+    WpdAgentV3ResultAdjust Settle() {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            auto answer = session->ResultAdjust();
+            const char* broken = CheckWpdAgentV3ResultAdjust(answer);
+            Require(broken == nullptr, "the answer to resultAdjust keeps its rules", broken ? broken : "");
+            const bool checking = std::ranges::find(answer.rows, result_adjust_text::CheckingText()) != answer.rows.end();
+            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking) return answer;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the result screen did not settle");
+    }
+
+    void Hold(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            hold = value;
+        }
+        changed.notify_all();
+    }
+
+    bool Logged(std::string_view part) {
+        const std::lock_guard lock(mutex);
+        return std::ranges::any_of(log, [part](const std::string& line) { return line.find(part) != std::string::npos; });
+    }
+
+    std::optional<WpdAgentV3Result> ShownResult() {
+        const auto state = session->State();
+        const auto* payload = std::get_if<WpdAgentV3StatePayload>(&state);
+        Check(payload != nullptr, "the state keeps the rules of the client");
+        return payload->capture.result;
+    }
+
+    [[nodiscard]] fs::path RunPath() const { return last_run.value().Path(); }
+};
+
+bool HasRow(const WpdAgentV3ResultAdjust& answer, const std::string& row) {
+    return std::ranges::find(answer.rows, row) != answer.rows.end();
+}
+
+// A step of the result screen is checked as a live hand step is; one that the check refuses, and one whose sum leaves the range of the counts,
+// leave the entered amount as it was. Reset takes the amount off, and a remake with nothing new to make does nothing. An old answer and another
+// run are refused.
+void ResultStepKeepsTheAmountWhenRefused() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    {
+        const auto none = rig.session->ResultAdjust();
+        Check(!none.run_id && !none.available && none.rows.empty() && CheckWpdAgentV3ResultAdjust(none) == nullptr,
+            "before a capture the answer has no result and offers nothing");
+    }
+    const auto run = rig.Capture();
+    auto answer = rig.Settle();
+    Check(answer.available && answer.revision == 1U && answer.entered == say::EnteredText({}) && answer.rows == std::vector{say::HeadingText()} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false}, "a composite with a root is offered with nothing entered");
+
+    WpdAgentV3Request old;
+    old.press = WpdAgentV3Press::AdjustResult;
+    old.adjust_action = Action::Step;
+    old.adjust_run_id = run;
+    old.seen_adjust_serial = answer.adjust_serial + 1U;
+    Check(rig.session->Press(old) == Code::SeenSerialChanged, "a press made on another answer is refused");
+    old.seen_adjust_serial = answer.adjust_serial;
+    old.adjust_run_id = "run-1-1";
+    Check(rig.session->Press(old) == Code::CompositeNotReady, "a press for a result that is not shown is refused");
+
+    const auto coarse = LiveHandCountsOf(LiveHandButton::right, false);
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText(coarse) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true} &&
+        rig.checkers.load() == 1U, "an accepted step enters its amount; reset and remake can be pressed");
+    const auto serial = answer.adjust_serial;
+    Check(!rig.Adjust(Action::Step), "a second step is taken to the check");
+    answer = rig.Settle();
+    Check(answer.adjust_serial != serial && answer.entered == say::EnteredText(coarse) &&
+        std::ranges::any_of(answer.rows, [](const std::string& row) { return row.starts_with("範囲の端です"); }),
+        "a step the check refuses leaves the amount and says why");
+
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText({}) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false} &&
+        answer.rows == std::vector{say::HeadingText()}, "reset takes the amount off and the refusal with it");
+    Check(!rig.Adjust(Action::Remake) && !fs::exists(rig.RunPath() / "review-r0002") && !fs::exists(rig.RunPath() / "state"),
+        "a remake of what is shown makes nothing");
+
+    // A capture given a position set by hand at the end of the range: the next step leaves the range and is refused, unchecked.
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    m2::HandCounts edge;
+    edge.seam_dx = fine.seam_dx > 0 ? std::numeric_limits<std::int32_t>::max() : std::numeric_limits<std::int32_t>::min();
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, rig.base, edge, m2::ConfirmedPositionSource::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.source = m2::ConfirmedPositionSource::manual;
+    given.base_source = m2::ConfirmedPositionSource::fixed_condition;
+    given.manual_entered = edge;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step out of the range is taken as a press");
+    answer = rig.Settle();
+    LiveHandResult range;
+    range.outcome = LiveHandOutcome::refused_range;
+    Check(answer.entered == say::EnteredText({}) && HasRow(answer, say::StepRefusedText(range)) && rig.checkers.load() == 1U,
+        "a sum out of the range is refused before the check and the amount stays");
+}
+
+// A remake makes its own folder and intent record and nothing else: the originals, the version 1 report and the condition stay byte for byte,
+// earlier versions stay, a folder that is there already is not used and its number is not used again, and a failed remake keeps the version
+// that is shown.
+void ResultRemakeWritesOnlyItsOwnVersion() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Source = m2::ConfirmedPositionSource;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto run_id = rig.Capture();
+    const auto run = rig.RunPath();
+    const auto originals = TreeOf(run / "capture");
+    const auto first = TreeOf(run / "review");
+    const auto settings = TreeOf(rig.settings_folder);
+    const auto coarse = LiveHandCountsOf(LiveHandButton::right, false);
+
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    // The folder of version 2 is there already: refused, nothing written, and the number is not used again.
+    Check(fs::create_directory(run / "review-r0002"), "a folder of version 2 is left in the run");
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && rig.Logged("reason=folder_exists") &&
+        fs::is_empty(run / "review-r0002") && !fs::exists(run / "state" / "revision-0002.json"),
+        "a version whose folder is there is refused and writes nothing");
+    auto answer = rig.Settle();
+    Check(answer.revision == 1U && answer.allowed.remake, "the shown version stays and a remake can be pressed again");
+
+    Check(!rig.Adjust(Action::Remake), "the remake of version 3 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 3U && answer.status == WpdAgentV3ResultAdjustStatus::Idle && answer.entered == say::EnteredText(coarse) &&
+        !answer.allowed.remake && answer.allowed.reset, "version 3 is shown with the amount it was made with");
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->revision == 3U && std::ranges::any_of(shown->rows, [](const auto& row) { return row.kind == "revision"; }),
+        "the state's result is version 3 and says so");
+    const auto intent3 = synthetic::ReadText(run / "state" / "revision-0003.json");
+    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + run_id +
+        "\",\"revision\":3,\"shownRevision\":1,") &&
+        intent3.find("\"delta\":{\"seamDx\":" + std::to_string(coarse.seam_dx) + ",\"seamDy\":0,\"rotation\":0}") != std::string::npos,
+        "the intent record of version 3 is written before it is made");
+    Check(synthetic::ReadText(run / "review-r0003" / "uncalibrated-review.json") == "version 3", "version 3 is in its own folder");
+
+    // Back to 0: version 4 is the root's base with the root's source.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Left), "a step back is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText({}) && answer.allowed.remake, "a sum of 0 is entered without a check and can be made");
+    Check(!rig.Adjust(Action::Remake), "the remake of version 4 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 4U && synthetic::ReadText(run / "state" / "revision-0004.json").find("\"revision\":4,\"shownRevision\":3,") !=
+        std::string::npos, "version 4 is made from version 3 on the screen");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.positions.size() == 2U, "two remakes were composed");
+        const auto& hand = rig.positions[0];
+        const auto& back = rig.positions[1];
+        Check(hand.source == Source::manual && hand.base_source == Source::auto_button && hand.manual_entered == coarse &&
+            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.25 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
+            "version 3 was made with the solved hand position, its total and the root's source");
+        Check(back.source == Source::auto_button && !back.manual_entered && LivePlacementSameMapping(back.mapping, rig.base),
+            "version 4 was made with the root's base and source");
+    }
+
+    // A remake that makes no composite: the shown version, its folder and its record stay; the failed version's folder stays as it was left.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a fine step is taken");
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.fail = true;
+    }
+    Check(!rig.Adjust(Action::Remake), "the remake of version 5 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 4U && answer.status == WpdAgentV3ResultAdjustStatus::Failed &&
+        HasRow(answer, say::RemakeFailedText(say::RemakeFailure::composite_unavailable)) && answer.allowed.remake,
+        "a failed remake says why and keeps version 4");
+    Check(fs::is_directory(run / "review-r0005") && fs::exists(run / "state" / "revision-0005.json"), "the failed version's folder and record stay");
+
+    // What the remakes left in the run: their folders and their intent records, nothing else; the rest byte for byte.
+    Check(NamesIn(run) == std::vector<std::string>{"capture", "review", "review-r0002", "review-r0003", "review-r0004", "review-r0005", "state"},
+        "the remakes add their own folders and the state folder only");
+    Check(NamesIn(run / "state") == std::vector<std::string>{"revision-0003.json", "revision-0004.json", "revision-0005.json"},
+        "an intent record for each version that was started");
+    Check(TreeOf(run / "capture") == originals && TreeOf(run / "review") == first && TreeOf(rig.settings_folder) == settings,
+        "the originals, the version 1 report and the condition are not touched");
+    Check(synthetic::ReadText(run / "review-r0003" / "uncalibrated-review.json") == "version 3" &&
+        synthetic::ReadText(run / "review-r0004" / "uncalibrated-review.json") == "version 4", "earlier versions stay");
+}
+
+// While a remake runs: no camera is used, so Live, the hand steps of the live view and back to automatic keep their own rules; the capture
+// row says the capture's refusal; every other press waits for the remake. The state keeps the rules of the client all along.
+void ResultRemakeHoldsOnlyWhatItMust() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Press = WpdAgentV3Press;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto run = rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    rig.Hold(true);
+    Check(!rig.Adjust(Action::Remake), "the remake starts");
+
+    const auto answer = rig.session->ResultAdjust();
+    Check(CheckWpdAgentV3ResultAdjust(answer) == nullptr && answer.status == WpdAgentV3ResultAdjustStatus::Remaking &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{} && answer.rows.size() == 2U && answer.rows[0] == say::HeadingText() &&
+        answer.rows[1].starts_with(say::RemakingReasonText()), "the answer says the remake runs and allows nothing");
+
+    const auto state_variant = rig.session->State();
+    const auto* state = std::get_if<WpdAgentV3StatePayload>(&state_variant);
+    Check(state != nullptr && state->presses.size() == kWpdAgentV3Presses.size(), "the state during a remake keeps the rules of the client");
+    Check(state->capture.result && state->capture.result->run_id == run, "the shown result stays while it is made again");
+    for (const auto& row : state->presses) {
+        if (row.press == Press::StartLive) {
+            Check(!row.allowed && row.reason == "ライブを開始できません", "StartLive keeps the live view's own row");
+        } else if (row.press == Press::StopLive || row.press == Press::StepPosition) {
+            Check(row.allowed, "StopLive and the live hand step keep the live view's own rows");
+        } else if (row.press == Press::CapturePair) {
+            Check(!row.allowed && !row.reason.empty(), "a capture waits for the remake");
+        } else if (row.press != Press::ReturnToAutomatic) {
+            Check(!row.allowed && row.reason == say::RemakingReasonText(), "every other press says the remake runs");
+        }
+    }
+    for (const auto press : {Press::ReleaseCameraHold, Press::ApproveCaptureSettings, Press::AutoFocus, Press::FocusNear, Press::FocusFar,
+             Press::AutoAdjust, Press::PrepareRecordingDestination, Press::CapturePair}) {
+        Check(rig.PressOnly(press) == Code::CaptureRunning, "a press that would use the cameras or the result waits for the remake");
+    }
+    Check(rig.Adjust(Action::Step) == Code::CaptureRunning && rig.Adjust(Action::Reset) == Code::CaptureRunning,
+        "the result screen's own buttons wait for the remake");
+
+    // Live stops and starts again while the remake runs.
+    const auto stops = rig.counts.stops;
+    const auto starts = rig.counts.starts;
+    Check(!rig.PressOnly(Press::StopLive) && rig.counts.stops == stops + 1U, "Live can be stopped during a remake");
+    rig.session->Tick();
+    Check(!rig.PressOnly(Press::StartLive) && rig.counts.starts == starts + 1U, "Live can be started during a remake");
+
+    rig.Hold(false);
+    const auto done = rig.Settle();
+    Check(done.revision == 2U && done.status == WpdAgentV3ResultAdjustStatus::Idle && done.allowed.step, "the remake ends and version 2 is shown");
+    const auto after = rig.session->State();
+    const auto* ended = std::get_if<WpdAgentV3StatePayload>(&after);
+    Check(ended != nullptr && std::ranges::any_of(ended->presses, [](const auto& row) {
+        return row.press == Press::ReleaseCameraHold || row.press == Press::AutoAdjust;
+    }), "the state after the remake is the ordinary one again");
+}
+
+// A remake needs the condition the capture composed with: none drawn refuses it for now; another one refuses it for good (the screen says
+// so and offers nothing more). No folder and no record is made either way.
+void ResultRemakeRefusesAnotherCondition() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    const auto run = rig.RunPath();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+
+    rig.in_force.reset();
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady, "with no condition drawn a remake is refused");
+    auto answer = rig.Settle();
+    Check(answer.available && answer.allowed.remake, "a condition that is not drawn yet refuses for now only");
+
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && rig.Logged("reason=condition_changed"),
+        "with another condition drawn a remake is refused");
+    answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{} &&
+        answer.revision == 1U, "the screen says the calibration changed and offers nothing");
+    rig.in_force = rig.condition;
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && !rig.session->ResultAdjust().available,
+        "the condition of the capture drawn again does not bring the offer back");
+    Check(!fs::exists(run / "review-r0002") && !fs::exists(run / "state"), "a refused remake makes no folder and no record");
+}
+
+// The next capture's result replaces the hand adjustment: its own root, nothing entered, version 1. A capture with no root is not offered.
+void NextCaptureReplacesTheHandAdjustment() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Source = m2::ConfirmedPositionSource;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto first = rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    Check(!rig.Adjust(Action::Remake), "version 2 is made");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+
+    // The next capture was given a position set by hand: its root is that position's base and count.
+    m2::RegisteredMapping hand_base = rig.base;
+    hand_base.pose.ty_mm += 0.25;
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, 0, 0}, Source::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{2, 0, 0}).mapping;
+    given.source = Source::manual;
+    given.base_source = Source::fixed_condition;
+    given.manual_entered = m2::HandCounts{2, 0, 0};
+    given.serial = 6;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    const auto second = rig.Capture();
+    auto answer = rig.Settle();
+    Check(second != first && answer.run_id == second && answer.revision == 1U && answer.entered == say::EnteredText({}) &&
+        answer.rows == std::vector{say::HeadingText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false},
+        "the next capture starts from its own root with nothing entered");
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->run_id == second && !shown->revision, "the next capture's own composite is version 1");
+    Check(!fs::exists(rig.RunPath() / "review-r0002"), "the new run has no version of its own yet");
+
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step on the hand root is taken");
+    (void)rig.Settle();
+    Check(!rig.Adjust(Action::Remake), "version 2 of the second run is made");
+    Check(rig.Settle().revision == 2U, "version 2 of the second run is shown");
+    {
+        const std::lock_guard lock(rig.mutex);
+        const auto& position = rig.positions.back();
+        Check(position.source == Source::manual && position.base_source == Source::fixed_condition &&
+            position.manual_entered == m2::AddHandCounts(m2::HandCounts{2, 0, 0}, fine) && position.serial == 6U &&
+            position.condition_sha256 == rig.condition.sha256, "the hand amount is counted from the capture's own count");
+    }
+
+    // A capture that leaves no root: the composite is not offered and a step is refused.
+    rig.next_root.reset();
+    rig.next_given.reset();
+    (void)rig.Capture();
+    answer = rig.Settle();
+    Check(!answer.available && answer.revision == 1U && answer.rows == std::vector{say::NotOfferedText()},
+        "a composite without a root is not offered and says so");
+    Check(rig.Adjust(Action::Step) == Code::CompositeNotReady, "a step on a composite that is not offered is refused");
+}
+
+// resultAdjust is an optional part: answered when the session was given the check of a hand step, and an unknown operation otherwise.
+void ResultAdjustIsAnOptionalPart() {
+    for (const bool with_checker : {true, false}) {
+        AdjustRig rig(with_checker);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        WpdAgentV3Request request;
+        request.request_id = "test-result-adjust";
+        request.operation = WpdAgentV3Operation::ResultAdjust;
+        const auto response = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        if (with_checker) {
+            Check(rig.session->SupportsResultAdjust() && response.find("\"ResultAdjust\"") != std::string::npos &&
+                response.find("\"available\":false") != std::string::npos, "resultAdjust is answered with the check of a hand step");
+        } else {
+            Check(!rig.session->SupportsResultAdjust() && response.find("UnsupportedOperation") != std::string::npos &&
+                response.find("\"available\"") == std::string::npos, "resultAdjust is an unknown operation without it");
+        }
+    }
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -2099,6 +2837,13 @@ int main() {
         OneCameraStartsOnlyWithAValidTargetAndRun();
         OneCameraFinishLeavesThePositionAlone();
         PairEntranceRefusesTheOneCameraPurpose();
+        ResultRootFollowsTheCapturesPosition();
+        ResultStepKeepsTheAmountWhenRefused();
+        ResultRemakeWritesOnlyItsOwnVersion();
+        ResultRemakeHoldsOnlyWhatItMust();
+        ResultRemakeRefusesAnotherCondition();
+        NextCaptureReplacesTheHandAdjustment();
+        ResultAdjustIsAnOptionalPart();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

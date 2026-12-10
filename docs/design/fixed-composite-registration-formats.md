@@ -572,6 +572,44 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 `m2_capture_registration_contracts`（`ReportV11`）: 12 個の行のそれぞれの往復（書き手の文が、試験の組み立て関数 `ReportV11MembersJson` の独立した文と同じ位置に同じ字で入る、読み戻してビットで同じ）、v8・v9・v10 の文が今までどおり読める、v11 と v10 の schema の取り違えを断る、v8・v9・v10 の書き手が v11 の記録を断る、上の確かめの名前ごとの拒否（書き手と読み手の両方）。`m2_fixed_composite_registration_text_contracts`: 文。`still_review_registration_contracts`: 保存した報告を開く側が v11 を開く。
 
+### 4.16 結果の画面からの作り直しの版と意図の記録（#445）
+
+撮影用アプリの結果の画面で位置を手で直し、保存した 2 枚の写真から合成を作り直した版の置き場所と、版ごとの意図の記録。設計 11.19 の #445 の段落、`docs/WPD_STILL_REVIEW.md` の「結果の画面での作り直し」と組で読む。※未実装: 作り直しの流れはまだ作業中で、この節は作業中の実装（`wpd_camera_agent_v3_capture_job.hpp`・`wpd_camera_agent_v3_session.hpp`）から書いた。
+
+#### 4.16.1 版のフォルダと報告
+
+- 置き場所: run の下の `review-rNNNN/uncalibrated-review.{jpg,json}`。`NNNN` は 4 桁で `0002`〜`0999`（`record_store::ReviewRevisionNumber`）。版 1 は撮影の合成の `review/` で、作り直しは版 1 と前の版を書き換えない。フォルダは排他で作る（既に有れば作り直さない）
+- 報告は v11（4.15）のまま。版を表す欄は足さない（スキーマは変えない）。版の番号はフォルダの名前だけが持つ
+- `confirmedPosition`: 手で入れた量の合計（版 1 の位置が持っていた量 + 結果の画面で入れた量）が 0 でなければ、`source` は `manual`、`baseSource` は元の位置の出どころ、`manualEntered` は合計。合計が 0 なら、元の位置の `pose`・`surface` と出どころをそのまま書き、`baseSource` と `manualEntered` は null（4.13.1 の「合計が 0 に戻った位置は手で直した位置ではない」と同じ）。`serial` は撮影に渡された位置の通し番号（無ければ 0）、`conditionSha256` は親の報告の条件の物
+- 警告と文は 4.13〜4.15 の導き方のまま（作り直しのための符号は足さない）
+- `timeBudget`（4.11）の意味は作り直した版で変わる。段 1〜3 の 4 つ（`coarse`・`fine-and-fit`・`parallax`・`fold-refit`）の `plannedStages`／`skipped` は、親の報告から写した物（最初の撮影でその段が走ったか、落とされたか）。残りの 3 つ（`wide-search-diagnostic`・`band-measurement`・`gate`）は、作り直しの時に、［作り直す］を押した時刻から 180 秒の残りで計画し直した物。7 つの段が 1 回ずつ 5.4 の順に入る事は v11 と同じ
+
+#### 4.16.2 意図の記録（`state/revision-NNNN.json`、`a0.wpd-result-revision.v1`）
+
+版のフォルダと一緒に、合成を作る前に排他で書く（`WpdAgentRevisionIntentText`）。Agent はこの記録を読まない（何を作り直そうとしたかを後から人と道具が見るための記録）。書けなかった時は作り直さず、結果の画面は失敗を出す。
+
+UTF-8、改行なし、欄はこの順。
+
+```json
+{"schema":"a0.wpd-result-revision.v1","runId":"<runId>","revision":2,"shownRevision":1,"prior":{"path":"review/uncalibrated-review.json","sha256":"<64 桁>"},"conditionSha256":"<64 桁>","root":{"kind":"confirmed","baseSource":"auto-button","pose":{"rxDeg":0,"ryDeg":0,"rzDeg":0,"txMm":0,"tyMm":0,"tzPercent":0},"surface":{"h0Mm":0,"slopeX":0,"slopeY":0}},"counts":{"root":{"seamDx":0,"seamDy":0,"rotation":0},"delta":{"seamDx":1,"seamDy":0,"rotation":0},"total":{"seamDx":1,"seamDy":0,"rotation":0}}}
+```
+
+（数は例の値）
+
+| 欄 | 型 | 中身 |
+|---|---|---|
+| `schema` | 文字列 | `a0.wpd-result-revision.v1` |
+| `runId` | 文字列 | 撮影の run ID |
+| `revision` | 整数 | この版の番号（2〜999） |
+| `shownRevision` | 整数 | ［作り直す］を押した時に画面に出ていた版（版 1 なら 1） |
+| `prior` | `{path, sha256}` | 親の報告。`path` はいつも `review/uncalibrated-review.json`、`sha256` はその SHA-256（64 桁の小文字 16 進） |
+| `conditionSha256` | 文字列 | 条件のファイルの SHA-256 |
+| `root.kind` | 符号 | 手で入れる量の起点。`photo-corrected`（撮影が写真で位置を直した）／`hand`（撮影に手で直した位置が渡された）／`confirmed`（手で直していない位置が渡され、それで合成した）／`condition`（条件の位置で合成した。段 G4） |
+| `root.baseSource` | 符号 | 起点の出どころ。`fixed-condition`／`auto-start`／`auto-button`／`after-capture`（4.13.1 の `source` の語。`manual` は入らない） |
+| `root.pose` | `{rxDeg, ryDeg, rzDeg, txMm, tyMm, tzPercent}` | 起点の姿勢。数は 2 節の書き方（`FormatRecordNumber`） |
+| `root.surface` | `{h0Mm, slopeX, slopeY}` | 起点の紙面（層 2 は無い）。数は同上 |
+| `counts.root`・`counts.delta`・`counts.total` | `{seamDx, seamDy, rotation}` の整数 | 起点が持っていた手の量、結果の画面で入れた量、その和。単位は最小の刻みの数（4.13.1 の `manualEntered` と同じ刻み） |
+
 ## 5. 符号
 
 ### 5.1 警告の符号（`code`）と `class`・`remedy`

@@ -135,8 +135,17 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.CaptureOne => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, cancellationToken),
             WpdV3Press.MoveAfAreaJoined => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(JoinedAfAreaPressForCalls, cancellationToken),
             WpdV3Press.FocusAfterJoinedMove => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(cancellationToken),
+            WpdV3Press.AdjustResult => ((IWpdResultAdjustClient)client).AdjustResultAsync(AdjustResultPressForCalls, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
+
+    // A press of the hand adjustment of the result screen that the client accepts.
+    private static readonly WpdV3AdjustResultPress AdjustResultPressForCalls = new()
+    {
+        Action = WpdV3ResultAdjustAction.Reset,
+        RunId = "run-111-1",
+        SeenAdjustSerial = 0,
+    };
 
     // A click on the joined picture that the client accepts.
     private static readonly WpdV3AfAreaJoinedPress JoinedAfAreaPressForCalls = new()

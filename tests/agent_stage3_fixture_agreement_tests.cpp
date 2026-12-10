@@ -49,8 +49,9 @@ const std::string kRegistration(64, 'a');
 const std::string kNewRegistration(64, 'b');
 
 // The live fixtures whose focus rows the state does not decide (the README of the fixtures says why).
-constexpr std::array<std::string_view, 10> kUndecidedLiveFocusRows{
-    "state-capture-composite.response.json", "state-capture-composite-unmeasured.response.json",
+constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+    "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
+    "state-capture-composite-unmeasured.response.json",
     "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
     "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
@@ -259,6 +260,8 @@ void CompareResult(Agreement& agree, const WpdAgentV3Result& actual, const WpdAg
         agree.Same(at + ".bytes", actual.images[index].bytes, expected.images[index].bytes);
     }
     agree.Same("capture.result.seamColumn", actual.seam_column, expected.seam_column);
+    // The version of a composite remade from the saved photos (#445): there only from version 2 on.
+    agree.Same("capture.result.revision", actual.revision, expected.revision);
 }
 
 void CompareState(const std::string& name, const WpdAgentV3StatePayload& actual, const WpdAgentV3StatePayload& expected) {
@@ -733,6 +736,8 @@ void AgreeCaptures() {
 
     const std::vector<CaptureCase> cases{
         {"state-capture-composite.response.json", cleared},
+        // A composite remade from the saved photos (#445): the session passes the result's version and its row on as they came.
+        {"state-capture-composite-revision.response.json", cleared},
         {"state-capture-composite-unmeasured.response.json", cleared},
         {"state-capture-composite-warning.response.json", cleared},
         {"state-capture-corrected.response.json", cleared},

@@ -33,7 +33,7 @@
 - `hello` の `pressRefusals` は、`code` ごとの断りの文の表。画面は `code` でこの表を引いて出す
 - 撮影が終わった時、`cameraSide` が `complete` で止めが無い組はライブが戻っている（`state-capture-composite` ほか）。期限・失敗・結果が分からない・シャッターを送らなかった・止めが立った組はライブが止まったまま
 - `result.warnings` は配列。`state-capture-composite-warning` は 3 つ重なる（継ぎ目の 2 つと、位置合わせの `camera-tilt`）。合成が作れなかった理由は警告にせず、`result.rows` に書く（`state-capture-originals-only`）。ゲートが測れなかった合成は `gate.maxPx` が `null` で、警告と出力の選びが出る（`state-capture-composite-unmeasured`）。`record.photoCorrection` は写真からの直しの判定の符号（12 個）と同じ綴り。合成の無い結果の `record.gate`・`record.tolerance`・`seamColumn` は `null`
-- 合成の画像を持つ結果（`kind` が `composite`。`state-capture-composite`・`-composite-held`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-deadline`・`-kept-by-hand`）は、`result.rows` の 2 番目（結果の文の次）に種類 `unconfirmed` の行を 1 つ持つ。文はライブの帯の先頭の行と同じ「未確認　この合成はまだ確かめていません（校正が正式ではありません）」で、Agent の撮影の係が書く（`AddComposite`）。合成の画像を持たない結果（`originalsOnly`・`none`）には無い
+- 合成の画像を持つ結果（`kind` が `composite`。`state-capture-composite`・`-composite-held`・`-composite-revision`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-deadline`・`-kept-by-hand`）は、`result.rows` の 2 番目（結果の文の次）に種類 `unconfirmed` の行を 1 つ持つ。文はライブの帯の先頭の行と同じ「未確認　正式の校正がまだ無いため、品質の保証には使えません」で、Agent の撮影の係が書く（`AddComposite`）。合成の画像を持たない結果（`originalsOnly`・`none`）には無い
 - `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）と、［自動調整］で映像から合わせた位置 `auto-button`（`state-live-auto-adjusted`）
 - 押下 `AutoAdjust`（［自動調整］）は `pressId` と `seenSerial` だけを持つ（`press-auto-adjust`）。断る符号は `liveNotRunning`・`captureRunning`・`autoAdjustUnavailable`（`refuse-auto-adjust-live-not-running`・`refuse-auto-adjust-unavailable`）。受けた答えは推定の結果ではなく、進み具合と結果は `composite.rows` が言う
 - 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
@@ -70,11 +70,11 @@
 試験:
 
 - `tests/capture_stage_text_tests.cpp`（`capture_stage_text_contracts`）: 見本の状態からセッションと同じ順で文の表を引き、段 3 のセッションが書く欄を比べる。段 2 のセッションが書く押下の行と、下の「決まらない」`focus` の行は数えて、比べない
-- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。30 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
+- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。31 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
 
 比べていない所（※決まらない）:
 
-- ライブ中に断る `focus` の行（`state-live`・`-live-manual`・`-live-settings-pending`、`state-capture-composite`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-kept-by-hand`・`-no-condition`・`-originals-only` の 10 本）: フォーカスを組み込んでいない Agent（既定）は「この版ではピント合わせを使えません」、組み込んだ Agent はカメラごとのフォーカスの設定・順番・lease で文が決まり、見本の状態からは決まらない。`focusUnavailable` の文を置いたまま
+- ライブ中に断る `focus` の行（`state-live`・`-live-manual`・`-live-settings-pending`、`state-capture-composite`・`-composite-revision`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-kept-by-hand`・`-no-condition`・`-originals-only` の 11 本）: フォーカスを組み込んでいない Agent（既定）は「この版ではピント合わせを使えません」、組み込んだ Agent はカメラごとのフォーカスの設定・順番・lease で文が決まり、見本の状態からは決まらない。`focusUnavailable` の文を置いたまま
 - `composite` の行（段 2）: 合成の条件を読んだか、位置の出来事、手の刻みの知らせで決まり、見本の状態からは決まらない。「撮影の途中です」「つないだ映像は、ライブを始めると出ます」「つないだ映像はまだ出ていません（ライブを始めてください）」「つないだ映像は出せません（合成の条件が読めません）」「位置: 前の撮影の写真から直した位置」と、`seamStill` の「最後の撮影…」は、C++ のどこにも無い文
 - `level` の `photoTilt.text`（`state-live`・`-live-ready`）: C++（`grid_sheet_tilt_display.hpp` の `MatTiltTextOf`）は「傾き: …」の形で、見本の「写真で測った傾き: 左右 … / 前後 …」と形が違う。見本の数から C++ の文は決まらない
 - `capture.result` の行と警告（撮影の係）: 見本の数（継ぎ目のずれなど）から作る文で、C++ の撮影の係とはまだ突き合わせていない。`DescribeResult` の行と、合成の画像を持つ結果の `unconfirmed` の行（ある結果とない結果）を `capture_stage_text_tests` が比べる
@@ -251,3 +251,32 @@
 - 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
 - 押下の欄は `cameraAlias`・`seenSerial` の順（`pressId` の後）。画面は、押した時に見ていた画像の番号だけを送る
 - 結果の `oneCamera` は最後の欄。無い結果は、今までと同じに読み書きする（`state-capture-originals-only` などの見本が証拠）
+
+## 結果の画面の手直し（任意。#445）
+
+操作 `resultAdjust`・押下 `AdjustResult`・状態の結果の欄 `revision` の見本。結果の画面で位置を手で直し、保存した 2 枚の写真から合成を作り直す。`index.json` の `cases` には入れず、別の節 `resultAdjust` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `result-adjust` で始め、状態の見本だけ `state-capture-composite-revision`。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。
+
+| 見本 | 状態 |
+| --- | --- |
+| `result-adjust-idle` | 結果あり（`runId`・版 1）。手直しを出せる。入れた量があり、矢印・戻す・作り直しの 3 つとも押せる |
+| `result-adjust-checking` | 押した矢印を確かめている間。`rows` に「確かめています」の文があり、どれも押せない |
+| `result-adjust-remaking` | 作り直している間（`status` が `remaking`）。どれも押せない |
+| `result-adjust-failed` | 作り直しに失敗した後（`status` が `failed`）。入れた量はそのまま、3 つとも押せる |
+| `result-adjust-not-offered`・`-condition-changed` | 手直しの対象外の合成、条件が撮影の時と違う合成（`available` が偽。理由の文が 1 行あり、どれも押せない） |
+| `result-adjust-no-result` | 結果が無い。`runId` と `revision` が null、`rows` は空、どれも押せない |
+| `result-adjust-revision` | 版 2 を出している。入れた量は作り直した時のまま（作り直しは押せない） |
+| `result-adjust-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `result-adjust-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `result-adjust-press-step`・`-press-reset`・`-press-remake`・`-press-step-corner` | 受けた押下（欄をそのまま返す）。矢印は `direction` と `size` を持ち、戻すと作り直しは持たない。最後の 1 つは通し番号の最大（2^31 - 1）と最大の長さの run |
+| `result-adjust-refuse-*`（`capture-running`・`seen-serial-changed`・`composite-not-ready`） | 押下の断り（`PressNotAllowed` と、既存の 3 つの符号） |
+| `result-adjust-refuse-unknown-action` | `action` が 3 つのどれでもない押下（`UnknownPress`） |
+| `result-adjust-refuse-unexpected-field-*` | `action` の無い押下、戻すのに `direction` と `size` を持つ押下（`UnexpectedField`） |
+| `result-adjust-refuse-invalid-field-type-*` | run の形が違う、通し番号が負（`InvalidFieldType`） |
+| `result-adjust-refuse-unknown-direction`・`-unknown-step-size`・`-invalid-press-id` | 表に無い方向、表に無い大きさ、書式の違う `pressId` |
+| `result-adjust-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
+| `state-capture-composite-revision` | 状態。作り直した合成。結果の最後の欄が `revision`（2）で、行に kind `revision` がある |
+
+- 文は見本の文。本物の文は Agent が 1 度だけ作る（`result_adjust_text`）。見本は文の中身を決めない
+- 値は作り物（run、通し番号 3〜7）。`adjustSerial` は 0 から 2^31 - 1 まで、`revision` は 1 から 999 まで。状態の結果の `revision` は 2 以上の時だけ書く。版 1 と合成の無い結果には欄そのものが無い
+- 押下の欄の順は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`、矢印だけ続けて `direction`・`size`。量（px・度）は線に載せない
+- 答えの `allowed` が全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間

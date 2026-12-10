@@ -326,6 +326,14 @@ struct FixedCompositeConditionV2; // fixed_composite_condition_v2.hpp
 struct FixedCompositeProfileBinding; // fixed_composite_profile_common.hpp
 struct FixedCompositeConditionV3; // fixed_composite_condition_v3.hpp
 
+// The estimate stages (1 to 3) of the first composite of the same pair, copied instead of run again (#445). `report` is the
+// absolute path of that composite's report (<run>/review/uncalibrated-review.json); `report_sha256` is the SHA-256 of its bytes
+// (64 lower-case hex digits).
+struct PriorCaptureStages {
+    std::filesystem::path report;
+    std::string report_sha256;
+};
+
 struct StillReviewRequest {
     std::filesystem::path camera_a_original,camera_b_original,output_directory;
     std::string camera_a_sha256,camera_b_sha256,pair_id;
@@ -392,6 +400,9 @@ struct StillReviewRequest {
         bool live_takes_photo_correction{false};
     };
     std::optional<FixedCompositeRegistration> fixed_composite_registration;
+    // #445: set only for a remake from the saved photos. The writer then needs fixed_composite_registration with a
+    // confirmed_position, and refuses (std::invalid_argument) without them.
+    std::optional<PriorCaptureStages> prior_stages;
 };
 // Why a fixed composite could not be made for a capture. The writer throws it
 // before any output exists, so the caller knows that only the originals remain.

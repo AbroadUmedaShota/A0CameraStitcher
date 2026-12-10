@@ -12,6 +12,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
 
 #include <algorithm>
 #include <array>
@@ -297,6 +298,58 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
         return {};
     return tilt;
 }
+
+// ---- The hand adjustment of the result (#445) ----
+
+// The hand button of a direction of an AdjustResult step: the same as a StepPosition of the live view.
+[[nodiscard]] inline LiveHandButton ResultHandButtonOf(WpdAgentV2Direction direction) {
+    switch (direction) {
+    case WpdAgentV2Direction::Left: return LiveHandButton::left;
+    case WpdAgentV2Direction::Right: return LiveHandButton::right;
+    case WpdAgentV2Direction::Up: return LiveHandButton::up;
+    case WpdAgentV2Direction::Down: return LiveHandButton::down;
+    case WpdAgentV2Direction::RotateCcw: return LiveHandButton::turn_counter_clockwise;
+    case WpdAgentV2Direction::RotateCw: return LiveHandButton::turn_clockwise;
+    }
+    throw std::logic_error("unknown direction of a hand step");
+}
+
+// What the check of a hand step on the result screen said, in the words of a refused live hand step (for StepRefusedText). `total` is the sum
+// that was tried.
+[[nodiscard]] inline LiveHandResult ResultHandRefusalOf(const LiveHandCheck& check, const a0::m2::experimental::HandCounts& total) {
+    LiveHandResult result;
+    result.total = total;
+    switch (check.status) {
+    case LiveHandCheck::Status::accepted: result.outcome = LiveHandOutcome::accepted; break;
+    case LiveHandCheck::Status::refused_envelope:
+        result.outcome = LiveHandOutcome::refused_envelope;
+        result.exceeded = check.exceeded;
+        break;
+    case LiveHandCheck::Status::refused_cover:
+        result.outcome = LiveHandOutcome::refused_cover;
+        result.seam_covered = check.seam_covered;
+        result.output_covered = check.output_covered;
+        break;
+    case LiveHandCheck::Status::refused_unsolvable: result.outcome = LiveHandOutcome::refused_unsolvable; break;
+    case LiveHandCheck::Status::error:
+        result.outcome = LiveHandOutcome::refused_error;
+        result.detail = check.detail;
+        break;
+    }
+    return result;
+}
+
+// The words of the result screen for how a remake ended (never saved).
+[[nodiscard]] inline result_adjust_text::RemakeFailure RemakeFailureOf(WpdAgentRemakeEnd end) {
+    switch (end) {
+    case WpdAgentRemakeEnd::prior_changed: return result_adjust_text::RemakeFailure::prior_changed;
+    case WpdAgentRemakeEnd::composite_unavailable: return result_adjust_text::RemakeFailure::composite_unavailable;
+    case WpdAgentRemakeEnd::write_failed: return result_adjust_text::RemakeFailure::write_failed;
+    case WpdAgentRemakeEnd::saved:
+    case WpdAgentRemakeEnd::internal: return result_adjust_text::RemakeFailure::internal;
+    }
+    return result_adjust_text::RemakeFailure::internal;
+}
 } // namespace wpd_agent_v3_session_detail
 
 // What the move of the AF frame (#351, #426) came to for one MoveAfArea press, as the camera's own part says it (the AF parts are read by
@@ -394,6 +447,10 @@ struct WpdAgentStage3Boundaries {
     // afAreaMarks: request id and the aliases in the order of hello. It reads the headers that the cameras already hold and sends nothing,
     // so the session gives it no reason that holds the cameras back.
     std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&)> af_area_marks_answer;
+    // The check of a hand step on the result screen (#445), made from the condition that the capture composed with: the checks of a live hand
+    // step, through a cover gate of its own (not the live view's). Empty in an Agent that does not offer the hand adjustment of the result:
+    // the operation resultAdjust and the press AdjustResult are then not offered either. Nothing here reads or sends to a camera.
+    std::function<LiveHandChecker(const a0::m2::experimental::LoadedFixedCompositeConditionV3&)> result_hand_checker;
 };
 
 template<class Stage2Session>
@@ -419,6 +476,7 @@ public:
         // A focus press that ended gives the estimate its frames again (HoldEstimateForFocus).
         if (FocusConnected()) HoldEstimateForFocus(boundaries_.focus_busy(stage2_));
         AdvanceCapture();
+        AdvanceResultAdjust();
         AdvancePreparation();
         AdvanceSettingsWrite();
         AdvanceMatTilt();
@@ -482,6 +540,10 @@ public:
         // When the close was not confirmed, the host ends the process without running destructors and the wait is not made.
         mat_tilt_.Wait();
         if (CalibrationConnected()) boundaries_.recalibration.wait();
+        // The check of a hand step on the result screen and the remake of the result's composite read saved files and write the version's
+        // folder only, and never use a camera: they are waited for after the cameras are closed, with no budget of a camera (#445).
+        if (adjust_check_ && adjust_check_->worker.valid()) adjust_check_->worker.wait();
+        if (remake_ && remake_->worker.valid()) remake_->worker.wait();
     }
 
     std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State() {
@@ -555,6 +617,28 @@ public:
                 } else add(press, press != WpdAgentV3Press::StopLive ? std::optional{Code::CaptureRunning} :
                     CanStopCapture() ? std::nullopt : std::optional{Code::LiveNotRunning});
             }
+        } else if (RemakeRunning()) {
+            // The result's composite is made again from the saved photos (#445). No camera is used, so Live, the hand steps of the live view
+            // and ReturnToAutomatic keep their own rows; the capture row says the capture's refusal (CaptureRefusal: the holds first); every
+            // other row, the focus and AutoAdjust ones too, waits for the remake.
+            const auto remaking = result_adjust_text::RemakingReasonText();
+            for (const auto press : kWpdAgentV3Presses) {
+                if (press == WpdAgentV3Press::CapturePair) {
+                    state.presses.push_back({press, !capture, std::string(capture_reason)});
+                } else if (press == WpdAgentV3Press::ReturnToAutomatic) {
+                    add(press, ReturnRefusal(*live, state.placement));
+                } else if (press == WpdAgentV3Press::StartLive || press == WpdAgentV3Press::StopLive ||
+                    press == WpdAgentV3Press::StepPosition) {
+                    const auto own = std::ranges::find_if(live->presses, [press](const auto& item) {
+                        return static_cast<WpdAgentV3Press>(item.press) == press;
+                    });
+                    if (own == live->presses.end() || (LiveRestartBlocked() && press == WpdAgentV3Press::StartLive))
+                        state.presses.push_back({press, false, remaking});
+                    else state.presses.push_back({press, own->allowed, own->reason});
+                } else {
+                    state.presses.push_back({press, false, remaking});
+                }
+            }
         } else if (calibration_hold) {
             // StopLive keeps the rule of v3 (stage 2's own row); every other row says the calibration's sentence.
             for (const auto press : kWpdAgentV3Presses) {
@@ -588,7 +672,7 @@ public:
         const bool write_blocked = FocusConnected() && !capture_ && pair_live && SettingsWriteBlocked();
         for (const auto& camera : state.cameras) state.focus.push_back(FocusRow(camera, pair_live, write_blocked));
         // The capture and the recording destination branches above already wrote the whole fixed table.
-        if (!capture_ && !calibration_hold && !PreparationBlocksControls() && !SettingsBusy()) {
+        if (!capture_ && !calibration_hold && !PreparationBlocksControls() && !SettingsBusy() && !RemakeRunning()) {
             for (const auto press : {WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar}) {
                 const bool allowed = std::ranges::any_of(state.focus, [press](const auto& row) { return FocusAction(row, press).allowed; });
                 add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
@@ -690,6 +774,51 @@ public:
         return *seam_view_;
     }
 
+    // The optional resultAdjust (#445): on when the session can capture a pair (the still capture boundary is connected) and was given the
+    // check of a hand step on the result screen.
+    bool SupportsResultAdjust() const noexcept {
+        return CaptureConnected() && static_cast<bool>(boundaries_.result_hand_checker);
+    }
+
+    // The answer to resultAdjust for the result that State shows: whether its composite can be adjusted by hand and made again from the saved
+    // photos, what was entered, how the last check or remake went, and which buttons can be pressed. Reads no file and no camera.
+    WpdAgentV3ResultAdjust ResultAdjust() {
+        if (!SupportsResultAdjust()) throw std::runtime_error("the hand adjustment of the result is unavailable");
+        namespace say = result_adjust_text;
+        WpdAgentV3ResultAdjust answer;
+        answer.adjust_serial = adjust_serial_;
+        if (capture_ || !capture_result_) return answer;
+        answer.run_id = capture_result_->run_id;
+        answer.revision = capture_result_->revision.value_or(1U);
+        switch (AdjustOffer()) {
+        case AdjustOffered::no_composite: return answer;
+        case AdjustOffered::not_offered:
+            answer.rows.push_back(say::NotOfferedText());
+            return answer;
+        case AdjustOffered::condition_changed:
+            answer.rows.push_back(say::ConditionChangedText());
+            return answer;
+        case AdjustOffered::offered: break;
+        }
+        const auto& adjust = *result_adjust_;
+        answer.available = true;
+        answer.status = adjust.status;
+        answer.entered = say::EnteredText(adjust.delta);
+        answer.rows.push_back(say::HeadingText());
+        if (remake_) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(WpdAgentStillClock::now() - remake_->started).count();
+            answer.rows.push_back(say::RemakingText(static_cast<std::uint32_t>(std::clamp<long long>(elapsed, 0, 999999))));
+        } else if (adjust_check_) {
+            answer.rows.push_back(say::CheckingText());
+        } else if (adjust.status == WpdAgentV3ResultAdjustStatus::Failed && adjust.failure) {
+            answer.rows.push_back(say::RemakeFailedText(*adjust.failure));
+        } else if (adjust.step_refusal) {
+            answer.rows.push_back(say::StepRefusedText(*adjust.step_refusal));
+        }
+        answer.allowed = AdjustAllowed();
+        return answer;
+    }
+
     WpdAgentV3RecordingDestinationPreparation RecordingDestinationPreparation() {
         using Status = WpdAgentV3RecordingDestinationPreparationStatus;
         using wpd_agent_v3_session_detail::PreparationResultText;
@@ -759,6 +888,7 @@ public:
         using Code = WpdAgentV3PressCode;
         if (request.press == Press::Recalibration) return PressRecalibration(request);
         if (request.press == Press::CameraSettings) return PressCameraSettings(request);
+        if (request.press == Press::AdjustResult) return PressAdjustResult(request);
         if (PreparationBlocksControls()) {
             if (request.press == Press::PrepareRecordingDestination && preparation_worker_.valid()) return Code::CaptureRunning;
             if (request.press == Press::StopLive) return Code::LiveNotRunning;
@@ -770,6 +900,11 @@ public:
             capture_->control->stop_requested.store(true);
             return std::nullopt;
         }
+        // A remake of the result's composite from the saved photos (#445) uses no camera: Live, the hand steps of the live view and
+        // ReturnToAutomatic are judged as always, and CapturePair by CaptureRefusal (the holds first); every other press waits for it.
+        if (RemakeRunning() && request.press != Press::StartLive && request.press != Press::StopLive &&
+            request.press != Press::StepPosition && request.press != Press::ReturnToAutomatic && request.press != Press::CapturePair)
+            return Code::CaptureRunning;
         // The calibration, while it is open, may refuse the press in its kind (R0 §3.3). An Agent without it refuses nothing here.
         if (const auto refusal = CalibrationRefusalFor(CalibrationKindOf(request.press))) return refusal->code;
         if (SettingsBusy()) return SettingsBusyRefusal(request.press);
@@ -947,7 +1082,7 @@ public:
         }
         const bool preparation = PreparationBlocksControls();
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
-        facts.capture_running = capture_.has_value() || capture_close_unconfirmed_ || preparation;
+        facts.capture_running = capture_.has_value() || capture_close_unconfirmed_ || preparation || RemakeRunning();
         facts.live_running = !capture_close_unconfirmed_ && !preparation && Live(*live);
         facts.composite_ready = !focus_busy && CaptureReady(*live, placement, facts.live_running, CaptureKind::pair);
         facts.hold_record_unreadable = !holds.holds_readable;
@@ -963,7 +1098,7 @@ public:
     [[nodiscard]] std::optional<WpdAgentV3PressCode> BeginCalibrationCapture(WpdAgentCapturePurpose purpose) {
         if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing)
             throw std::logic_error("a calibration shot has the purpose of one of the two shots");
-        if (capture_) return Code::CaptureRunning;
+        if (capture_ || RemakeRunning()) return Code::CaptureRunning;
         // Only an Agent with the recalibration takes a calibration shot (the standard Agent never reaches freeze_calibration_capture).
         if (!CalibrationConnected() || !boundaries_.freeze_calibration_capture) return Code::CompositeNotReady;
         const auto base = stage2_.State();
@@ -977,6 +1112,7 @@ public:
         // The result before this shot is cleared when the shot is accepted; a refusal leaves it as it was.
         auto previous_result = std::move(capture_result_);
         const auto previous_purpose = result_purpose_;
+        auto previous_adjust = std::move(result_adjust_);
         ClearCaptureResult();
         calibration_shot_.reset();
         calibration_shot_rows_.clear();
@@ -984,6 +1120,7 @@ public:
         if (refused) {
             capture_result_ = std::move(previous_result);
             result_purpose_ = previous_purpose;
+            ReplaceResultAdjust(std::move(previous_adjust));
         }
         return refused;
     }
@@ -1017,10 +1154,12 @@ public:
         capture_result_ = std::move(result);
         result_purpose_ = purpose;
         seam_view_ = std::move(seam_view);
+        ReplaceResultAdjust(std::nullopt);
     }
     void ClearCaptureResult() {
         capture_result_.reset();
         result_purpose_.reset();
+        ReplaceResultAdjust(std::nullopt);
     }
 
     // The stage 2 session, for the stage 4 session that composes this one (the condition in force, the position runtime). Not a way around
@@ -1163,6 +1302,7 @@ private:
         std::string reason;
         if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
         else if (capture_) reason = said(Why::CaptureRunning);
+        else if (RemakeRunning()) reason = result_adjust_text::RemakingReasonText();
         else if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other)) reason = refusal->sentence;
         else if (SettingsBusy()) reason = boundaries_.settings_write.busy_text();
         else if (capture_close_unconfirmed_ || !Live(live)) reason = said(Why::LiveStopped);
@@ -1192,6 +1332,7 @@ private:
         std::string reason;
         if (capture_) reason = said(Why::CaptureRunning);
         else if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
+        else if (RemakeRunning()) reason = result_adjust_text::RemakingReasonText();
         else if (capture_close_unconfirmed_ || !live_pair) reason = said(Why::LiveStopped);
         else if (write_blocked) reason = said(Why::SettingsWriteUnconfirmed);
         else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = said(Why::WaitingForFrame);
@@ -1252,7 +1393,7 @@ private:
         conditions.closing = settings_stopping_;
         // A recording destination preparation holds both cameras as a capture does, and every press of the settings screen is refused meanwhile
         // (PressCameraSettings): the screen is told the same, so that the control that closes its panel is not offered while it would be refused.
-        conditions.capture_running = capture_.has_value() || PreparationBlocksControls();
+        conditions.capture_running = capture_.has_value() || PreparationBlocksControls() || RemakeRunning();
         conditions.capture_failed = LiveRestartBlocked();
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
@@ -1265,7 +1406,7 @@ private:
         // An open calibration holds the cameras from the settings screen in every phase but idle (R0 §3.3: CameraSettings is a press that
         // holds the cameras).
         const bool calibrating = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras).has_value();
-        conditions.ready = closed && !capture_ && !LiveRestartBlocked() && !PreparationBlocksControls() && !focus_busy && !calibrating &&
+        conditions.ready = closed && !capture_ && !RemakeRunning() && !LiveRestartBlocked() && !PreparationBlocksControls() && !focus_busy && !calibrating &&
             !settings_stopping_ && boundaries_.settings_write.lifetime_permits(kWpdAgentStillCloseBudget);
         return conditions;
     }
@@ -1299,6 +1440,8 @@ private:
         if (!SupportsCameraSettings()) throw std::runtime_error("camera settings are unavailable");
         // A recording destination preparation owns both cameras (or could not close them): the settings screen is not used meanwhile.
         if (PreparationBlocksControls()) return Code::LiveRunning;
+        // A remake of the result's composite (#445): the settings screen waits for it.
+        if (RemakeRunning()) return Code::CaptureRunning;
         // An open calibration refuses the settings screen with captureRunning. Only the code goes on the pipe: no field carries the
         // calibration's sentence, and the app shows the sentence of hello's refusal table for the code.
         if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return refusal->code;
@@ -1341,7 +1484,8 @@ private:
         case WpdAgentV3Press::MoveAfAreaJoined:
         case WpdAgentV3Press::FocusAfterJoinedMove:
         case WpdAgentV3Press::Recalibration:
-        case WpdAgentV3Press::CaptureOne: return Kind::other;
+        case WpdAgentV3Press::CaptureOne:
+        case WpdAgentV3Press::AdjustResult: return Kind::other;
         }
         return Kind::other;
     }
@@ -1423,6 +1567,8 @@ private:
         if (!CalibrationConnected()) throw std::runtime_error("the calibration is unavailable");
         if (PreparationBlocksControls()) return Code::CaptureRunning;
         if (capture_ && !IsCalibrationCapture(capture_->purpose)) return Code::CaptureRunning;
+        // A remake of the result's composite (#445): every action of the calibration waits for it.
+        if (RemakeRunning()) return Code::CaptureRunning;
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const auto end = boundaries_.recalibration.press(request, RecalibrationFacts(),
             [this](WpdAgentCapturePurpose purpose) { return BeginCalibrationCapture(purpose); });
@@ -1491,12 +1637,16 @@ private:
         if (say.refusal == Code::CompositeNotReady) {
             if (const auto running = RunningFocusText(state)) say.reason = *running;
         }
+        // A remake of the result's composite (#445) keeps the capture away with captureRunning; the reason says what runs.
+        if (say.refusal == Code::CaptureRunning && RemakeRunning()) say.reason = result_adjust_text::RemakingReasonText();
         return say;
     }
 
     // Whether a press of CaptureOne would be taken now, with the code and the sentence. Built from CaptureRefusal with the kind one_camera
     // (the function that Press calls for the press) and from the calibration's hold, as `capture.allowed` of the state is for a pair capture.
     WpdAgentV3CaptureAllowed CaptureOneVerdict() {
+        // A remake of the result's composite (#445): the capture of one camera waits for it, as Press says.
+        if (!capture_ && RemakeRunning()) return {false, std::optional<Code>{Code::CaptureRunning}, result_adjust_text::RemakingReasonText()};
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) throw std::runtime_error("camera state cannot be read");
@@ -1511,6 +1661,13 @@ private:
     std::optional<Code> CaptureRefusal(const WpdAgentV2StatePayload& state, const CameraHolds& holds, std::uint32_t serial,
         const WpdAgentV3Placement& placement, CaptureKind kind) {
         if (capture_) return Code::CaptureRunning;
+        // A remake of the result's composite (#445): no capture begins until it ends. The holds are said first, as for a capture that is not
+        // running (the capture's status stays ended meanwhile).
+        if (RemakeRunning()) {
+            if (!holds.holds_readable) return Code::HoldRecordUnreadable;
+            if (!holds.holds.empty()) return Code::CameraHold;
+            return Code::CaptureRunning;
+        }
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
         const bool connected = CaptureConnected();
@@ -1529,7 +1686,7 @@ private:
 
     std::optional<Code> PreparationRefusal(const WpdAgentV2StatePayload& state,
         const std::vector<std::string>& aliases, std::string_view digest) {
-        if (capture_) return Code::CaptureRunning;
+        if (capture_ || RemakeRunning()) return Code::CaptureRunning;
         // An open calibration refuses the preparation, which holds both cameras (R0 §3.3).
         if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return refusal->code;
         if (capture_close_unconfirmed_ || !SessionsClosed(state)) return Code::LiveRunning;
@@ -1639,6 +1796,7 @@ private:
         capture_->camera_word = std::move(camera_word);
         // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
         seam_view_.reset();
+        ReplaceResultAdjust(std::nullopt);
         LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
         LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "requested"}});
         WpdAgentV2Request stop;
@@ -1768,6 +1926,10 @@ private:
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
         result_purpose_ = purpose;
+        // The hand adjustment of this result starts from its own root, with nothing entered and version 1 shown (#445): only a pair capture
+        // whose composite was saved and verified leaves what its remake needs.
+        ReplaceResultAdjust(ShouldComposeAtCapture(purpose) ? ResultAdjustOf(std::move(completion.remake), *capture_result_)
+                                                            : std::nullopt);
         capture_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"stage", "finish"},
             {"camera_side", WpdAgentV3CameraSideName(capture_result_->camera_side)},
@@ -1918,6 +2080,289 @@ private:
         }
     }
 
+    // ---- The hand adjustment of the result and its remake from the saved photos (#445) ----
+    // The hand amount of the result screen is Δ, entered on top of the root of the shown result's capture (WpdAgentRemakeBasis::root). A step
+    // is checked off the host lock as a live hand step is (the same check, a cover gate of its own), a remake composes version n into its own
+    // folder from the two saved photos. Neither uses a camera, a hold or the live view; the next capture's result replaces all of it.
+    struct ResultAdjustState {
+        WpdAgentRemakeBasis basis;                        // of the capture whose result is shown; `basis.root` is set
+        std::string run_id;
+        a0::m2::experimental::HandCounts delta;           // entered on the result screen since the capture
+        a0::m2::experimental::HandCounts delta_shown;     // the Δ of the version shown (0 for version 1)
+        a0::m2::experimental::RegisteredMapping solved;   // the position for root + Δ, as the check gave it
+        a0::m2::experimental::RegisteredMapping capture_solved;   // the position for root + 0 (the capture's own, for a hand root)
+        std::uint32_t next_revision{2};                   // the next number of a version; a number is never used again
+        WpdAgentV3ResultAdjustStatus status{WpdAgentV3ResultAdjustStatus::Idle};
+        std::optional<result_adjust_text::RemakeFailure> failure;
+        std::optional<LiveHandResult> step_refusal;       // the last step that the check refused, until the next press is taken
+        bool condition_changed{false};                    // the condition in force was found not to be the capture's
+        LiveHandChecker checker;                          // made on the first step
+    };
+    struct ResultStepCheck {
+        std::future<LiveHandCheck> worker;
+        std::string run_id;
+        a0::m2::experimental::HandCounts delta, total;
+    };
+    struct ResultRemake {
+        std::future<WpdAgentRemakeOutcome> worker;
+        std::string run_id;
+        std::uint32_t revision{};
+        a0::m2::experimental::HandCounts delta;
+        WpdAgentStillClock::time_point started;
+    };
+    enum class AdjustOffered { no_composite, not_offered, condition_changed, offered };
+
+    bool RemakeRunning() const noexcept { return remake_.has_value(); }
+
+    // Bumps adjustSerial (Δ, the version, the status, whether it is offered, or the result changed; a check ended). It stays at the largest
+    // value the pipe carries once there, as the placement serial does.
+    void BumpAdjustSerial() noexcept {
+        if (adjust_serial_ < kWpdAgentV3MaxCounter) ++adjust_serial_;
+    }
+
+    void ReplaceResultAdjust(std::optional<ResultAdjustState> next) {
+        result_adjust_ = std::move(next);
+        BumpAdjustSerial();
+    }
+
+    // What the session keeps of a pair capture's result for its hand adjustment: empty when the capture left no remake basis for this result
+    // or its root (the hand adjustment is then not offered).
+    static std::optional<ResultAdjustState> ResultAdjustOf(std::optional<WpdAgentRemakeBasis> basis, const WpdAgentV3Result& result) {
+        if (!basis || basis->run_id != result.run_id || result.kind != WpdAgentV3ResultKind::Composite) return std::nullopt;
+        ResultAdjustState state;
+        state.run_id = result.run_id;
+        if (basis->root) {
+            const auto& root = *basis->root;
+            state.capture_solved = root.base;
+            if (root.kind == WpdAgentResultRootKind::hand && basis->given)
+                state.capture_solved = a0::m2::experimental::RegisteredMapping{basis->given->mapping.pose, basis->given->mapping.surface, std::nullopt};
+            state.solved = state.capture_solved;
+        }
+        state.basis = std::move(*basis);
+        return state;
+    }
+
+    // Whether the shown result's composite is offered for the hand adjustment.
+    AdjustOffered AdjustOffer() const {
+        // Only a pair capture's composite: a calibration shot's and a one-camera capture's result are never offered.
+        const auto purpose = result_purpose_.value_or(WpdAgentCapturePurpose::pair);
+        if (!capture_result_ || capture_result_->kind != WpdAgentV3ResultKind::Composite ||
+            IsCalibrationCapture(purpose) || IsOneCameraCapture(purpose))
+            return AdjustOffered::no_composite;
+        if (!result_adjust_ || result_adjust_->run_id != capture_result_->run_id || !result_adjust_->basis.root)
+            return AdjustOffered::not_offered;
+        if (result_adjust_->condition_changed) return AdjustOffered::condition_changed;
+        return AdjustOffered::offered;
+    }
+
+    // Why an AdjustResult press cannot be taken now whatever it asks (seams 5.1 rows 1 and 2): the cameras are held by something else, or a
+    // remake or a check runs. Every one of them is captureRunning, the one code of the press for it.
+    std::optional<Code> AdjustBlocked() {
+        if (PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) || SettingsBusy())
+            return Code::CaptureRunning;
+        if (remake_ || adjust_check_) return Code::CaptureRunning;
+        return std::nullopt;
+    }
+
+    // The buttons of the result screen, by the rules of the press (one function for the answer and the press).
+    WpdAgentV3ResultAdjustAllowed AdjustAllowed() {
+        WpdAgentV3ResultAdjustAllowed allowed;
+        if (AdjustOffer() != AdjustOffered::offered || AdjustBlocked()) return allowed;
+        const auto& adjust = *result_adjust_;
+        allowed.step = true;
+        allowed.reset = !adjust.delta.IsZero();
+        allowed.remake = adjust.delta != adjust.delta_shown && adjust.next_revision <= kWpdAgentV3MaxResultRevision;
+        return allowed;
+    }
+
+    // An AdjustResult press (seams 5.1), judged in this order: the cameras are held or something of the result screen runs, the result is not
+    // the one on the screen or is not offered, the screen's answer is old; then the action.
+    std::optional<Code> PressAdjustResult(const WpdAgentV3Request& request) {
+        if (!SupportsResultAdjust()) throw std::runtime_error("the hand adjustment of the result is unavailable");
+        const auto press = WpdAgentV3AdjustResultPressOf(request);
+        if (const auto blocked = AdjustBlocked()) return blocked;
+        if (!capture_result_ || press.run_id != capture_result_->run_id || AdjustOffer() != AdjustOffered::offered)
+            return Code::CompositeNotReady;
+        if (press.seen_adjust_serial != adjust_serial_) return Code::SeenSerialChanged;
+        switch (press.action) {
+        case WpdAgentV3ResultAdjustAction::Step: return BeginResultStep(press);
+        case WpdAgentV3ResultAdjustAction::Reset: {
+            auto& adjust = *result_adjust_;
+            if (adjust.delta.IsZero()) return std::nullopt;
+            adjust.delta = {};
+            adjust.solved = adjust.capture_solved;
+            adjust.step_refusal.reset();
+            adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
+            adjust.failure.reset();
+            BumpAdjustSerial();
+            return std::nullopt;
+        }
+        case WpdAgentV3ResultAdjustAction::Remake: return BeginRemake();
+        }
+        throw std::logic_error("unknown action of an AdjustResult press");
+    }
+
+    // One hand step on the result screen: Δ + the step, on the root's base. A total of 0, and the capture's own Δ of 0, are not checked; any
+    // other total is checked by a worker off the host lock, and Tick takes its answer. A sum out of the range of the counts is refused and Δ stays.
+    std::optional<Code> BeginResultStep(const WpdAgentV3AdjustResultPress& press) {
+        namespace m2 = a0::m2::experimental;
+        auto& adjust = *result_adjust_;
+        const auto& root = *adjust.basis.root;
+        adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
+        adjust.failure.reset();
+        adjust.step_refusal.reset();
+        const auto step = LiveHandCountsOf(wpd_agent_v3_session_detail::ResultHandButtonOf(press.direction),
+            press.size == WpdAgentV2StepSize::Fine);
+        m2::HandCounts delta, total;
+        try {
+            delta = m2::AddHandCounts(adjust.delta, step);
+            total = m2::AddHandCounts(root.counts, delta);
+        } catch (const std::out_of_range&) {
+            LiveHandResult refused;
+            refused.outcome = LiveHandOutcome::refused_range;
+            refused.total = adjust.delta;
+            adjust.step_refusal = std::move(refused);
+            BumpAdjustSerial();
+            return std::nullopt;
+        }
+        if (delta.IsZero() || total.IsZero()) {
+            adjust.delta = delta;
+            adjust.solved = delta.IsZero() ? adjust.capture_solved : root.base;
+            BumpAdjustSerial();
+            return std::nullopt;
+        }
+        try {
+            if (!adjust.checker) {
+                if (!adjust.basis.condition) throw std::runtime_error("the capture's condition is not kept");
+                adjust.checker = boundaries_.result_hand_checker(*adjust.basis.condition);
+            }
+            LiveHandProposal proposal;
+            proposal.base = root.base;
+            proposal.total = total;
+            adjust_check_ = ResultStepCheck{std::async(std::launch::async, [checker = adjust.checker, proposal] {
+                return EvaluateLiveHandCheck(checker, proposal);
+            }), adjust.run_id, delta, total};
+        } catch (...) {
+            adjust_check_.reset();
+            LiveHandCheck failed;
+            failed.detail = "the check of the step could not start";
+            adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(failed, total);
+        }
+        BumpAdjustSerial();
+        return std::nullopt;
+    }
+
+    // The remake of version n (seams 5.1 row 7): nothing to do when Δ is the shown version's; refused when the numbers are used up, when the
+    // condition in force is not the capture's (the folder is not made) and when the version's folder is there already (its number is used).
+    // Otherwise the folder and the intent record are made and a worker composes, by the press time and 180 s.
+    std::optional<Code> BeginRemake() {
+        auto& adjust = *result_adjust_;
+        if (adjust.delta == adjust.delta_shown) return std::nullopt;
+        const auto revision = record_store::ReviewRevisionNumber::Check(adjust.next_revision);
+        if (!revision) return Code::CompositeNotReady;
+        const auto drawn = DrawnConditionSha256();
+        if (drawn.empty() || drawn != adjust.basis.condition_sha256) {
+            if (!drawn.empty()) {
+                adjust.condition_changed = true;
+                BumpAdjustSerial();
+            }
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
+            return Code::CompositeNotReady;
+        }
+        const auto& root = *adjust.basis.root;
+        a0::m2::experimental::ConfirmedPosition position;
+        std::vector<unsigned char> intent;
+        try {
+            position = WpdAgentRemakePositionOf(adjust.basis, root, adjust.delta, adjust.solved);
+            const auto shown = capture_result_->revision.value_or(1U);
+            const auto text = WpdAgentRevisionIntentText(adjust.basis, root, revision->Value(), shown, adjust.delta);
+            intent.assign(text.begin(), text.end());
+        } catch (...) {
+            return Code::CompositeNotReady;
+        }
+        auto prepared = WpdAgentRemakePrepared::failed;
+        try { if (adjust.basis.prepare) prepared = adjust.basis.prepare(*revision, intent); } catch (...) {}
+        ++adjust.next_revision;
+        adjust.step_refusal.reset();
+        switch (prepared) {
+        case WpdAgentRemakePrepared::exists:
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "refused"}, {"reason", "folder_exists"}});
+            BumpAdjustSerial();
+            return Code::CompositeNotReady;
+        case WpdAgentRemakePrepared::failed:
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "failed"}, {"reason", "write_failed"}});
+            adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
+            adjust.failure = result_adjust_text::RemakeFailure::write_failed;
+            BumpAdjustSerial();
+            return std::nullopt;
+        case WpdAgentRemakePrepared::created: break;
+        }
+        const auto started = WpdAgentStillClock::now();
+        try {
+            remake_ = ResultRemake{std::async(std::launch::async, [compose = adjust.basis.compose, revision = *revision, position,
+                deadline = started + std::chrono::seconds{180}] { return compose(revision, position, deadline); }),
+                adjust.run_id, revision->Value(), adjust.delta, started};
+            adjust.status = WpdAgentV3ResultAdjustStatus::Remaking;
+            adjust.failure.reset();
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "started"}});
+        } catch (...) {
+            remake_.reset();
+            adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
+            adjust.failure = result_adjust_text::RemakeFailure::internal;
+        }
+        BumpAdjustSerial();
+        return std::nullopt;
+    }
+
+    // From Tick: the answer of a step's check and the end of a remake. An answer for a result that is no longer shown is dropped. A version
+    // that was saved replaces the result and its seamView answer; one that failed leaves the shown version, its folder and its record as they are.
+    void AdvanceResultAdjust() {
+        const auto ready = [](const auto& future) {
+            return future.valid() && future.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
+        };
+        if (adjust_check_ && ready(adjust_check_->worker)) {
+            auto ended = std::move(*adjust_check_);
+            adjust_check_.reset();
+            LiveHandCheck check;
+            try { check = ended.worker.get(); }
+            catch (...) { check.status = LiveHandCheck::Status::error; check.detail = "the check of the step failed"; }
+            if (result_adjust_ && result_adjust_->run_id == ended.run_id) {
+                auto& adjust = *result_adjust_;
+                if (check.status == LiveHandCheck::Status::accepted) {
+                    adjust.delta = ended.delta;
+                    adjust.solved = a0::m2::experimental::RegisteredMapping{check.mapping.pose, check.mapping.surface, std::nullopt};
+                    adjust.step_refusal.reset();
+                } else {
+                    adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(check, ended.total);
+                    LogWpdCapture(boundaries_.capture_log, {{"stage", "result_step"}, {"outcome", "refused"},
+                        {"reason", LiveHandOutcomeCode(adjust.step_refusal->outcome)}});
+                }
+            }
+            BumpAdjustSerial();
+        }
+        if (remake_ && ready(remake_->worker)) {
+            auto ended = std::move(*remake_);
+            remake_.reset();
+            WpdAgentRemakeOutcome outcome;
+            try { outcome = ended.worker.get(); }
+            catch (...) { outcome = {}; }
+            if (result_adjust_ && result_adjust_->run_id == ended.run_id && capture_result_ && capture_result_->run_id == ended.run_id) {
+                auto& adjust = *result_adjust_;
+                if (outcome.end == WpdAgentRemakeEnd::saved && outcome.result && outcome.result->run_id == ended.run_id) {
+                    capture_result_ = std::move(*outcome.result);
+                    seam_view_ = std::move(outcome.seam_view);
+                    adjust.delta_shown = ended.delta;
+                    adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
+                    adjust.failure.reset();
+                } else {
+                    adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
+                    adjust.failure = wpd_agent_v3_session_detail::RemakeFailureOf(outcome.end);
+                }
+            }
+            BumpAdjustSerial();
+        }
+    }
+
     // The tilt against the mat of a camera, for its level row. Display only.
     WpdAgentV3PhotoTilt PhotoTiltFor(const std::string& alias) {
         return wpd_agent_v3_session_detail::PhotoTiltOf(mat_tilt_.Snapshot(alias), MatTiltBoard::Clock::now());
@@ -1977,6 +2422,11 @@ private:
     // The rows that say why the last calibration shot failed (empty for a shot that did not fail), given to the calibration with the shot.
     std::vector<WpdAgentV3Row> calibration_shot_rows_;
     std::optional<WpdAgentCapturePurpose> result_purpose_;
+    // The hand adjustment of the shown result (#445): its state, the check of a step and the remake that run, and the serial of its answer.
+    std::optional<ResultAdjustState> result_adjust_;
+    std::optional<ResultStepCheck> adjust_check_;
+    std::optional<ResultRemake> remake_;
+    std::uint32_t adjust_serial_{0};
 };
 
 } // namespace a0::phase0::experimental

@@ -386,7 +386,13 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
 // result of a capture that holds a composite says it too (the stage 3 Agent). The composite is drawn from the conditions of the calibration,
 // which no approved rig profile has confirmed.
 [[nodiscard]] inline std::string AgentUnconfirmedRowText() {
-    return "未確認　この合成はまだ確かめていません（校正が正式ではありません）";
+    return "未確認　正式の校正がまだ無いため、品質の保証には使えません";
+}
+
+// The row of the kind "revision" of a composite remade from the saved photos (#445): right after the row "unconfirmed". It says the version
+// only; the position of the version is said by the row of the registration.
+[[nodiscard]] inline std::string AgentRevisionRowText(std::uint32_t revision) {
+    return "保存した 2 枚の写真から作り直した合成です（版 " + std::to_string(revision) + "）";
 }
 
 [[nodiscard]] inline std::vector<Row> DescribeResult(ResultReason reason) {

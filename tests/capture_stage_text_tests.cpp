@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -274,8 +275,9 @@ void CheckPresses(const JsonValue& state) {
 // The fixtures of a live pair whose focus rows the state does not decide: in the Agent built without the focus entrance (the default)
 // the session says that this build has no focus, and in the Agent built with it the entrance gives each camera's reason from its focus
 // mode, its turn and the lease. Their rows keep the sentence of focusUnavailable and are not compared (README of the fixtures).
-constexpr std::array<std::string_view, 10> kUndecidedLiveFocusRows{
-    "state-capture-composite.response.json", "state-capture-composite-unmeasured.response.json",
+constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+    "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
+    "state-capture-composite-unmeasured.response.json",
     "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
     "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
@@ -359,10 +361,15 @@ void CheckCapture(const JsonValue& state) {
     }
     std::vector<JsonValue> expected;
     std::size_t unconfirmed_rows = 0;
+    std::size_t revision_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
         if (row_kind == "unconfirmed") {
             ++unconfirmed_rows;
+            continue;
+        }
+        if (row_kind == "revision") {
+            ++revision_rows;
             continue;
         }
         if (row_kind != "seam" && row_kind != "correction") expected.push_back(row);
@@ -380,6 +387,24 @@ void CheckCapture(const JsonValue& state) {
         Require(rows.size() >= 2U && StringField(rows[0], "kind") == "result" && StringField(rows[1], "kind") == "unconfirmed",
             "the unconfirmed row is the second row of a result with a composite image");
         CheckText(text::AgentUnconfirmedRowText(), StringField(rows[1], "text"));
+    }
+
+    // A composite made again from the saved photos has the field revision, as the last field of the result, and one row of the kind
+    // "revision" right after the unconfirmed row; every other result has neither.
+    const bool has_revision = result.object.count("revision") != 0U;
+    Require(revision_rows == (has_revision ? 1U : 0U), "a revision row stands once in a result with a version and never in one without");
+    if (has_revision) {
+        Require(kind == "composite" && composite_image, "a version is there only for a composite with an image");
+        const auto& version = Field(result, "revision");
+        Require(version.kind == JsonKind::number && !version.string.empty() &&
+                    version.string.find_first_not_of("0123456789") == std::string::npos,
+            "the version is a whole number");
+        const auto number = std::stoul(version.string);
+        Require(number >= 2U && number <= 999U, "the version of a made-again composite is from 2 to 999");
+        const auto& rows = Field(result, "rows").array;
+        Require(rows.size() >= 3U && StringField(rows[2], "kind") == "revision", "the revision row is the third row, right after the unconfirmed row");
+        CheckText(text::AgentRevisionRowText(static_cast<std::uint32_t>(number)), StringField(rows[2], "text"));
+        Require(IsWpdAgentV3DisplayText(StringField(rows[2], "text")), "the revision row is a displayed sentence of the pipe");
     }
 
     bool has_deadline_warning = false;
@@ -464,6 +489,10 @@ void CheckCombinedRecoveryText() {
 
 void CheckAdditionalText() {
     using Notice = text::LocalNotice;
+    CheckText(text::AgentUnconfirmedRowText(), "未確認　正式の校正がまだ無いため、品質の保証には使えません");
+    CheckText(text::AgentRevisionRowText(2U), "保存した 2 枚の写真から作り直した合成です（版 2）");
+    CheckText(text::AgentRevisionRowText(999U), "保存した 2 枚の写真から作り直した合成です（版 999）");
+    Require(IsWpdAgentV3DisplayText(text::AgentRevisionRowText(999U)), "the revision row is a displayed sentence of the pipe");
     CheckText(text::DescribeLocalNotice(Notice::RecordingDestination, "CAM-B"),
         "CAM-B の本体の設定を確かめてください。このアプリはカメラの設定を変えません。", true);
     CheckText(text::DescribeLocalNotice(Notice::ImportIncomplete, "CAM-B"),

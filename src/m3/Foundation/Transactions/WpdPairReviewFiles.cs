@@ -10,10 +10,17 @@ internal sealed class WpdPairReviewFiles(string root)
     internal const int MaximumImageBytes = 64 * 1024 * 1024;
     private const string CompositeName = "uncalibrated-review.jpg";
 
-    internal async Task<Lease> VerifyAsync(string runId, WpdPairReviewMetadata metadata, CancellationToken cancellationToken)
+    internal Task<Lease> VerifyAsync(string runId, WpdPairReviewMetadata metadata, CancellationToken cancellationToken) =>
+        VerifyAsync(runId, WpdPairRevision.First, metadata, cancellationToken);
+
+    // Version 1 is the capture's own composite, found in review/ or in review-fallback/. A later version (#445) is found in
+    // review-rNNNN/ only: it has no fallback, and the capture's own folders are never looked at for it.
+    internal async Task<Lease> VerifyAsync(string runId, int revision, WpdPairReviewMetadata metadata, CancellationToken cancellationToken)
     {
         if (!WpdCameraAgentProtocolV3Codec.IsValidRunId(runId))
             throw new InvalidDataException("The capture record identity is invalid.");
+        if (!WpdPairRevision.IsKnown(revision))
+            throw new InvalidDataException("The composite version is invalid.");
         metadata.Validate();
         CheckDirectoryChain(root);
         var run = Under(root, "pairs", runId);
@@ -25,7 +32,7 @@ internal sealed class WpdPairReviewFiles(string root)
             foreach (var image in metadata.Images)
             {
                 var stream = image.Role == "composite"
-                    ? await FindCompositeAsync(run, image, cancellationToken).ConfigureAwait(false)
+                    ? await FindCompositeAsync(run, revision, image, cancellationToken).ConfigureAwait(false)
                     : await OpenIfMatchedAsync(OriginalPath(run, image.CameraAlias!),
                         image, cancellationToken).ConfigureAwait(false);
                 if (stream is null) throw new InvalidDataException("A capture image could not be verified.");
@@ -62,8 +69,11 @@ internal sealed class WpdPairReviewFiles(string root)
 
     private static string OriginalPath(string run, string cameraAlias) => Under(run, "capture", cameraAlias, "original.jpg");
 
-    private static async Task<FileStream?> FindCompositeAsync(string run, WpdPairReviewImage image, CancellationToken token)
+    private static async Task<FileStream?> FindCompositeAsync(string run, int revision, WpdPairReviewImage image, CancellationToken token)
     {
+        if (revision != WpdPairRevision.First)
+            return await OpenIfMatchedAsync(Under(run, WpdPairRevision.FolderOf(revision), CompositeName), image, token).ConfigureAwait(false);
+
         var main = await OpenIfMatchedAsync(Under(run, "review", CompositeName), image, token).ConfigureAwait(false);
         try
         {

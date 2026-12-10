@@ -85,6 +85,10 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     if(r.manual_revision && r.automatic_alignment)throw std::invalid_argument("manual revision and automatic alignment are exclusive");
     if(r.blend!=BlendMethod::linear_feather && r.blend!=BlendMethod::seam_cut)throw std::invalid_argument("unknown review blend");
     if(r.automatic_alignment && r.automatic_alignment->policy)ValidateStillMergePolicy(*r.automatic_alignment->policy);
+    // #445: a remake from the saved photos copies the estimate of the pair's first composite and draws with a position of this condition.
+    if(r.prior_stages && (!r.fixed_composite_registration || !r.fixed_composite_registration->confirmed_position || r.manual_revision ||
+        r.fixed_composite_registration->confirmed_position->condition_sha256!=r.fixed_composite_registration->condition_sha256 || !hash_valid(r.prior_stages->report_sha256)))
+        throw std::invalid_argument("a remake from the saved photos needs the registered fixed composite, a confirmed position of its condition and the first composite's report hash");
     // #400: the fixed composite owns geometry and seam, so nothing else may set them.
     const FixedCompositeCondition* fixed_condition{};
     if(r.fixed_composite){
@@ -139,6 +143,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // Every path the writer opens, creates or moves stays below the Windows path limit; refused before anything is read or created.
     for(const auto& path:{a_path,b_path,job/L"uncalibrated-review.jpg.partial",job/L"uncalibrated-review.jpg",job/L"uncalibrated-review.json.partial",job/L"uncalibrated-review.json"})RequireReviewPathLength(path);
     if(r.manual_revision)RequireReviewPathLength(NormalizedAbsolute(r.manual_revision->parent_report));
+    if(r.prior_stages)RequireReviewPathLength(NormalizedAbsolute(r.prior_stages->report));
     if(a_path.parent_path().filename()!=L"CAM-A" || b_path.parent_path().filename()!=L"CAM-B")throw std::invalid_argument("review A/B original paths are not alias-bound");
     V2PathPins pins;
     ValidateReviewDirectoryBeforeRead(job,pins);
@@ -197,6 +202,34 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
             throw std::invalid_argument("restitch parent changed before lock");
         parameters=SimilarityReviewGeometry(revision.x,revision.y,revision.rotation_degrees,revision.scale,width,height);
     }
+    // #445: the pair's first composite, whose estimate a remake from the saved photos copies (stages 1 to 3 are not run again). It must
+    // be a report v11 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
+    // anything else is refused before anything is created. Its report stays locked through the new report's persistence, as a restitch
+    // parent's does.
+    std::optional<CaptureRegistration> prior_registration;
+    if(r.prior_stages){
+        const auto& prior=*r.prior_stages;
+        const auto& c=*reg_condition;
+        const auto parent=LoadSavedStillReview(prior.report);
+        if(parent.report_sha256!=prior.report_sha256 || parent.pair_id!=r.pair_id ||
+            parent.camera_a_original!=a_path || parent.camera_b_original!=b_path ||
+            parent.camera_a_sha256!=r.camera_a_sha256 || parent.camera_b_sha256!=r.camera_b_sha256 ||
+            !SameReviewGeometry(parent.geometry,r.geometry))throw std::invalid_argument("first composite differs from original pair");
+        const auto& f=parent.fixed_composite_registration;
+        // The v8 to v10 records carry no photo correction and no warning tolerance; a v11 record always carries both.
+        if(!f || !f->registration.photo_correction || !f->registration.warning_tolerance)throw std::invalid_argument("first composite is not a registered composite of report v11");
+        const content_registration::RegistrationGeometry layout{c.seam.column,kSeamBlendDesign.width_pixels,c.registration.geometry.omega_margin_px,c.registration.geometry.guard_px,c.registration.geometry.band_half_width_px};
+        if(f->condition_sha256!=r.fixed_composite_registration->condition_sha256 || f->profile_file_sha256!=reg_profile->profile_file_sha256 ||
+            f->profile_fingerprint_sha256!=reg_profile->profile_fingerprint_sha256 || f->seam_column!=c.seam.column ||
+            !SameLensRaster(f->raster,reg_profile->parameters.raster) || f->layout.seam_column!=layout.seam_column ||
+            f->layout.mixing_width_px!=layout.mixing_width_px || f->layout.omega_margin_px!=layout.omega_margin_px ||
+            f->layout.guard_px!=layout.guard_px || f->layout.band_half_width_px!=layout.band_half_width_px)
+            throw std::invalid_argument("first composite was made with another condition, profile, seam, raster or layout");
+        pins.Pin(parent.report);parent_file=std::make_unique<LockedReadFile>(parent.report,false,true);
+        if(ToLowerHex(ReviewSha256(parent_file->ReadAll(256*1024)))!=prior.report_sha256)
+            throw std::invalid_argument("first composite changed before lock");
+        prior_registration=f->registration;
+    }
     active();
     // The mapped composite works on the stored pixel order (design 3.7). The cheap check that the seam can be drawn
     // comes first: a seam that cannot be drawn needs no estimate. Nothing but sizes is read from the images here.
@@ -247,7 +280,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
         const auto started=std::chrono::steady_clock::now();
         // Nothing is created before this point, so a refusal here leaves only the originals.
-        try{reg_prepared=PrepareCaptureRegistration(q);}
+        try{reg_prepared=prior_registration?PrepareCaptureRegistrationFromPrior(q,*prior_registration):PrepareCaptureRegistration(q);}
         catch(const GeometryLevelUnavailable& error){throw FixedCompositeUnavailable(error.SeamCovered()?FixedCompositeSkip::size_differs:FixedCompositeSkip::seam_outside_overlap,error.what());}
         reg_request=std::move(q);
         active();

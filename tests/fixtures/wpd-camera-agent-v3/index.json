@@ -3587,5 +3587,297 @@
         "note": "a one-camera result that is a composite"
       }
     ]
+  },
+  "resultAdjust": {
+    "note": "the optional operation resultAdjust and the optional press AdjustResult, the hand adjustment of the result screen (#445): the operation tells whether the adjustment is offered for the result on the screen, what the Agent is doing and which of the three buttons (a step, back to no hand amount, make the composite again) may be pressed; the press has the actions step, reset and remake. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A result made again from the saved photos has a revision (2 or more) as the last field of the result and a row of the kind revision; version 1 and a result without a composite have neither. Sentences are placeholders: the Agent makes the real ones.",
+    "operation": "resultAdjust",
+    "resultCode": "ResultAdjust",
+    "press": "AdjustResult",
+    "pressNotAllowedCodes": [
+      "captureRunning",
+      "seenSerialChanged",
+      "compositeNotReady"
+    ],
+    "limits": {
+      "maxCounter": 2147483647,
+      "maxRevision": 999,
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "result-adjust-state-idle",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-idle.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "offered, an amount entered, all three buttons allowed"
+      },
+      {
+        "id": "result-adjust-state-checking",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-checking.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "while the step that was pressed is checked: no button is allowed"
+      },
+      {
+        "id": "result-adjust-state-remaking",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-remaking.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "while the composite is made again: no button is allowed"
+      },
+      {
+        "id": "result-adjust-state-failed",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-failed.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "after a remake that failed: the amount stays and the buttons are allowed"
+      },
+      {
+        "id": "result-adjust-state-not-offered",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-not-offered.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "a composite the adjustment is not offered for: nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-condition-changed",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-condition-changed.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "the calibration is not the one of the capture: nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-no-result",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-no-result.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "no result: runId and revision are null, nothing is said and nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-revision",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-revision.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "version 2 is on the screen: the amount entered is the one it was made with, so the remake is not allowed and a step and the reset are"
+      },
+      {
+        "id": "result-adjust-unsupported",
+        "operation": "resultAdjust",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the hand adjustment of the result does not know the operation"
+      },
+      {
+        "id": "result-adjust-extra-field",
+        "operation": "resultAdjust",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-extra-field.request.json",
+        "response": "result-adjust-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a run selector is refused"
+      },
+      {
+        "id": "result-adjust-press-step",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-step.request.json",
+        "response": "result-adjust-press-step.response.json",
+        "resultCode": "PressAccepted",
+        "note": "a step: the acceptance repeats the press; the amount a step is worth is not on the wire"
+      },
+      {
+        "id": "result-adjust-press-reset",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-reset.request.json",
+        "response": "result-adjust-press-reset.response.json",
+        "resultCode": "PressAccepted",
+        "note": "back to no hand amount: no direction and no size"
+      },
+      {
+        "id": "result-adjust-press-remake",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-remake.request.json",
+        "response": "result-adjust-press-remake.response.json",
+        "resultCode": "PressAccepted",
+        "note": "make the composite again from the saved photos: no direction and no size"
+      },
+      {
+        "id": "result-adjust-press-step-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-step-corner.request.json",
+        "response": "result-adjust-press-step-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the largest serial (2^31 - 1), a rotation and a coarse step"
+      },
+      {
+        "id": "result-adjust-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-adjust-press-unsupported.request.json",
+        "response": "result-adjust-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent without the hand adjustment of the result does not know the press"
+      },
+      {
+        "id": "result-adjust-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-capture-running.request.json",
+        "response": "result-adjust-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "AdjustResult refused with the code captureRunning"
+      },
+      {
+        "id": "result-adjust-refuse-seen-serial-changed",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-seen-serial-changed.request.json",
+        "response": "result-adjust-refuse-seen-serial-changed.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "AdjustResult refused with the code seenSerialChanged"
+      },
+      {
+        "id": "result-adjust-refuse-composite-not-ready",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-composite-not-ready.request.json",
+        "response": "result-adjust-refuse-composite-not-ready.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "AdjustResult refused with the code compositeNotReady"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-action.request.json",
+        "response": "result-adjust-refuse-unknown-action.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an action that is not step, reset or remake is an unknown press"
+      },
+      {
+        "id": "result-adjust-refuse-unexpected-field-missing-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unexpected-field-missing-action.request.json",
+        "response": "result-adjust-refuse-unexpected-field-missing-action.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without its action"
+      },
+      {
+        "id": "result-adjust-refuse-unexpected-field-reset-with-direction",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unexpected-field-reset-with-direction.request.json",
+        "response": "result-adjust-refuse-unexpected-field-reset-with-direction.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a reset that names a direction and a size"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-field-type-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-field-type-run-id.request.json",
+        "response": "result-adjust-refuse-invalid-field-type-run-id.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a run id that is not a run id"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-field-type-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-field-type-seen-serial.request.json",
+        "response": "result-adjust-refuse-invalid-field-type-seen-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a negative serial"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-direction",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-direction.request.json",
+        "response": "result-adjust-refuse-unknown-direction.response.json",
+        "resultCode": "UnknownDirection",
+        "note": "a direction that is not in the direction table"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-step-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-step-size.request.json",
+        "response": "result-adjust-refuse-unknown-step-size.response.json",
+        "resultCode": "UnknownStepSize",
+        "note": "a step size that is not in the size table"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-press-id.request.json",
+        "response": "result-adjust-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not 32 hex characters"
+      },
+      {
+        "id": "state-capture-composite-revision",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "state-capture-composite-revision.response.json",
+        "resultCode": "AgentState",
+        "note": "a composite made again from the saved photos: the result has a revision row and revision 2, the last field"
+      }
+    ]
   }
 }
