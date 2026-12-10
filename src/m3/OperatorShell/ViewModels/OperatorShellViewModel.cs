@@ -342,6 +342,8 @@ public sealed class OperatorShellViewModel : ObservableObject
             // The result's calibration button goes to the page that holds the entrance of the calibration.
             wpdCaptureStage.ShowCalibrationPage = ShowCalibrationEntrance;
             wpdCaptureStage.CanShowCalibrationPage = () => CanOpenMaintenance;
+            // A file that the output button wrote goes into the list of saved files, as the other saves do.
+            wpdCaptureStage.FileSaved = RecordSavedFile;
         }
         if (wpdCompositeStage is not null)
         {

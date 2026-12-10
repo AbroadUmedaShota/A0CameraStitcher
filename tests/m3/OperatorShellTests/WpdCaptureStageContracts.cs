@@ -34,6 +34,7 @@ internal static partial class WpdCaptureStageContracts
         await SeamViewClientShapesAsync();
         await SeamReviewEntranceAsync();
         await SeamReviewLineStaysOffTheExportAsync();
+        await OneStepOutputAllAsync();
         AfClickPixelFollowsTheSharedTable();
         AfActivationClickIsEatenOnlyOverAPicture();
         await AfAreaClientShapesAsync();

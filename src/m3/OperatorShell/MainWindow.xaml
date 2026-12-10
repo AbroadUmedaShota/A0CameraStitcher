@@ -2342,26 +2342,147 @@
                                                        FontSize="{StaticResource FontSizeCompact}"
                                                        Style="{StaticResource MutedTextStyle}"
                                                        AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
-                                            <TextBlock Text="{Binding OutputDirectoryLabel}" Margin="0,10,0,0"
-                                                       Style="{StaticResource MutedTextStyle}"
-                                                       FontSize="{StaticResource FontSizeCompact}" />
-                                            <DockPanel Margin="0,4,0,0">
-                                                <Button DockPanel.Dock="Right" Content="選択…" Margin="8,0,0,0" Padding="12,4"
-                                                        Click="ChooseExportDirectory_Click"
-                                                        IsEnabled="{Binding CanChangeExportDirectory}"
-                                                        Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                        AutomationProperties.Name="選択 操作者が選ぶ保存先フォルダ このPC内のみ フォルダ選択ダイアログを開く" />
-                                                <Border Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
-                                                        BorderThickness="1" Padding="7,5">
-                                                    <TextBlock Text="{Binding OutputDirectory}" TextTrimming="CharacterEllipsis"
-                                                               TextWrapping="NoWrap" ToolTip="{Binding OutputDirectory}"
-                                                               VerticalAlignment="Center"
-                                                               FontFamily="{StaticResource MonoFontFamily}"
-                                                               FontSize="{StaticResource FontSizeCompact}"
-                                                               Foreground="{StaticResource TextSecondaryBrush}"
-                                                               AutomationProperties.Name="{Binding OutputDirectory, StringFormat='現在の保存先 {0}'}" />
-                                                </Border>
-                                            </DockPanel>
+                                            <!-- 2 台の道の撮影画面では、保存の行のかわりに命名ルールのカードを置く。 -->
+                                            <StackPanel>
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <TextBlock Text="{Binding OutputDirectoryLabel}" Margin="0,10,0,0"
+                                                           Style="{StaticResource MutedTextStyle}"
+                                                           FontSize="{StaticResource FontSizeCompact}" />
+                                                <DockPanel Margin="0,4,0,0">
+                                                    <Button DockPanel.Dock="Right" Content="選択…" Margin="8,0,0,0" Padding="12,4"
+                                                            Click="ChooseExportDirectory_Click"
+                                                            IsEnabled="{Binding CanChangeExportDirectory}"
+                                                            Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                            AutomationProperties.Name="選択 操作者が選ぶ保存先フォルダ このPC内のみ フォルダ選択ダイアログを開く" />
+                                                    <Border Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
+                                                            BorderThickness="1" Padding="7,5">
+                                                        <TextBlock Text="{Binding OutputDirectory}" TextTrimming="CharacterEllipsis"
+                                                                   TextWrapping="NoWrap" ToolTip="{Binding OutputDirectory}"
+                                                                   VerticalAlignment="Center"
+                                                                   FontFamily="{StaticResource MonoFontFamily}"
+                                                                   FontSize="{StaticResource FontSizeCompact}"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   AutomationProperties.Name="{Binding OutputDirectory, StringFormat='現在の保存先 {0}'}" />
+                                                    </Border>
+                                                </DockPanel>
+                                            </StackPanel>
+
+                                            <!-- 命名ルール: 出力ボタンが書き出すファイル名と保存先。見本は実際に書く名前と同じ関数で作る。 -->
+                                            <StackPanel Margin="0,10,0,0" x:Name="WpdCaptureStage_NamingRule"
+                                                        Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                <StackPanel DataContext="{Binding WpdCaptureStage.ExportNaming}">
+                                                    <DockPanel LastChildFill="False">
+                                                        <TextBlock DockPanel.Dock="Left" Text="命名ルール" VerticalAlignment="Center"
+                                                                   Style="{StaticResource SectionTitleStyle}" />
+                                                        <TextBlock DockPanel.Dock="Right" Text=".jpg" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" />
+                                                    </DockPanel>
+                                                    <Grid Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Grid.Column="0">
+                                                            <TextBox x:Name="WpdCaptureStage_Prefix" Text="{Binding Prefix, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     IsEnabled="{Binding IsEditable}" AutomationProperties.Name="接頭辞" />
+                                                            <TextBlock Text="接頭辞" Margin="8,0,0,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource TextDisabledBrush}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Text, ElementName=WpdCaptureStage_Prefix}" Value="">
+                                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Grid>
+                                                        <TextBlock Grid.Column="1" Text="＋本体＋" Margin="8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}" />
+                                                        <Grid Grid.Column="2">
+                                                            <TextBox x:Name="WpdCaptureStage_Suffix" Text="{Binding Suffix, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     IsEnabled="{Binding IsEditable}" AutomationProperties.Name="接尾辞" />
+                                                            <TextBlock Text="接尾辞" Margin="8,0,0,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource TextDisabledBrush}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Text, ElementName=WpdCaptureStage_Suffix}" Value="">
+                                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Grid>
+                                                    </Grid>
+                                                    <ListBox Margin="0,6,0,0" HorizontalAlignment="Left" Style="{StaticResource SegmentListStyle}"
+                                                             ItemsSource="{Binding CoreOptions}" SelectedItem="{Binding SelectedCore, Mode=TwoWay}"
+                                                             IsEnabled="{Binding IsEditable}" AutomationProperties.Name="＋本体＋" />
+                                                    <DockPanel Margin="0,6,0,0" LastChildFill="False"
+                                                               Visibility="{Binding IsSequence, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <TextBlock DockPanel.Dock="Left" Text="桁数" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <Button DockPanel.Dock="Left" Content="−" Margin="8,0,0,0" Padding="0" MinWidth="26"
+                                                                Command="{Binding DigitsDownCommand}" AutomationProperties.Name="桁数 −" />
+                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Digits}" Margin="8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <Button DockPanel.Dock="Left" Content="＋" Padding="0" MinWidth="26"
+                                                                Command="{Binding DigitsUpCommand}" AutomationProperties.Name="桁数 ＋" />
+                                                        <Button DockPanel.Dock="Right" Content="＋" Padding="0" MinWidth="26"
+                                                                Command="{Binding NextNumberUpCommand}" AutomationProperties.Name="次番 ＋" />
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding NextNumber}" Margin="8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <Button DockPanel.Dock="Right" Content="−" Padding="0" MinWidth="26"
+                                                                Command="{Binding NextNumberDownCommand}" AutomationProperties.Name="次番 −" />
+                                                        <TextBlock DockPanel.Dock="Right" Text="次番" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                    </DockPanel>
+                                                    <Border Margin="0,6,0,0" Padding="8,6" Style="{StaticResource AccentRailStyle}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="保存されるファイル名" Style="{StaticResource MutedTextStyle}"
+                                                                       FontSize="{StaticResource FontSizeSmall}" />
+                                                            <TextBlock Text="{Binding Preview}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                                       FontFamily="{StaticResource MonoFontFamily}" FontSize="{StaticResource FontSizeSection}"
+                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                       AutomationProperties.Name="{Binding Preview, StringFormat='保存されるファイル名 {0}'}" />
+                                                            <TextBlock Text="{Binding NameProblem}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                                       FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
+                                                                       Visibility="{Binding HasNameProblem, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <DockPanel Margin="0,6,0,0">
+                                                        <TextBlock DockPanel.Dock="Left" Text="保存先" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <Button DockPanel.Dock="Right" Content="変更" Margin="8,0,0,0" Padding="9,0"
+                                                                Command="{Binding ChangeFolderCommand}" AutomationProperties.Name="変更" />
+                                                        <TextBlock Text="{Binding FolderText}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding FolderText}"
+                                                                   FontFamily="{StaticResource MonoFontFamily}" FontSize="{StaticResource FontSizeCompact}"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   AutomationProperties.Name="{Binding FolderText, StringFormat='保存先 {0}'}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding FolderMessage}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
+                                                               Visibility="{Binding HasFolderMessage, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                </StackPanel>
+                                            </StackPanel>
 
                                             <!-- 保存したファイルの控え。自動保存はしないので、ここが増えていれば
                                                  操作者が保存を押したということ。 -->

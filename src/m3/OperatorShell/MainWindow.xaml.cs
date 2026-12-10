@@ -225,6 +225,7 @@ public partial class MainWindow : Window
             {
                 captureStage.Confirm ??= ConfirmWpdCaptureOperation;
                 captureStage.ChooseExportFile ??= ChooseWpdExportFile;
+                captureStage.ExportNaming.ChooseFolder ??= ChooseWpdExportFolder;
                 captureStage.ShowSeamReview ??= ShowWpdSeamReview;
             }
             _viewModel = new OperatorShellViewModel(
@@ -669,6 +670,22 @@ public partial class MainWindow : Window
             AddExtension = true,
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    // The folder the output button writes into. Whether the chosen folder can be used is decided by the naming card, not here.
+    private string? ChooseWpdExportFolder(string? current)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "撮影結果の保存先を選択（このPC内のフォルダのみ）",
+            Multiselect = false,
+        };
+        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        {
+            dialog.InitialDirectory = current;
+        }
+
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)

@@ -104,4 +104,91 @@ internal sealed class WpdPairReviewService
             throw;
         }
     }
+
+    // Checks the folder alone, for the moment it is chosen and again just before a write. Null means no problem was found.
+    internal WpdExportFailure? FolderProblem(string folder)
+    {
+        string path;
+        try
+        {
+            path = WpdPairReviewFiles.FixedLocalPath(folder);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return WpdExportFailure.NotFixedLocal;
+        }
+        catch (PathTooLongException)
+        {
+            return WpdExportFailure.Other;
+        }
+        if (_files.IsEvidencePath(path)) return WpdExportFailure.Other;
+        if (!Directory.Exists(path)) return WpdExportFailure.FolderMissing;
+        try
+        {
+            // The same rule as the export itself: no reparse point anywhere on the way to the folder.
+            WpdPairReviewFiles.CheckDirectoryChain(path);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return WpdExportFailure.FolderMissing;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return WpdExportFailure.Other;
+        }
+        return null;
+    }
+
+    // Writes the accepted composite as fileName inside folder through ExportAsync, which never replaces a file.
+    // Returns the full path that was written.
+    internal async Task<string> ExportToFolderAsync(OperatorReviewRecord displayed, string folder, string fileName,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        if (string.IsNullOrEmpty(fileName) || fileName is "." or ".." || Path.GetFileName(fileName) != fileName ||
+            WpdExportNaming.ProblemOfFileName(fileName) != WpdExportNameProblem.None)
+            throw new InvalidDataException("The export file name must be a plain file name.");
+
+        if (FolderProblem(folder) is { } folderProblem)
+            throw new WpdExportException(folderProblem, "The export folder cannot be used.");
+        var path = Path.Combine(WpdPairReviewFiles.FixedLocalPath(folder), fileName);
+        if (WpdExportNaming.PathTooLong(folder, fileName))
+            throw new WpdExportException(WpdExportFailure.Other, "The export path is too long.");
+
+        try
+        {
+            await ExportAsync(displayed, path, token).ConfigureAwait(false);
+            return path;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            if (exception is WpdExportException) throw;
+            throw new WpdExportException(Classify(exception, WpdPairReviewFiles.FixedLocalPath(folder), path),
+                "The composite could not be exported.", exception);
+        }
+    }
+
+    // ExportAsync fails with an IOException for a name that is taken (the publishing rename refuses to replace),
+    // a folder that went away, and everything else, so the folder and the path are looked at again here.
+    private static WpdExportFailure Classify(Exception exception, string folder, string path)
+    {
+        if (exception is not (FileNotFoundException or DirectoryNotFoundException))
+        {
+            const int FileExists = 80;
+            const int AlreadyExists = 183;
+            if (exception.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: FileExists or AlreadyExists } ||
+                File.Exists(path) || Directory.Exists(path))
+                return WpdExportFailure.NameTaken;
+        }
+        return Directory.Exists(folder) ? WpdExportFailure.Other : WpdExportFailure.FolderMissing;
+    }
+}
+
+internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, Other }
+
+// A failed export to a chosen folder. Failure says which kind; InnerException is the original error when there is one.
+internal sealed class WpdExportException(WpdExportFailure failure, string message, Exception? innerException = null)
+    : IOException(message, innerException)
+{
+    internal WpdExportFailure Failure { get; } = failure;
 }

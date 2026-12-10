@@ -340,7 +340,7 @@ Phase 0 CLI は、`--artifacts` と `--reports` を指定しないと、今い�
 | 消してよい | ユーザー環境変数 `NIKON_D810_SDK_MODULE_PATH`（3.3 の例外で常設した場合だけ） | 5.2 の手順で消す |
 | この文書では扱わない | ビルドする PC のリポの `build/` の下 | 消すかどうかは開発者の判断です。二台 preview 試作など、実機の記録を `build/` の下に書いた例があるので、この手順書では消す手順を示しません |
 | 消してはいけない | `%LOCALAPPDATA%\A0CameraStitcher` とその下すべて | 原画像（`original.jpg`）、retained の `.partial`、診断の証跡、未確定の journal を含む。下の表 |
-| 消してはいけない | 操作者が選んだ書き出し先（既定は `%LOCALAPPDATA%\A0CameraStitcher\Exports`） | 書き出した原画像 |
+| 消してはいけない | 操作者が選んだ書き出し先（一台の既定は `%LOCALAPPDATA%\A0CameraStitcher\Exports`。撮影用アプリの両台の道（`--hardware-dual-wpd`）には既定が無く、操作者が最初の 1 回に「命名ルール」の［変更］で選ぶ。#443） | 書き出した原画像と合成画像 |
 | 消してはいけない | Phase 0 CLI を実行した作業フォルダの `artifacts\phase0` と `docs\evidence\phase0` | 実機の証跡 |
 | アプリは扱わない | Nikon SDK を置いたフォルダ | 使用許諾に従って利用者が扱う。※要確認 |
 | 所有者が決める | simulated だけのデータ（`m3-simulated`、`dual-camera-test-synthetic-products`、`%TEMP%\A0CameraStitcher\simulated-exports`） | 実機の画像は入らないが、消すかどうかはこの文書では決めない |
@@ -356,6 +356,7 @@ Phase 0 CLI は、`--artifacts` と `--reports` を指定しないと、今い�
 | `camera-agent\approved-single-capture-profile.json` | 一台の承認済み撮影プロファイル |
 | `hardware-single\` | 一台画面の状態（`app-state.json`、`preferences.json`、`handoff-evidence\`、`operator-review\`） |
 | `Exports\` | 一台の書き出しの既定の場所 |
+| `operator-wpd-preferences\export-preferences.json` | 撮影用アプリの両台の道の、出力の保存先と命名ルール（接頭辞・接尾辞・種類・桁数・次番）。schema `a0.operator-wpd.export-preferences.v1`。消すと初めの値に戻り、保存先は未選択になる（#443） |
 | `dual-camera-hardware-products\transactions\<撮影ID>\` | 二台の原画像（`CAM-A\original.jpg`、`CAM-B\original.jpg`）と `diagnostics\` |
 | `dual-camera-hardware-products\agent-pair-journal\` | 二台の Agent の journal（未確定の組は `active\`） |
 | `dual-camera-hardware-products\recovery-state\` | 二台の結果不明の組を照会するための記録 |

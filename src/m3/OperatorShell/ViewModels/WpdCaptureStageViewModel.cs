@@ -16,9 +16,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private const string UnconfirmedOperation = "操作の結果を確かめられませんでした";
     private const string OperationRefused = "この操作は受け付けられませんでした";
     private const string ReviewUnavailable = "合成画像を確かめられませんでした";
-    private const string SaveUnavailable = "書き出しを完了できませんでした";
+    internal const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
     private const string UpdatingDisplay = "表示を更新しています";
+    private const string ExportNotWrittenText = "この合成画像を採用しましたが、書き出せませんでした。";
 
     // The reason code of a press refused because the panel or the confirmation it named was no longer the one on the screen.
     private const string SeenSerialChangedCode = "seenSerialChanged";
@@ -110,6 +111,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private WpdV3StepSize _stepSize = WpdV3StepSize.Coarse;
     private WpdV3CaptureResult? _result;
     private WpdPairReview? _verifiedReview;
+
+    // True once the output button wrote this result's file into the chosen folder. It goes with the result (ClearResult and a new
+    // verified review), so the same result is not written twice and a new one is.
+    private bool _exportedToFolder;
     private ImageSource? _resultImage;
     private WpdSeamReviewViewModel? _seamReview;
     private bool? _supportsSeamView;
@@ -129,7 +134,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
         : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
             : throw new ArgumentException("The product capture stage requires the real Agent lifecycle.", nameof(host)),
-            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder())
+            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder(), WpdExportPreferencesStore.ForKnownFolder())
     {
     }
 
@@ -138,22 +143,28 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         Func<byte[], ImageSource?>? decoder = null, WpdLiveStageOptions? options = null)
         : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
             (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder },
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
     {
     }
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host, string syntheticLocalApplicationData, WpdLiveStageOptions options)
         : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options,
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
     {
     }
 
+    // A stage on a synthetic folder keeps its naming rule and its output folder under that folder, never in the real settings folder.
+    private static WpdExportPreferencesStore SyntheticPreferences(string syntheticLocalApplicationData) =>
+        new(Path.Combine(syntheticLocalApplicationData, "A0CameraStitcher", "operator-wpd-preferences", "export-preferences.json"));
+
     private WpdCaptureStageViewModel(IWpdCameraAgentClientV3? client, WpdCameraAgentLifecycleV3? host,
-        WpdPairReviewService reviews, WpdLiveStageOptions options, WpdCalibrationImageFiles calibrationImages)
+        WpdPairReviewService reviews, WpdLiveStageOptions options, WpdCalibrationImageFiles calibrationImages,
+        WpdExportPreferencesStore preferences)
     {
         _client = client;
         _host = host;
         _reviews = reviews;
+        ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder));
         _options = options;
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
@@ -203,6 +214,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     internal Func<WpdV3Confirm, bool>? Confirm { get; set; }
     internal Func<string?>? ChooseExportFile { get; set; }
+
+    /// <summary>The naming rule card: the name and the folder the output button writes to.</summary>
+    public WpdExportNamingViewModel ExportNaming { get; }
+
+    /// <summary>Told the full path of a file the output button wrote. Set by the shell, which keeps the list of saved files.</summary>
+    internal Action<string>? FileSaved { get; set; }
 
     /// <summary>
     /// Moves the shell to the page that holds the entrance of the calibration. Set by the shell; the result's calibration button
@@ -805,7 +822,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal bool CanCapture => IsPreparationVisible && !CalibrationHoldsCaptureControls && IsJoinedView && ReadyForAgentPress && !_waitingForCapture &&
         WpdStage3CaptureControls.CanCapture(_client?.AcceptedHello?.Stage, _state, _displayedPlacementSerial, _screenAllowsActions);
 
-    private bool CanOutput => !_closed && !_busy && ShowOutput && _verifiedReview?.Record.State == "Pending";
+    // A pending result is adopted and written; an adopted one that this screen has not written yet (the write stopped) is only written.
+    private bool CanOutput => !_closed && !_busy && ShowOutput &&
+        (_verifiedReview?.Record.State == "Pending" || (HasAcceptedReview && !_exportedToFolder));
     private bool CanApprove => IsSettingsVisible && ReadyForAgentPress && HasSettingsAction && _state?.Settings.SettingsSerial > 0 &&
         AgentAllows(WpdV3Press.ApproveCaptureSettings);
     private bool TrustedStage => !_closed && !_trustLost &&
@@ -1204,6 +1223,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // display. This method owns the decoded image and its placement token, so a read alone cannot move the token.
     internal async Task ApplyStateAsync(WpdV3StateResult? state, WpdV3CompositeFrameResult? frame = null)
     {
+        // A name with a time changes with the clock; the state is read at least twice a second, so the preview follows it from here.
+        ExportNaming.Refresh();
         _state = TrustedStage ? state : null;
         if (_state is null)
             _calibrationPage.Reset();
@@ -1326,6 +1347,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 return;
             _resultImage = TryDecode(review.CompositeJpeg);
             _verifiedReview = _resultImage is null ? null : review;
+            _exportedToFolder = false;
             _notice = _verifiedReview is null ? ReviewUnavailable : string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1588,6 +1610,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _dismissedRunId = _result?.RunId;
         _result = null;
         _verifiedReview = null;
+        _exportedToFolder = false;
         _resultImage = null;
         _oneCameraImage = null;
         ClearSeamReview();
@@ -1680,15 +1703,67 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         refusal.Text ?? (refusal.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull
             ? WpdCompositeStageText.PressTableFull : OperationRefused);
 
+    // One press adopts the result and writes it into the folder of the naming rule card, with the name the card shows. The adoption is kept
+    // when the write stops; the press that follows only writes.
     private async Task OutputAsync()
     {
         if (!CanOutput || _verifiedReview is not { } displayed)
             return;
-        await SaveAsync(async token =>
+        _busy = true;
+        NotifyControls();
+        try
         {
-            var accepted = await _reviews.AcceptAsync(displayed.Record, token).ConfigureAwait(true);
-            _verifiedReview = displayed with { Record = accepted };
-        }, "この合成画像を採用しました", ReviewUnavailable).ConfigureAwait(true);
+            if (displayed.Record.State == "Pending")
+            {
+                try
+                {
+                    var accepted = await _reviews.AcceptAsync(displayed.Record, _lifetime.Token).ConfigureAwait(true);
+                    displayed = displayed with { Record = accepted };
+                    _verifiedReview = displayed;
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    _notice = ReviewUnavailable;
+                    return;
+                }
+            }
+
+            _notice = await ExportToFolderAsync(displayed).ConfigureAwait(true);
+        }
+        finally
+        {
+            _busy = false;
+            NotifyControls();
+        }
+    }
+
+    private async Task<string> ExportToFolderAsync(WpdPairReview displayed)
+    {
+        var naming = ExportNaming;
+        var reason = ExportNotWrittenText;
+        if (naming.Folder is not { } folder)
+            return reason + WpdExportNamingViewModel.FolderNotChosenText;
+        var name = WpdExportNaming.NameOf(naming.Rule, naming.Now());
+        if (WpdExportNamingViewModel.ProblemOf(name, folder) is { } problem)
+            return reason + problem;
+        string path;
+        try
+        {
+            path = await _reviews.ExportToFolderAsync(displayed.Record, folder, name.FileName, _lifetime.Token).ConfigureAwait(true);
+        }
+        catch (WpdExportException exception)
+        {
+            return reason + WpdExportNamingViewModel.FailureText(exception.Failure);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return reason + SaveUnavailable;
+        }
+
+        _exportedToFolder = true;
+        naming.AfterExport();
+        FileSaved?.Invoke(path);
+        return $"書き出しました: {name.FileName}";
     }
 
     private async Task ExportAsync()
@@ -1804,6 +1879,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private void NotifyControls()
     {
+        // The card is changed only while the stage is idle: not during a capture or a save, and not after the window closed.
+        ExportNaming.SetEditable(!_busy && !_waitingForCapture && !_closed);
         OnPropertyChanged(string.Empty);
         _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
