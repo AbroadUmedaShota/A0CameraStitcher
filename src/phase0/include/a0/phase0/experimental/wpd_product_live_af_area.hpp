@@ -14,7 +14,9 @@
 // other. The turn runs it in the order of a focus press: reserve (fresh frame, nothing else pending, no capture, no settings write) ->
 // pending at the next BetweenFrames -> checking -> armed (ArmedAfArea) -> the one admission at the send port (AdmitAfArea, which spends it) ->
 // the one send. Nothing is sent twice for one click, nothing is sent in manual focus, and a result that is not known retires the turn and
-// stops both cameras.
+// stops both cameras. A move is followed by an AF press only when a person's second press of a double click on the merged picture asked for
+// it (#442, wpd_product_live_af_area_follow.hpp): then, and only when the move ended placed, the turn becomes one AF press at the end of
+// RunAfAreaReservation (the one branch that reads af_then_focus_). Nothing else ever raises that flag.
 //
 // BuildLiveAfAreaRequest and WpdProductLiveGate::AdmitAfArea are the only two places that write the operation code of the move. Their
 // bodies use no macro: HRESULT{} is S_OK. The source check of the build with the move compares them with fixed texts once they are written
@@ -94,6 +96,7 @@ inline bool ProductLiveFocusTurn::ReserveAfArea(const ProductLiveAfAreaSpot& spo
     kind_ = Kind::AfArea;
     spot_ = spot;
     af_end_.reset();
+    af_then_focus_ = false;
     pressed_ = now;
     deadline_ = now + kProductLiveFocusDeadline;
     return true;
@@ -113,6 +116,7 @@ std::optional<ProductLiveAfAreaEnd> ProductLiveFocusTurn::RunAfAreaReservation(R
         if (now >= deadline_ || !FreshLocked(now)) {
             phase_ = Phase::Idle;
             af_end_ = ProductLiveAfAreaEnd::NotSent;
+            af_then_focus_ = false;
             return af_end_;
         }
         phase_ = Phase::Checking;
@@ -140,7 +144,23 @@ std::optional<ProductLiveAfAreaEnd> ProductLiveFocusTurn::RunAfAreaReservation(R
         af_end_ = end;
         if (end == ProductLiveAfAreaEnd::Refused) af_refused_ = true;
         if (end == ProductLiveAfAreaEnd::Uncertain) phase_ = Phase::Retired;
-        else if (phase_ != Phase::Retired) phase_ = Phase::Idle;
+        else if (phase_ != Phase::Retired) {
+            // The one chain of the double click on the merged picture (#442): a move that ended placed, that the second press asked AF
+            // to follow (af_then_focus_, which only FollowAfAreaWithFocus raises), within its time, becomes one AF press of this turn, with
+            // no gap in which another press could be reserved. The AF press is run by RunReserved and admitted by AdmitFocus like any other.
+            // Every other end goes idle. Nothing here sends.
+            if (end == ProductLiveAfAreaEnd::Placed && af_then_focus_ && Clock::now() < follow_deadline_) {
+                kind_ = Kind::Focus;
+                action_ = LiveFocusAction::AutoFocus;
+                last_action_ = LiveFocusAction::AutoFocus;
+                last_.reset();
+                deadline_ = follow_deadline_;
+                phase_ = Phase::Pending;
+            } else {
+                phase_ = Phase::Idle;
+            }
+        }
+        af_then_focus_ = false;
     }
     return end;
 }

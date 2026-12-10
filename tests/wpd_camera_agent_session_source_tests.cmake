@@ -51,6 +51,7 @@ set(estimate_sources
     src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
+    src/phase0/include/a0/phase0/experimental/live_composite_point.hpp
     src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
     src/phase0/include/a0/phase0/experimental/live_placement.hpp
     src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp)
@@ -135,8 +136,11 @@ endforeach()
 file(REMOVE_RECURSE "${WORK_DIR}")
 
 set(session_sources "")
-# The focus entrance of the session reserves and reads a camera's turn only; the camera's own worker sends.
-foreach(name wpd_camera_agent_session wpd_camera_agent_v2_session wpd_camera_agent_v3_session wpd_product_live_focus_session wpd_product_live_af_area_session)
+# The focus entrance of the session reserves and reads a camera's turn only; the camera's own worker sends. The entrance of the merged picture
+# (#442) and the one of the second press of the double click on it reserve through the same turns and send nothing: no call of any function above.
+set(joined_session_names wpd_product_live_af_area_joined_session wpd_product_live_af_area_follow)
+foreach(name wpd_camera_agent_session wpd_camera_agent_v2_session wpd_camera_agent_v3_session wpd_product_live_focus_session wpd_product_live_af_area_session
+        ${joined_session_names})
     set(file "${SOURCE_ROOT}/src/phase0/include/a0/phase0/experimental/${name}.hpp")
     if(NOT EXISTS "${file}")
         list(APPEND failures "the session source ${name} is missing")
@@ -150,6 +154,26 @@ foreach(file IN LISTS session_sources)
         list(APPEND failures "${violation} (${file})")
     endforeach()
 endforeach()
+# Blindness on the real files of the merged picture: the text of each file with one call of each function that sends added is reported
+# (the files themselves are read above and are not).
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+foreach(name IN LISTS joined_session_names)
+    set(real_file "${SOURCE_ROOT}/src/phase0/include/a0/phase0/experimental/${name}.hpp")
+    if(NOT EXISTS "${real_file}")
+        continue()
+    endif()
+    file(READ "${real_file}" real_text)
+    foreach(word SendCommand AdmitAfArea BuildLiveAfAreaRequest RunLiveAfArea RunReserved AdmitFocus BuildLiveFocusRequest)
+        file(WRITE "${WORK_DIR}/${name}_with_${word}.hpp" "${real_text}\nvoid Injected(Camera& camera){camera.${word}(1);}\n")
+        a0_session_violations("${WORK_DIR}/${name}_with_${word}.hpp" copy_violations)
+        list(JOIN copy_violations "\n" joined)
+        if(NOT joined MATCHES "calls ${word}")
+            list(APPEND failures "blind: the check does not see a call of ${word} added to ${name}")
+        endif()
+    endforeach()
+endforeach()
+file(REMOVE_RECURSE "${WORK_DIR}")
 set(estimate_checked "")
 foreach(source IN LISTS estimate_sources)
     set(file "${SOURCE_ROOT}/${source}")

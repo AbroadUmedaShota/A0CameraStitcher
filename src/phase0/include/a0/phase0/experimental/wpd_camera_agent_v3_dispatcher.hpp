@@ -49,11 +49,15 @@ public:
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
             const auto aliases = stopping ? std::vector<std::string>{} : session_.RegisteredAliases();
-            // The optional parts beyond the three flags: the AF area, the calibration and the capture of one camera when the session has them.
+            // The optional parts beyond the three flags: the AF area, the calibration, the capture of one camera, the AF frame move
+            // from the joined picture and the marks of the AF frames when the session has them.
             WpdAgentV3OptionalParts parts;
             parts.af_area = !stopping && AfAreaEnabled();
             parts.calibration = !stopping && CalibrationEnabled();
             parts.one_camera_capture = !stopping && OneCameraCaptureEnabled();
+            parts.af_area_joined = !stopping && AfAreaJoinedEnabled();
+            parts.af_area_joined_focus = parts.af_area_joined && AfAreaJoinedFocusEnabled();
+            parts.af_area_marks = !stopping && AfAreaMarksEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -200,6 +204,49 @@ private:
         return false;
     }
 
+    // The move of the AF frames of both cameras from the joined picture (optional, #442): offered only by a session that has it and says
+    // so. Otherwise the operation afAreaJoined is refused with UnsupportedOperation and the presses MoveAfAreaJoined and
+    // FocusAfterJoinedMove with UnknownPress, as by an Agent built without it. The answer is made by the session's entrance (the bytes of
+    // the whole answer), as the one of afArea is. The second press is offered only together with the first: a session that has the move
+    // and not the focus after it says so with SupportsAfAreaJoinedFocus.
+    static constexpr bool kSessionSupportsAfAreaJoined = requires(Session& session) {
+        { session.SupportsAfAreaJoined() } -> std::same_as<bool>;
+        { session.AfAreaJoinedResponse(std::string_view{}) } -> std::same_as<std::string>;
+    };
+
+    static constexpr bool kSessionSupportsAfAreaJoinedFocus = requires(Session& session) {
+        { session.SupportsAfAreaJoinedFocus() } -> std::same_as<bool>;
+    };
+
+    bool AfAreaJoinedEnabled() {
+        if constexpr (kSessionSupportsAfAreaJoined) {
+            return session_.SupportsAfAreaJoined();
+        }
+        return false;
+    }
+
+    bool AfAreaJoinedFocusEnabled() {
+        if constexpr (kSessionSupportsAfAreaJoined && kSessionSupportsAfAreaJoinedFocus) {
+            return session_.SupportsAfAreaJoinedFocus();
+        }
+        return false;
+    }
+
+    // The marks of the AF frames of the cameras (optional, #442): offered only by a session that has the move of the AF frame and says so.
+    // Otherwise the operation afAreaMarks is refused with UnsupportedOperation, as by an Agent built without it. It has no press. The answer
+    // is made by the session's entrance (the bytes of the whole answer), as the one of afArea is.
+    static constexpr bool kSessionSupportsAfAreaMarks = requires(Session& session) {
+        { session.SupportsAfAreaMarks() } -> std::same_as<bool>;
+        { session.AfAreaMarksResponse(std::string_view{}) } -> std::same_as<std::string>;
+    };
+
+    bool AfAreaMarksEnabled() {
+        if constexpr (kSessionSupportsAfAreaMarks) {
+            return session_.SupportsAfAreaMarks();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -298,6 +345,16 @@ private:
                 if (OneCameraCaptureEnabled()) {
                     return BuildWpdAgentV3OneCameraCaptureResponse(request.request_id, session_.OneCameraCapture());
                 }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::AfAreaJoined:
+            if constexpr (kSessionSupportsAfAreaJoined) {
+                if (AfAreaJoinedEnabled()) return session_.AfAreaJoinedResponse(request.request_id);
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::AfAreaMarks:
+            if constexpr (kSessionSupportsAfAreaMarks) {
+                if (AfAreaMarksEnabled()) return session_.AfAreaMarksResponse(request.request_id);
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }

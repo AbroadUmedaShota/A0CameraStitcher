@@ -509,15 +509,22 @@ internal static partial class WpdCaptureStageContracts
             Check.Equal(0, client.AfPresses.Count);
             stage.SetScreenAllowsActions(true);
 
-            // The joined view: the hint is the Agent's sentence, and a click there sends nothing.
+            // The joined view: the hint is the Agent's sentence. The per-camera click takes no click on the joined picture (the joined picture's
+            // own click, for an Agent that has it, is held by WpdCaptureStageContracts.AfAreaJoined.cs), and this Agent has no joined AF frame
+            // move, so the joined click commands send nothing either.
             Check.Equal(string.Empty, stage.MergedAfHint);
             stage.SelectedViewMode = WpdCompositeViewMode.Joined;
             await AfPollAsync(client, stage);
             Check.Equal(ready.MergedHint, stage.MergedAfHint);
             Check.True(stage.IsMergedAfHintVisible, "The hint of the joined picture is shown.");
-            Check.False(AfCanClick(stage, "CAM-A", 100, 100), "The joined picture takes no click.");
+            Check.False(AfCanClick(stage, "CAM-A", 100, 100), "The per-camera click takes no click on the joined picture.");
             AfClick(stage, "CAM-A", 100, 100);
             Check.Equal(0, client.AfPresses.Count);
+            Check.False(stage.JoinedMoveCommand.CanExecute(new WpdJoinedAfClick(100, 100)),
+                "An Agent without the joined AF frame move takes no click on the joined picture.");
+            stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(100, 100));
+            stage.JoinedFocusCommand.Execute(null);
+            Check.True(client.AfPresses.Count == 0 && client.Calls.Count == 0, "The joined click commands send nothing for such an Agent.");
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
             Check.Equal(string.Empty, stage.MergedAfHint);
         }

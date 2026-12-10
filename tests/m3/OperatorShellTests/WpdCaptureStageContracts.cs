@@ -43,6 +43,8 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaClickIsNotSentWhereTheAgentDoesNotAllowAsync();
         await AfAreaRefusalsAndFailuresStayOnTheScreenAsync();
         await AfAreaWindowAsync();
+        await AfAreaJoinedAllAsync();
+        await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();

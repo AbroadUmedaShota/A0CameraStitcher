@@ -141,6 +141,13 @@ struct AgentCapturePicture {
     std::shared_ptr<const FixedPreviewPlan> plan;
 };
 
+// What a point on the picture that is shown means (#442): the number, the serial of P and the size of the picture, and the plan that it was
+// drawn with. No JPEG and no pixel is copied; the plan is shared, never changed.
+struct AgentShownGeometry {
+    std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
+    std::shared_ptr<const FixedPreviewPlan> plan;
+};
+
 // What the state of the pipe reads of the lane.
 struct AgentCompositeView {
     AgentCompositeState state{AgentCompositeState::waiting};
@@ -251,6 +258,12 @@ public:
         std::lock_guard lock(mutex_);
         if (!view_.has_picture) return std::nullopt;
         return picture_;
+    }
+    // The geometry of the newest picture while it is shown (as ShownPicture), without its JPEG or pixels. Empty: no picture is shown.
+    [[nodiscard]] std::optional<AgentShownGeometry> ShownGeometry() const {
+        std::lock_guard lock(mutex_);
+        if (!view_.has_picture || !picture_) return std::nullopt;
+        return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan};
     }
     // The plan that the newest picture was drawn with (the plan "on the screen").
     [[nodiscard]] std::shared_ptr<const FixedPreviewPlan> DrawnPlan() const {

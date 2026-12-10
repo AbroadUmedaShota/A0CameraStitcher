@@ -376,6 +376,24 @@ struct WpdAgentStage3Boundaries {
     std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&, const std::string&)> af_area_answer;
     std::function<WpdAgentAfAreaPress(Stage2Session&, const std::string&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
         std::uint32_t)> af_area_press;
+    // The move of both AF frames from one point of the merged picture (#442), installed after the move of the AF frame above (it needs both of
+    // that move's entrances). The three are empty in an Agent that does not offer them: the operation afAreaJoined and the press MoveAfAreaJoined
+    // (the first two) and the press FocusAfterJoinedMove (the third, which also needs the first two) are then not offered either.
+    //   af_area_joined_answer: the whole answer to afAreaJoined (as af_area_answer: request id, the aliases in the order of hello, the reason
+    //     that holds every camera back, or empty).
+    //   af_area_joined_press: the aliases in the order of hello, the number of the picture that was clicked, its placement serial, its size and
+    //     the clicked pixel. The Agent checks the serial and the size against the picture it shows, and the pixel against that picture.
+    //   af_area_follow_press: the aliases in the order of hello. The second press of a double click: one AF for each camera whose frame was moved
+    //     by the last press on the merged picture and is placed.
+    std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&, const std::string&)> af_area_joined_answer;
+    std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&, std::uint32_t, std::uint64_t, std::uint32_t,
+        std::uint32_t, std::uint32_t, std::uint32_t)> af_area_joined_press;
+    std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&)> af_area_follow_press;
+    // The marks of the AF frames of the cameras (#442), installed with the move of the AF frame above (it reads what that move's entrance
+    // reads). Empty in an Agent that does not offer it: the operation afAreaMarks is then not offered either. The whole answer to
+    // afAreaMarks: request id and the aliases in the order of hello. It reads the headers that the cameras already hold and sends nothing,
+    // so the session gives it no reason that holds the cameras back.
+    std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&)> af_area_marks_answer;
 };
 
 template<class Stage2Session>
@@ -638,6 +656,29 @@ public:
         return boundaries_.af_area_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
     }
 
+    // The optional afAreaJoined operation and the presses MoveAfAreaJoined and FocusAfterJoinedMove (#442): an Agent that gave the session the
+    // entrances of the move of both frames (and, for the second press, the third entrance). The answer is made by the entrance from what the
+    // cameras keep and from the picture that is shown, with the same one reason that holds every camera back as afArea.
+    bool SupportsAfAreaJoined() const noexcept { return AfAreaJoinedConnected(); }
+    bool SupportsAfAreaJoinedFocus() const noexcept { return AfAreaJoinedConnected() && static_cast<bool>(boundaries_.af_area_follow_press); }
+
+    std::string AfAreaJoinedResponse(std::string_view request_id) {
+        if (!AfAreaJoinedConnected()) throw std::runtime_error("the move of both AF frames is unavailable");
+        const auto base = stage2_.State();
+        const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (!live) throw std::runtime_error("camera state cannot be read");
+        return boundaries_.af_area_joined_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
+    }
+
+    // The optional afAreaMarks operation (#442): an Agent that gave the session the entrance of the marks together with the move of the AF
+    // frame. It is a read of what the cameras hold; it changes no state of the session and sends nothing to a camera.
+    bool SupportsAfAreaMarks() const noexcept { return AfAreaConnected() && static_cast<bool>(boundaries_.af_area_marks_answer); }
+
+    std::string AfAreaMarksResponse(std::string_view request_id) {
+        if (!SupportsAfAreaMarks()) throw std::runtime_error("the marks of the AF frames are unavailable");
+        return boundaries_.af_area_marks_answer(stage2_, request_id, RegisteredAliases());
+    }
+
     // The optional seamView operation (#351, #418): every Agent has it. It returns the answer that the last capture made once, when it saved and
     // verified its composite (WpdAgentStillCaptureCompletion::seam_view), and nothing else: it does not read a file, touch a camera, a hold,
     // the Live View or a capture, and it changes no state of the session. Not present while a capture runs, and not present for a result that
@@ -795,6 +836,29 @@ public:
             if (EstimateAskedOrRunning()) return Code::FocusUnavailable;
             switch (boundaries_.af_area_press(stage2_, camera->alias, request.af_seen_frame, request.af_frame_width, request.af_frame_height,
                 request.af_x, request.af_y)) {
+            case WpdAgentAfAreaPress::Reserved:
+            case WpdAgentAfAreaPress::NotSent: return std::nullopt;
+            case WpdAgentAfAreaPress::Refused: return Code::FocusUnavailable;
+            }
+            return Code::FocusUnavailable;
+        }
+        // MoveAfAreaJoined and FocusAfterJoinedMove (#442): judged as MoveAfArea is (Live runs, no settings write is unconfirmed, no estimate is
+        // asked for or runs), with no camera of their own: the entrance reads the picture that is shown and asks each camera once. Reserved and
+        // NotSent are both answers (the sentence is in the answer to afAreaJoined), Refused is focusUnavailable. A capture, a preparation, the
+        // calibration and the settings screen were refused above. Neither reads a hand position, position in force, composite serial of the
+        // press, estimate or approval, and neither changes one.
+        if (request.press == Press::MoveAfAreaJoined || request.press == Press::FocusAfterJoinedMove) {
+            const bool follow = request.press == Press::FocusAfterJoinedMove;
+            if (follow ? !SupportsAfAreaJoinedFocus() : !AfAreaJoinedConnected()) throw std::logic_error("the move of both AF frames is unavailable");
+            if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+            if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
+            if (EstimateAskedOrRunning()) return Code::FocusUnavailable;
+            const auto aliases = RegisteredAliases();
+            const auto pressed = follow
+                ? boundaries_.af_area_follow_press(stage2_, aliases)
+                : boundaries_.af_area_joined_press(stage2_, aliases, request.af_seen_frame, request.af_joined_seen_serial,
+                    request.af_frame_width, request.af_frame_height, request.af_x, request.af_y);
+            switch (pressed) {
             case WpdAgentAfAreaPress::Reserved:
             case WpdAgentAfAreaPress::NotSent: return std::nullopt;
             case WpdAgentAfAreaPress::Refused: return Code::FocusUnavailable;
@@ -1084,6 +1148,11 @@ private:
         return FocusConnected() && boundaries_.af_area_answer && boundaries_.af_area_press;
     }
 
+    // The move of both frames (#442) is offered when its two entrances are given and the move of the AF frame is.
+    bool AfAreaJoinedConnected() const {
+        return AfAreaConnected() && boundaries_.af_area_joined_answer && boundaries_.af_area_joined_press;
+    }
+
     // The reason that holds every camera back from a move of the AF frame while it holds, in the order in which Press refuses: a recording
     // destination preparation, a capture, the calibration, the settings screen, Live that does not run, a settings write that is not
     // confirmed, an estimate that is asked for or runs. Empty when none holds (what is left is the camera's own: its picture, its mode, a
@@ -1269,6 +1338,8 @@ private:
         case WpdAgentV3Press::FocusFar:
         case WpdAgentV3Press::AutoAdjust:
         case WpdAgentV3Press::MoveAfArea:
+        case WpdAgentV3Press::MoveAfAreaJoined:
+        case WpdAgentV3Press::FocusAfterJoinedMove:
         case WpdAgentV3Press::Recalibration:
         case WpdAgentV3Press::CaptureOne: return Kind::other;
         }

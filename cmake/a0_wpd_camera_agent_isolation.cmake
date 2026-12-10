@@ -58,8 +58,19 @@ endif()
 # The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS) and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA). No source and no
 # definition: one of three folders is put on the Agent's include path, and the main reads its two headers (an empty one and the product camera in
 # the standard build; the focus turn, the session's focus entrance and the product camera with its turn in the second; those and the move of the
-# AF frame in the third). Step 8 below checks that the Agent has exactly the folder of its options.
-if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
+# AF frame in the third; and, for #442, the move of both frames from the merged picture in a fourth (on_af_joined) and the second press of a
+# double click on it in a fifth (on_af_joined_focus), each needing the one before). Step 8 below checks that the Agent has exactly the folder of
+# its options.
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED
+        AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS)
+    # The fifth folder: the move of both frames from the merged picture and the second press of a double click on it (#442).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af_joined_focus)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED)
+    # The fourth folder: the move of both frames from the merged picture, without the second press (#442).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af_joined)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
     # The third folder: the focus press and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA, which needs the focus press).
     set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af)
     set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)

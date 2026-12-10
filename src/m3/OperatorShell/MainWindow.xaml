@@ -70,7 +70,8 @@
 
     <Grid Background="{StaticResource DesktopBrush}">
         <Viewbox Stretch="Uniform">
-            <Grid x:Name="RootCanvas" Width="1920" Height="1080" Background="{StaticResource WindowBrush}">
+            <Grid x:Name="RootCanvas" Width="1920" Height="1080" Background="{StaticResource WindowBrush}"
+                  TextElement.Foreground="{StaticResource TextPrimaryBrush}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="40" />
                     <RowDefinition Height="30" />
@@ -1339,13 +1340,34 @@
                                                              AutomationProperties.Name="表示の切り替え" />
                                                     <Viewbox Grid.Row="1" Stretch="Uniform"
                                                              Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                        <Grid Width="{Binding LivePictureWidth}" Height="{Binding LivePictureHeight}" ClipToBounds="True" UseLayoutRounding="False">
+                                                        <!-- つないだ映像の上で両台のAF枠を動かす（#442）: 格子の中の座標がつないだ映像のJPEGの画素なので、窓の大きさ・DPI・拡大率に左右されない。
+                                                             枠は見せるだけで、クリックを受けるのは格子の1か所（1回目＝枠の移動、ダブルクリックの2回目＝その後のAF）。 -->
+                                                        <Grid Width="{Binding LivePictureWidth}" Height="{Binding LivePictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                              AutomationProperties.AutomationId="WpdJoinedPicture" AutomationProperties.HelpText="{Binding JoinedAfClickReasonText}"
+                                                              MouseLeftButtonDown="OnWpdJoinedPictureMouseLeftButtonDown">
                                                             <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Fill"
                                                                    AutomationProperties.Name="つないだ映像" />
                                                             <Line x:Name="WpdCaptureStage_SeamLine" IsHitTestVisible="False" Stroke="#FF00FF" StrokeThickness="1"
                                                                   X1="{Binding SeamLineCenter}" X2="{Binding SeamLineCenter}"
                                                                   Y1="0" Y2="{Binding LivePictureHeight}"
                                                                   Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Canvas IsHitTestVisible="False">
+                                                                <Rectangle Stroke="{Binding JoinedAfReported1Stroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="{Binding JoinedAfReported1Name}" AutomationProperties.HelpText="{Binding JoinedAfReported1HelpText}"
+                                                                           Canvas.Left="{Binding JoinedAfReported1.Left}" Canvas.Top="{Binding JoinedAfReported1.Top}"
+                                                                           Width="{Binding JoinedAfReported1.Width}" Height="{Binding JoinedAfReported1.Height}"
+                                                                           Visibility="{Binding IsJoinedAfReported1Visible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Rectangle Stroke="{Binding JoinedAfReported2Stroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="{Binding JoinedAfReported2Name}" AutomationProperties.HelpText="{Binding JoinedAfReported2HelpText}"
+                                                                           Canvas.Left="{Binding JoinedAfReported2.Left}" Canvas.Top="{Binding JoinedAfReported2.Top}"
+                                                                           Width="{Binding JoinedAfReported2.Width}" Height="{Binding JoinedAfReported2.Height}"
+                                                                           Visibility="{Binding IsJoinedAfReported2Visible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Rectangle Stroke="#FFFFFF" StrokeThickness="2" StrokeDashArray="3 3" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="クリックした位置の枠（白の点線）"
+                                                                           Canvas.Left="{Binding JoinedAfRequested.Left}" Canvas.Top="{Binding JoinedAfRequested.Top}"
+                                                                           Width="{Binding JoinedAfRequested.Width}" Height="{Binding JoinedAfRequested.Height}"
+                                                                           Visibility="{Binding IsJoinedAfRequestedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            </Canvas>
                                                         </Grid>
                                                     </Viewbox>
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
@@ -1391,11 +1413,13 @@
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
                                                                                     <Image Source="{Binding Image}" Stretch="Fill" />
                                                                                     <Canvas IsHitTestVisible="False">
-                                                                                        <Rectangle Stroke="#00E600" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                        <Rectangle Stroke="{Binding AfReportedStroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                                  AutomationProperties.Name="{Binding AfReportedName}" AutomationProperties.HelpText="{Binding AfReportedHelpText}"
                                                                                                   Canvas.Left="{Binding AfReported.Left}" Canvas.Top="{Binding AfReported.Top}"
                                                                                                   Width="{Binding AfReported.Width}" Height="{Binding AfReported.Height}"
                                                                                                   Visibility="{Binding IsAfReportedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                                        <Rectangle Stroke="#FF3C3C" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                        <Rectangle Stroke="#FFFFFF" StrokeThickness="2" StrokeDashArray="3 3" IsHitTestVisible="False"
+                                                                                                  AutomationProperties.Name="クリックした位置の枠（白の点線）"
                                                                                                   Canvas.Left="{Binding AfRequested.Left}" Canvas.Top="{Binding AfRequested.Top}"
                                                                                                   Width="{Binding AfRequested.Width}" Height="{Binding AfRequested.Height}"
                                                                                                   Visibility="{Binding IsAfRequestedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -1423,6 +1447,25 @@
                                                             <!-- AF枠はカメラごとの映像の上でだけ動かせる。つないだ映像の時は、カメラ用プログラムの案内の文をそのまま出す。 -->
                                                             <TextBlock x:Name="WpdCaptureStage_MergedAfHint" Text="{Binding MergedAfHint}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
                                                                        Visibility="{Binding IsMergedAfHintVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <!-- つないだ映像のAF枠: 文はカメラ用プログラムの答えの文をそのまま出す。持たないカメラ用プログラムでは空で、何も出ない。 -->
+                                                            <ItemsControl ItemsSource="{Binding JoinedAfLines}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <ItemsControl ItemsSource="{Binding JoinedAfCameraRows}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <StackPanel>
+                                                                            <TextBlock Text="{Binding Alias}" FontWeight="Bold" />
+                                                                            <TextBlock Text="{Binding Line}" TextWrapping="Wrap" />
+                                                                            <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                        </StackPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
                                                             <ComboBox Margin="0,6,0,0" ItemsSource="{Binding MovableCameras}" DisplayMemberPath="Text"
                                                                       SelectedValuePath="Alias" SelectedValue="{Binding MovableAlias, Mode=TwoWay}"
                                                                       AutomationProperties.Name="動かす映像の選択" />

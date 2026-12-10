@@ -1,3 +1,5 @@
+using A0CameraStitcher.M3.Foundation.Hardware;
+
 namespace A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>A pixel of the JPEG of a frame: 0 to width - 1, 0 to height - 1.</summary>
@@ -9,8 +11,73 @@ internal readonly record struct WpdAfPixel(int X, int Y);
 /// </summary>
 internal sealed record WpdAfClick(string Alias, double X, double Y);
 
+/// <summary>
+/// A person's first click on the joined picture (#442): the position in the picture, in pixels of the JPEG it shows (the position the window
+/// reads from the picture's grid). It names no camera: the Agent decides where each camera's frame goes.
+/// </summary>
+internal sealed record WpdJoinedAfClick(double X, double Y);
+
+/// <summary>The line and the reason the Agent gave for one camera of the joined picture, with the camera's name. Both are the Agent's sentences as they came.</summary>
+public sealed record WpdJoinedAfCameraRow(string Alias, string Line, string Reason);
+
 /// <summary>A rectangle of the picture, in pixels of its JPEG, as the overlay of a pane places it.</summary>
 public readonly record struct WpdAfRectView(double Left, double Top, double Width, double Height);
+
+/// <summary>
+/// How the frame of a camera, on the joined picture and on a camera's own picture, looks and is named (#442). The colour copies the three
+/// values of the focus mark that the Agent gives with the frame (the mark of the body's own focus report, never a measure of optical focus):
+/// true is green, false is red and null is grey. Nothing here decides whether a camera is in focus, and no sentence says so; the names say
+/// what the body reported, and the colour is never the only carrier of that (ADR-0050 decision (f): the judgement is the Agent's, the
+/// window copies it). A name says the side of the camera, never its alias.
+/// </summary>
+internal static class WpdJoinedAfFrameLook
+{
+    /// <summary>The body marked the frame as in focus.</summary>
+    public const string MarkedStroke = "#00E600";
+
+    /// <summary>The body did not mark the frame as in focus.</summary>
+    public const string UnmarkedStroke = "#FF3C3C";
+
+    /// <summary>The mark could not be read.</summary>
+    public const string UnknownStroke = "#A0A0A0";
+
+    /// <summary>The place that was asked for: a white dotted frame, whatever the mark says.</summary>
+    public const string RequestedStroke = "#FFFFFF";
+
+    public static string StrokeOf(bool? focusMark) => focusMark switch
+    {
+        true => MarkedStroke,
+        false => UnmarkedStroke,
+        _ => UnknownStroke,
+    };
+
+    /// <summary>
+    /// The side a camera is drawn at, in words. <paramref name="cameraIndex"/> is the camera's place in the Agent's answer, which lists the
+    /// cameras in the order of <c>hello</c>. The index 0 is the left camera and every other index is the right one. ※Assumption, the same as
+    /// the Agent's own sentences for the joined picture (<c>LiveAfJoinedEdgeText</c>: <c>second = index != 0</c>); to be confirmed on the rig
+    /// (H1).
+    /// </summary>
+    public static string SideOf(int cameraIndex) => cameraIndex == 0 ? "左" : "右";
+
+    /// <summary>The name of a camera's frame for a screen reader, with the focus mark in words. A screen gives it only to a frame that is drawn.</summary>
+    public static string NameOf(int cameraIndex, bool? focusMark) => focusMark switch
+    {
+        true => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: あり）",
+        false => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: なし）",
+        _ => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: 読み取れません）",
+    };
+
+    /// <summary>What the colour of the frame means, in words. A screen gives it only to a frame that is drawn.</summary>
+    public static string HelpOf(bool? focusMark) => focusMark switch
+    {
+        true => "緑の枠: 本体が合焦の印を出しています。",
+        false => "赤の枠: 本体は合焦の印を出していません。",
+        _ => "灰色の枠: 本体の合焦の印を読み取れませんでした。",
+    };
+
+    /// <summary>The name of the frame of the place that was asked for.</summary>
+    public const string RequestedName = "クリックした位置の枠（白の点線）";
+}
 
 /// <summary>
 /// The click that brings the window to the front (<c>WM_MOUSEACTIVATE</c> for a left button press on the client area) is not a click on a

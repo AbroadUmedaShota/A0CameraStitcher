@@ -39,6 +39,23 @@ endif()
 if(NOT DEFINED LIVE_AF_AREA_ENABLED)
     set(LIVE_AF_AREA_ENABLED OFF)
 endif()
+# The move of both AF frames from the merged picture (-DLIVE_AF_AREA_JOINED_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED; #442; it needs
+# the move of the AF frame) and the second press of a double click on it (-DLIVE_AF_AREA_JOINED_FOCUS_ENABLED, from
+# A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS; it needs the first). Their functions are inline or templates like the others, so a build with
+# them is not asked to show them; a build without them must link none of their symbols (the product-side names only: the protocol, the session and
+# the dispatcher carry the word AfAreaJoined in every build).
+if(NOT DEFINED LIVE_AF_AREA_JOINED_ENABLED)
+    set(LIVE_AF_AREA_JOINED_ENABLED OFF)
+endif()
+if(NOT DEFINED LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
+    set(LIVE_AF_AREA_JOINED_FOCUS_ENABLED OFF)
+endif()
+if(LIVE_AF_AREA_JOINED_ENABLED AND NOT LIVE_AF_AREA_ENABLED)
+    message(FATAL_ERROR "wpd camera agent map check: LIVE_AF_AREA_JOINED_ENABLED needs LIVE_AF_AREA_ENABLED")
+endif()
+if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED AND NOT LIVE_AF_AREA_JOINED_ENABLED)
+    message(FATAL_ERROR "wpd camera agent map check: LIVE_AF_AREA_JOINED_FOCUS_ENABLED needs LIVE_AF_AREA_JOINED_ENABLED")
+endif()
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "wpd camera agent map check: ${required} is not given")
@@ -206,8 +223,15 @@ function(a0_check_map text engaged out)
         list(APPEND violations "the standard build links the focus press")
     endif()
     # The AF frame is not in the standard build either: the gate declares its entrance and nothing defines it.
-    if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitAfArea|ReserveAfArea|RunAfAreaReservation|AfAreaBetweenFrames|BuildLiveAfAreaRequest|RunLiveAfArea|ReserveProductLiveAfArea")
+    if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitAfArea|ReserveAfArea|RunAfAreaReservation|AfAreaBetweenFrames|BuildLiveAfAreaRequest|RunLiveAfArea|ReserveProductLiveAfArea|FollowAfAreaWithFocus|ProductLiveAfAreaMarksOf|ProductLiveAfAreaFocusMarkOf|BuildProductLiveAfAreaMarksAnswer|WpdAgentV3AfAreaMarks")
         list(APPEND violations "the standard build links the AF frame")
+    endif()
+    # The merged picture and the second press of a double click on it (#442) are linked only in the builds of their options.
+    if(NOT LIVE_AF_AREA_JOINED_ENABLED AND "${text}" MATCHES "ProductLiveAfAreaJoined|WpdAgentV3AfAreaJoined|WpdAgentV3AfClick")
+        list(APPEND violations "a build without the move on the merged picture links it")
+    endif()
+    if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED AND "${text}" MATCHES "FollowAfAreaWithFocus|FollowProductLiveAfAreaJoined|ProductLiveAfAreaJoinedFollow")
+        list(APPEND violations "a build without the second press of the merged picture links it")
     endif()
     # The one-button recalibration: the object of the option is linked, and not the other one (the main calls the factory in both builds).
     set(recalibration_enabled_line "${line_start}[ :]wpd_agent_recalibration([.]cpp)?[.]obj")
@@ -442,11 +466,36 @@ if(NOT LIVE_FOCUS_ENABLED)
     foreach(a0_af_symbol "?AdmitAfArea@WpdProductLiveGate@experimental@phase0@a0@@QEAA_NXZ"
             "?ReserveAfArea@ProductLiveFocusTurn@experimental@phase0@a0@@QEAA_NXZ"
             "?BuildLiveAfAreaRequest@experimental@phase0@a0@@YAXXZ"
-            "?RunLiveAfArea@experimental@phase0@a0@@YAXXZ")
+            "?RunLiveAfArea@experimental@phase0@a0@@YAXXZ"
+            "?FollowAfAreaWithFocus@ProductLiveFocusTurn@experimental@phase0@a0@@QEAAXXZ"
+            "?BuildProductLiveAfAreaMarksAnswer@experimental@phase0@a0@@YAXXZ"
+            "?BuildWpdAgentV3AfAreaMarksResponse@experimental@phase0@a0@@YAXXZ")
         a0_expect_blind("an AF frame symbol added to the standard build"
             "${base}
  0001:00000000       ${a0_af_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
 " "links the AF frame")
+    endforeach()
+endif()
+# The merged picture (#442) and its second press: a symbol of each, added to a build without the option, is reported (in the build with the
+# option the same symbols are allowed, so no copy is made there).
+if(NOT LIVE_AF_AREA_JOINED_ENABLED)
+    foreach(a0_joined_symbol "?ReserveProductLiveAfAreaJoined@experimental@phase0@a0@@YAXXZ"
+            "?InstallProductLiveAfAreaJoined@experimental@phase0@a0@@YAXXZ"
+            "?BuildWpdAgentV3AfAreaJoinedResponse@experimental@phase0@a0@@YAXXZ")
+        a0_expect_blind("a symbol of the merged picture added to a build without it"
+            "${base}
+ 0001:00000000       ${a0_joined_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "without the move on the merged picture links it")
+    endforeach()
+endif()
+if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
+    foreach(a0_follow_symbol "?FollowAfAreaWithFocus@ProductLiveFocusTurn@experimental@phase0@a0@@QEAAXXZ"
+            "?FollowProductLiveAfAreaJoined@experimental@phase0@a0@@YAXXZ"
+            "?InstallProductLiveAfAreaJoinedFollow@experimental@phase0@a0@@YAXXZ")
+        a0_expect_blind("a symbol of the second press added to a build without it"
+            "${base}
+ 0001:00000000       ${a0_follow_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "without the second press of the merged picture links it")
     endforeach()
 endif()
 # The gate symbol is required: a copy of the map without it is reported.

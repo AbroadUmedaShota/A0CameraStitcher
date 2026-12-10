@@ -16,6 +16,8 @@
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_response_reader.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_joined.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 
@@ -49,7 +51,7 @@ struct WpdAgentV3Response {
     std::variant<std::monostate, WpdAgentV3HelloPayload, WpdAgentV3StatePayload, WpdAgentV3PressPayload,
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
-                 WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture>
+                 WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks>
         payload;
 };
 
@@ -134,6 +136,24 @@ struct WpdAgentV3ResponseExpectation {
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForAfArea(
         std::string request_id, std::vector<std::string> registered_aliases) {
         WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::AfArea, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // The joined AF area of an Agent that offers it (#442): one entry for each registered camera, in the order of `hello`. An Agent that
+    // does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForAfAreaJoined(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::AfAreaJoined, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
+    }
+
+    // The AF area marks of an Agent that offers it (#442): one entry for each registered camera, in the order of `hello`. An Agent that
+    // does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForAfAreaMarks(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::AfAreaMarks, std::move(request_id));
         expectation.registered_aliases = std::move(registered_aliases);
         return expectation;
     }
@@ -842,6 +862,24 @@ namespace wpd_agent_v3_detail {
         out.af_x = *pixel_x;
         out.af_y = *pixel_y;
     }
+    if (*known_press == WpdAgentV3Press::MoveAfAreaJoined) {
+        const auto seen_frame = ReadCount(payload.object.at("seenFrame"), 1U, kWpdAgentV3MaxCounter);
+        const auto seen_serial = ReadCount64(payload.object.at("seenSerial"), 0U, kWpdAgentV3MaxJoinedSerial);
+        const auto frame_width = ReadCount(payload.object.at("frameWidth"), 1U, kWpdAgentV3MaxJoinedFrameDimension);
+        const auto frame_height = ReadCount(payload.object.at("frameHeight"), 1U, kWpdAgentV3MaxJoinedFrameDimension);
+        if (!seen_frame.has_value() || !seen_serial.has_value() || !frame_width.has_value() || !frame_height.has_value()) {
+            return "the picture of the joined AF area press is out of range";
+        }
+        const auto pixel_x = ReadCount(payload.object.at("x"), 0U, *frame_width - 1U);
+        const auto pixel_y = ReadCount(payload.object.at("y"), 0U, *frame_height - 1U);
+        if (!pixel_x.has_value() || !pixel_y.has_value()) return "the pixel of the joined AF area press is not inside its picture";
+        out.af_seen_frame = *seen_frame;
+        out.af_joined_seen_serial = *seen_serial;
+        out.af_frame_width = *frame_width;
+        out.af_frame_height = *frame_height;
+        out.af_x = *pixel_x;
+        out.af_y = *pixel_y;
+    }
     return nullptr;
 }
 
@@ -888,6 +926,12 @@ namespace wpd_agent_v3_detail {
                left.af_x == right.af_x && left.af_y == right.af_y;
     case WpdAgentV3Press::CaptureOne:
         return left.camera_alias == right.camera_alias && left.seen_serial == right.seen_serial;
+    case WpdAgentV3Press::MoveAfAreaJoined:
+        return left.af_seen_frame == right.af_seen_frame && left.af_joined_seen_serial == right.af_joined_seen_serial &&
+               left.af_frame_width == right.af_frame_width && left.af_frame_height == right.af_frame_height &&
+               left.af_x == right.af_x && left.af_y == right.af_y;
+    case WpdAgentV3Press::FocusAfterJoinedMove:
+        return true;
     }
     return false;
 }
@@ -1274,6 +1318,17 @@ namespace wpd_agent_v3_detail {
     }
 }
 
+// The refusals an answer to afAreaJoined or to a MoveAfAreaJoined or FocusAfterJoinedMove press may carry (#442): the set of the AF
+// area without UnknownCameraAlias, since neither the operation nor these presses name a camera.
+[[nodiscard]] constexpr bool IsAfAreaJoinedRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
+    return refusal != WpdAgentV3Rejection::UnknownCameraAlias && IsAfAreaRefusal(refusal, is_press);
+}
+
+// The refusals an answer to afAreaMarks may carry (#442): the common ones. The operation names no camera and has no press.
+[[nodiscard]] constexpr bool IsAfAreaMarksRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return IsAfAreaJoinedRefusal(refusal, false);
+}
+
 // The refusals an answer to oneCameraCapture or to a CaptureOne press may carry: the same set as the AF area has, for the same
 // reasons. The operation has no camera, so UnknownCameraAlias can only be the press's own.
 [[nodiscard]] constexpr bool IsOneCameraRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
@@ -1384,6 +1439,105 @@ namespace wpd_agent_v3_detail {
         camera.status = status->string;
         if (const char* problem = ReadAfRect(element.object.at("reported"), camera.reported)) return problem;
         if (const char* problem = ReadAfRect(element.object.at("requested"), camera.requested)) return problem;
+        out.cameras.push_back(std::move(camera));
+    }
+    return nullptr;
+}
+
+// The reader of the answer to afAreaJoined (#442): the documented fields only, each of its type and range. The rules that tie one
+// field to another (the reason of a press that is not allowed, the rectangles inside the picture, the sentences) are
+// CheckWpdAgentV3AfAreaJoined, which the caller applies after this. That the cameras are the cameras of hello is the caller's too.
+[[nodiscard]] inline const char* ReadAfAreaJoinedPress(const JsonValue& value, WpdAgentV3AfClick& out) {
+    if (!HasExactKeys(value, {"allowed", "reason"})) return "a press of the joined AF area has fields that are not the documented fields";
+    const JsonValue* allowed = Member(value, "allowed", JsonKind::boolean);
+    const JsonValue* reason = Member(value, "reason", JsonKind::string);
+    if (allowed == nullptr || reason == nullptr) return "a press field of the joined AF area has the wrong type";
+    out.allowed = allowed->boolean;
+    out.reason = reason->string;
+    return nullptr;
+}
+
+[[nodiscard]] inline const char* ReadAfAreaJoinedState(const JsonValue& payload, WpdAgentV3AfAreaJoinedAnswer& out) {
+    out = WpdAgentV3AfAreaJoinedAnswer{};
+    if (!HasExactKeys(payload, {"frameNumber", "placementSerial", "frameWidth", "frameHeight", "click", "focus", "line", "requested",
+                                "cameras"})) {
+        return "the joined AF area fields are not the documented fields";
+    }
+    const JsonValue* click = Member(payload, "click", JsonKind::object);
+    const JsonValue* focus = Member(payload, "focus", JsonKind::object);
+    const JsonValue* line = Member(payload, "line", JsonKind::string);
+    const JsonValue* cameras = Member(payload, "cameras", JsonKind::array);
+    if (click == nullptr || focus == nullptr || line == nullptr || cameras == nullptr) {
+        return "a joined AF area field has the wrong type";
+    }
+    const auto frame_number = ReadCount(payload.object.at("frameNumber"), 0U, kWpdAgentV3MaxCounter);
+    const auto placement_serial = ReadCount64(payload.object.at("placementSerial"), 0U, kWpdAgentV3MaxJoinedSerial);
+    const auto frame_width = ReadCount(payload.object.at("frameWidth"), 0U, kWpdAgentV3MaxJoinedFrameDimension);
+    const auto frame_height = ReadCount(payload.object.at("frameHeight"), 0U, kWpdAgentV3MaxJoinedFrameDimension);
+    if (!frame_number.has_value() || !placement_serial.has_value() || !frame_width.has_value() || !frame_height.has_value()) {
+        return "the picture of the joined AF area is out of range";
+    }
+    out.frame_number = *frame_number;
+    out.placement_serial = *placement_serial;
+    out.frame_width = *frame_width;
+    out.frame_height = *frame_height;
+    out.line = line->string;
+    if (const char* problem = ReadAfAreaJoinedPress(*click, out.click)) return problem;
+    if (const char* problem = ReadAfAreaJoinedPress(*focus, out.focus)) return problem;
+    if (const char* problem = ReadAfRect(payload.object.at("requested"), out.requested)) return problem;
+    if (cameras->array.size() > kWpdAgentMaxCameras) return "there are more cameras than the limit";
+    for (const auto& element : cameras->array) {
+        if (!HasExactKeys(element, {"alias", "reported", "focusMark", "line", "reason"})) {
+            return "a camera of the joined AF area has fields that are not the documented fields";
+        }
+        const JsonValue* alias = Member(element, "alias", JsonKind::string);
+        const JsonValue* camera_line = Member(element, "line", JsonKind::string);
+        const JsonValue* reason = Member(element, "reason", JsonKind::string);
+        if (alias == nullptr || camera_line == nullptr || reason == nullptr) {
+            return "a camera field of the joined AF area has the wrong type";
+        }
+        WpdAgentV3AfAreaJoinedCamera camera;
+        camera.alias = alias->string;
+        camera.line = camera_line->string;
+        camera.reason = reason->string;
+        if (const char* problem = ReadAfRect(element.object.at("reported"), camera.reported)) return problem;
+        const JsonValue& mark = element.object.at("focusMark");
+        if (mark.kind == JsonKind::boolean) {
+            camera.focus_mark = mark.boolean;
+        } else if (mark.kind != JsonKind::null_value) {
+            return "a focus mark of the joined AF area is neither a boolean nor null";
+        }
+        out.cameras.push_back(std::move(camera));
+    }
+    return nullptr;
+}
+
+// The reader of the answer to afAreaMarks (#442): the documented fields only, each of its type and range. The rules that tie one field to
+// another (a mark only with a frame, each camera once) are CheckWpdAgentV3AfAreaMarks, which the caller applies after this. That the cameras
+// are the cameras of hello is the caller's too.
+[[nodiscard]] inline const char* ReadAfAreaMarksState(const JsonValue& payload, WpdAgentV3AfAreaMarks& out) {
+    out = WpdAgentV3AfAreaMarks{};
+    if (!HasExactKeys(payload, {"cameras"})) return "the AF area marks fields are not the documented fields";
+    const JsonValue* cameras = Member(payload, "cameras", JsonKind::array);
+    if (cameras == nullptr) return "an AF area marks field has the wrong type";
+    if (cameras->array.size() > kWpdAgentMaxCameras) return "there are more cameras than the limit";
+    for (const auto& element : cameras->array) {
+        if (!HasExactKeys(element, {"alias", "frameNumber", "focusMark"})) {
+            return "a camera of the AF area marks has fields that are not the documented fields";
+        }
+        const JsonValue* alias = Member(element, "alias", JsonKind::string);
+        if (alias == nullptr) return "a camera field of the AF area marks has the wrong type";
+        const auto frame_number = ReadCount(element.object.at("frameNumber"), 0U, kWpdAgentV3MaxCounter);
+        if (!frame_number.has_value()) return "the frame number of a camera of the AF area marks is out of range";
+        WpdAgentV3AfAreaMarksCamera camera;
+        camera.alias = alias->string;
+        camera.frame_number = *frame_number;
+        const JsonValue& mark = element.object.at("focusMark");
+        if (mark.kind == JsonKind::boolean) {
+            camera.focus_mark = mark.boolean;
+        } else if (mark.kind != JsonKind::null_value) {
+            return "a focus mark of the AF area marks is neither a boolean nor null";
+        }
         out.cameras.push_back(std::move(camera));
     }
     return nullptr;
@@ -1694,6 +1848,15 @@ namespace wpd_agent_v3_detail {
             !IsAfAreaRefusal(*rejection, af_area_press)) {
             return violation("the refusal code is not a code of the AF area");
         }
+        const bool af_area_joined_press = expectation.refused_press == WpdAgentV3Press::MoveAfAreaJoined ||
+                                          expectation.refused_press == WpdAgentV3Press::FocusAfterJoinedMove;
+        if ((af_area_joined_press || expectation.operation == WpdAgentV3Operation::AfAreaJoined) &&
+            !IsAfAreaJoinedRefusal(*rejection, af_area_joined_press)) {
+            return violation("the refusal code is not a code of the joined AF area");
+        }
+        if (expectation.operation == WpdAgentV3Operation::AfAreaMarks && !IsAfAreaMarksRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the AF area marks");
+        }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
             !IsOneCameraRefusal(*rejection, one_camera_press)) {
@@ -1739,7 +1902,7 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::Frame, WpdAgentV3Operation::CompositeFrame,
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
-              WpdAgentV3Operation::OneCameraCapture}) {
+              WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -1855,6 +2018,40 @@ namespace wpd_agent_v3_detail {
             }
         }
         response.payload = std::move(af_area);
+        break;
+    }
+    case WpdAgentV3Operation::AfAreaJoined: {
+        WpdAgentV3AfAreaJoinedAnswer joined;
+        if (const char* reason = ReadAfAreaJoinedState(*payload, joined)) return violation(reason);
+        if (expectation.registered_aliases.empty()) return violation("the expectation does not hold the registered cameras");
+        if (const char* reason = CheckWpdAgentV3AfAreaJoined(joined)) return violation(reason);
+        // One entry for each camera of hello, in its order.
+        if (joined.cameras.size() != expectation.registered_aliases.size()) {
+            return violation("the joined AF area does not list the registered cameras");
+        }
+        for (std::size_t index = 0; index < joined.cameras.size(); ++index) {
+            if (joined.cameras[index].alias != expectation.registered_aliases[index]) {
+                return violation("the joined AF area does not list the registered cameras");
+            }
+        }
+        response.payload = std::move(joined);
+        break;
+    }
+    case WpdAgentV3Operation::AfAreaMarks: {
+        WpdAgentV3AfAreaMarks marks;
+        if (const char* reason = ReadAfAreaMarksState(*payload, marks)) return violation(reason);
+        if (expectation.registered_aliases.empty()) return violation("the expectation does not hold the registered cameras");
+        if (const char* reason = CheckWpdAgentV3AfAreaMarks(marks)) return violation(reason);
+        // One entry for each camera of hello, in its order.
+        if (marks.cameras.size() != expectation.registered_aliases.size()) {
+            return violation("the AF area marks do not list the registered cameras");
+        }
+        for (std::size_t index = 0; index < marks.cameras.size(); ++index) {
+            if (marks.cameras[index].alias != expectation.registered_aliases[index]) {
+                return violation("the AF area marks do not list the registered cameras");
+            }
+        }
+        response.payload = std::move(marks);
         break;
     }
     case WpdAgentV3Operation::OneCameraCapture: {

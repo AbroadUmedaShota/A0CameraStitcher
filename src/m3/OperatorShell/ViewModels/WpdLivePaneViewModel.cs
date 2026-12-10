@@ -55,6 +55,11 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     // The AF area move (#351, #426): the Agent's entry for this camera, and the size of the JPEG on screen. Both are dropped together with
     // the picture. The sentences, the rectangles and whether a click may be sent are the Agent's, as they came; nothing here makes one.
     private WpdV3AfAreaCamera? _afArea;
+
+    // The focus mark of the body's own report for this camera (the optional answer afAreaMarks), kept only as it came, and the camera's place in
+    // the answer of afArea (hello order; 0 is the camera drawn at the left). Both are dropped with the picture. Nothing here judges the mark.
+    private WpdV3AfAreaMarksCamera? _afMark;
+    private int _afCameraIndex;
     private int _pictureWidth;
     private int _pictureHeight;
 
@@ -154,15 +159,30 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     private bool AfEntryMatchesPicture => IsAfPictureActive && _afArea!.FrameNumber > 0 &&
         _afArea.FrameWidth == _pictureWidth && _afArea.FrameHeight == _pictureHeight;
 
-    /// <summary>The frame the camera reported (green), in pixels of the picture. Meaningful only when <see cref="IsAfReportedVisible"/>.</summary>
+    /// <summary>The frame the camera reported, in pixels of the picture, coloured by <see cref="AfReportedStroke"/>. Meaningful only when <see cref="IsAfReportedVisible"/>.</summary>
     public WpdAfRectView AfReported => AfRectOf(AfEntryMatchesPicture ? _afArea!.Reported : null);
 
     public bool IsAfReportedVisible => AfEntryMatchesPicture && _afArea!.Reported is not null;
 
-    /// <summary>The place that was asked for (red), in pixels of the picture. Meaningful only when <see cref="IsAfRequestedVisible"/>.</summary>
+    /// <summary>The place that was asked for (a white dotted frame), in pixels of the picture. Meaningful only when <see cref="IsAfRequestedVisible"/>.</summary>
     public WpdAfRectView AfRequested => AfRectOf(AfEntryMatchesPicture ? _afArea!.Requested : null);
 
     public bool IsAfRequestedVisible => AfEntryMatchesPicture && _afArea!.Requested is not null;
+
+    // The mark of the frame on screen: the mark of afAreaMarks, only when it was read from the same frame as the rectangle of afArea (the
+    // frame numbers are the same). A mark of another frame, no mark, or a rectangle that is not drawn gives none, which is the grey.
+    // The three values are copied; nothing here decides whether the camera is in focus.
+    private bool? AfReportedMark =>
+        AfEntryMatchesPicture && _afMark is { } mark && mark.FrameNumber == _afArea!.FrameNumber ? mark.FocusMark : null;
+
+    /// <summary>The colour of the reported frame, from the focus mark of the body's own report: green, red or grey. See <see cref="WpdJoinedAfFrameLook"/>.</summary>
+    public string AfReportedStroke => WpdJoinedAfFrameLook.StrokeOf(AfReportedMark);
+
+    /// <summary>The name of the reported frame for a screen reader, with the focus mark in words and the side of the camera. Empty when no frame is drawn.</summary>
+    public string AfReportedName => IsAfReportedVisible ? WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark) : string.Empty;
+
+    /// <summary>What the colour of the reported frame means, in words. Empty when no frame is drawn.</summary>
+    public string AfReportedHelpText => IsAfReportedVisible ? WpdJoinedAfFrameLook.HelpOf(AfReportedMark) : string.Empty;
 
     /// <summary>The Agent's sentence of the focus line while the area moves. Empty when it has none.</summary>
     public string AfLineText => _afArea?.Line ?? string.Empty;
@@ -219,9 +239,21 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     /// Takes the Agent's entry for this camera. It is kept only with a picture on screen; the rectangles are drawn only when the picture is
     /// the size the Agent measured; a click is taken whatever the size and the Agent judges it.
     /// </summary>
-    internal void ApplyAfArea(WpdV3AfAreaCamera? entry)
+    internal void ApplyAfArea(WpdV3AfAreaCamera? entry, int cameraIndex = 0)
     {
         _afArea = _image is null ? null : entry;
+        _afCameraIndex = cameraIndex;
+        OnAfAreaChanged();
+    }
+
+    /// <summary>
+    /// Takes the Agent's focus mark for this camera (the entry of <c>afAreaMarks</c>), or none for an Agent without it or an answer that
+    /// has no entry for this camera. It is kept only with a picture on screen, as the entry of <c>afArea</c> is, and it colours the frame
+    /// only while its frame number is the one of that entry.
+    /// </summary>
+    internal void ApplyAfAreaMark(WpdV3AfAreaMarksCamera? mark)
+    {
+        _afMark = _image is null ? null : mark;
         OnAfAreaChanged();
     }
 
@@ -338,6 +370,7 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         _pictureWidth = 0;
         _pictureHeight = 0;
         _afArea = null;
+        _afMark = null;
     }
 
     private void Recompute()
@@ -383,6 +416,9 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         OnPropertyChanged(nameof(PictureHeight));
         OnPropertyChanged(nameof(AfReported));
         OnPropertyChanged(nameof(IsAfReportedVisible));
+        OnPropertyChanged(nameof(AfReportedStroke));
+        OnPropertyChanged(nameof(AfReportedName));
+        OnPropertyChanged(nameof(AfReportedHelpText));
         OnPropertyChanged(nameof(AfRequested));
         OnPropertyChanged(nameof(IsAfRequestedVisible));
         OnPropertyChanged(nameof(AfLineText));

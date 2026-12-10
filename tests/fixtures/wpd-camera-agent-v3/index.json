@@ -2638,6 +2638,391 @@
       }
     ]
   },
+  "afAreaJoined": {
+    "note": "the optional operation afAreaJoined and the optional presses MoveAfAreaJoined and FocusAfterJoinedMove, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. A case with focusOffered false is read by an Agent that has the operation and the first press and not the second.",
+    "operation": "afAreaJoined",
+    "resultCode": "AfAreaJoined",
+    "press": "MoveAfAreaJoined",
+    "focusPress": "FocusAfterJoinedMove",
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "limits": {
+      "maxCameras": 8,
+      "maxFrameDimension": 1024,
+      "maxCounter": 2147483647,
+      "maxSerial": 9007199254740991,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "af-area-joined-state-ready",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-ready.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "a picture, both presses allowed, the place that was asked for, and both cameras with a frame: CAM-A marked in focus, CAM-B marked not in focus"
+      },
+      {
+        "id": "af-area-joined-state-busy",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-busy.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "a move is running: neither press is allowed, a line is shown; CAM-A is marked not in focus and has a sentence, CAM-B has no frame on the picture"
+      },
+      {
+        "id": "af-area-joined-state-one-side",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-one-side.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "only one camera maps: CAM-A has a frame marked in focus, CAM-B has none (no mark) and says why; the first press is allowed and AF after it is not"
+      },
+      {
+        "id": "af-area-joined-state-no-picture",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-no-picture.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "the Agent has no picture yet: the frame number, the serial and the size are 0, no press is allowed, no place is given"
+      },
+      {
+        "id": "af-area-joined-unsupported",
+        "operation": "afAreaJoined",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the joined AF area does not know the operation"
+      },
+      {
+        "id": "af-area-joined-extra-field",
+        "operation": "afAreaJoined",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-extra-field.request.json",
+        "response": "af-area-joined-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "af-area-joined-press-move",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-move.request.json",
+        "response": "af-area-joined-press-move.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: the picture (number, serial, size) and the clicked pixel; no camera is named"
+      },
+      {
+        "id": "af-area-joined-press-move-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-move-corner.request.json",
+        "response": "af-area-joined-press-move-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the largest frame number, the largest serial (2^53 - 1), the largest picture and its last pixel"
+      },
+      {
+        "id": "af-area-joined-press-focus",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-focus.request.json",
+        "response": "af-area-joined-press-focus.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the second click of a double click: no field but the name and the id; the acceptance repeats them"
+      },
+      {
+        "id": "af-area-joined-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-live-not-running.request.json",
+        "response": "af-area-joined-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "MoveAfAreaJoined refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-joined-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-capture-running.request.json",
+        "response": "af-area-joined-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "MoveAfAreaJoined refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-joined-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-settings-write-hold.request.json",
+        "response": "af-area-joined-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "MoveAfAreaJoined refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-joined-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-focus-unavailable.request.json",
+        "response": "af-area-joined-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "MoveAfAreaJoined refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-x.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-x.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "x equals the picture width, which is outside the picture"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-seen-frame",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-seen-frame.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-seen-frame.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame number of zero"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-seen-serial.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-seen-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a placement serial of 2^53, one more than the largest"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-frame-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-frame-size.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-frame-size.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a picture width above 1024"
+      },
+      {
+        "id": "af-area-joined-refuse-unexpected-field-missing-y",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-unexpected-field-missing-y.request.json",
+        "response": "af-area-joined-refuse-unexpected-field-missing-y.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without y"
+      },
+      {
+        "id": "af-area-joined-refuse-unexpected-field-camera-alias",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-unexpected-field-camera-alias.request.json",
+        "response": "af-area-joined-refuse-unexpected-field-camera-alias.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the press names no camera: a camera alias is a field that is not part of it"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-press-id.request.json",
+        "response": "af-area-joined-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not a valid press id"
+      },
+      {
+        "id": "af-area-joined-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-press-reuse.request.json",
+        "response": "af-area-joined-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "af-area-joined-press-move"
+        ],
+        "note": "the press id of af-area-joined-press-move sent again"
+      },
+      {
+        "id": "af-area-joined-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined-press-unsupported.request.json",
+        "response": "af-area-joined-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the joined AF area does not know MoveAfAreaJoined"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-live-not-running.request.json",
+        "response": "af-area-joined-focus-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "FocusAfterJoinedMove refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-capture-running.request.json",
+        "response": "af-area-joined-focus-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "FocusAfterJoinedMove refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-settings-write-hold.request.json",
+        "response": "af-area-joined-focus-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "FocusAfterJoinedMove refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-focus-unavailable.request.json",
+        "response": "af-area-joined-focus-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "FocusAfterJoinedMove refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-unexpected-field-extra",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-unexpected-field-extra.request.json",
+        "response": "af-area-joined-focus-refuse-unexpected-field-extra.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the press has no field but its name and its id: a camera alias is refused"
+      },
+      {
+        "id": "af-area-joined-focus-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined-focus-unsupported.request.json",
+        "response": "af-area-joined-focus-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the joined AF area does not know FocusAfterJoinedMove"
+      },
+      {
+        "id": "af-area-joined-focus-unsupported-with-move",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "focusOffered": false,
+        "request": "af-area-joined-focus-unsupported-with-move.request.json",
+        "response": "af-area-joined-focus-unsupported-with-move.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent that moves the frames but cannot ask for AF after the move does not know FocusAfterJoinedMove"
+      }
+    ]
+  },
+  "afAreaMarks": {
+    "note": "the optional operation afAreaMarks, the focus mark of the Live View header of each camera, for the colour of the AF frame on the picture of that camera (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. It has no press and takes no field. Each camera carries the number of the frame whose header gave the mark: a screen colours the frame of afArea with the mark only when its frameNumber is the same number. focusMark is true, false, or null when there is no usable header; frameNumber is 0 exactly when focusMark is null. The Agent sends nothing to a camera to answer it. An Agent built without it does not know the operation.",
+    "operation": "afAreaMarks",
+    "resultCode": "AfAreaMarks",
+    "limits": {
+      "maxCameras": 8,
+      "maxCounter": 2147483647
+    },
+    "cases": [
+      {
+        "id": "af-area-marks-ready",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-ready.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "both cameras have a usable header: CAM-A is marked in focus, CAM-B is marked not in focus, each with the number of its frame"
+      },
+      {
+        "id": "af-area-marks-one-side",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-one-side.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "only CAM-A has a usable header: CAM-B has no frame number and no mark"
+      },
+      {
+        "id": "af-area-marks-no-header",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-no-header.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "no camera has a usable header (Live View not running, or the header is too old): the numbers are 0 and the marks are null"
+      },
+      {
+        "id": "af-area-marks-unsupported",
+        "operation": "afAreaMarks",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the AF frame move does not know the operation"
+      },
+      {
+        "id": "af-area-marks-extra-field",
+        "operation": "afAreaMarks",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-marks-extra-field.request.json",
+        "response": "af-area-marks-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      }
+    ]
+  },
   "oneCamera": {
     "note": "the optional operation oneCameraCapture (each camera carries its button and whether a press of CaptureOne would be taken now, with the reason when not), the optional press CaptureOne and the optional field oneCamera of the result of a state, the capture of one camera of the operator app (#351); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. A violation is an answer that the reader must refuse. Sentences are placeholders: the Agent makes the real ones. A non-one-camera result is the same as before: see the state samples of cases.",
     "operation": "oneCameraCapture",

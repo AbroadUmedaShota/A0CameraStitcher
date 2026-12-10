@@ -239,12 +239,14 @@ internal sealed class WpdAgentTalkV3(
     private static bool IsReadFailure(Exception exception) =>
         exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
 
-    // Every shape also carries the AF area move (#351, #426) and the capture of one camera (#351), each as one part held here and not as
+    // Every shape also carries the AF area move (#351, #426), the AF frame move of both cameras from the joined picture (#442) and the capture
+    // of one camera (#351), each as one part held here and not as
     // further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
     // UnsupportedOperation without sending anything, which is what an Agent built without it answers. The press goes through the
     // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
-        IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times) : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdOneCameraClient
+        IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
+        : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
         public WpdV3HelloResult? AcceptedHello => inner.AcceptedHello;
@@ -301,6 +303,34 @@ internal sealed class WpdAgentTalkV3(
             inner is IWpdAfAreaClient afArea
                 ? SendAsync(WpdV3Press.MoveAfArea, () => afArea.MoveAfAreaAsync(press, cancellationToken))
                 : throw new InvalidOperationException("The Agent's client has no AF area move; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3AfAreaJoined>> ReadAfAreaJoinedAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdAfAreaJoinedClient joined
+                ? joined.ReadAfAreaJoinedAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3AfAreaJoined>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> MoveJoinedAfAreaAsync(WpdV3AfAreaJoinedPress press, CancellationToken cancellationToken = default) =>
+            inner is IWpdAfAreaJoinedClient joined
+                ? SendAsync(WpdV3Press.MoveAfAreaJoined, () => joined.MoveJoinedAfAreaAsync(press, cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdAfAreaJoinedClient joined
+                ? SendAsync(WpdV3Press.FocusAfterJoinedMove, () => joined.FocusAfterJoinedMoveAsync(cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3AfAreaMarks>> ReadAfAreaMarksAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdAfAreaMarksClient marks
+                ? marks.ReadAfAreaMarksAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3AfAreaMarks>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
 
         public Task<WpdV3Reply<WpdV3OneCameraCapture>> ReadOneCameraCaptureAsync(CancellationToken cancellationToken = default) =>
             inner is IWpdOneCameraClient oneCamera

@@ -259,4 +259,31 @@ inline std::wstring LiveAfRunningText(){return L"AF枠を移動しています�
 inline std::wstring LiveAfAcceptedText(){return L"AF枠の移動を受け付けました…";}
 // A click on a picture whose header is not usable.
 inline std::wstring LiveAfHeaderUnknownText(){return L"AF枠の位置が不明なため、枠は動かしません";}
+
+// ---------------------------------------------------------------------------------------------
+// The sentences of the one frame that moves both AF frames from a point of the merged picture (#442). `second` is the camera drawn at the
+// right; a sentence never names a camera alias (the pipe does not allow it on this part of the answer).
+// ---------------------------------------------------------------------------------------------
+// The place is not in this camera's picture; the frame goes to the nearest place of the same height that it shows.
+inline std::wstring LiveAfJoinedEdgeText(bool second){
+    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラに写っていないため、同じ高さの写っている端へ枠を置きます";
+}
+// The place is not in this camera's picture and no place of the same height is.
+inline std::wstring LiveAfJoinedNotShownText(bool second){
+    return std::wstring(L"この場所は")+(second?L"右":L"左")+L"のカメラに写っていないため、枠は動かしません";
+}
+// The merged picture changed (its place or its size) between the picture that was pressed and the one that is shown.
+inline std::wstring LiveAfJoinedMovedText(){return L"つないだ映像の位置が変わったため、枠は動かしません。もう一度押してください";}
+// The second press of a double click: AF follows the move.
+inline std::wstring LiveAfJoinedFollowText(){return L"枠を動かした後に AF を 1 回送ります";}
+// The second press of a double click, and the frame was not placed: nothing more is sent.
+inline std::wstring LiveAfJoinedFollowNotSentText(){return L"枠が置けなかったため、AF は送りません";}
+// The second press cannot be used: this Agent moves the frame only, or the first press is not there (any more).
+inline std::wstring LiveAfJoinedNoFollowText(){return L"この版では、つないだ映像で動かせるのは枠だけです。AF は行いません";}
+inline std::wstring LiveAfJoinedFollowLateText(){return L"AF は、枠を動かした直後のダブルクリックで行います";}
+// The line of the answer's mergedHint for an Agent that takes a press on the merged picture.
+inline std::wstring LiveAfJoinedHintText(bool with_focus){
+    return with_focus?std::wstring(L"つないだ映像を押すと両台の AF 枠が動きます。ダブルクリックで AF も行います")
+                     :std::wstring(L"つないだ映像を押すと両台の AF 枠が動きます");
+}
 }

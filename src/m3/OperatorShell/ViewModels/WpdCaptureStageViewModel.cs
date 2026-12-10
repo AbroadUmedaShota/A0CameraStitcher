@@ -53,6 +53,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _autoAdjust;
     private readonly AsyncRelayCommand<string> _focus;
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
+    private readonly AsyncRelayCommand<WpdJoinedAfClick> _joinedMove;
+    private readonly AsyncRelayCommand _joinedFocus;
     private readonly AsyncRelayCommand<string> _oneCamera;
     private string? _focusAlias;
     private readonly RelayCommand _retake;
@@ -85,6 +87,18 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private IReadOnlyList<WpdLivePaneViewModel> _panes = [];
     private WpdV3AfArea? _afAnswer;
     private bool? _supportsAfArea;
+
+    // The focus marks of the frames on the cameras' own pictures (#442, optional): an Agent without them answers UnsupportedOperation and the
+    // frames are drawn grey. Read beside the AF area, at the same pass; the marks are kept by the panes.
+    private bool? _supportsAfAreaMarks;
+
+    // The AF frame move of both cameras from the joined picture (#442, optional): the Agent's answer as it came, and the chain of one double click.
+    private WpdV3AfAreaJoined? _joinedAfAnswer;
+    private bool? _supportsAfAreaJoined;
+    private string[] _joinedAfLines = [];
+    private WpdJoinedAfCameraRow[] _joinedAfRows = [];
+    private JoinedAfChain? _joinedChain;
+    private int _sendsInFlight;
 
     // The capture of one camera (#351, optional): the Agent's answer, as it came. An Agent without it answers UnsupportedOperation to the first
     // read and is not asked again. The picture is the one original of a one-camera result, held while that result is on the screen.
@@ -147,6 +161,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _decodeOriginal = options.FrameDecoder ?? DecodeBoundedJpeg;
         _focus = new AsyncRelayCommand<string>(FocusAsync, action => ReadyForAgentPress && CanSendFocus(action, FocusAlias));
         _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
+        _joinedMove = new AsyncRelayCommand<WpdJoinedAfClick>(JoinedMoveAsync, _ => !_busy && JoinedMoveAllowed());
+        _joinedFocus = new AsyncRelayCommand(JoinedFocusAsync, JoinedFocusAllowed);
         _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
@@ -317,7 +333,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public ICommand AfClickCommand => _afClick;
 
     /// <summary>The Agent's sentence for the joined picture, where the AF area cannot be moved. Empty for an Agent without the AF area move.</summary>
-    public string MergedAfHint => IsJoinedView && _supportsAfArea == true ? _afAnswer?.MergedHint ?? string.Empty : string.Empty;
+    // An Agent that takes a click on the joined picture says what applies there through its own answer, so its hint for an Agent without that is not shown.
+    public string MergedAfHint => IsJoinedView && _supportsAfArea == true && _supportsAfAreaJoined != true ? _afAnswer?.MergedHint ?? string.Empty : string.Empty;
 
     public bool IsMergedAfHintVisible => MergedAfHint.Length > 0;
     private WpdV3PressStatus? FocusAction(string? action) => action switch
@@ -412,6 +429,183 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return Task.CompletedTask;
         return SendAsync((client, token) => ((IWpdAfAreaClient)client).MoveAfAreaAsync(press, token),
             canSend: () => AfClickAllowed(click.Alias) && PaneOf(click.Alias)?.CanSendAfPress(press) == true);
+    }
+
+    // ---- the AF frames of both cameras from the joined picture (#442) ----
+    // A person's click on the joined picture is sent as a pixel of that picture; the Agent finds each camera's place from the table that drew
+    // the picture and decides what applies. Nothing here computes a place, and every sentence shown is the Agent's. The first press of a
+    // double click moves the frames; the second asks for one AF after that move. At most one of each is sent for one click, nothing is
+    // sent again, and no timer is involved: the order is the order of the Agent lock.
+
+    /// <summary>The first click on the joined picture: one press that moves the AF frame of both cameras. It takes a <see cref="WpdJoinedAfClick"/>.</summary>
+    public ICommand JoinedMoveCommand => _joinedMove;
+
+    /// <summary>The second click of a double click on the joined picture: one press that asks for AF after the move that was just sent.</summary>
+    public ICommand JoinedFocusCommand => _joinedFocus;
+
+    // The joined picture is the one that is on screen and was drawn from the placement the answer names, at the size the answer measured.
+    private bool JoinedAfMatchesPicture => IsJoinedView && _joinedAfAnswer is { FrameNumber: > 0 } answer && _liveFrame is { } frame &&
+        answer.FrameWidth == frame.Width && answer.FrameHeight == frame.Height && answer.PlacementSerial == frame.PlacementSerial;
+
+    private static WpdAfRectView JoinedAfRectOf(WpdV3AfRect? rect) =>
+        rect is null ? default : new WpdAfRectView(rect.X, rect.Y, rect.Width, rect.Height);
+
+    private WpdV3AfRect? JoinedAfReportedOf(int index) =>
+        JoinedAfMatchesPicture && _joinedAfAnswer!.Cameras.Count > index ? _joinedAfAnswer.Cameras[index].Reported : null;
+
+    // The camera of the answer whose frame is drawn on the picture on screen, or null when none is. The colour and the names below are
+    // read from the camera's focus mark as the Agent gave it (true, false or null); nothing here judges focus.
+    private WpdV3AfAreaJoinedCamera? JoinedAfDrawnCameraOf(int index) =>
+        JoinedAfReportedOf(index) is not null ? _joinedAfAnswer!.Cameras[index] : null;
+
+    /// <summary>The colour of the first camera's frame, from the focus mark of the body's own report: green, red or grey. See <see cref="WpdJoinedAfFrameLook"/>.</summary>
+    public string JoinedAfReported1Stroke => WpdJoinedAfFrameLook.StrokeOf(JoinedAfDrawnCameraOf(0)?.FocusMark);
+
+    /// <summary>The colour of the second camera's frame, from the focus mark of the body's own report: green, red or grey.</summary>
+    public string JoinedAfReported2Stroke => WpdJoinedAfFrameLook.StrokeOf(JoinedAfDrawnCameraOf(1)?.FocusMark);
+
+    /// <summary>The name of the first camera's frame for a screen reader, with the focus mark in words. Empty when no frame is drawn.</summary>
+    public string JoinedAfReported1Name => JoinedAfNameOf(0);
+
+    /// <summary>The name of the second camera's frame for a screen reader, with the focus mark in words. Empty when no frame is drawn.</summary>
+    public string JoinedAfReported2Name => JoinedAfNameOf(1);
+
+    /// <summary>What the colour of the first camera's frame means, in words. Empty when no frame is drawn.</summary>
+    public string JoinedAfReported1HelpText => JoinedAfHelpOf(0);
+
+    /// <summary>What the colour of the second camera's frame means, in words. Empty when no frame is drawn.</summary>
+    public string JoinedAfReported2HelpText => JoinedAfHelpOf(1);
+
+    // The name and the help of a camera whose frame is drawn on the joined picture, with the camera's place in the answer saying its side. Empty otherwise.
+    private string JoinedAfNameOf(int index) =>
+        JoinedAfDrawnCameraOf(index) is { } camera ? WpdJoinedAfFrameLook.NameOf(index, camera.FocusMark) : string.Empty;
+
+    private string JoinedAfHelpOf(int index) =>
+        JoinedAfDrawnCameraOf(index) is { } camera ? WpdJoinedAfFrameLook.HelpOf(camera.FocusMark) : string.Empty;
+
+    /// <summary>The place that was asked for on the joined picture (a white dotted frame), in pixels of that picture. Meaningful only when <see cref="IsJoinedAfRequestedVisible"/>.</summary>
+    public WpdAfRectView JoinedAfRequested => JoinedAfRectOf(JoinedAfMatchesPicture ? _joinedAfAnswer!.Requested : null);
+
+    public bool IsJoinedAfRequestedVisible => JoinedAfMatchesPicture && _joinedAfAnswer!.Requested is not null;
+
+    /// <summary>The frame the first camera of the answer reported (coloured by <see cref="JoinedAfReported1Stroke"/>), in pixels of the joined picture.</summary>
+    public WpdAfRectView JoinedAfReported1 => JoinedAfRectOf(JoinedAfReportedOf(0));
+
+    public bool IsJoinedAfReported1Visible => JoinedAfReportedOf(0) is not null;
+
+    /// <summary>The frame the second camera of the answer reported (coloured by <see cref="JoinedAfReported2Stroke"/>), in pixels of the joined picture.</summary>
+    public WpdAfRectView JoinedAfReported2 => JoinedAfRectOf(JoinedAfReportedOf(1));
+
+    public bool IsJoinedAfReported2Visible => JoinedAfReportedOf(1) is not null;
+
+    /// <summary>The Agent's reason why a click on the joined picture is not taken now. Empty when it has none.</summary>
+    public string JoinedAfClickReasonText => _joinedAfAnswer?.Click.Reason ?? string.Empty;
+
+    /// <summary>The Agent's sentences for the joined picture, as they came: the line, why a click and why a double click is not taken. Empty ones are left out.</summary>
+    public IReadOnlyList<string> JoinedAfLines => _joinedAfLines;
+
+    /// <summary>The Agent's line and reason of each camera, with the camera's name. A camera that has neither is left out.</summary>
+    public IReadOnlyList<WpdJoinedAfCameraRow> JoinedAfCameraRows => _joinedAfRows;
+
+    // The one place the answer is taken or dropped. The lists keep their instance while their contents are the same, so the screen does not
+    // lay its lines out again at every read.
+    private void SetJoinedAfAnswer(WpdV3AfAreaJoined? answer)
+    {
+        _joinedAfAnswer = answer;
+        string[] lines = answer is null ? [] :
+            new[] { answer.Line, answer.Click.Reason, answer.Focus.Reason }.Where(text => text.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        if (!lines.SequenceEqual(_joinedAfLines, StringComparer.Ordinal))
+            _joinedAfLines = lines;
+        WpdJoinedAfCameraRow[] rows = answer is null ? [] :
+            answer.Cameras.Where(camera => camera.Line.Length > 0 || camera.Reason.Length > 0)
+                .Select(camera => new WpdJoinedAfCameraRow(camera.Alias, camera.Line, camera.Reason)).ToArray();
+        if (!rows.SequenceEqual(_joinedAfRows))
+            _joinedAfRows = rows;
+    }
+
+    // What the two presses of a double click share: the screen holds no other state of it. Moved is set only when the Agent took the
+    // move; FocusOffered is what the answer on screen said of AF when the move was clicked; FocusRequested is set when the second click is
+    // taken, so a second click is taken once. A press of any other kind sent in between ends the chain.
+    private sealed class JoinedAfChain(bool focusOffered)
+    {
+        public bool FocusOffered { get; } = focusOffered;
+
+        public bool Moved { get; set; }
+
+        public bool FocusRequested { get; set; }
+    }
+
+    // The conditions of the focus presses, in the joined view only, with an Agent that has the joined AF frame move.
+    private bool JoinedPressGate() =>
+        !_closing && TrustedStage && _client is IWpdAfAreaJoinedClient && _state is not null && _screenAllowsActions &&
+        !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && IsPreparationVisible && IsJoinedView && !CaptureUnderWay;
+
+    // The first click: the gate of the per-camera click, and only where the Agent says that a click is taken on the joined picture. The busy
+    // flag is left out of this method because the press itself sets it.
+    private bool JoinedMoveAllowed() =>
+        JoinedPressGate() && _sentAgainst is null && _liveFrame is not null && _joinedAfAnswer is { FrameNumber: > 0, Click.Allowed: true };
+
+    // The second click is taken whatever the busy flag and the state that the first press was sent against say: it is the other half of the
+    // same click. It is taken only while the move that was just clicked is the last press, and once.
+    private bool JoinedFocusAllowed() => JoinedPressGate() && _joinedChain is { FocusOffered: true, FocusRequested: false };
+
+    // The press is made from the answer that was on the screen when the click was made and the size and the placement serial of the
+    // picture that was clicked. A click outside the picture makes none.
+    private WpdV3AfAreaJoinedPress? TryMakeJoinedPress(double x, double y)
+    {
+        if (_joinedAfAnswer is not { FrameNumber: > 0, Click.Allowed: true } answer || _liveFrame is not { } frame ||
+            WpdAfClickPixel.FromJpegPosition(x, y, frame.Width, frame.Height) is not { } pixel)
+            return null;
+
+        return new WpdV3AfAreaJoinedPress
+        {
+            SeenFrame = answer.FrameNumber,
+            SeenSerial = frame.PlacementSerial,
+            FrameWidth = frame.Width,
+            FrameHeight = frame.Height,
+            X = pixel.X,
+            Y = pixel.Y,
+        };
+    }
+
+    // One click sends one press, and a click that makes none sends nothing. The chain is opened before the press is sent so that the second
+    // click, which comes while this one waits for the Agent lock, finds it; it stays open only if the Agent took the move.
+    private async Task JoinedMoveAsync(WpdJoinedAfClick click)
+    {
+        if (!JoinedMoveAllowed() || TryMakeJoinedPress(click.X, click.Y) is not { } press || _joinedAfAnswer is not { } shown)
+            return;
+
+        var chain = new JoinedAfChain(shown.Focus.Allowed);
+        _joinedChain = chain;
+        try
+        {
+            await SendAsync(async (client, token) =>
+                {
+                    var reply = await ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(press, token).ConfigureAwait(true);
+                    chain.Moved = reply.Succeeded;
+                    return reply;
+                },
+                canSend: () => JoinedMoveAllowed(), joinedChain: true).ConfigureAwait(true);
+        }
+        finally
+        {
+            if (!chain.Moved && ReferenceEquals(_joinedChain, chain))
+                _joinedChain = null;
+        }
+    }
+
+    // The second click of a double click asks the Agent for AF after the move that was just sent; whether and when the AF is sent, and to
+    // which camera, is the Agent's. It carries no position. It is taken once for a move (3 clicks or more never reach this), and it is sent
+    // only when the Agent took that move.
+    private Task JoinedFocusAsync()
+    {
+        if (!JoinedFocusAllowed() || _joinedChain is not { } chain)
+            return Task.CompletedTask;
+
+        chain.FocusRequested = true;
+        return SendAsync((client, token) => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(token),
+            canSend: () => JoinedPressGate() && ReferenceEquals(_joinedChain, chain) && chain is { Moved: true, FocusOffered: true },
+            joinedChain: true);
     }
 
     public ICommand CaptureCommand => _capture;
@@ -723,6 +917,16 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 }
                 if (!_trustLost)
                 {
+                    checkpoint = "read AF area marks";
+                    await ReadAfAreaMarksAsync(client, token).ConfigureAwait(true);
+                }
+                if (!_trustLost)
+                {
+                    checkpoint = "read AF area joined";
+                    await ReadAfAreaJoinedAsync(client, token).ConfigureAwait(true);
+                }
+                if (!_trustLost)
+                {
                     checkpoint = "read one camera capture";
                     await ReadOneCameraAsync(client, token).ConfigureAwait(true);
                 }
@@ -865,7 +1069,76 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _supportsAfArea = true;
         _afAnswer = answer;
         foreach (var pane in _panes)
-            pane.ApplyAfArea(answer.Cameras.FirstOrDefault(camera => camera.Alias == pane.Alias));
+        {
+            // The place of the camera in the answer (hello order) is what says left or right, as it does in the Agent's own sentences.
+            var index = IndexOfAlias(answer.Cameras, camera => camera.Alias, pane.Alias);
+            pane.ApplyAfArea(index < 0 ? null : answer.Cameras[index], Math.Max(index, 0));
+        }
+    }
+
+    private static int IndexOfAlias<T>(IReadOnlyList<T> cameras, Func<T, string> aliasOf, string alias)
+    {
+        for (var index = 0; index < cameras.Count; index++)
+        {
+            if (aliasOf(cameras[index]) == alias)
+                return index;
+        }
+
+        return -1;
+    }
+
+    // The focus marks of the frames of the cameras' own pictures are optional: an Agent without them answers UnsupportedOperation to the
+    // first read and is not asked again, and the frames stay grey. They are read at the pass of the AF area, after it, in the per-camera view
+    // only (the joined picture takes its marks from the answer of afAreaJoined) and only while the AF area is answered, so that the marks meet
+    // the entries on screen. A mark belongs to a pane by its alias, as the entry of the AF area does, never by its place in the list: a list
+    // that differs in order or length then cannot give one camera another's mark. A refused read leaves every frame grey. Nothing is sent here
+    // but the read, and no timer is involved.
+    private async Task ReadAfAreaMarksAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsAfAreaMarks == false || _closing || !IsPreparationVisible || !IsPerCameraView || _afAnswer is null ||
+            client is not IWpdAfAreaMarksClient marksClient)
+            return;
+
+        var reply = await marksClient.ReadAfAreaMarksAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } marks)
+        {
+            if (_supportsAfAreaMarks != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsAfAreaMarks = false;
+            foreach (var pane in _panes)
+                pane.ApplyAfAreaMark(null);
+            return;
+        }
+
+        _supportsAfAreaMarks = true;
+        foreach (var pane in _panes)
+            pane.ApplyAfAreaMark(marks.Cameras.FirstOrDefault(camera => camera.Alias == pane.Alias));
+    }
+
+    // The joined AF frame move is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again, and
+    // the screen keeps the Agent's sentence for the joined picture (the merged hint). It is read only while the joined picture is shown,
+    // after the picture, so that the answer meets the picture on screen.
+    private async Task ReadAfAreaJoinedAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (!IsJoinedView)
+        {
+            SetJoinedAfAnswer(null);
+            return;
+        }
+
+        if (_supportsAfAreaJoined == false || _closing || !IsPreparationVisible || client is not IWpdAfAreaJoinedClient joined)
+            return;
+
+        var reply = await joined.ReadAfAreaJoinedAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsAfAreaJoined != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsAfAreaJoined = false;
+            SetJoinedAfAnswer(null);
+            return;
+        }
+
+        _supportsAfAreaJoined = true;
+        SetJoinedAfAnswer(answer);
     }
 
     // The capture of one camera is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again.
@@ -947,6 +1220,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             ClearLiveImages();
             _afAnswer = null;
+            SetJoinedAfAnswer(null);
             // The one-camera answer goes with the state it was read beside: no button is left that cannot be pressed.
             _oneCameraAnswer = null;
             ApplyOneCameraToPanes();
@@ -1173,6 +1447,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _liveFrame = null;
         _liveImage = null;
         _displayedPlacementSerial = null;
+        SetJoinedAfAnswer(null);
+        _joinedChain = null;
         foreach (var pane in _panes)
             pane.Close(WpdLivePaneState.NoAgent);
     }
@@ -1211,10 +1487,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     }
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
-        bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false)
+        bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false,
+        bool joinedChain = false)
     {
         if (capture)
             _capturePressDiagnostic = "not-sent";
+        _sendsInFlight++;
         _busy = true;
         _notice = string.Empty;
         NotifyControls();
@@ -1232,6 +1510,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     return;
                 if (recordingDestinationPreparation && !CanStartRecordingDestinationPreparation)
                     return;
+                // A press of any other kind ends the chain of a double click on the joined picture: the second click is taken only while
+                // the move that was just clicked is the last press.
+                if (!joinedChain)
+                    _joinedChain = null;
                 // A settings press names its own serials, which the Agent checks; it does not wait for the next state.
                 if (!settings)
                     _sentAgainst = _state;
@@ -1285,7 +1567,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
         finally
         {
-            _busy = false;
+            // Two presses of one double click may be in flight together; the screen is busy until the last one has ended.
+            if (--_sendsInFlight == 0)
+                _busy = false;
             NotifyControls();
         }
     }
@@ -1524,6 +1808,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _focus.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _oneCamera.NotifyCanExecuteChanged();
+        _joinedMove.NotifyCanExecuteChanged();
+        _joinedFocus.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();

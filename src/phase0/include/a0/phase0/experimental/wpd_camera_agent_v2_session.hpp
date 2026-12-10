@@ -175,6 +175,13 @@ public:
         return payload;
     }
 
+    // The geometry of the picture of C that is shown now (its number, the serial of P, its size and the plan it was drawn with), while Live
+    // runs. A point of that picture is read with it (#442). Empty: nothing is shown.
+    [[nodiscard]] std::optional<AgentShownGeometry> ShownCompositeGeometry(){
+        if(!lane_ || !base_.LiveRunning())return std::nullopt;
+        return lane_->ShownGeometry();
+    }
+
     void Tick(){
         base_.Tick();
         // The lanes stop when the session stops (a press, a failure, the end of the workers), not while the bodies are still being looked for.

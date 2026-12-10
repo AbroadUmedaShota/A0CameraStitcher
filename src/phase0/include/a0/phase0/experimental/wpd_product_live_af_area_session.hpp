@@ -22,6 +22,7 @@
 // sentence the pipe does not allow is left out.
 #include "a0/phase0/experimental/live_af_area.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp"
 #include "a0/phase0/experimental/wpd_product_live_af_area.hpp"
 #include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include <algorithm>
@@ -55,6 +56,30 @@ inline ProductLiveAfAreaFrame ProductLiveAfAreaUsableFrame(const std::optional<P
         return ProductLiveAfAreaFrame{};
     }
     return *newest;
+}
+
+// The camera's own report of the focus mark (byte 48 of the header: "reported" or "not reported"; it is the body's report, not a statement
+// that the picture is in focus), from the same header that gives the frame of the row: nothing when there is no header or it is older than
+// LiveAfBoundsMaxAge.
+inline std::optional<bool> ProductLiveAfAreaFocusMarkOf(const ProductLiveAfAreaKept& kept, ProductLiveFocusTurn::Clock::time_point now) {
+    if (!kept.frame || now < kept.frame_at || now - kept.frame_at >= LiveAfBoundsMaxAge) return std::nullopt;
+    return kept.frame->FocusReported();
+}
+
+// The entry of one camera in the answer to `afAreaMarks` (#442) from what the camera keeps: the focus mark of the header of its newest
+// frame and the number of that frame, the number that the row of `afArea` gives for the same frame. Both are left empty (0 and null) when
+// the camera has no usable newest frame or its header is not usable or older than LiveAfBoundsMaxAge, so a screen never colours a frame
+// with a mark of another frame. It reads what the camera keeps and sends nothing.
+inline WpdAgentV3AfAreaMarksCamera ProductLiveAfAreaMarksOf(const std::string& alias, const ProductLiveAfAreaKept& kept,
+    ProductLiveFocusTurn::Clock::time_point now) {
+    WpdAgentV3AfAreaMarksCamera entry;
+    entry.alias = alias;
+    const auto frame = ProductLiveAfAreaUsableFrame(kept.newest);
+    const auto mark = ProductLiveAfAreaFocusMarkOf(kept, now);
+    if (frame.number == 0 || !mark) return entry;
+    entry.frame_number = static_cast<std::uint32_t>(frame.number);
+    entry.focus_mark = mark;
+    return entry;
 }
 
 // The row of one camera from one snapshot of its turn and what the camera keeps. Empty snapshot: the camera is not in a running Live
@@ -158,9 +183,12 @@ bool VisitProductLiveAfAreaCamera(Stage2& stage2, const std::string& alias, Fn&&
 
 // The row of `alias`: from the running camera, or, after a move whose result was not known stopped both cameras, from the cameras that
 // stopped, until the end is acknowledged or a new Live view starts.
+// `focus_mark`, when given, receives the focus mark of the header that gave the row (nothing for a camera that is not running).
 template<class Stage2>
-WpdAgentV3AfAreaCamera ViewProductLiveAfArea(Stage2& stage2, const std::string& alias, bool owns_writer_lease) {
+WpdAgentV3AfAreaCamera ViewProductLiveAfArea(Stage2& stage2, const std::string& alias, bool owns_writer_lease,
+    std::optional<bool>* focus_mark = nullptr) {
     const auto now = ProductLiveFocusTurn::Clock::now();
+    if (focus_mark) focus_mark->reset();
     std::optional<ProductLiveFocusSnapshot> snapshot;
     ProductLiveAfAreaKept kept;
     DWORD mode{0xffffffff};
@@ -168,6 +196,7 @@ WpdAgentV3AfAreaCamera ViewProductLiveAfArea(Stage2& stage2, const std::string& 
         snapshot = camera.FocusTurn().View(now);
         kept = camera.AfAreaView();
         mode = read_mode;
+        if (focus_mark) *focus_mark = ProductLiveAfAreaFocusMarkOf(kept, now);
     });
     if (!running) {
         (void)stage2.VisitPresentCameras([&](std::size_t, auto& camera) {
@@ -212,11 +241,13 @@ inline constexpr std::string_view kProductLiveAfAreaMergedHint = "AF枠はカメ
 // reason that the session gives every camera when none can be pressed for a reason that is not the camera's own (a capture, a preparation,
 // the calibration, the settings screen, Live that does not run, a settings write that is not confirmed, an estimate); empty when there is
 // none. It takes the place of the camera's own reason, as the capture's or the stopped Live's reason takes the place of the focus row's.
+// `merged_hint` is the sentence for the merged picture: the one above, or (an Agent that takes a press on the merged picture, #442) the one of
+// ProductLiveAfAreaJoinedMergedHint.
 template<class Stage2>
 std::string BuildProductLiveAfAreaAnswer(Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases,
-    const std::string& hold_reason, bool owns_writer_lease) {
+    const std::string& hold_reason, bool owns_writer_lease, std::string merged_hint = std::string(kProductLiveAfAreaMergedHint)) {
     WpdAgentV3AfArea answer;
-    answer.merged_hint = std::string(kProductLiveAfAreaMergedHint);
+    answer.merged_hint = std::move(merged_hint);
     for (const auto& alias : aliases) {
         auto row = ViewProductLiveAfArea(stage2, alias, owns_writer_lease);
         if (!hold_reason.empty()) {
@@ -228,13 +259,33 @@ std::string BuildProductLiveAfAreaAnswer(Stage2& stage2, std::string_view reques
     return BuildWpdAgentV3AfAreaResponse(request_id, answer);
 }
 
+// The whole answer to `afAreaMarks` (#442): one entry for each registered camera, in the order given. A camera that is not in a running
+// session (or has not decoded a frame yet) has no mark. The header and its age are read once for each camera, after its snapshot is taken.
+template<class Stage2>
+std::string BuildProductLiveAfAreaMarksAnswer(Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases) {
+    WpdAgentV3AfAreaMarks answer;
+    for (const auto& alias : aliases) {
+        WpdAgentV3AfAreaMarksCamera entry;
+        entry.alias = alias;
+        (void)VisitProductLiveAfAreaCamera(stage2, alias, [&](auto& camera, DWORD) {
+            const auto kept = camera.AfAreaView();
+            entry = ProductLiveAfAreaMarksOf(alias, kept, ProductLiveFocusTurn::Clock::now());
+        });
+        answer.cameras.push_back(std::move(entry));
+    }
+    return BuildWpdAgentV3AfAreaMarksResponse(request_id, answer);
+}
+
 // Gives the boundaries of the session the move of the AF frame, after the focus entrance (InstallProductLiveFocus): the AF row of a camera
 // is read through its focus turn, so without that entrance nothing is given and the Agent does not offer the move. `owns_writer_lease` is
 // the same lease word as the focus entrance's (this process holds the camera-control lease that a settings write needs); when it is false,
 // or throws, no click is taken. The focus row of a camera whose move runs says the move's sentence instead of the AF button's.
+// `merged_hint` is the sentence of the answer's mergedHint (empty: the one of this header).
 template<class Stage2>
-void InstallProductLiveAfArea(WpdAgentStage3Boundaries<Stage2>& boundaries, std::function<bool()> owns_writer_lease) {
+void InstallProductLiveAfArea(WpdAgentStage3Boundaries<Stage2>& boundaries, std::function<bool()> owns_writer_lease,
+    std::string merged_hint = {}) {
     if (!boundaries.focus_view || !boundaries.reserve_focus || !boundaries.focus_busy) return;
+    if (merged_hint.empty()) merged_hint = std::string(kProductLiveAfAreaMergedHint);
     const auto owns = [owns_writer_lease] {
         try {
             return owns_writer_lease && owns_writer_lease();
@@ -252,9 +303,9 @@ void InstallProductLiveAfArea(WpdAgentStage3Boundaries<Stage2>& boundaries, std:
         ProductLiveAfAreaFocusRow(row, snapshot);
         return row;
     };
-    boundaries.af_area_answer = [owns](Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases,
-        const std::string& hold_reason) {
-        return BuildProductLiveAfAreaAnswer(stage2, request_id, aliases, hold_reason, owns());
+    boundaries.af_area_answer = [owns, merged_hint = std::move(merged_hint)](Stage2& stage2, std::string_view request_id,
+        const std::vector<std::string>& aliases, const std::string& hold_reason) {
+        return BuildProductLiveAfAreaAnswer(stage2, request_id, aliases, hold_reason, owns(), merged_hint);
     };
     boundaries.af_area_press = [owns](Stage2& stage2, const std::string& alias, std::uint32_t seen_frame, std::uint32_t width,
         std::uint32_t height, std::uint32_t x, std::uint32_t y) {
@@ -264,6 +315,10 @@ void InstallProductLiveAfArea(WpdAgentStage3Boundaries<Stage2>& boundaries, std:
         case ProductLiveAfAreaPress::Refused: break;
         }
         return WpdAgentAfAreaPress::Refused;
+    };
+    // The marks of the AF frames (#442): the same cameras and the same headers as the answer to afArea reads, and nothing is sent.
+    boundaries.af_area_marks_answer = [](Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases) {
+        return BuildProductLiveAfAreaMarksAnswer(stage2, request_id, aliases);
     };
 }
 }

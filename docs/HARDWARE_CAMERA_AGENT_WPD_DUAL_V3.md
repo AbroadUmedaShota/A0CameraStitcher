@@ -22,7 +22,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | --- | --- |
 | `hello` | `stage` が 3。押下の表が 11 個になり、断りの文の表（`pressRefusals`）が付く |
 | `state` | `capture`・`holds`・`holdsReadable`・`settings`・`focus` が増える。`placement.source` に `after-capture`・`auto-start`・`auto-button` が増える。`level[]` の各要素に `photoTilt` が増える |
-| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration`・`MoveAfArea` は表の外。下の「記録先の準備」「カメラの設定」「校正」「AF 枠の移動」。`CaptureOne` も表の外。下の「片台の撮影」） |
+| `press` | `CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`AutoFocus`・`FocusNear`・`FocusFar`・`AutoAdjust` が増える（任意の `PrepareRecordingDestination`・`CameraSettings`・`Recalibration`・`MoveAfArea` は表の外。下の「記録先の準備」「カメラの設定」「校正」「AF 枠の移動」。`CaptureOne` も表の外。下の「片台の撮影」。`MoveAfAreaJoined`・`FocusAfterJoinedMove` も表の外。下の「つないだ映像の AF 枠」） |
 | `frame` | 封筒の版は v3。画像の項目は v2 と同じ |
 | `compositeFrame` | 合成ライブ画像に、その画像の継ぎ目の列 `seamColumn` を追加 |
 | `recordingDestinationPreparation` | v3 で増えた任意の操作。組み込んだ Agent だけが受ける（下の「記録先の準備」） |
@@ -31,6 +31,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `afArea` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent だけが受ける（下の「AF 枠の移動」）。持たない Agent は `UnsupportedOperation` |
 | `calibration` | v3 で増えた任意の操作。校正を組み込んだ Agent だけが受ける（下の「校正」） |
 | `oneCameraCapture` | v3 で増えた任意の操作。片台の撮影を組み込んだ Agent だけが受ける（下の「片台の撮影」）。持たない Agent は `UnsupportedOperation` |
+| `afAreaJoined` | v3 で増えた任意の操作。つないだ映像の AF 枠を組み込んだ Agent だけが受ける（下の「つないだ映像の AF 枠」）。持たない Agent は `UnsupportedOperation` |
+| `afAreaMarks` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent が一緒に持つ（下の「枠の色と、カメラごとの合焦の印」）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
 
@@ -404,7 +406,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 校正は、ライブが動いていて、人が台の上を整えるのを待つ間（`guide`・`awaitingDrawing`）を、開発用の画面と同じに扱い、ライブの押下と撮影を断らない。断るのは、校正がカメラを持つ間（撮影・計算・結果・書く・合成）と、ライブを止めて設定を書き換える押下だけ。
 
-| `phase` | 固定の 11（`StopLive` 以外）・`MoveAfArea`・`CaptureOne` | `StopLive` | `CameraSettings`・`PrepareRecordingDestination` |
+| `phase` | 固定の 11（`StopLive` 以外）・`MoveAfArea`・`MoveAfAreaJoined`・`FocusAfterJoinedMove`・`CaptureOne` | `StopLive` | `CameraSettings`・`PrepareRecordingDestination` |
 | --- | --- | --- | --- |
 | `idle` | 校正は何もしない | 校正は何もしない | 校正は何もしない |
 | `guide`・`awaitingDrawing` | 各押下の v3 の決まりだけ（校正は断らない） | v3 の決まり。流れは段に残り、撮影の押下は `liveNotRunning` で断る | `captureRunning`（線に乗るのは `code` だけ。下の注） |
@@ -439,7 +441,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 項目 | 中身 |
 | --- | --- |
-| `mergedHint` | 合成の画像の上ではこの枠を動かせない、と画面が出す文。空にしない |
+| `mergedHint` | つないだ映像の上で枠をどう動かすかを、画面が出す文。空にしない。つないだ映像の押下（下の「つないだ映像の AF 枠」）を組み込んでいない Agent は、合成の画像の上では動かせない事を言う（今の文）。組み込んだ Agent は、`..._JOINED` だけの版で「つないだ映像を押すと両台の AF 枠が動きます」、`..._JOINED_FOCUS` も入れた版で「つないだ映像を押すと両台の AF 枠が動きます。ダブルクリックで AF も行います」を返す（`live_af_area.hpp` の `LiveAfJoinedHintText`）。欄の形は変えない |
 | `cameras` | `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台） |
 
 `cameras[]` の要素は次の 9 項目（この順）。
@@ -451,8 +453,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `click` | `allowed`（真偽）と `reason`（文）。押せない時だけ `reason` に文が入り、押せる時は空。画像が無いカメラは押せない |
 | `line` | AF 枠の移動の間にフォーカスの行へ出す文。空でもよい |
 | `status` | AF 枠の状態の文。空でもよい |
-| `reported` | カメラが報告した枠（緑）。`x`・`y`・`width`・`height` の画素。無い時は `null` |
-| `requested` | 頼んだ場所（赤）。同じ形。無い時は `null` |
+| `reported` | カメラが報告した枠。`x`・`y`・`width`・`height` の画素。無い時は `null`。描く色は合焦の印で分ける（下の「つないだ映像の AF 枠」の「枠の色」） |
+| `requested` | 頼んだ場所。同じ形。無い時は `null` |
 
 - 枠は、その画像の中に収まる（幅・高さが 1 以上、右端と下端が `frameWidth`・`frameHeight` を超えない）。画像が無いカメラは枠も持たない
 - 文は「文の決まり」に従う（カメラ名・時刻・日付・run ID・パスを含まない。512 バイトまで）
@@ -473,8 +475,124 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 受けた答えは `PressAccepted` で、頼みの欄をそのまま返す。枠が動いたかどうかは次の `afArea` で読む
 - 帳簿: `pressId` はフォーカス系の押下の表（65,536 件）に入れる。満杯の時は `PressIdTableFull`
 - 断りの `code` は `AutoFocus`・`FocusNear`・`FocusFar` と同じ 4 つ（`liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable`）だけで、新しい符号は作らない。文は `hello` の `pressRefusals` を `code` で引く
-- 押した時に画像の番号が古くなっていた時の断りの符号は、Agent の側の票で決める（※未定）。取り決めの側は、符号を足さずに 4 つの内で足りるかを、その票が確かめる
+- 押した時に画像が古くなっていた時は、断らない（新しい符号は作らない）。Agent は `seenFrame` を今の画像の番号と比べず、そのカメラの一番新しい frame の header で位置を作る（開発用の窓のクリックと同じ）。押した画像の大きさがその frame の JPEG と違う時と、header が古い時（`LiveAfBoundsMaxAge` 以上）は、押下を受けて（`PressAccepted`）何も送らず、そのカメラの行の文で理由を言う。header が使えない時も同じで、文は「AF 枠の位置が分からない」旨（`wpd_product_live_af_area.hpp` の `ProductLiveAfAreaReadClick`・`ReserveProductLiveAfAreaOn`）
+- `focusUnavailable` で断るのは、そのカメラがライブで動いていない、［自動調整］の推定を頼んだ後か推定の途中、MF か AF-S・AF-F 以外のモード、そのカメラで操作の予約か実行が残る、本体が前に枠の移動を断った（次にライブを始めるまで受けない）、画素から位置が作れない、予約が取れない時
 - 押下は、人が撮影用アプリのカメラ別の画像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
+
+### つないだ映像の AF 枠（任意の操作と押下。#442）
+
+撮影用アプリのつないだ映像の上の 1 点で、両台の AF 枠を動かす。ダブルクリックの 2 回目で、枠が置けたカメラに AF を 1 回ずつ送る。WPF が送るのは、押したつないだ映像の画素とその絵の番号・位置の番号・大きさだけで、カメラの名も、カメラごとの点も、命令の引数も送らない。つないだ映像の点からカメラごとの点を求める事（その絵を描いた計画の表を引く・向きを戻す・縮めた倍率を戻す）、送る決め、画面の文は、全部 Agent が持つ。カメラごとの移動は、上の `MoveAfArea` と同じ予約の入口を、カメラごとに 1 回ずつ通る。
+
+| option | 組み込む物 | 組み込んでいない Agent の答え |
+| --- | --- | --- |
+| `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED`（`A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA` が要る） | `afAreaJoined`・`MoveAfAreaJoined` | `afAreaJoined` は `UnsupportedOperation`、`MoveAfAreaJoined` は `UnknownPress` |
+| `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS`（上の option が要る） | `FocusAfterJoinedMove` | `UnknownPress` |
+
+どちらも既定 OFF。組み込んでいない時、撮影用アプリはこの入口を出さない。`hello`・`state`・`afArea` の欄は変えない（`afArea` に欄を足すと、古い画面が読めずに止まるため）。
+
+#### `afAreaJoined`（読む）
+
+欄を持たない（`payload` は `{}`。欄を足した要求は `UnexpectedField`）。何も変えない。答えの `resultCode` は `AfAreaJoined`。`payload` は次の 9 項目（この順）。
+
+| 項目 | 中身 |
+| --- | --- |
+| `frameNumber` | 今画面に出ているつないだ映像の絵の番号（1〜2,147,483,647）。押下の `seenFrame` が指す物 |
+| `placementSerial` | その絵を描いた位置の番号（0〜9,007,199,254,740,991。JSON の数が正確に持てる最大の 2^53 − 1）。押下の `seenSerial` が指す物 |
+| `frameWidth`・`frameHeight` | その絵の大きさ（1〜1,024。合成ライブ画像の上限と同じ） |
+| `click` | 1 回目のクリック（`MoveAfAreaJoined`）を送れるか。`allowed`（真偽）と `reason`（文）の 2 つ（この順）。押せない時だけ `reason` に文が入る。絵が無い時は押せない |
+| `focus` | ダブルクリックの 2 回目（`FocusAfterJoinedMove`）を送れるか。同じ形。`click` が押せない時は押せない |
+| `line` | フォーカスの行へ出す文。2 回目の押下の結果の文か、押した絵が今の絵と違った時の文。空でもよい |
+| `requested` | 押した位置の□。`x`・`y`・`width`・`height` のつないだ映像の画素。無い時は `null`。大きさは最初のカメラの `reported` と同じ（無い時は絵の短い辺の 1/20、最小 4 画素）で、絵の中に切り詰める。押してから 10 秒（`LiveAfRequestShown`）の間、押した絵が今の絵と同じ時だけ出す |
+| `cameras` | `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台） |
+
+Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWidth`・`frameHeight` が 4 つとも 0 で、`requested` と各カメラの `reported` は `null`。
+
+`cameras[]` の要素は次の 5 項目（この順）。
+
+| 項目 | 中身 |
+| --- | --- |
+| `alias` | 登録のカメラ名 |
+| `reported` | そのカメラが報告した枠を、つないだ映像の画素へ写した矩形。同じ形。無い時と、絵の外に出る時は `null` |
+| `focusMark` | 本体の合焦の印。真（有る）・偽（無い）・`null`（header が使えない・古い）。`reported` が `null` の時は必ず `null`（同じ header から作るため） |
+| `line` | そのカメラの文。いつもは `afArea` の同じカメラの `line`。押してから 10 秒の間は、押下がそのカメラについて言う文（端へ寄せた・写っていないので動かさない・絵が変わった）に替わる。空でもよい |
+| `reason` | そのカメラを今押せない理由。押せる時は空 |
+
+- 矩形は絵の中に収まる（幅・高さが 1 以上、右端と下端が `frameWidth`・`frameHeight` を超えない）
+- 文は「文の決まり」に従う（カメラ名・時刻・日付・run ID・パスを含まない。512 バイトまで）
+- 押せるかどうかは `state` の押下の表と別の読みで、間に状態が変わりうる。`click.allowed` が真でも、押した時にフォーカス系の押下の `code` で断られる事はあり、それは壊れた取り決めではない
+- 座標の写しは Agent が、その絵を描いた計画の表から作る（`live_composite_point.hpp`）。WPF は矩形をそのまま描く
+- 書く所と読む所: `wpd_camera_agent_v3_af_area_joined.hpp`（C++ の答えと検証）、`src/m3/Foundation/Hardware/WpdCameraAgentProtocolV3AfAreaJoined.cs`・`WpdCameraAgentAfAreaJoinedV3.cs`（C#）
+
+#### `MoveAfAreaJoined`（押す）
+
+欄は `press`・`pressId`・`seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順で、全部が要る（過不足は `UnexpectedField`）。`cameraAlias` は無い。
+
+| 欄 | 範囲 |
+| --- | --- |
+| `seenFrame` | 押した時に画面に出ていたつないだ映像の絵の番号。`afAreaJoined` の `frameNumber`（1〜2,147,483,647） |
+| `seenSerial` | その絵を描いた位置の番号。`afAreaJoined` の `placementSerial`（0〜9,007,199,254,740,991） |
+| `frameWidth`・`frameHeight` | その絵の大きさ。`afAreaJoined` の大きさ（1〜1,024） |
+| `x`・`y` | 押した画素。`0〜frameWidth − 1`・`0〜frameHeight − 1` |
+
+- 読む順は `MoveAfArea` と同じ（`UnknownPress` → `UnexpectedField` → `InvalidFieldType` → `InvalidPressId`）。範囲の外の数は `InvalidFieldType`。`cameraAlias` を足した押下は `UnexpectedField`。`x`・`y` は、Agent 自身が描いた絵の大きさで範囲を見てから、表の添字に使う
+- カメラごとの決め: 押した点を写しているカメラは、その点へ。写していないカメラは、つないだ映像の同じ行で継ぎ目の側へたどり、そのカメラが写している一番近い列の点へ寄せる。表の外の値はそのまま使わない。同じ行にそのカメラが写す所が無ければ、そのカメラは動かさず、理由の文を出す
+- 両台の点を先に求めてから、`hello` の順に 1 台ずつ予約する。片方の予約が取れても、もう片方が取れない時に取り消さない
+- 押下を受けて（`PressAccepted`）何も送らない時: 押した絵の `seenSerial` か大きさが今の絵と違う（`seenFrame` は比べない）。文は答えの `line` の「つないだ映像の位置が変わったため、枠は動かしません。もう一度押してください」。両台とも写す所が無い・カメラの画像の大きさが絵を描いた時と違う・カメラの側の読みで送らなかった時も、受けて何も送らず、各カメラの `line` で理由を言う。新しい符号は作らない
+- `focusUnavailable` で断る時: どのカメラも予約が取れず、どのカメラも文で答えなかった時（両台とも MF・操作中・本体が前に断った・カメラの画像が無い、など）。今画面に絵が無い時、登録が 2 台でない時、［自動調整］の推定を頼んだ後か推定の途中の時も同じ
+- 1 回の押下で、カメラごとの移動は多くて 1 回。並べて待たせない。送り直さない
+- 受けた答えは `PressAccepted` で、頼みの欄をそのまま返す。枠が動いたかどうかは次の `afAreaJoined` で読む
+- 帳簿: `pressId` はフォーカス系の押下の表（65,536 件）に入れる。満杯の時は `PressIdTableFull`
+- 断りの `code` は `MoveAfArea` と同じ 4 つ（`liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable`）だけで、新しい符号は作らない（`wpd_camera_agent_protocol_v3.hpp` の `WpdAgentV3PressCodesOf`）
+- 今の実装は登録が 2 台の時だけ受ける（3 台以上・1 台は `focusUnavailable`）。カメラの数を 2 に固定しない書き方（ADR-0045）に直すかは※未定
+
+#### `FocusAfterJoinedMove`（押す）
+
+欄は `press`・`pressId` だけ（座標なし）。意味は「今のつないだ映像の枠の移動が済んだら、AF を 1 回」。
+
+- 直前の `MoveAfAreaJoined` で移動を予約したカメラごとに、本体が枠の移動を「置けた」と答えた時だけ、AF（0x90C1）を 1 回送る。移動がまだ予約中か実行中なら、置けたと答えた時に AF を予約する。もう置けていれば、新しい frame がある時にその場で予約する。移動が断られた・送れなかった・結果が分からない時、1 回目の押下から 2 秒（`wpd_product_live_focus.hpp` の `kProductLiveAfAreaFollowWindow`。※仮定の値）を過ぎた時は、そのカメラに AF を送らない
+- 答えの形: どれかのカメラで AF を予約できた時は `PressAccepted`。遅すぎた・つないだ映像の直前の移動が無い・絵が変わって何も予約していない・どのカメラも置けなかった時も `PressAccepted` で、何も送らず、`afAreaJoined` の `line` で理由を言う（「AF は、枠を動かした直後のダブルクリックで行います」か「枠が置けなかったため、AF は送りません」）
+- どれかのカメラで移動か AF の結果が分からない時は、送り直さず、もう片方にも AF を送らずに、両方のライブを止める
+- 移動の予約から AF の終わりまで、そのカメラは操作中のまま。撮影とほかの押下は受けない
+- 1 回のダブルクリックで、カメラごとの AF は多くて 1 回。同じ移動に 2 つ目の `FocusAfterJoinedMove` が来た時は、何も送らず `PressNotAllowed`（`focusUnavailable`）で断る（`wpd_product_live_af_area_follow.hpp` の `FollowProductLiveAfAreaJoinedCore`）
+- 断りの `code` は `MoveAfAreaJoined` と同じ 4 つ。帳簿もフォーカス系の押下の表
+- 「移動の後に AF」の決めは Agent の中に 1 つだけ持つ。WPF にタイマーや順番の制御は置かない。WPF は ClickCount が 1 の時に `MoveAfAreaJoined`、2 の時に `FocusAfterJoinedMove` を送り、3 以上では何も送らない。窓を前に出すだけのクリックは捨てる
+- AF は、#331 の AF と同じ確かめ（DeviceReady、0xD061。MF では送らない）と同じ gate を通る
+
+#### 枠の色と、カメラごとの合焦の印
+
+- つないだ映像の上で、押した位置の□は白の点線で描く。各カメラの本体が報告した枠は、本体の合焦の印で色を分ける。印が無い時は赤、有る時は緑、読めない時は灰
+- 合焦の印は、ライブの frame の header の byte 48 の値が 1 でない時に「有る」と読む（`docs/WPD_PREVIEW_FOCUS.md` の #426 の段 1）。この印は本体の報告で、光学的にピントが合っている事の保証ではない
+- 「カメラごと」の表示の `reported` の枠も、同じ色分けにする。今の `afArea` の答えには欄を足せない（足すと古い画面が読めずに止まる）ので、カメラごとの合焦の印は `afArea` とは別の読み `afAreaMarks`（下）で取る。「カメラごと」の表示で押した位置（`afArea` の `requested`）は、つないだ映像の□とそろえて白の点線で描く（※仮定。所有者にはまだ聞いていない）
+- 色を決めるのは画面の側で、Agent は印（有る・無い・読めない）を返すだけ。文の中で印を「ピントが合った」と言わない
+
+#### `afAreaMarks`（読む）
+
+欄を持たない（`payload` は `{}`。欄を足した要求は `UnexpectedField`）。何も変えない。押下は無い。カメラへは何も送らず、Agent が手元に持つ各カメラの header を読むだけ。答えの `resultCode` は `AfAreaMarks`。`payload` は `cameras` だけ。
+
+```json
+{"cameras":[{"alias":"CAM-A","frameNumber":21,"focusMark":true},{"alias":"CAM-B","frameNumber":0,"focusMark":null}]}
+```
+
+`cameras[]` は `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台、`alias` の重複なし）。要素は次の 3 項目（この順）。座標・枠の大きさ・header の生の値・文は入れない。
+
+| 項目 | 中身 |
+| --- | --- |
+| `alias` | 登録のカメラ名 |
+| `frameNumber` | 印を出した header の frame の番号（1〜2,147,483,647）。同じ frame の間は、`afArea` の同じカメラの `frameNumber` と同じ番号。使える header が無い時は 0 |
+| `focusMark` | 本体の合焦の印。真（有る）・偽（無い）・`null`（読めない）。`null` なのは `frameNumber` が 0 の時だけで、印がある時の `frameNumber` は 1 以上 |
+
+- `frameNumber` が 0・`focusMark` が `null` になるのは、そのカメラがライブで動いていない、まだ frame を読んでいない、header が使えない、header が古い（`LiveAfBoundsMaxAge` 以上）時
+- 画面は、`afArea` の枠をこの印で塗るのを、同じカメラの `frameNumber` が 2 つの答えで一致した時だけにする（別の frame の印で塗らないため）。一致しない時にどの色で描くかは、画面の側の変更で決める（※要確認）
+- 載る版: `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA` が ON の Agent（AF 枠の移動と一緒に入る。専用の option は無い）。ほかの版は `UnsupportedOperation`。古い画面はこの操作を読まないので影響は無い。`afArea` の答えのバイトは変わらない
+- 書かない物（Agent が送らない・client が信用しない）: カメラ数が 1〜8 の外、`hello` と違う順・違う数、`alias` の重複、範囲の外の `frameNumber`、`frameNumber` が 0 で印がある答え、`frameNumber` が 1 以上で印が `null` の答え（最後の 1 つは C# の読み手が拒む。C++ の検証の食い違いは下の「決めていない所」）
+- 書く所と読む所: `src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp`（C++ の答えと検証）、`wpd_product_live_af_area_session.hpp` の `ProductLiveAfAreaMarksOf`（Agent が印を作る所）、`src/m3/Foundation/Hardware/WpdCameraAgentAfAreaMarksV3.cs`・`WpdCameraAgentProtocolV3AfAreaMarks.cs`（C#）。見本は `tests/fixtures/wpd-camera-agent-v3/af-area-marks*.json`
+
+#### 共通の決まり
+
+- 押下は、人が撮影用アプリのつないだ映像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さず、ダブルクリックもしない。カメラ無しの試験だけが合成した入力を送る
+- ログに、つないだ映像の点とカメラごとの座標を並べて書かない（並べると、映像と写真の対応 `S` に近い物が読めるため）
+- 0x9205 と 0x90C1 を作る所と許す所（`BuildLiveAfAreaRequest`・`AdmitAfArea`・`BuildLiveFocusRequest`・`AdmitFocus`）は変えない
+- 実機では※未確認: 0x9205 が D810 で効くか、端へ寄せた位置を本体が断るか、両台へほぼ同時に送る事、移動の直後に AF を送る事
 
 ### 片台の撮影（任意の操作と押下。#351）
 
@@ -553,6 +671,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `CameraSettings`（任意・表の外） | `liveRunning`・`captureRunning`・`seenSerialChanged`・`settingsWriteHold` |
 | `Recalibration`（任意・表の外） | `liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold` |
 | `MoveAfArea`（任意・表の外） | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
+| `MoveAfAreaJoined`・`FocusAfterJoinedMove`（任意・表の外） | `liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable` |
 | `CaptureOne`（任意・表の外） | `CapturePair` と同じ 7 つ |
 
 | `code` | いつ |
@@ -570,7 +689,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `noManualPosition` | `ReturnToAutomatic` の対象が無い |
 | `autoAdjustUnavailable` | `AutoAdjust` で映像からの推定を頼めない（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）。文は開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ |
 
-- `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。`MoveAfArea` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。符号は 17 のまま増やさない
+- `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。`MoveAfArea`・`MoveAfAreaJoined`・`FocusAfterJoinedMove` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。符号は 17 のまま増やさない
 - 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
 - `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
 - 押下の理由を `state` から引く形では、解く押下のように直前に変わる理由が言えない。そのため `PressNotAllowed` だけは、v1・v2 の「拒否は `detail` だけ」の例外として、符号を持つ
@@ -583,7 +702,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | --- | --- | --- |
 | 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも）・`CaptureOne`（任意） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust` | この 2 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
-| ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar` | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
+| ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar`・`MoveAfArea`（任意）・`MoveAfAreaJoined`（任意）・`FocusAfterJoinedMove`（任意） | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 | 設定の表（65,536 件。※仮の値） | `CameraSettings`（任意） | 設定の押下だけを `PressIdTableFull` で断る。値を選ぶ押下が多くても、制御の表は埋まらない |
 
 断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
@@ -790,6 +909,9 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 18. `Recalibration`（任意）の答え: `PressAccepted` は送った `action` と番号をそのまま返す。`PressNotAllowed` の `code` は `CapturePair` の 7 つのどれか。`seenFlowSerial`・`seenOutcomeId` の 0 は `InvalidFieldType`（要求の側）
 19. `afArea`（任意）: 項目が 2 つ（`mergedHint`・`cameras`）で、`cameras` は `hello` の `cameras` と同じ順・同じ数。1 台の項目が 9 つで、番号・大きさは「AF 枠の移動」の表の範囲（画像が無い時は 3 つとも 0）。`click.reason` は押せない時だけ空でなく、画像が無いカメラは押せない。枠は画像の中に収まり、画像が無いカメラは枠を持たない。文は文の決まりに従い、`mergedHint` は空でない
 20. `MoveAfArea`（任意）の答え: `PressAccepted` は送った 6 つの欄（`cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y`）をそのまま返す。`PressNotAllowed` の `code` は `AutoFocus` と同じ 4 つのどれか。数の範囲と画素が画像の中にある事は、要求の側で `InvalidFieldType`
+21. `afAreaJoined`（任意）: 項目が 9 つ（`frameNumber`・`placementSerial`・`frameWidth`・`frameHeight`・`click`・`focus`・`line`・`requested`・`cameras`）で、`cameras` は `hello` の `cameras` と同じ順・同じ数（1〜8、`alias` の重複なし）。1 台の項目が 5 つ。番号・位置の番号・大きさは「つないだ映像の AF 枠」の表の範囲で、絵が無い時は 4 つとも 0。`click`・`focus` は `reason` が押せない時だけ空でなく、絵が無い時に `click` は押せない。`requested` と各カメラの `reported` は絵の中に収まり、絵が無い時は `null`。`focusMark` は `reported` が `null` の時は `null`。文は文の決まりに従う
+22. `MoveAfAreaJoined`（任意）の答え: `PressAccepted` は送った 6 つの欄（`seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y`）をそのまま返す。`FocusAfterJoinedMove`（任意）の `PressAccepted` は `press` と `pressId` だけ。どちらも `PressNotAllowed` の `code` は `AutoFocus` と同じ 4 つのどれか。数の範囲と画素が絵の中にある事は、要求の側で `InvalidFieldType`
+23. `afAreaMarks`（任意）: 項目は `cameras` だけで、`hello` の `cameras` と同じ順・同じ数。1 台の項目が 3 つ（`alias`・`frameNumber`・`focusMark`）。`frameNumber` は 0〜2,147,483,647 で、0 ⇔ `focusMark` が `null`
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 
@@ -799,7 +921,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。つないだ映像の AF 枠（任意）の見本は `af-area-joined-*` で、別の節 `afAreaJoined` が一覧（29 組。操作の答え 4・操作の断り 2・押下の受理 3・押下の断り 20）。合焦の印（任意）の見本は `af-area-marks-*` で、別の節 `afAreaMarks` が一覧（5 組。答え 3・断り 2）。どちらも `cases` の数と固定の表は変えない。
 
 ## 決めていない所・※要確認
 
@@ -813,7 +935,10 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `retake` の後にも図面の組を合成するか。閉じた候補の v4 の文書は `retake` を含め、開発用の窓の注は `use` と `quit` だけを名指しする（※未確認。Agent の票が芯の決めに従い、試験で見る）
 - 校正の撮影の前の確かめ（撮影の設定・止め）で止まった時は、v3 の両台撮影と同じにライブが止まったままになる（人が `StartLive` を押す）。校正の設計の初めの案は「ライブはそのまま」だった
 - `flowSerial`・`outcomeId` を乱数から始める事と、段ごとに 1 進む事。校正の押下の `pressId` を制御の表に入れる件数（1,024 件。※仮の値）
-- `MoveAfArea` を押した時に、画面の画像の番号が Agent の今の画像と違っていた時の断りの符号。4 つの符号（`liveNotRunning`・`captureRunning`・`settingsWriteHold`・`focusUnavailable`）で足りるかは、Agent の側の票で決める。足りない時は固定の表（17）を増やすので、`pressRefusals` の文と合わせて直す（※未定）
+- `MoveAfArea`・`MoveAfAreaJoined` を押した時に画面の絵が古くなっていた時は、断らずに受けて何も送らず、文で言う（上の各節）。4 つの符号で足り、固定の表（17）は増やさない。`seenFrame` を Agent が比べない事（比べるのは大きさと、つないだ映像では位置の番号だけ）は今の実装の事実で、番号も比べるかは決めていない（※未定。開発用の窓のクリックも番号を比べず、一番新しい frame の header で位置を作る）
+- `afAreaMarks` の C++ の検証（`CheckWpdAgentV3AfAreaMarks`）は、`frameNumber` が 1 以上で `focusMark` が `null` の答えを通す。C# の読み手は同じ答えを拒む。Agent が印を作る所（`ProductLiveAfAreaMarksOf`）はこの形を作らないので、今の Agent の答えは食い違わない。C++ の検証を C# にそろえるかは※未定（見本の README と `index.json` の文は C# の側の「0 ⇔ `null`」）
+- `MoveAfAreaJoined`・`FocusAfterJoinedMove` が登録 2 台の時だけ受ける事（上の「つないだ映像の AF 枠」）
+- `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。実機で、人のダブルクリックの間隔と、移動が置けるまでの時間を見て決め直す
 
 ## この schema に無い物
 

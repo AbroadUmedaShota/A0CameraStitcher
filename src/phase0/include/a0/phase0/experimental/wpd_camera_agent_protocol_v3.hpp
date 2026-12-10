@@ -63,6 +63,12 @@ inline constexpr std::string_view kWpdAgentV3SchemaVersion = "a0.camera-agent.wp
 // (kWpdAgentStage of the v1 header), which this header does not touch.
 inline constexpr std::uint32_t kWpdAgentV3Stage = 3;
 inline constexpr std::uint32_t kWpdAgentV3MaxCounter = kWpdAgentV2MaxCounter;
+// The joined AF area (optional, #442). The serial of the composite picture that was on the screen and answered is a whole number that a
+// JSON number carries exactly in every reader, so it is at most 2^53 - 1 (the placement serial of the Agent counts further than the
+// 2,147,483,647 that `compositeFrame` carries). The picture that is clicked is a composite picture, so its size is at most the
+// largest composite picture the Agent sends (BuildWpdAgentV3CompositeFrameResponse checks the same limit).
+inline constexpr std::uint64_t kWpdAgentV3MaxJoinedSerial = 9'007'199'254'740'991ULL;
+inline constexpr std::uint32_t kWpdAgentV3MaxJoinedFrameDimension = kWpdAgentV2MaxCompositeFrameDimension;
 // At most 16 rows in each list of rows (the limit of the composite rows of v2).
 inline constexpr std::size_t kWpdAgentV3MaxRows = kWpdAgentV2MaxCompositeRows;
 // A hold for each kind of hold of each camera, and one for all of them.
@@ -86,10 +92,14 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // The base operations follow v2. Recording destination preparation, the camera settings, the seam view, the AF area, the
 // calibration and the one-camera capture are optional: an Agent that does not offer them refuses them as an operation it does not
 // know. The AF area has its fields here and its answer in wpd_camera_agent_v3_af_area.hpp; the one-camera capture has its press fields
-// and the `oneCamera` field of a result here and its answer in wpd_camera_agent_v3_one_camera.hpp.
+// and the `oneCamera` field of a result here and its answer in wpd_camera_agent_v3_one_camera.hpp. The joined AF area (#442: one point
+// on the merged picture moves the AF area of both cameras) has its operation `afAreaJoined` and its two presses here and its answer in
+// wpd_camera_agent_v3_af_area_joined.hpp; the per-camera `afArea` and `MoveAfArea` above are not changed by it. The operation
+// `afAreaMarks` (#442: the focus mark of each camera's own frame, for the colour of that frame on the picture of the camera) has its answer
+// in wpd_camera_agent_v3_af_area_marks.hpp; it takes no field and changes no answer of the others.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -126,6 +136,11 @@ enum class WpdAgentV3Press {
     MoveAfArea,
     Recalibration,
     CaptureOne,
+    // Optional (#442), after the presses above so that their numbers stay: the click on the merged picture (the pixel of the
+    // composite picture that was on the screen; the Agent works out the place in each camera) and the second click of a double
+    // click (move done, then one AF for each camera). Neither names a camera.
+    MoveAfAreaJoined,
+    FocusAfterJoinedMove,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -273,9 +288,9 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 11> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 13> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
-    "afArea", "calibration", "oneCameraCapture"};
+    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -285,10 +300,17 @@ inline constexpr std::string_view kWpdAgentV3ResultAfArea = "AfArea";
 // The capture of one camera (optional, #351): the name of the answer to `oneCameraCapture`, written by
 // wpd_camera_agent_v3_one_camera.hpp. The press `CaptureOne` is answered with the ordinary answer of a press.
 inline constexpr std::string_view kWpdAgentV3ResultOneCameraCapture = "OneCameraCapture";
+// The joined AF area (optional, #442): the name of the answer to `afAreaJoined`, written by wpd_camera_agent_v3_af_area_joined.hpp. The
+// presses `MoveAfAreaJoined` and `FocusAfterJoinedMove` are answered with the ordinary answer of a press.
+inline constexpr std::string_view kWpdAgentV3ResultAfAreaJoined = "AfAreaJoined";
+// The marks of the AF frames (optional, #442): the name of the answer to `afAreaMarks`, written by wpd_camera_agent_v3_af_area_marks.hpp.
+inline constexpr std::string_view kWpdAgentV3ResultAfAreaMarks = "AfAreaMarks";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
 inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
+inline constexpr std::string_view kWpdAgentV3MoveAfAreaJoinedPressName = "MoveAfAreaJoined";
+inline constexpr std::string_view kWpdAgentV3FocusAfterJoinedMovePressName = "FocusAfterJoinedMove";
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
 inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
 // The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
@@ -438,6 +460,8 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     if (press == WpdAgentV3Press::MoveAfArea) return kWpdAgentV3MoveAfAreaPressName;
     if (press == WpdAgentV3Press::Recalibration) return kWpdAgentV3RecalibrationPressName;
     if (press == WpdAgentV3Press::CaptureOne) return kWpdAgentV3CaptureOnePressName;
+    if (press == WpdAgentV3Press::MoveAfAreaJoined) return kWpdAgentV3MoveAfAreaJoinedPressName;
+    if (press == WpdAgentV3Press::FocusAfterJoinedMove) return kWpdAgentV3FocusAfterJoinedMovePressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
@@ -447,6 +471,8 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     if (name == kWpdAgentV3MoveAfAreaPressName) return WpdAgentV3Press::MoveAfArea;
     if (name == kWpdAgentV3RecalibrationPressName) return WpdAgentV3Press::Recalibration;
     if (name == kWpdAgentV3CaptureOnePressName) return WpdAgentV3Press::CaptureOne;
+    if (name == kWpdAgentV3MoveAfAreaJoinedPressName) return WpdAgentV3Press::MoveAfAreaJoined;
+    if (name == kWpdAgentV3FocusAfterJoinedMovePressName) return WpdAgentV3Press::FocusAfterJoinedMove;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
 }
 
@@ -495,6 +521,8 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationAct
     case WpdAgentV3Operation::Calibration: return kWpdAgentV3ResultCalibration;
     case WpdAgentV3Operation::AfArea: return kWpdAgentV3ResultAfArea;
     case WpdAgentV3Operation::OneCameraCapture: return kWpdAgentV3ResultOneCameraCapture;
+    case WpdAgentV3Operation::AfAreaJoined: return kWpdAgentV3ResultAfAreaJoined;
+    case WpdAgentV3Operation::AfAreaMarks: return kWpdAgentV3ResultAfAreaMarks;
     }
     return {};
 }
@@ -514,8 +542,10 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::CameraSettings) == kWpdA
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfArea) == kWpdAgentV3Presses.size() + 2U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::Recalibration) == kWpdAgentV3Presses.size() + 3U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgentV3Presses.size() + 4U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::OneCameraCapture) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::AfAreaMarks) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -590,6 +620,9 @@ inline constexpr std::array<C, 4> kCameraSettingsCodes{
     case WpdAgentV3Press::Recalibration: return kCapturePairCodes;
     case WpdAgentV3Press::MoveAfArea: return kFocusCodes;
     case WpdAgentV3Press::CaptureOne: return kCapturePairCodes;
+    // The joined AF area presses are refused with the codes of the focus presses, as MoveAfArea is (#442).
+    case WpdAgentV3Press::MoveAfAreaJoined:
+    case WpdAgentV3Press::FocusAfterJoinedMove: return kFocusCodes;
     }
     return {};
 }
@@ -759,6 +792,25 @@ inline void RequireBuild(bool allowed) {
 
 [[nodiscard]] inline std::string Number(std::uint32_t value) { return std::to_string(value); }
 
+// A whole number of up to 2^53 - 1, written as it is read back by every reader of JSON numbers.
+[[nodiscard]] inline std::string Number64(std::uint64_t value) { return std::to_string(value); }
+
+// A whole number lexeme only (digits, no sign, no fraction, no exponent, no leading zero, at most 16 digits) in minimum to maximum.
+[[nodiscard]] inline std::optional<std::uint64_t> ReadCount64(
+    const JsonValue& value, std::uint64_t minimum, std::uint64_t maximum) {
+    if (value.kind != JsonKind::number) return std::nullopt;
+    const std::string& text = value.string;
+    if (text.empty() || text.size() > 16U) return std::nullopt;
+    if (text.size() > 1U && text[0] == '0') return std::nullopt;
+    std::uint64_t number = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        number = number * 10U + static_cast<std::uint64_t>(c - '0');
+    }
+    if (number < minimum || number > maximum) return std::nullopt;
+    return number;
+}
+
 [[nodiscard]] constexpr bool IsFocusPress(WpdAgentV3Press press) noexcept {
     return press == WpdAgentV3Press::AutoFocus || press == WpdAgentV3Press::FocusNear || press == WpdAgentV3Press::FocusFar;
 }
@@ -821,16 +873,48 @@ struct WpdAgentV3Request {
     std::uint32_t af_frame_height{0};
     std::uint32_t af_x{0};
     std::uint32_t af_y{0};
+    // MoveAfAreaJoined only (#442): the same fields as MoveAfArea have (`af_seen_frame`, `af_frame_width`, `af_frame_height`, `af_x` and
+    // `af_y`; the picture is the composite picture, so its size is at most kWpdAgentV3MaxJoinedFrameDimension), no camera, and the
+    // placement serial of that picture (0 to kWpdAgentV3MaxJoinedSerial).
+    std::uint64_t af_joined_seen_serial{0};
 };
 
+// The fields of a MoveAfAreaJoined press, as the Agent's session takes them (#442). Made from the request by
+// WpdAgentV3MoveAfAreaJoinedPressOf; the range of every field is the one the reader of the request checks.
+struct WpdAgentV3MoveAfAreaJoinedPress {
+    std::uint32_t seen_frame{0};
+    std::uint64_t seen_serial{0};
+    std::uint32_t frame_width{0};
+    std::uint32_t frame_height{0};
+    std::uint32_t x{0};
+    std::uint32_t y{0};
+    friend bool operator==(const WpdAgentV3MoveAfAreaJoinedPress&, const WpdAgentV3MoveAfAreaJoinedPress&) = default;
+};
+
+// A FocusAfterJoinedMove press has no field besides its id (#442).
+struct WpdAgentV3FocusAfterJoinedMovePress {
+    friend bool operator==(const WpdAgentV3FocusAfterJoinedMovePress&, const WpdAgentV3FocusAfterJoinedMovePress&) = default;
+};
+
+[[nodiscard]] inline WpdAgentV3MoveAfAreaJoinedPress WpdAgentV3MoveAfAreaJoinedPressOf(const WpdAgentV3Request& request) noexcept {
+    return WpdAgentV3MoveAfAreaJoinedPress{request.af_seen_frame, request.af_joined_seen_serial, request.af_frame_width,
+        request.af_frame_height, request.af_x, request.af_y};
+}
+
 // The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
-// preparation, camera settings, seam view): the AF area, the one-button recalibration and the capture of one camera. A part that
-// is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press that is not known
-// (UnknownPress), as an Agent built without it answers. All three are off unless the caller says so.
+// preparation, camera settings, seam view): the AF area, the one-button recalibration, the capture of one camera and the two joined
+// AF area parts (#442). A part that is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press
+// that is not known (UnknownPress), as an Agent built without it answers. All are off unless the caller says so. `af_area_joined`
+// offers the operation `afAreaJoined` and the press MoveAfAreaJoined; `af_area_joined_focus` offers the press FocusAfterJoinedMove (an
+// Agent offers it only together with `af_area_joined`: that is the caller's rule, this reader does not tie the two). `af_area_marks`
+// offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
     bool one_camera_capture{false};
+    bool af_area_joined{false};
+    bool af_area_joined_focus{false};
+    bool af_area_marks{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -897,6 +981,13 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::CaptureOne:
         // The camera to shoot and the serial of the picture on the screen, and nothing else: no value, no number of shots.
         return HasExactKeys(payload, {"press", "pressId", "cameraAlias", "seenSerial"});
+    case WpdAgentV3Press::MoveAfAreaJoined:
+        // The clicked pixel of the composite picture that was on the screen and which picture it was, and nothing else: no camera,
+        // no place of a camera, no opcode, no value.
+        return HasExactKeys(payload, {"press", "pressId", "seenFrame", "seenSerial", "frameWidth", "frameHeight", "x", "y"});
+    case WpdAgentV3Press::FocusAfterJoinedMove:
+        // No field: it names no picture, no camera and no place.
+        return HasExactKeys(payload, {"press", "pressId"});
     }
     return false;
 }
@@ -1087,7 +1178,9 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::SeamView && !allow_seam_view) ||
         (*known_operation == WpdAgentV3Operation::AfArea && !optional_parts.af_area) ||
         (*known_operation == WpdAgentV3Operation::Calibration && !optional_parts.calibration) ||
-        (*known_operation == WpdAgentV3Operation::OneCameraCapture && !optional_parts.one_camera_capture)) {
+        (*known_operation == WpdAgentV3Operation::OneCameraCapture && !optional_parts.one_camera_capture) ||
+        (*known_operation == WpdAgentV3Operation::AfAreaJoined && !optional_parts.af_area_joined) ||
+        (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1104,10 +1197,13 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::RecordingDestinationPreparation:
     case WpdAgentV3Operation::CameraSettings:
     case WpdAgentV3Operation::SeamView:
-    // The AF area, the calibration and the one-camera capture are read without a field, as the seam view is.
+    // The AF area, the calibration, the one-camera capture, the joined AF area and the AF area marks are read without a field, as the
+    // seam view is.
     case WpdAgentV3Operation::AfArea:
     case WpdAgentV3Operation::Calibration:
     case WpdAgentV3Operation::OneCameraCapture:
+    case WpdAgentV3Operation::AfAreaJoined:
+    case WpdAgentV3Operation::AfAreaMarks:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -1132,7 +1228,9 @@ namespace wpd_agent_v3_detail {
             (*known_press == WpdAgentV3Press::CameraSettings && !allow_camera_settings) ||
             (*known_press == WpdAgentV3Press::MoveAfArea && !optional_parts.af_area) ||
             (*known_press == WpdAgentV3Press::Recalibration && !optional_parts.calibration) ||
-            (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture)) {
+            (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture) ||
+            (*known_press == WpdAgentV3Press::MoveAfAreaJoined && !optional_parts.af_area_joined) ||
+            (*known_press == WpdAgentV3Press::FocusAfterJoinedMove && !optional_parts.af_area_joined_focus)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
@@ -1168,6 +1266,27 @@ namespace wpd_agent_v3_detail {
             const auto pixel_y = ReadCount(payload->object.at("y"), 0U, *frame_height - 1U);
             if (!pixel_x.has_value() || !pixel_y.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
             request.af_seen_frame = *seen_frame;
+            request.af_frame_width = *frame_width;
+            request.af_frame_height = *frame_height;
+            request.af_x = *pixel_x;
+            request.af_y = *pixel_y;
+        }
+        if (*known_press == WpdAgentV3Press::MoveAfAreaJoined) {
+            // The picture is the composite picture: numbered from 1 as a composite frame answer is, its serial is whole and at most
+            // kWpdAgentV3MaxJoinedSerial, its size is at most the largest composite picture; the pixel is inside it (a number out of
+            // range or that is not whole is the wrong type).
+            const auto seen_frame = ReadCount(payload->object.at("seenFrame"), 1U, kWpdAgentV3MaxCounter);
+            const auto seen_serial = ReadCount64(payload->object.at("seenSerial"), 0U, kWpdAgentV3MaxJoinedSerial);
+            const auto frame_width = ReadCount(payload->object.at("frameWidth"), 1U, kWpdAgentV3MaxJoinedFrameDimension);
+            const auto frame_height = ReadCount(payload->object.at("frameHeight"), 1U, kWpdAgentV3MaxJoinedFrameDimension);
+            if (!seen_frame.has_value() || !seen_serial.has_value() || !frame_width.has_value() || !frame_height.has_value()) {
+                return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            }
+            const auto pixel_x = ReadCount(payload->object.at("x"), 0U, *frame_width - 1U);
+            const auto pixel_y = ReadCount(payload->object.at("y"), 0U, *frame_height - 1U);
+            if (!pixel_x.has_value() || !pixel_y.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.af_seen_frame = *seen_frame;
+            request.af_joined_seen_serial = *seen_serial;
             request.af_frame_width = *frame_width;
             request.af_frame_height = *frame_height;
             request.af_x = *pixel_x;
@@ -1836,6 +1955,9 @@ struct WpdAgentV3PressPayload {
     std::uint32_t af_frame_height{0};
     std::uint32_t af_x{0};
     std::uint32_t af_y{0};
+    // MoveAfAreaJoined only (#442): the serial of the composite picture that was clicked; the other fields of the press are the `af_`
+    // fields above.
+    std::uint64_t af_joined_seen_serial{0};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -1861,6 +1983,7 @@ struct WpdAgentV3PressPayload {
     press.af_frame_height = request.af_frame_height;
     press.af_x = request.af_x;
     press.af_y = request.af_y;
+    press.af_joined_seen_serial = request.af_joined_seen_serial;
     return press;
 }
 
@@ -2429,6 +2552,24 @@ inline void AppendMoveAfAreaPressFields(
     payload += ",\"y\":" + Number(y);
 }
 
+// The fields of a MoveAfAreaJoined press after its id, in the order of the document: the picture that was clicked (its number, its
+// serial and its size) and the clicked pixel. There is no camera and no place of a camera. The same rules as the reader.
+inline void AppendMoveAfAreaJoinedPressFields(
+    std::string& payload, std::uint32_t seen_frame, std::uint64_t seen_serial, std::uint32_t frame_width, std::uint32_t frame_height,
+    std::uint32_t x, std::uint32_t y) {
+    RequireBuild(seen_frame >= 1U && seen_frame <= kWpdAgentV3MaxCounter);
+    RequireBuild(seen_serial <= kWpdAgentV3MaxJoinedSerial);
+    RequireBuild(frame_width >= 1U && frame_width <= kWpdAgentV3MaxJoinedFrameDimension);
+    RequireBuild(frame_height >= 1U && frame_height <= kWpdAgentV3MaxJoinedFrameDimension);
+    RequireBuild(x < frame_width && y < frame_height);
+    payload += ",\"seenFrame\":" + Number(seen_frame);
+    payload += ",\"seenSerial\":" + Number64(seen_serial);
+    payload += ",\"frameWidth\":" + Number(frame_width);
+    payload += ",\"frameHeight\":" + Number(frame_height);
+    payload += ",\"x\":" + Number(x);
+    payload += ",\"y\":" + Number(y);
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2445,6 +2586,8 @@ inline void AppendMoveAfAreaPressFields(
     case WpdAgentV3Operation::AfArea:
     case WpdAgentV3Operation::Calibration:
     case WpdAgentV3Operation::OneCameraCapture:
+    case WpdAgentV3Operation::AfAreaJoined:
+    case WpdAgentV3Operation::AfAreaMarks:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -2460,6 +2603,10 @@ inline void AppendMoveAfAreaPressFields(
         }
         if (request.press == WpdAgentV3Press::MoveAfArea) {
             AppendMoveAfAreaPressFields(payload, request.camera_alias, request.af_seen_frame, request.af_frame_width,
+                request.af_frame_height, request.af_x, request.af_y);
+        }
+        if (request.press == WpdAgentV3Press::MoveAfAreaJoined) {
+            AppendMoveAfAreaJoinedPressFields(payload, request.af_seen_frame, request.af_joined_seen_serial, request.af_frame_width,
                 request.af_frame_height, request.af_x, request.af_y);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press) ||
@@ -2948,6 +3095,10 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     if (press.press == WpdAgentV3Press::MoveAfArea) {
         AppendMoveAfAreaPressFields(output, press.camera_alias, press.af_seen_frame, press.af_frame_width, press.af_frame_height,
             press.af_x, press.af_y);
+    }
+    if (press.press == WpdAgentV3Press::MoveAfAreaJoined) {
+        AppendMoveAfAreaJoinedPressFields(output, press.af_seen_frame, press.af_joined_seen_serial, press.af_frame_width,
+            press.af_frame_height, press.af_x, press.af_y);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press) ||
         press.press == WpdAgentV3Press::CaptureOne) {

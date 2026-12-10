@@ -62,7 +62,8 @@ namespace a0::phase0::experimental {
 //     estimate runs is taken and does nothing: many of them must not fill the
 //     control table that a capture and a start need.
 //   - the focus presses (AutoFocus, FocusNear, FocusFar) and the optional
-//     MoveAfArea, which is refused with the codes of the focus presses: at most
+//     MoveAfArea, MoveAfAreaJoined and FocusAfterJoinedMove, which are refused with
+//     the codes of the focus presses: at most
 //     kWpdAgentV3FocusLedgerCapacity, in a table of their own, like
 //     StepPosition. A focus press can be refused often (a frame in transfer,
 //     a press that runs), and its refused ids must not fill the control table
@@ -106,7 +107,8 @@ public:
             step_.insert(std::move(key));
             return Outcome::Fresh;
         }
-        if (wpd_agent_v3_detail::IsFocusPress(press) || press == WpdAgentV3Press::MoveAfArea) {
+        if (wpd_agent_v3_detail::IsFocusPress(press) || press == WpdAgentV3Press::MoveAfArea ||
+            press == WpdAgentV3Press::MoveAfAreaJoined || press == WpdAgentV3Press::FocusAfterJoinedMove) {
             if (focus_.size() >= kWpdAgentV3FocusLedgerCapacity) return Outcome::TableFull;
             focus_.insert(std::move(key));
             return Outcome::Fresh;

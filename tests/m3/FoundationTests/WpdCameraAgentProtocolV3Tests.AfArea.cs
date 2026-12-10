@@ -401,7 +401,9 @@ static partial class WpdCameraAgentProtocolV3Tests
         }
 
         var inFolder = new SortedSet<string>(
-            Directory.EnumerateFiles(FixtureDirectory, "af-area*").Select(path => Path.GetFileName(path)!), StringComparer.Ordinal);
+            Directory.EnumerateFiles(FixtureDirectory, "af-area*").Select(path => Path.GetFileName(path)!).Where(name => !name.StartsWith("af-area-joined", StringComparison.Ordinal) &&
+                !name.StartsWith("af-area-marks", StringComparison.Ordinal)),
+            StringComparer.Ordinal);
         Check.SequenceEqual(inFolder, listed);
 
         var hello = Hello();

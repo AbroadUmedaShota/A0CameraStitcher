@@ -532,8 +532,8 @@ public partial class MainWindow : Window
         return false;
     }
 
-    // ---- the AF area move on the per-camera pictures (#351, #426) ----
-    // The window only forwards a person's left click on the picture of one camera, with the position in the pixels of that picture's JPEG.
+    // ---- the AF area move on the per-camera pictures (#351, #426) and on the joined picture (#442) ----
+    // The window only forwards a person's left click on the picture of one camera or on the joined picture, with the position in the pixels of that picture's JPEG.
     // What the Agent allows, the pixel and the press are decided by the capture stage; nothing is computed here.
 
     private void OnWpdAfPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
@@ -551,6 +551,29 @@ public partial class MainWindow : Window
         stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));
     }
 
+    // The same for the joined picture (#442), where the press count of the left button says which step it is: the first press moves the AF
+    // frames of both cameras, the second press of a double click asks for AF after that move, and a third or later press sends nothing. The
+    // position is in the pixels of the joined picture's JPEG; the Agent finds each camera's place and decides what applies.
+    private void OnWpdJoinedPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount is not (1 or 2) ||
+            sender is not FrameworkElement picture || _viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        eventArgs.Handled = true;
+        if (eventArgs.ClickCount == 1)
+        {
+            var position = eventArgs.GetPosition(picture);
+            stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(position.X, position.Y));
+        }
+        else
+        {
+            stage.JoinedFocusCommand.Execute(null);
+        }
+    }
+
     private void OnSourceInitialized(object? sender, EventArgs eventArgs)
     {
         SourceInitialized -= OnSourceInitialized;
@@ -560,8 +583,8 @@ public partial class MainWindow : Window
         }
     }
 
-    // The click that brings the window to the front is not an instruction: over a picture of the AF area move it activates the window and is
-    // eaten, as in the development window, so it never reaches the handler above.
+    // The click that brings the window to the front is not an instruction: over a picture of the AF area move (a camera's own picture or the
+    // joined one) it activates the window and is eaten, as in the development window, so it never reaches the handlers above.
     private IntPtr OnWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (message != WpdAfActivationClick.MessageMouseActivate || IsActive)
@@ -591,7 +614,8 @@ public partial class MainWindow : Window
         var current = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
         while (current is not null)
         {
-            if (current is FrameworkElement element && AutomationProperties.GetAutomationId(element) == "WpdAfPicture")
+            if (current is FrameworkElement element &&
+                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture")
             {
                 return true;
             }

@@ -70,6 +70,9 @@ public static partial class WpdCameraAgentProtocolV3
     /// <summary>The largest value of a counter on the wire (serials, frame numbers).</summary>
     public const int MaximumCounter = int.MaxValue;
 
+    /// <summary>The largest placement serial of the joined picture on the wire (#442): the largest whole number a JSON number holds exactly, 2^53 - 1.</summary>
+    public const long MaximumJoinedSerial = 9_007_199_254_740_991L;
+
     /// <summary>The <c>requestId</c> an answer carries when the Agent could not read the request's own.</summary>
     public const string RejectedRequestId = "rejected";
 
@@ -108,6 +111,19 @@ public static partial class WpdCameraAgentProtocolV3
         /// Agent built without it refuses with <c>UnsupportedOperation</c>, and the app then shows no button of its own for one camera.
         /// </summary>
         public const string OneCameraCapture = "oneCameraCapture";
+
+        /// <summary>
+        /// Optional (#442): where a click on the joined picture may be sent and the places of the answer. It takes no field. An Agent built
+        /// without it refuses with <c>UnsupportedOperation</c>, and the app then shows no AF frame move on the joined picture.
+        /// </summary>
+        public const string AfAreaJoined = "afAreaJoined";
+
+        /// <summary>
+        /// Optional (#442): the focus mark of the Live View header of each camera, for the colour of the AF frame on the picture of that
+        /// camera, each with the number of the frame whose header gave it. It takes no field. An Agent built without it refuses with
+        /// <c>UnsupportedOperation</c>, and the app then draws the frame of each camera without a mark.
+        /// </summary>
+        public const string AfAreaMarks = "afAreaMarks";
     }
 
     public static class PressNames
@@ -154,6 +170,18 @@ public static partial class WpdCameraAgentProtocolV3
         /// </summary>
         public const string CaptureOne = "CaptureOne";
 
+        /// <summary>
+        /// Optional (#442) and not in <see cref="Required"/>: a click on the joined picture moves the AF frames of both cameras. It names
+        /// the picture that was clicked (its number, its placement serial and its size) and the clicked pixel, never a camera or a position.
+        /// </summary>
+        public const string MoveAfAreaJoined = "MoveAfAreaJoined";
+
+        /// <summary>
+        /// Optional (#442) and not in <see cref="Required"/>: the second click of a double click, one AF after the move of
+        /// <see cref="MoveAfAreaJoined"/>. It carries no field but its name and its ID.
+        /// </summary>
+        public const string FocusAfterJoinedMove = "FocusAfterJoinedMove";
+
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
         [
@@ -191,6 +219,8 @@ public static partial class WpdCameraAgentProtocolV3
         public const string Calibration = "Calibration";
         public const string AfArea = "AfArea";
         public const string OneCameraCapture = "OneCameraCapture";
+        public const string AfAreaJoined = "AfAreaJoined";
+        public const string AfAreaMarks = "AfAreaMarks";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -321,6 +351,10 @@ public static partial class WpdCameraAgentProtocolV3
 
             // The AF area move is refused with the codes of the focus presses (#351, #426).
             [PressNames.MoveAfArea] = FocusCodes,
+
+            // The AF frame move from the joined picture and the focus after it are refused with the codes of the focus presses (#442).
+            [PressNames.MoveAfAreaJoined] = FocusCodes,
+            [PressNames.FocusAfterJoinedMove] = FocusCodes,
 
             // The capture of one camera is judged like the pair capture and refused with the same seven codes (#351).
             [PressNames.CaptureOne] = CapturePairCodes,
@@ -530,6 +564,12 @@ public enum WpdV3Press
 
     // Optional (#351), not in the hello table either.
     CaptureOne,
+
+    // Optional (#442), not in the hello table either.
+    MoveAfAreaJoined,
+
+    // Optional (#442), not in the hello table either.
+    FocusAfterJoinedMove,
 }
 
 public enum WpdV3CameraSettingsAction
@@ -1102,6 +1142,9 @@ public sealed record WpdV3PressResult
 
     /// <summary>MoveAfArea only: the camera, the frame that was clicked, its size and the clicked pixel.</summary>
     public WpdV3AfAreaPress? AfArea { get; init; }
+
+    /// <summary>MoveAfAreaJoined only: the joined picture that was clicked (number, placement serial, size) and the clicked pixel.</summary>
+    public WpdV3AfAreaJoinedPress? AfAreaJoined { get; init; }
 }
 
 /// <summary>
@@ -1558,6 +1601,23 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
         WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    // The refusals of the operation afAreaJoined: it takes no field and names no camera.
+    private static readonly string[] AfAreaJoinedRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the operation afAreaMarks: it takes no field and names no camera.
+    private static readonly string[] AfAreaMarksRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the two presses of the joined AF area: no camera is named, so there is no UnknownCameraAlias.
+    private static readonly string[] AfAreaJoinedPressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
         WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
         WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
         WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
@@ -2765,6 +2825,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.Recalibration => RecalibrationPressRefusalCodes,
                 WpdV3Press.MoveAfArea => MoveAfAreaPressRefusalCodes,
                 WpdV3Press.CaptureOne => CaptureOnePressRefusalCodes,
+                WpdV3Press.MoveAfAreaJoined or WpdV3Press.FocusAfterJoinedMove => AfAreaJoinedPressRefusalCodes,
                 _ => PressRefusalCodes,
             };
             return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
@@ -2779,6 +2840,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.Recalibration => RecalibrationFieldNames(sent.Recalibration!),
                 WpdV3Press.MoveAfArea => MoveAfAreaFieldNames(),
                 WpdV3Press.CaptureOne => CaptureOneFieldNames(),
+                WpdV3Press.MoveAfAreaJoined => MoveAfAreaJoinedFieldNames(),
                 _ => AcceptedFieldNames(sent.Press),
             }]);
         var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
@@ -2818,6 +2880,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.CaptureOne:
                 mismatch |= CaptureOneAnswerDiffers(fields, sent);
+                break;
+            case WpdV3Press.MoveAfAreaJoined:
+                mismatch |= MoveAfAreaJoinedAnswerDiffers(fields, sent.AfAreaJoined!);
                 break;
         }
 
@@ -2954,6 +3019,14 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 sent.CameraAlias is not null && sent.SeenSerial is not null && sent.Direction is null && sent.Size is null &&
                 sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null && sent.CameraSettings is null &&
                 sent.Recalibration is null && sent.AfArea is null && CaptureOneShapeIsValid(sent),
+            WpdV3Press.MoveAfAreaJoined =>
+                sent.AfAreaJoined is not null && sent.AfArea is null && sent.CameraSettings is null && sent.Recalibration is null &&
+                sent.CameraAlias is null && sent.Direction is null && sent.Size is null && sent.SeenSerial is null &&
+                sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null && MoveAfAreaJoinedShapeIsValid(sent.AfAreaJoined),
+            WpdV3Press.FocusAfterJoinedMove =>
+                sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null && sent.Recalibration is null &&
+                sent.CameraAlias is null && sent.Direction is null && sent.Size is null && sent.SeenSerial is null &&
+                sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null,
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -3002,7 +3075,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
     // The fields of the payload of an acceptance: the ones of the request, in its order.
     private static string[] AcceptedFieldNames(WpdV3Press press) => press switch
     {
-        WpdV3Press.StartLive or WpdV3Press.StopLive or WpdV3Press.PrepareRecordingDestination => ["press", "pressId"],
+        WpdV3Press.StartLive or WpdV3Press.StopLive or WpdV3Press.PrepareRecordingDestination or WpdV3Press.FocusAfterJoinedMove => ["press", "pressId"],
         WpdV3Press.AutoFocus or WpdV3Press.FocusNear or WpdV3Press.FocusFar => ["press", "pressId", "cameraAlias"],
         WpdV3Press.StepPosition => ["press", "pressId", "cameraAlias", "direction", "size", "seenSerial"],
         WpdV3Press.CapturePair or WpdV3Press.ReturnToAutomatic or WpdV3Press.AutoAdjust => ["press", "pressId", "seenSerial"],
@@ -4133,6 +4206,8 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.Recalibration => WpdCameraAgentProtocolV3.PressNames.Recalibration,
         WpdV3Press.MoveAfArea => WpdCameraAgentProtocolV3.PressNames.MoveAfArea,
         WpdV3Press.CaptureOne => WpdCameraAgentProtocolV3.PressNames.CaptureOne,
+        WpdV3Press.MoveAfAreaJoined => WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined,
+        WpdV3Press.FocusAfterJoinedMove => WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove,
         _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
     };

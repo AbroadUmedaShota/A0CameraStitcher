@@ -144,6 +144,45 @@ public interface IWpdAfAreaClient
 }
 
 /// <summary>
+/// The AF frame move of both cameras from the joined picture of an Agent built with it (#442, optional). The first read tells whether the
+/// Agent has it: a refusal with <c>UnsupportedOperation</c> means this Agent has no such move, and the app shows none. The first press
+/// names the joined picture that was clicked (its number, its placement serial and its size) and the clicked pixel; it never carries a
+/// camera or a position, which the Agent computes. The second press asks for one AF after that move and carries nothing.
+/// </summary>
+public interface IWpdAfAreaJoinedClient
+{
+    /// <summary>Where a click on the joined picture may be sent and the places of the answer. It changes nothing in the Agent.</summary>
+    Task<WpdV3Reply<WpdV3AfAreaJoined>> ReadAfAreaJoinedAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The first click on the joined picture, made by a person. The answer comes when the Agent has taken the press (or refused it);
+    /// what it did is read from the next <see cref="ReadAfAreaJoinedAsync"/>.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> MoveJoinedAfAreaAsync(WpdV3AfAreaJoinedPress press, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The second click of a double click, made by a person: one AF after the move that was just sent. Whether and when the AF is sent,
+    /// and to which camera, is the Agent's.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// The focus marks of the AF frames of an Agent built with them (#442, optional). It is a separate interface so that a client that
+/// reads <c>afArea</c> only does not have to implement it. The read tells whether the Agent has it: a refusal with
+/// <c>UnsupportedOperation</c> means this Agent has no marks, and the app draws the frame of each camera without one. The read has no
+/// press and changes nothing in the Agent, and the Agent sends nothing to a camera to answer it.
+/// </summary>
+public interface IWpdAfAreaMarksClient
+{
+    /// <summary>
+    /// The focus mark of the Live View header of each camera, with the number of the frame it was read from. A screen applies the mark to
+    /// the frame of <see cref="IWpdAfAreaClient.ReadAfAreaAsync"/> only when the frame numbers are the same.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3AfAreaMarks>> ReadAfAreaMarksAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The capture of one camera of an Agent built with it (#351, optional). The first read tells whether the Agent has it: a refusal with
 /// <c>UnsupportedOperation</c> means this Agent has no capture of one camera, and the app shows none. The read lists the cameras and
 /// the sentence of each button; it does not say whether a button may be pressed now, which is the capture permission of
@@ -195,7 +234,7 @@ public interface IWpdOneCameraClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient, IWpdOneCameraClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -571,6 +610,58 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaPressRequest(requestId, pressId, press, hello.Cameras);
         var sent = new WpdV3PressResult { Press = WpdV3Press.MoveAfArea, PressId = pressId, AfArea = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3AfAreaMarks>> ReadAfAreaMarksAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateAfAreaMarksRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeAfAreaMarksResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3AfAreaJoined>> ReadAfAreaJoinedAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateAfAreaJoinedRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeAfAreaJoinedResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent takes the press at once, as it takes a focus press, and the move
+    /// goes on afterwards: it is read from <see cref="ReadAfAreaJoinedAsync"/>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> MoveJoinedAfAreaAsync(
+        WpdV3AfAreaJoinedPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateMoveAfAreaJoinedPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.MoveAfAreaJoined, PressId = pressId, AfAreaJoined = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>The Agent takes the press at once, as it takes a focus press; the AF goes on afterwards and is read from <c>state</c>.</summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(requestId, pressId);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = pressId };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 

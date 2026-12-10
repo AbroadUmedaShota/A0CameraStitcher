@@ -33,6 +33,21 @@ set(stream_objects "${identity};${main};${record}/original_persist;a0_m2_fixed_c
 set(settings_write "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write")
 set(settings_write_disabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_settings_write_disabled")
 set(recalibration_disabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_recalibration_disabled")
+# The one-button recalibration (opt-in build only): the job reads the two originals and the reader of the mark reads the mark and the earlier
+# confirmation records through one ifstream each (read only, with limits; tests/wpd_camera_agent_source_tests.cmake allows exactly those
+# two ifstream in the headers of the unit). Their stream open (_Fiopen) is compiled into the object of the unit of the option, and into no
+# other object that is not already on the list of the streams. Writes (ofstream, _wfopen, fopen, ...) stay refused to it like to every unit.
+set(recalibration_enabled "A0CameraStitcher.WpdCameraAgent/wpd_agent_recalibration")
+if(RECALIBRATION_ENABLED)
+    set(stream_objects "${stream_objects};${recalibration_enabled}")
+endif()
+# The objects that are units of the record store and so may name its detail functions: the store library and, in the opt-in build only, the two
+# units of the entrance into the settings folder (a0_phase0_record_store_settings, ADR-0050 (d)), which place their files through the store's
+# own detail functions and call no file function of their own (the lists above hold no object of theirs).
+set(store_units "^a0_phase0_record_store/")
+if(RECALIBRATION_ENABLED)
+    set(store_units "^(a0_phase0_record_store/|a0_phase0_record_store_settings/settings_(root|publish)$)")
+endif()
 set(folder_objects "${lease};${main};${root}")
 set(directory_objects "${lease};${record}/record_paths")
 if(SETTINGS_WRITE_ENABLED)
@@ -51,7 +66,7 @@ function(a0_check_agent_object unit symbols out)
         string(REGEX REPLACE "^(__imp_|_?__imp_)" "" name "${name}")
         string(REGEX REPLACE "[ \t(].*$" "" name "${name}")
         if(name MATCHES "@(caller|test_seam)@record_store@" OR
-                (name MATCHES "@detail@record_store@" AND NOT unit MATCHES "^a0_phase0_record_store/"))
+                (name MATCHES "@detail@record_store@" AND NOT unit MATCHES "${store_units}"))
             list(APPEND violations "private record store reference")
             continue()
         endif()
@@ -127,6 +142,53 @@ foreach(a0_name __imp_MoveFileW __imp_MoveFileExW __imp_DeleteFileW __imp_SetEnd
         __imp_CreateHardLinkW __imp_DeviceIoControl)
     a0_expect_object("${settings_write}" "${a0_name}" refused "the unit of the option")
     a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled unit")
+endforeach()
+
+# The recalibration unit and the stream open: allowed to the unit of the option in the opt-in build only; no other unit that is not on the list of
+# the streams (the disabled recalibration unit, the settings write units) gets it, and no write call of the file functions is allowed to the
+# unit of the option in either build.
+if(RECALIBRATION_ENABLED)
+    a0_expect_object("${recalibration_enabled}" "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" allowed "the unit of the recalibration option")
+else()
+    a0_expect_object("${recalibration_enabled}" "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" refused "the standard build holds no recalibration unit")
+endif()
+foreach(a0_name "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z")
+    a0_expect_object("${recalibration_disabled}" "${a0_name}" refused "the disabled recalibration unit")
+    a0_expect_object("${settings_write}" "${a0_name}" refused "the unit of the settings write option")
+    a0_expect_object("${settings_write_disabled}" "${a0_name}" refused "the disabled settings write unit")
+    a0_expect_object("a0_phase0_record_store_settings/settings_root" "${a0_name}" refused "the units of the settings entrance")
+    a0_expect_object("a0_phase0_record_store_settings/settings_publish" "${a0_name}" refused "the units of the settings entrance")
+endforeach()
+# The record store's detail functions: named by the store library, and in the opt-in build by the two units of the settings entrance and by no
+# other unit; the caller and test seam entries of the store are named by none.
+set(a0_detail "?WriteBytesExclusive@detail@record_store@phase0@a0@@YAXAEBVpath@filesystem@std@@AEBV?$vector@EV?$allocator@E@std@@@7@@Z")
+set(a0_caller "?Resolve@caller@record_store@phase0@a0@@YAXXZ")
+foreach(a0_unit a0_phase0_record_store_settings/settings_root a0_phase0_record_store_settings/settings_publish)
+    if(RECALIBRATION_ENABLED)
+        a0_check_agent_object("${a0_unit}" "00A 00000000 UNDEF notype () External | ${a0_detail}" a0_detail_result)
+        if(a0_detail_result)
+            message(FATAL_ERROR "Agent object check: ${a0_unit} names a detail function of the store and is refused (${a0_detail_result})")
+        endif()
+    else()
+        a0_check_agent_object("${a0_unit}" "00A 00000000 UNDEF notype () External | ${a0_detail}" a0_detail_result)
+        if(NOT a0_detail_result MATCHES "private record store")
+            message(FATAL_ERROR "Agent object check: the standard build lets ${a0_unit} name a detail function of the store")
+        endif()
+    endif()
+    a0_check_agent_object("${a0_unit}" "00A 00000000 UNDEF notype () External | ${a0_caller}" a0_caller_result)
+    if(NOT a0_caller_result MATCHES "private record store")
+        message(FATAL_ERROR "Agent object check: ${a0_unit} names a caller entry of the store and is not refused")
+    endif()
+endforeach()
+foreach(a0_unit "${main}" "${recalibration_enabled}" "a0_phase0_record_store_settings/settings_other" "a0_phase0_record_store_system_root/record_root_system")
+    a0_check_agent_object("${a0_unit}" "00A 00000000 UNDEF notype () External | ${a0_detail}" a0_detail_result)
+    if(NOT a0_detail_result MATCHES "private record store")
+        message(FATAL_ERROR "Agent object check: ${a0_unit} names a detail function of the store and is not refused")
+    endif()
+endforeach()
+foreach(a0_name _wfopen fopen __imp_MoveFileW __imp_DeleteFileW __imp_CopyFileW __imp_SetEndOfFile __imp_DeviceIoControl
+        __std_fs_remove __std_fs_rename __std_fs_copy_file __std_fs_resize __std_fs_create_directory __std_fs_change_permissions)
+    a0_expect_object("${recalibration_enabled}" "${a0_name}" refused "the unit of the recalibration option")
 endforeach()
 
 string(REPLACE "|" ";" units "${OBJECT_UNITS}")

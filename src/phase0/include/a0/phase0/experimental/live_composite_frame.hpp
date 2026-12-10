@@ -11,6 +11,7 @@
 #include "a0/m2/experimental/mount_orientation.hpp"
 #include "a0/m2/render.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
+#include "a0/phase0/experimental/live_composite_point.hpp"
 #include "a0/phase0/experimental/preview_pair_fresh.hpp"
 #include <algorithm>
 #include <chrono>
@@ -26,8 +27,8 @@
 
 namespace a0::phase0::experimental {
 
-// The longest side of a reduced live frame. The same bound as the plan of C accepts (kFixedPreviewMaximumDimension).
-inline constexpr unsigned kLiveFrameReducedDimension=640;
+// The longest side of a reduced live frame (kLiveFrameReducedDimension, in live_composite_point.hpp with the step of the reduction, which the
+// way back from a point of C to the frame reads as well). The same bound as the plan of C accepts (kFixedPreviewMaximumDimension).
 static_assert(kLiveFrameReducedDimension==kFixedPreviewMaximumDimension,"a reduced live frame must be a size that the plan of C accepts");
 
 // A frame as it is held for display: four bytes per pixel in the order blue, green, red and one byte that is not read (it is written as 0).
@@ -43,7 +44,7 @@ template<class Frame>
 a0::m2::render::BgrImage ReduceLiveFrame(const Frame& frame){
     const unsigned width=static_cast<unsigned>(frame.width),height=static_cast<unsigned>(frame.height);
     if(frame.bytes.size()<static_cast<std::size_t>(width)*height*4)throw std::invalid_argument("live frame is smaller than its size says");
-    const unsigned divisor=std::max(1u,(std::max(width,height)+kLiveFrameReducedDimension-1)/kLiveFrameReducedDimension);
+    const unsigned divisor=LiveReducedDivisor(width,height);
     a0::m2::render::BgrImage result{width/divisor,height/divisor,{}};
     result.bgr.resize(static_cast<std::size_t>(result.width)*result.height*3);
     for(unsigned y=0;y<result.height;++y)for(unsigned x=0;x<result.width;++x){

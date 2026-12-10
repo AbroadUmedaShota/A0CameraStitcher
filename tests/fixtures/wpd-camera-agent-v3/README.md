@@ -189,6 +189,47 @@
 - 値は作り物（640 × 424 の画像、画像の番号 17 と 9）。画素は JPEG の画素
 - 押下の欄は `cameraAlias`・`seenFrame`・`frameWidth`・`frameHeight`・`x`・`y` の順（画面は、押した画像の番号と大きさ、押した画素だけを送る）
 
+## 結合画像からの AF 枠の移動（任意。#442）
+
+操作 `afAreaJoined` と押下 `MoveAfAreaJoined`・`FocusAfterJoinedMove` の見本。結合した画像の 1 か所を押すと、2 台の AF 枠が一緒に動く。二度押しの 2 回目は、動かした後に 1 台ずつ AF を 1 回送る。押した画素から各カメラの位置を出すのは Agent で、画面は押した画素と、押した時に見えていた画像の番号・配置の通し番号・大きさだけを送る。`index.json` の `cases` には入れず、別の節 `afAreaJoined` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-joined` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。`focusOffered` が偽の事例は、枠の移動は持つが「移動の後の AF」を持たない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+
+| 見本 | 状態 |
+| --- | --- |
+| `af-area-joined-ready` | 画像あり（番号 21・通し番号 5・960 × 400）。1 回目も 2 回目も押せる。頼んだ枠あり。CAM-A は報告された枠と `focusMark` が真、CAM-B は報告された枠と `focusMark` が偽 |
+| `af-area-joined-busy` | 移動中。どちらの押下も押せない（理由と行がある）。CAM-A は `focusMark` が偽と文を持ち、CAM-B はこの画像に枠が無い（`reported` と `focusMark` が null） |
+| `af-area-joined-one-side` | 片方だけ位置が出る。CAM-A は枠あり・`focusMark` が真、CAM-B は枠が無く理由を持つ。1 回目は押せるが、2 回目（AF）は押せない |
+| `af-area-joined-no-picture` | Agent にまだ画像が無い。番号・通し番号・大きさは 0、どちらの押下も押せない、頼んだ枠も無い |
+| `af-area-joined-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `af-area-joined-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `af-area-joined-press-move`・`-press-move-corner` | 受けた押下（欄をそのまま返す）。後者は番号・通し番号・大きさの最大と画像の最後の画素 |
+| `af-area-joined-press-focus` | 2 回目の押下。欄は `press` と `pressId` だけ |
+| `af-area-joined-refuse-*`（`live-not-running`・`capture-running`・`settings-write-hold`・`focus-unavailable`）、`af-area-joined-focus-refuse-*`（同じ 4 つ） | 2 つの押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
+| `af-area-joined-refuse-invalid-field-type-*` | 範囲の外（画素が画像の外・画像の番号 0・通し番号が 2^53・画像の幅が 1024 超）。範囲の外の数は、v3 のほかの所と同じく `InvalidFieldType` |
+| `af-area-joined-refuse-unexpected-field-*`、`-focus-refuse-unexpected-field-extra` | `y` の無い押下、カメラの別名を足した押下（この押下はカメラを名指さない）、欄を足した 2 回目の押下 |
+| `af-area-joined-refuse-invalid-press-id`・`-refuse-press-reuse` | 書式の違う `pressId`、同じ `pressId` の使い回し |
+| `af-area-joined-press-unsupported`・`-focus-unsupported`・`-focus-unsupported-with-move` | 組み込んでいない Agent の `UnknownPress`。最後の 1 つは、枠の移動だけを持つ Agent が 2 回目の押下を知らない場合 |
+
+- 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
+- 値は作り物（960 × 400 の結合画像、番号 21〜23）。矩形は結合画像の画素。`seenSerial` と `placementSerial` は 0 から 2^53 - 1 まで（JSON の数が正確に持てる最大）。画像の大きさは 1〜1024（結合画像の JPEG の上限）
+- 各カメラの `focusMark` は、本体の合焦の印（ヘッダの報告）で、光学的な合焦の判定ではない。真・偽・null の 3 つを、見本のどれかが持つ。`reported` が null の時は必ず null
+- 押下 `MoveAfAreaJoined` の欄は `seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順（カメラの別名は無い）。`FocusAfterJoinedMove` は欄を持たない
+- 答えの `cameras` は hello の順で、台数も同じ。`click` と `focus` は `allowed` が真の時は `reason` が空、偽の時は空でない
+
+## AF 枠の合焦の印（任意。#442）
+
+操作 `afAreaMarks` の見本。「カメラごと」の画像の上に描く AF 枠を、結合した画像と同じ色分けにするための読み。各カメラの本体の合焦の印（ライブビューのヘッダの報告。光学的な合焦の判定ではない）と、その印を出したヘッダの画像の番号だけを返す。座標・枠の大きさ・ヘッダの生の値は返さない。枠そのものは `afArea` の `reported` から描き、画面は `afArea` の `frameNumber` と、この読みの `frameNumber` が同じ時だけ、その印で枠を塗る（食い違う時は塗らない）。押下は無く、要求は欄を持たない。Agent はカメラへ何も送らず、手元のヘッダを読むだけ。`index.json` の `cases` には入れず、別の節 `afAreaMarks` に一覧と表（`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-marks` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、枠の移動を組み込んでいない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+
+| 見本 | 状態 |
+| --- | --- |
+| `af-area-marks-ready` | 2 台とも使えるヘッダを持つ。CAM-A は `focusMark` が真（画像の番号 21）、CAM-B は偽（画像の番号 34） |
+| `af-area-marks-one-side` | CAM-A だけが使えるヘッダを持つ。CAM-B は `frameNumber` が 0・`focusMark` が null |
+| `af-area-marks-no-header` | どちらも使えるヘッダが無い（ライブビューが動いていない、またはヘッダが古い）。番号は 0、印は null |
+| `af-area-marks-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `af-area-marks-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+
+- 値は作り物。`focusMark` は真・偽・null の 3 つを、見本のどれかが持つ。`frameNumber` が 0 なのは `focusMark` が null の時だけ
+- 答えの `cameras` は hello の順で、台数も同じ
+
 ## 片台の撮影（任意。#351）
 
 操作 `oneCameraCapture`・押下 `CaptureOne`・状態の結果の欄 `oneCamera` の見本。`index.json` の `cases` には入れず、別の節 `oneCamera` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `one-camera` で始める。状態の見本は `one-camera-state-` で始める（`state-` で始めると、ステージ 3 の見本の突き合わせの試験が、セッションの答えと比べてしまう）。`offered` が偽の事例は、片台の撮影を組み込んでいない Agent の答え。種別 `violation` は、読む側が断らなければならない答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。

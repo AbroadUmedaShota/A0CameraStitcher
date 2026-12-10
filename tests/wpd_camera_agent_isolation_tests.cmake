@@ -235,6 +235,57 @@ check_case(af_area_two_folders "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGEN
 check_case(af_area_folder_in_focus_build "${a0_focus_refused}" "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON"
     "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/on_af\")")
 check_case(af_area_and_settings_write_build ACCEPT "${a0_settings_option};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON" "")
+# The move of both frames from the merged picture (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED, #442; it needs the move of the AF frame) has a
+# fourth folder, and the second press of a double click on it (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS; it needs the first) a fifth:
+# each build is accepted with its own folder only, and the folders of the other builds are refused there.
+set(a0_af_options "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON")
+set(a0_joined_options "${a0_af_options};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED=ON")
+set(a0_joined_focus_options "${a0_joined_options};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS=ON")
+set(a0_agent_folders "\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus")
+check_case(af_area_joined_build ACCEPT "${a0_joined_options}" "get_target_property(a0_agent_dirs A0CameraStitcher.WpdCameraAgent INCLUDE_DIRECTORIES)
+if(NOT \"${a0_agent_folders}/on_af_joined\" IN_LIST a0_agent_dirs)
+    message(FATAL_ERROR \"the case does not put the folder of the merged picture on the include path\")
+endif()")
+check_case(af_area_joined_folder_missing "${a0_focus_refused}" "${a0_joined_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\")")
+check_case(af_area_joined_af_folder "${a0_focus_refused}" "${a0_joined_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af\")")
+check_case(af_area_joined_two_folders "${a0_focus_refused}" "${a0_joined_options}"
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_agent_folders}/on_af\")")
+check_case(af_area_joined_follow_folder "${a0_focus_refused}" "${a0_joined_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af_joined_focus\")")
+check_case(af_area_joined_folder_in_af_build "${a0_focus_refused}" "${a0_af_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af_joined\")")
+check_case(af_area_joined_follow_build ACCEPT "${a0_joined_focus_options}" "get_target_property(a0_agent_dirs A0CameraStitcher.WpdCameraAgent INCLUDE_DIRECTORIES)
+if(NOT \"${a0_agent_folders}/on_af_joined_focus\" IN_LIST a0_agent_dirs)
+    message(FATAL_ERROR \"the case does not put the folder of the second press on the include path\")
+endif()")
+check_case(af_area_joined_follow_folder_missing "${a0_focus_refused}" "${a0_joined_focus_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\")")
+check_case(af_area_joined_follow_joined_folder "${a0_focus_refused}" "${a0_joined_focus_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af_joined\")")
+check_case(af_area_joined_follow_af_folder "${a0_focus_refused}" "${a0_joined_focus_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af\")")
+check_case(af_area_joined_follow_two_folders "${a0_focus_refused}" "${a0_joined_focus_options}"
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_agent_folders}/on_af_joined\")")
+check_case(af_area_joined_follow_folder_in_joined_build "${a0_focus_refused}" "${a0_joined_options}"
+    "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"${a0_agent_folders}/on_af_joined_focus\")")
+check_case(af_area_joined_and_settings_write_build ACCEPT "${a0_settings_option};${a0_joined_options}" "")
+check_case(af_area_joined_follow_and_settings_write_build ACCEPT "${a0_settings_option};${a0_joined_focus_options}" "")
+# An option without the option it stands on (the top-level CMakeLists.txt stops the configure of the whole project for each of these:
+# "requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA" and "requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED"). These small projects do not
+# include it; what they can show is that the Agent's module never puts a folder of the merged picture on the include path for such a combination.
+set(a0_joined_never "get_target_property(a0_agent_dirs A0CameraStitcher.WpdCameraAgent INCLUDE_DIRECTORIES)
+foreach(a0_agent_dir IN LISTS a0_agent_dirs)
+    if(a0_agent_dir MATCHES \"on_af_joined\")
+        message(FATAL_ERROR \"the case puts a folder of the merged picture on the include path: \${a0_agent_dir}\")
+    endif()
+endforeach()")
+check_case(joined_without_af_area_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED=ON" "${a0_joined_never}")
+check_case(joined_without_focus_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED=ON" "${a0_joined_never}")
+check_case(joined_alone_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED=ON" "${a0_joined_never}")
+check_case(follow_without_joined_has_no_joined_folder ACCEPT "${a0_af_options};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS=ON" "${a0_joined_never}")
+check_case(follow_alone_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS=ON" "${a0_joined_never}")
 check_case(focus_folder_through_library "folder of the focus press other than through its own include" ""
     "target_include_directories(a0_m2_render INTERFACE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and

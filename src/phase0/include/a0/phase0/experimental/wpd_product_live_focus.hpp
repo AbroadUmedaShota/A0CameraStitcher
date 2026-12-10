@@ -32,6 +32,8 @@ inline constexpr std::chrono::seconds kProductLiveFocusFreshFrame{2};
 inline constexpr std::chrono::seconds kProductLiveFocusDeadline{10};
 // The longest a press made during a frame transfer waits for the END of that frame.
 inline constexpr std::chrono::milliseconds kProductLiveFocusFrameWait{300};
+// The longest after the press that moved the AF frame that the second press of a double click on the merged picture (#442) is taken.
+inline constexpr std::chrono::seconds kProductLiveAfAreaFollowWindow{2};
 
 // The position of an AF frame move, in the coordinate space of the frame header of the camera: the size of that space travels with it.
 struct ProductLiveAfAreaSpot {
@@ -40,6 +42,10 @@ struct ProductLiveAfAreaSpot {
 // How an AF frame move ended. NotSent: nothing reached the camera. Refused: the camera answered with a refusal code. Uncertain: the camera
 // may or may not have moved the frame; the turn is retired.
 enum class ProductLiveAfAreaEnd { NotSent, Placed, Refused, Uncertain };
+// What the second press of a double click on the merged picture (#442) came to for one camera's turn. Chained: the move of the AF frame is
+// reserved or runs, and the AF press follows it when it is placed. Reserved: the move was placed already and the AF press is reserved now.
+// Refused: nothing changes.
+enum class ProductLiveAfAreaFollow { Chained, Reserved, Refused };
 
 // What the state of one camera says about its turn, read under the turn's lock in one piece.
 struct ProductLiveFocusSnapshot {
@@ -127,6 +133,7 @@ public:
     void Retire() {
         std::lock_guard lock(mutex_);
         phase_ = Phase::Retired;
+        af_then_focus_ = false;
     }
     // The move of the AF frame. Declared here, defined in wpd_product_live_af_area.hpp: a build that does not read that header and calls
     // either of them does not link. ReserveAfArea takes the same one place as Reserve (the same conditions); RunAfAreaReservation
@@ -135,6 +142,12 @@ public:
     bool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);
     template<class Run, class StopPair>
     std::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);
+    // The second press of a double click on the merged picture (#442): after the move of the AF frame that was pressed at `first_press`
+    // (the time its ReserveAfArea was given), one AF press, and only once that move is placed. Declared here, defined in
+    // wpd_product_live_af_area_follow.hpp, which only the build with that press reads: a build that does not read it and calls this does not
+    // link. It takes only a move of this turn that was reserved by that press, within kProductLiveAfAreaFollowWindow of it, and only once
+    // per move; it sends nothing itself (the AF press is run by RunReserved and admitted by AdmitFocus, as any other).
+    ProductLiveAfAreaFollow FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now);
     // Whether the camera refused a move of the AF frame at some time in the life of this turn. After a refusal this turn takes no move of the
     // AF frame (ReserveAfArea says no) until the Live View starts again, which makes a new turn. AF, near and far are not affected.
     bool AfAreaRefused() const {
@@ -156,6 +169,7 @@ public:
                 if (Clock::now() >= deadline_) {
                     phase_ = Phase::Idle;
                     af_end_ = ProductLiveAfAreaEnd::NotSent;
+                    af_then_focus_ = false;
                 }
                 return {};
             }
@@ -226,6 +240,7 @@ private:
         phase_ = Phase::Idle;
         if (kind_ == Kind::AfArea) {
             af_end_ = ProductLiveAfAreaEnd::NotSent;
+            af_then_focus_ = false;
             return;
         }
         last_ = LiveFocusOutcome{LiveFocusResult::Stopped};
@@ -240,6 +255,11 @@ private:
     ProductLiveAfAreaSpot spot_;
     bool af_refused_{};
     std::optional<ProductLiveAfAreaEnd> af_end_;
+    // The second press of a double click on the merged picture (#442) arrived while this move of the AF frame was reserved or ran: when it
+    // ends placed and before follow_deadline_, the turn goes on to one AF press (RunAfAreaReservation). Lowered by every end of the move.
+    // Only FollowAfAreaWithFocus (wpd_product_live_af_area_follow.hpp) raises it.
+    bool af_then_focus_{};
+    Clock::time_point follow_deadline_{};
     LiveFocusAction action_{LiveFocusAction::AutoFocus};
     std::optional<LiveFocusAction> last_action_;
     std::optional<LiveFocusOutcome> last_;

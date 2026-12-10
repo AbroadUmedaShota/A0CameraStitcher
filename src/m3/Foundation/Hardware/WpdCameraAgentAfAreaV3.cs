@@ -47,10 +47,13 @@ public sealed record WpdV3AfAreaCamera
     /// <summary>The sentence of the state of the AF area. May be empty.</summary>
     public required string Status { get; init; }
 
-    /// <summary>The frame the camera reported (drawn in green), inside the frame. Null when there is none.</summary>
+    /// <summary>
+    /// The frame the camera reported, inside the frame. Null when there is none. A screen draws it green, red or grey from the focus mark
+    /// of the body's own report (<see cref="WpdV3AfAreaMarksCamera"/>), grey when there is no mark for this frame.
+    /// </summary>
     public required WpdV3AfRect? Reported { get; init; }
 
-    /// <summary>The place that was asked for (drawn in red), inside the frame. Null when there is none.</summary>
+    /// <summary>The place that was asked for, inside the frame. Null when there is none. A screen draws it as a white dotted frame.</summary>
     public required WpdV3AfRect? Requested { get; init; }
 }
 

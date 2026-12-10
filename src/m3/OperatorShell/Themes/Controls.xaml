@@ -438,6 +438,8 @@
                                 <ContentPresenter Grid.Column="0" Margin="{TemplateBinding Padding}"
                                                   Content="{TemplateBinding SelectionBoxItem}"
                                                   ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                  ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                                  ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
                                                   VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="1" Text="⌄" Margin="0,0,9,0" VerticalAlignment="Center"
                                            Foreground="{StaticResource TextMutedBrush}" />
