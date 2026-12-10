@@ -394,23 +394,28 @@ set(strict_focus_turn FALSE)
 if(LIVE_FOCUS_ENABLED)
     set(strict_focus_turn TRUE)
 endif()
-a0_strict_af_names("${agent_all}" "the main unit" strict_af_main_names)
-a0_strict_af_names("${product_all}" "the product path" strict_af_product_names)
-a0_strict_af_declarations("${agent_all}" ${strict_focus_turn} "the main unit" strict_af_main_declarations)
-a0_strict_af_declarations("${product_all}" ${strict_focus_turn} "the product path" strict_af_product_declarations)
-a0_strict_af_sections(agent "the main unit" strict_af_main_sections)
-a0_strict_af_sections(product "the product path" strict_af_product_sections)
-foreach(violation IN LISTS strict_af_main_names strict_af_product_names strict_af_main_declarations strict_af_product_declarations
-        strict_af_main_sections strict_af_product_sections)
-    list(APPEND failures "[strict AF frame] ${violation}")
-endforeach()
-foreach(strict_unit RANGE 1 ${unit_total})
-    a0_strict_af_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_af_unit_names)
-    a0_strict_af_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_af_unit_sections)
-    foreach(violation IN LISTS strict_af_unit_names strict_af_unit_sections)
+# In the build with the move of the AF frame (LIVE_AF_AREA_ENABLED) its names, declarations and headers are the build's own: these three checks read
+# a build without it and are not run there (the source check reads that build's two functions and its camera instead). The copies below that
+# exercise the checks on texts made here are run in every build.
+if(NOT LIVE_AF_AREA_ENABLED)
+    a0_strict_af_names("${agent_all}" "the main unit" strict_af_main_names)
+    a0_strict_af_names("${product_all}" "the product path" strict_af_product_names)
+    a0_strict_af_declarations("${agent_all}" ${strict_focus_turn} "the main unit" strict_af_main_declarations)
+    a0_strict_af_declarations("${product_all}" ${strict_focus_turn} "the product path" strict_af_product_declarations)
+    a0_strict_af_sections(agent "the main unit" strict_af_main_sections)
+    a0_strict_af_sections(product "the product path" strict_af_product_sections)
+    foreach(violation IN LISTS strict_af_main_names strict_af_product_names strict_af_main_declarations strict_af_product_declarations
+            strict_af_main_sections strict_af_product_sections)
         list(APPEND failures "[strict AF frame] ${violation}")
     endforeach()
-endforeach()
+    foreach(strict_unit RANGE 1 ${unit_total})
+        a0_strict_af_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_af_unit_names)
+        a0_strict_af_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_af_unit_sections)
+        foreach(violation IN LISTS strict_af_unit_names strict_af_unit_sections)
+            list(APPEND failures "[strict AF frame] ${violation}")
+        endforeach()
+    endforeach()
+endif()
 
 # --- blindness: every check refuses a copy with one change made on purpose --------------------------------------------------------------------
 
@@ -474,24 +479,31 @@ a0_expect("B12: a hand-written 'not pair'" strict_copy "OC-9: 1 comparisons")
 a0_strict_one_camera_agent("${agent_all}\nbool injected(WpdAgentCapturePurpose purpose){return purpose == WpdAgentCapturePurpose::one_camera;}\n" strict_copy)
 a0_expect("B12b: a hand-written 'one_camera'" strict_copy "OC-9: 1 comparisons")
 
-# AF frame, in a build without it.
-a0_strict_af_names("${agent_all}\nvoid injected(){RunLiveAfArea(0);}\n" "the copy" strict_copy)
+# AF frame, in a build without it. The copies are made on a base text: the Agent's own text in a build without the move, and in the build with the
+# move (where the Agent holds the move's names and the first two checks below are not run on it) the three shared declarations alone, which is the
+# text of a build without it.
+if(LIVE_AF_AREA_ENABLED)
+    set(strict_af_base "bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);")
+else()
+    set(strict_af_base "${agent_all}")
+endif()
+a0_strict_af_names("${strict_af_base}\nvoid injected(){RunLiveAfArea(0);}\n" "the copy" strict_copy)
 a0_expect("A1: a call of the AF frame's drive" strict_copy "AF-1: the copy holds RunLiveAfArea")
-a0_strict_af_names("${agent_all}\nvoid injected(){auto request = BuildLiveAfAreaRequest(1, 2);}\n" "the copy" strict_copy)
+a0_strict_af_names("${strict_af_base}\nvoid injected(){auto request = BuildLiveAfAreaRequest(1, 2);}\n" "the copy" strict_copy)
 a0_expect("A1b: the AF frame's request builder" strict_copy "AF-1: the copy holds BuildLiveAfAreaRequest")
-a0_strict_af_declarations("${agent_all}\nbool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now){return true;}\n"
+a0_strict_af_declarations("${strict_af_base}\nbool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now){return true;}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2: a definition of AdmitAfArea" strict_copy "AF-2: the copy names AdmitAfArea 2 times")
-a0_strict_af_declarations("${agent_all}\nvoid injected(WpdProductLiveGate& gate_, ProductLiveFocusTurn& turn, IPortableDeviceValues* request){gate_.AdmitAfArea(turn, request, Clock::now());}\n"
+a0_strict_af_declarations("${strict_af_base}\nvoid injected(WpdProductLiveGate& gate_, ProductLiveFocusTurn& turn, IPortableDeviceValues* request){gate_.AdmitAfArea(turn, request, Clock::now());}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2b: a call of AdmitAfArea" strict_copy "AF-2: the copy names AdmitAfArea 2 times")
-a0_strict_af_declarations("${agent_all}\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now){return true;}\n"
+a0_strict_af_declarations("${strict_af_base}\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now){return true;}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2c: a definition of ReserveAfArea" strict_copy "AF-2: the copy names ReserveAfArea")
-a0_strict_af_declarations("${agent_all}\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair){return {};}\n"
+a0_strict_af_declarations("${strict_af_base}\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair){return {};}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2d: a definition of RunAfAreaReservation" strict_copy "AF-2: the copy names RunAfAreaReservation")
-a0_strict_af_declarations("${agent_all}\nvoid AfAreaBetweenFrames(){}\n" ${strict_focus_turn} "the copy" strict_copy)
+a0_strict_af_declarations("${strict_af_base}\nvoid AfAreaBetweenFrames(){}\n" ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2e: a definition of the worker's AF step" strict_copy "AF-2: the copy defines or declares AfAreaBetweenFrames")
 set(strict_section_copy_COUNT 1)
 set(strict_section_copy_PATH_1 "${root_lower}/src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area.hpp")
