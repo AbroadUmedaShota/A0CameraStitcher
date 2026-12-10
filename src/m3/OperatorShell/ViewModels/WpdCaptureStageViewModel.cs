@@ -52,12 +52,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand<string> _step;
     private readonly AsyncRelayCommand _automatic;
     private readonly AsyncRelayCommand _autoAdjust;
-    private readonly AsyncRelayCommand<string> _focus;
+    private readonly AsyncRelayCommand _focusAtFrames;
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
     private readonly AsyncRelayCommand<WpdJoinedAfClick> _joinedMove;
-    private readonly AsyncRelayCommand _joinedFocus;
     private readonly AsyncRelayCommand<string> _oneCamera;
-    private string? _focusAlias;
     private readonly RelayCommand _retake;
     private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
@@ -93,13 +91,16 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // frames are drawn grey. Read beside the AF area, at the same pass; the marks are kept by the panes.
     private bool? _supportsAfAreaMarks;
 
-    // The AF frame move of both cameras from the joined picture (#442, optional): the Agent's answer as it came, and the chain of one double click.
+    // The AF frame move of both cameras from the joined picture (#442, optional): the Agent's answer as it came.
     private WpdV3AfAreaJoined? _joinedAfAnswer;
     private bool? _supportsAfAreaJoined;
     private string[] _joinedAfLines = [];
     private WpdJoinedAfCameraRow[] _joinedAfRows = [];
-    private JoinedAfChain? _joinedChain;
     private int _sendsInFlight;
+
+    // The AF of Ctrl+F on both cameras: the run that is under way (null when none), and the Agent's sentences about each camera's AF.
+    private FocusAtFramesRun? _focusRun;
+    private string[] _focusLines = [];
 
     // The capture of one camera (#351, optional): the Agent's answer, as it came. An Agent without it answers UnsupportedOperation to the first
     // read and is not asked again. The picture is the one original of a one-camera result, held while that result is on the screen.
@@ -170,10 +171,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _delay = options.Delay ?? Task.Delay;
         _decode = options.FrameDecoder ?? DecodeJpeg;
         _decodeOriginal = options.FrameDecoder ?? DecodeBoundedJpeg;
-        _focus = new AsyncRelayCommand<string>(FocusAsync, action => ReadyForAgentPress && CanSendFocus(action, FocusAlias));
+        _focusAtFrames = new AsyncRelayCommand(FocusAtFramesAsync, () => CanFocusAtFrames);
         _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
         _joinedMove = new AsyncRelayCommand<WpdJoinedAfClick>(JoinedMoveAsync, _ => !_busy && JoinedMoveAllowed());
-        _joinedFocus = new AsyncRelayCommand(JoinedFocusAsync, JoinedFocusAllowed);
         _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
@@ -198,9 +198,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _closeSettings = new RelayCommand(() => SetSettings(false),
             () => IsSettingsVisible && !_busy && !_settingsPanel.HoldsScreen);
 
-        // The calibration page sends through this stage's lock, and only while the screen allows an action.
+        // The calibration page sends through this stage's lock, and only while the screen allows an action. It sends nothing while a
+        // Ctrl+F is still open (its second camera waits for a state read), so that no calibration press comes between the two AF presses.
         _calibrationPage = new WpdCalibrationViewModel(() => _client, _agentIo,
-            () => !_closing && !_busy && _screenAllowsActions && !RecordingDestinationPreparationActive, calibrationImages)
+            () => !_closing && !_busy && _focusRun is null && _screenAllowsActions && !RecordingDestinationPreparationActive, calibrationImages)
         {
             ProblemReported = OnCalibrationProblemAsync,
         };
@@ -311,37 +312,20 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _ => "unconfirmed",
     };
 
-    public IReadOnlyList<string> FocusCameras => TrustedStage ? _client!.RegisteredAliases : [];
-    public string? FocusAlias
-    {
-        get => _focusAlias;
-        set
-        {
-            if (value is not null && FocusCameras.Contains(value, StringComparer.Ordinal) && SetProperty(ref _focusAlias, value))
-            {
-                OnPropertyChanged(nameof(SelectedFocus));
-                OnPropertyChanged(nameof(FocusReason));
-                _focus.NotifyCanExecuteChanged();
-            }
-        }
-    }
-    public WpdV3FocusRow? SelectedFocus => _state?.Focus.FirstOrDefault(row => row.Alias == FocusAlias);
-    public string FocusReason
-    {
-        get
-        {
-            if (!IsPreparationVisible)
-                return "撮影準備画面でフォーカスを操作できます";
-            if (SelectedFocus is not { } focus || !ReadyForAgentPress || _waitingForCapture)
-                return WaitingForState;
+    /// <summary>
+    /// Ctrl+F: one AF press for each camera, in the order of the Agent's state, one after the other. Each press is the AF the Agent offers in
+    /// that camera's focus row; the screen judges nothing of focus and sends no press the Agent has not allowed.
+    /// </summary>
+    public ICommand FocusAtFramesCommand => _focusAtFrames;
 
-            return string.Join("\n",
-                new[] { focus.AutoFocus.Reason, focus.Near.Reason, focus.Far.Reason }
-                    .Where(reason => reason.Length > 0 && reason != focus.Text)
-                    .Distinct(StringComparer.Ordinal));
-        }
-    }
-    public ICommand FocusCommand => _focus;
+    /// <summary>The one line that says what Ctrl+F does.</summary>
+    public string FocusGuide => FocusGuideText;
+
+    /// <summary>True while that line is shown: on the preparation screen, when the Agent's state has focus rows.</summary>
+    public bool IsFocusGuideVisible => IsPreparationVisible && _state is { Focus.Count: > 0 };
+
+    /// <summary>The Agent's sentences about each camera's AF, as they came, each with the camera's name. Empty ones are left out.</summary>
+    public IReadOnlyList<string> FocusLines => _focusLines;
 
     /// <summary>
     /// A person's click on the picture of one camera in the per-camera view: one press that moves that camera's AF area, sent only when the
@@ -354,25 +338,115 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public string MergedAfHint => IsJoinedView && _supportsAfArea == true && _supportsAfAreaJoined != true ? _afAnswer?.MergedHint ?? string.Empty : string.Empty;
 
     public bool IsMergedAfHintVisible => MergedAfHint.Length > 0;
-    private WpdV3PressStatus? FocusAction(string? action) => action switch
-    {
-        "AutoFocus" => SelectedFocus?.AutoFocus,
-        "FocusNear" => SelectedFocus?.Near,
-        "FocusFar" => SelectedFocus?.Far,
-        _ => null,
-    };
+    // ---- Ctrl+F: one AF on each camera ----
+    // The press is the AutoFocus that the Agent offers in each camera's row of its state, and whether it may be sent is that row's own
+    // permission: the screen adds only what it alone knows (the preparation screen is shown, no capture is under way, nothing else is being
+    // sent). The first camera is sent at once. The next one is sent only after the first state read that follows the first press, only when
+    // that read comes within FocusSecondWindow, and only when its conditions still hold then; otherwise it is dropped, not kept for later and
+    // not sent again. A press of any other kind, a closed window or a lost trust ends the wait. No timer is involved: the wait ends with the
+    // state read, which is what the screen reads at every poll.
 
-    private bool CanSendFocus(string? action, string? alias) =>
-        alias is not null && alias == FocusAlias && _screenAllowsActions &&
-        IsPreparationVisible && !_waitingForCapture && FocusAction(action) is { Allowed: true };
+    internal static readonly TimeSpan FocusSecondWindow = TimeSpan.FromSeconds(1);
+    internal const string FocusGuideText = "Ctrl+F: 枠（□）の位置で 2 台とも AF";
 
-    private Task FocusAsync(string? action)
+    private WpdV3PressStatus? FocusPressOf(string alias) => _state?.Focus.FirstOrDefault(row => row.Alias == alias)?.AutoFocus;
+
+    // Whether one camera's AF may be sent now, from the Agent's row and the screen's own conditions. The busy flag and the state the last
+    // press was sent against are left out: the press itself sets them, and they are looked at where a press starts.
+    private bool FocusAllowedFor(string alias) =>
+        !_closing && TrustedStage && _state is not null && _screenAllowsActions && !RecordingDestinationPreparationActive &&
+        !_calibrationPage.IsPressing && IsPreparationVisible && !CaptureUnderWay && FocusPressOf(alias) is { Allowed: true };
+
+    private string[] FocusTargets() =>
+        _state is null ? [] : _state.Focus.Where(row => FocusAllowedFor(row.Alias)).Select(row => row.Alias).ToArray();
+
+    private bool CanFocusAtFrames => _focusRun is null && !_busy && _sentAgainst is null && FocusTargets().Length > 0;
+
+    // The cameras that the Agent allows at the time of the key, in the order of its state; the first is sent now and each next one waits
+    // for the state read that follows the press before it.
+    private async Task FocusAtFramesAsync()
     {
-        if (!ReadyForAgentPress || FocusAlias is not { } alias || !CanSendFocus(action, alias) ||
-            FocusAction(action) is not { } press)
-            return Task.CompletedTask;
-        return SendAsync((client, token) => client.FocusAsync(press.Press, alias, token),
-            canSend: () => CanSendFocus(action, alias));
+        if (!CanFocusAtFrames)
+            return;
+        var targets = FocusTargets();
+        var run = new FocusAtFramesRun(_options.UtcNow);
+        _focusRun = run;
+        try
+        {
+            for (var index = 0; index < targets.Length; index++)
+            {
+                if (index > 0 && !await run.NextStateAsync().ConfigureAwait(true))
+                    return;
+                if (!await SendFocusAsync(targets[index], run, offerNext: index + 1 < targets.Length, later: index > 0).ConfigureAwait(true))
+                    return;
+            }
+        }
+        finally
+        {
+            run.Cancel();
+            if (ReferenceEquals(_focusRun, run))
+                _focusRun = null;
+            NotifyControls();
+        }
+    }
+
+    // True when the Agent answered the press: it took it, or it refused it as not allowed in its own state. An answer that did not come,
+    // a distrusted Agent and any other refusal send nothing to the next camera.
+    private async Task<bool> SendFocusAsync(string alias, FocusAtFramesRun run, bool offerNext, bool later)
+    {
+        var answered = false;
+        await SendAsync(async (client, token) =>
+            {
+                var reply = await client.FocusAsync(WpdV3Press.AutoFocus, alias, token).ConfigureAwait(true);
+                answered = reply.Succeeded || reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed;
+                // Opened while the Agent lock is still held, so that no read of the state can come between the answer and the wait.
+                if (answered && offerNext)
+                    run.Offer();
+                return reply;
+            },
+            canSend: () => !run.Cancelled && FocusAllowedFor(alias) && (!later || (_sentAgainst is null && run.WithinWindow())),
+            focusRun: run).ConfigureAwait(true);
+        return answered;
+    }
+
+    // What one Ctrl+F holds between its presses. The wait for the next camera is opened by the answer to a press and ends with the first
+    // state that is applied after it: true when that state came within the window and nothing has ended the run since.
+    private sealed class FocusAtFramesRun(Func<DateTimeOffset> now)
+    {
+        private TaskCompletionSource<bool>? _next;
+        private DateTimeOffset _offeredAt;
+
+        public bool Cancelled { get; private set; }
+
+        public void Offer()
+        {
+            _offeredAt = now();
+            _next = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public bool WithinWindow() => now() - _offeredAt <= FocusSecondWindow;
+
+        public Task<bool> NextStateAsync() => _next?.Task ?? Task.FromResult(false);
+
+        public void StateApplied(bool hasState) => _next?.TrySetResult(hasState && !Cancelled && WithinWindow());
+
+        public void Cancel()
+        {
+            Cancelled = true;
+            _next?.TrySetResult(false);
+        }
+    }
+
+    // The Agent's sentences of each camera's AF: the row's own text and, while AF is not allowed, the reason of the press. The list keeps
+    // its instance while its contents are the same, so the screen does not lay its lines out again at every read.
+    private void SetFocusLines()
+    {
+        string[] lines = _state is null ? [] :
+            _state.Focus.SelectMany(row => new[] { row.Text, row.AutoFocus.Allowed ? string.Empty : row.AutoFocus.Reason }
+                .Where(sentence => sentence.Length > 0).Distinct(StringComparer.Ordinal)
+                .Select(sentence => $"{row.Alias}: {sentence}")).ToArray();
+        if (!lines.SequenceEqual(_focusLines, StringComparer.Ordinal))
+            _focusLines = lines;
     }
 
     // The click on a camera's picture is taken under the conditions of the focus presses (the screen allows actions, the preparation screen
@@ -450,15 +524,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     // ---- the AF frames of both cameras from the joined picture (#442) ----
     // A person's click on the joined picture is sent as a pixel of that picture; the Agent finds each camera's place from the table that drew
-    // the picture and decides what applies. Nothing here computes a place, and every sentence shown is the Agent's. The first press of a
-    // double click moves the frames; the second asks for one AF after that move. At most one of each is sent for one click, nothing is
-    // sent again, and no timer is involved: the order is the order of the Agent lock.
+    // the picture and decides what applies. Nothing here computes a place, and every sentence shown is the Agent's. One click moves the
+    // frames and sends nothing else: the AF at the frames is Ctrl+F. At most one move is sent for one click, nothing is sent again, and no
+    // timer is involved.
 
-    /// <summary>The first click on the joined picture: one press that moves the AF frame of both cameras. It takes a <see cref="WpdJoinedAfClick"/>.</summary>
+    /// <summary>A click on the joined picture: one press that moves the AF frame of both cameras. It takes a <see cref="WpdJoinedAfClick"/>.</summary>
     public ICommand JoinedMoveCommand => _joinedMove;
-
-    /// <summary>The second click of a double click on the joined picture: one press that asks for AF after the move that was just sent.</summary>
-    public ICommand JoinedFocusCommand => _joinedFocus;
 
     // The joined picture is the one that is on screen and was drawn from the placement the answer names, at the size the answer measured.
     private bool JoinedAfMatchesPicture => IsJoinedView && _joinedAfAnswer is { FrameNumber: > 0 } answer && _liveFrame is { } frame &&
@@ -518,7 +589,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// <summary>The Agent's reason why a click on the joined picture is not taken now. Empty when it has none.</summary>
     public string JoinedAfClickReasonText => _joinedAfAnswer?.Click.Reason ?? string.Empty;
 
-    /// <summary>The Agent's sentences for the joined picture, as they came: the line, why a click and why a double click is not taken. Empty ones are left out.</summary>
+    /// <summary>The Agent's sentences for the joined picture, as they came: the line and why a click is not taken. Empty ones are left out.</summary>
     public IReadOnlyList<string> JoinedAfLines => _joinedAfLines;
 
     /// <summary>The Agent's line and reason of each camera, with the camera's name. A camera that has neither is left out.</summary>
@@ -530,7 +601,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         _joinedAfAnswer = answer;
         string[] lines = answer is null ? [] :
-            new[] { answer.Line, answer.Click.Reason, answer.Focus.Reason }.Where(text => text.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+            new[] { answer.Line, answer.Click.Reason }.Where(text => text.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         if (!lines.SequenceEqual(_joinedAfLines, StringComparer.Ordinal))
             _joinedAfLines = lines;
         WpdJoinedAfCameraRow[] rows = answer is null ? [] :
@@ -540,31 +611,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _joinedAfRows = rows;
     }
 
-    // What the two presses of a double click share: the screen holds no other state of it. Moved is set only when the Agent took the
-    // move; FocusOffered is what the answer on screen said of AF when the move was clicked; FocusRequested is set when the second click is
-    // taken, so a second click is taken once. A press of any other kind sent in between ends the chain.
-    private sealed class JoinedAfChain(bool focusOffered)
-    {
-        public bool FocusOffered { get; } = focusOffered;
-
-        public bool Moved { get; set; }
-
-        public bool FocusRequested { get; set; }
-    }
-
-    // The conditions of the focus presses, in the joined view only, with an Agent that has the joined AF frame move.
+    // The conditions of the AF frame move, in the joined view only, with an Agent that has it.
     private bool JoinedPressGate() =>
         !_closing && TrustedStage && _client is IWpdAfAreaJoinedClient && _state is not null && _screenAllowsActions &&
         !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && IsPreparationVisible && IsJoinedView && !CaptureUnderWay;
 
-    // The first click: the gate of the per-camera click, and only where the Agent says that a click is taken on the joined picture. The busy
+    // A click: the gate of the per-camera click, and only where the Agent says that a click is taken on the joined picture. The busy
     // flag is left out of this method because the press itself sets it.
     private bool JoinedMoveAllowed() =>
         JoinedPressGate() && _sentAgainst is null && _liveFrame is not null && _joinedAfAnswer is { FrameNumber: > 0, Click.Allowed: true };
-
-    // The second click is taken whatever the busy flag and the state that the first press was sent against say: it is the other half of the
-    // same click. It is taken only while the move that was just clicked is the last press, and once.
-    private bool JoinedFocusAllowed() => JoinedPressGate() && _joinedChain is { FocusOffered: true, FocusRequested: false };
 
     // The press is made from the answer that was on the screen when the click was made and the size and the placement serial of the
     // picture that was clicked. A click outside the picture makes none.
@@ -585,44 +640,14 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         };
     }
 
-    // One click sends one press, and a click that makes none sends nothing. The chain is opened before the press is sent so that the second
-    // click, which comes while this one waits for the Agent lock, finds it; it stays open only if the Agent took the move.
-    private async Task JoinedMoveAsync(WpdJoinedAfClick click)
+    // One click sends one press, and a click that makes none sends nothing.
+    private Task JoinedMoveAsync(WpdJoinedAfClick click)
     {
-        if (!JoinedMoveAllowed() || TryMakeJoinedPress(click.X, click.Y) is not { } press || _joinedAfAnswer is not { } shown)
-            return;
-
-        var chain = new JoinedAfChain(shown.Focus.Allowed);
-        _joinedChain = chain;
-        try
-        {
-            await SendAsync(async (client, token) =>
-                {
-                    var reply = await ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(press, token).ConfigureAwait(true);
-                    chain.Moved = reply.Succeeded;
-                    return reply;
-                },
-                canSend: () => JoinedMoveAllowed(), joinedChain: true).ConfigureAwait(true);
-        }
-        finally
-        {
-            if (!chain.Moved && ReferenceEquals(_joinedChain, chain))
-                _joinedChain = null;
-        }
-    }
-
-    // The second click of a double click asks the Agent for AF after the move that was just sent; whether and when the AF is sent, and to
-    // which camera, is the Agent's. It carries no position. It is taken once for a move (3 clicks or more never reach this), and it is sent
-    // only when the Agent took that move.
-    private Task JoinedFocusAsync()
-    {
-        if (!JoinedFocusAllowed() || _joinedChain is not { } chain)
+        if (!JoinedMoveAllowed() || TryMakeJoinedPress(click.X, click.Y) is not { } press)
             return Task.CompletedTask;
 
-        chain.FocusRequested = true;
-        return SendAsync((client, token) => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(token),
-            canSend: () => JoinedPressGate() && ReferenceEquals(_joinedChain, chain) && chain is { Moved: true, FocusOffered: true },
-            joinedChain: true);
+        return SendAsync((client, token) => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(press, token),
+            canSend: () => JoinedMoveAllowed());
     }
 
     public ICommand CaptureCommand => _capture;
@@ -1230,12 +1255,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _calibrationPage.Reset();
         else
             _calibrationPage.SetStage(WpdCameraAgentProtocolV3.Stage);
-        if (_state is not null && (_focusAlias is not { } alias || !FocusCameras.Contains(alias, StringComparer.Ordinal)))
-            _focusAlias = FocusCameras.FirstOrDefault();
         if (_state is not null)
             _lastConfirmedCapture = _state.Capture;
         if (_state is null || !ReferenceEquals(_state, _sentAgainst))
             _sentAgainst = null;
+        // The first state applied after a press of Ctrl+F is the one that its next camera waits for.
+        _focusRun?.StateApplied(_state is not null);
 
         if (_state is null)
         {
@@ -1306,6 +1331,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
         }
+        SetFocusLines();
         NotifyControls();
     }
 
@@ -1470,7 +1496,6 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _liveImage = null;
         _displayedPlacementSerial = null;
         SetJoinedAfAnswer(null);
-        _joinedChain = null;
         foreach (var pane in _panes)
             pane.Close(WpdLivePaneState.NoAgent);
     }
@@ -1510,8 +1535,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
         bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false,
-        bool joinedChain = false)
+        FocusAtFramesRun? focusRun = null)
     {
+        // A press of any other kind ends a Ctrl+F that is waiting to send to its next camera.
+        if (focusRun is null)
+            _focusRun?.Cancel();
         if (capture)
             _capturePressDiagnostic = "not-sent";
         _sendsInFlight++;
@@ -1532,10 +1560,6 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     return;
                 if (recordingDestinationPreparation && !CanStartRecordingDestinationPreparation)
                     return;
-                // A press of any other kind ends the chain of a double click on the joined picture: the second click is taken only while
-                // the move that was just clicked is the last press.
-                if (!joinedChain)
-                    _joinedChain = null;
                 // A settings press names its own serials, which the Agent checks; it does not wait for the next state.
                 if (!settings)
                     _sentAgainst = _state;
@@ -1589,7 +1613,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
         finally
         {
-            // Two presses of one double click may be in flight together; the screen is busy until the last one has ended.
+            // Presses may queue for the Agent lock together; the screen is busy until the last one has ended.
             if (--_sendsInFlight == 0)
                 _busy = false;
             NotifyControls();
@@ -1827,6 +1851,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (_closed)
             return;
         _closed = true;
+        _focusRun?.Cancel();
         _calibrationPage.Close();
         _pollLifetime?.Cancel();
         _pollLifetime?.Dispose();
@@ -1882,11 +1907,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         // The card is changed only while the stage is idle: not during a capture or a save, and not after the window closed.
         ExportNaming.SetEditable(!_busy && !_waitingForCapture && !_closed);
         OnPropertyChanged(string.Empty);
-        _focus.NotifyCanExecuteChanged();
+        _focusAtFrames.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _oneCamera.NotifyCanExecuteChanged();
         _joinedMove.NotifyCanExecuteChanged();
-        _joinedFocus.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();

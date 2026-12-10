@@ -45,8 +45,11 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaRefusalsAndFailuresStayOnTheScreenAsync();
         await AfAreaWindowAsync();
         await AfAreaJoinedAllAsync();
+        await FocusAtFramesAllAsync();
+        await CaptureKeyAllAsync();
         await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
+        await MagnifierAllAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
         await CalibrationFlowAndLostStateAsync();
@@ -277,41 +280,18 @@ internal static partial class WpdCaptureStageContracts
             release.Command.Execute(release.CommandParameter);
             Check.Equal((WpdV3Press.ReleaseCameraHold, hold.HoldSerial), client.Calls.Last());
             Check.Equal("CameraInspectionRequired", stage.CaptureBlocker ?? string.Empty);
-            Check.False(stage.FocusCommand.CanExecute("AutoFocus"), "No focus is sent from a stopped camera.");
+            Check.False(stage.FocusAtFramesCommand.CanExecute(null), "No focus is sent from a stopped camera.");
             var beforeFocus = client.Calls.Count;
 
-            await stage.ApplyStateAsync(ready with { });
-            stage.FocusAlias = "CAM-B";
-            var autoFocus = Reach(window, canvas, "WpdAutoFocus");
-            var laterState = new TaskCompletionSource<WpdV3Reply<WpdV3StateResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            client.StateReplyOverride = () => laterState.Task;
-            var poll = stage.PollOnceAsync();
-            autoFocus.Command.Execute(autoFocus.CommandParameter);
-            autoFocus.Command.Execute(autoFocus.CommandParameter);
-            laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(holdState));
-            await poll;
-            // The waiting press resumes on the dispatcher after the read, and the command clears its own running
-            // flag in a later dispatcher step still. A single Background yield can return between the two, so the
-            // queue is drained below every pending step before the press is judged.
-            await window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            client.StateReplyOverride = null;
+            // The AF of the two cameras is Ctrl+F; its sending and its keys are in the contracts of the AF at the frames.
+            Check.True(stage.FocusLines.SequenceEqual(holdState.Focus.SelectMany(row =>
+                    new[] { row.Text, row.AutoFocus.Reason }.Where(sentence => sentence.Length > 0).Distinct()
+                        .Select(sentence => $"{row.Alias}: {sentence}"))),
+                "The Agent's own reasons for AF are shown with the camera's name.");
+            Check.False(VisualDescendants<Button>(window).Any(button => button.IsVisible &&
+                    AutomationProperties.GetAutomationId(button) is "WpdAutoFocus" or "WpdFocusNear" or "WpdFocusFar"),
+                "The two-camera route has no AF, near or far button.");
             Check.Equal(beforeFocus, client.Calls.Count);
-            Check.False(autoFocus.IsEnabled, "A focus press waiting for a state read cannot use a stale permission.");
-            Check.Equal(holdState.Focus.Single(row => row.Alias == "CAM-B").AutoFocus.Reason, stage.FocusReason);
-
-            foreach (var action in new[] { WpdV3Press.AutoFocus, WpdV3Press.FocusNear, WpdV3Press.FocusFar })
-            {
-                await stage.ApplyStateAsync(ready with { });
-                var focus = Reach(window, canvas, "Wpd" + action);
-                Check.True(focus.IsEnabled, "The selected camera offers this focus action.");
-                focus.Command.Execute(focus.CommandParameter);
-                focus.Command.Execute(focus.CommandParameter);
-                await System.Windows.Threading.Dispatcher.Yield();
-                Check.Equal("CAM-B", client.LastFocusAlias!);
-                Check.Equal((action, -1), client.Calls.Last());
-                Check.False(focus.IsEnabled, "A focus acknowledgment still needs a new state.");
-            }
-            Check.Equal(beforeFocus + 3, client.Calls.Count);
 
             // The diagnostic checks below read the last confirmed capture of the hold state (ended).
             await stage.ApplyStateAsync(holdState with { });
@@ -881,9 +861,28 @@ internal static partial class WpdCaptureStageContracts
         public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
             WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public string? LastFocusAlias { get; private set; }
+
+        // The AF presses of Ctrl+F, in the order they were sent. OnFocus answers a press with a refusal and FocusFailure with a failed answer;
+        // both are asked with the camera's alias and send nothing by default.
+        public List<string> FocusAliases { get; } = [];
+        public Func<string, WpdV3Refusal?>? OnFocus { get; set; }
+        public Func<string, Exception?>? FocusFailure { get; set; }
         public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default)
         {
             LastFocusAlias = alias;
+            FocusAliases.Add(alias);
+            if (FocusFailure?.Invoke(alias) is { } failure)
+            {
+                Calls.Add((action, -1));
+                return Task.FromException<WpdV3Reply<WpdV3PressResult>>(failure);
+            }
+
+            if (OnFocus?.Invoke(alias) is { } refusal)
+            {
+                Calls.Add((action, -1));
+                return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(refusal));
+            }
+
             return Record(action, -1);
         }
         public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>

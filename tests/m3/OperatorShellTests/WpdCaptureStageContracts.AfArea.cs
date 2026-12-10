@@ -70,12 +70,16 @@ internal static partial class WpdCaptureStageContracts
     }
 
     // A stage on a fake Agent that has accepted the hello and may act, showing the per-camera view unless told otherwise.
-    private static (WpdCaptureStageViewModel Stage, DirectoryInfo Root) AfStage(FakeClient client, bool perCamera = true)
+    private static (WpdCaptureStageViewModel Stage, DirectoryInfo Root) AfStage(FakeClient client, bool perCamera = true,
+        Func<DateTimeOffset>? utcNow = null)
     {
         var root = Directory.CreateTempSubdirectory("a0-wpd-af-area-");
         client.FrameFor = AfFrames();
         client.AcceptHello();
-        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        var options = new WpdLiveStageOptions { RunPollLoop = false };
+        if (utcNow is not null)
+            options = options with { UtcNow = utcNow };
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, options);
         stage.SetScreenAllowsActions(true);
         if (perCamera)
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
@@ -523,7 +527,7 @@ internal static partial class WpdCaptureStageContracts
             Check.False(stage.JoinedMoveCommand.CanExecute(new WpdJoinedAfClick(100, 100)),
                 "An Agent without the joined AF frame move takes no click on the joined picture.");
             stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(100, 100));
-            stage.JoinedFocusCommand.Execute(null);
+            stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(100, 100));
             Check.True(client.AfPresses.Count == 0 && client.Calls.Count == 0, "The joined click commands send nothing for such an Agent.");
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
             Check.Equal(string.Empty, stage.MergedAfHint);

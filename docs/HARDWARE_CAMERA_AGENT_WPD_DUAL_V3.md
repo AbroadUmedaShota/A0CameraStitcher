@@ -90,6 +90,8 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 撮影中、記録先の準備中、ライブが止まっている時、設定の書き込みの記録が書き込みの途中を示す時は、セッションが先に断る（上の表の理由より前）。映像からの位置の推定が頼まれている・走っている間（下の「自動調整」）も、セッションが 3 欄を「前の操作が終わるまで待ってください」で偽にして断る。
 
+撮影用アプリの 2 台の道の Ctrl+F（#444、ADR-0050 の「所有者の要件と決定」の 16）は、新しい押下を作らない。WPF が今ある `AutoFocus` の押下を、左のカメラ（CAM-A）→右のカメラ（CAM-B）の順に 1 回ずつ送るだけで、Agent はそれぞれを AF ボタンの押下と同じに判定し、答えと文も同じ。2 台目は、1 台目の答えの後の最初の `state` の読みで、1 秒以内（※仮定の値）で、`focus` の `AutoFocus` の欄が押せるままの時だけ送り、そうでない時は送らない（WPF の側の決め。Agent は知らない）。取り決め（押下の表・欄・符号）は変えない。
+
 1 回の押下でカメラに送る物（映像の担当がフレームの間に、この順で）:
 
 1. DeviceReady（Busy の間は期限まで繰り返す）
@@ -441,7 +443,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 項目 | 中身 |
 | --- | --- |
-| `mergedHint` | つないだ映像の上で枠をどう動かすかを、画面が出す文。空にしない。つないだ映像の押下（下の「つないだ映像の AF 枠」）を組み込んでいない Agent は、合成の画像の上では動かせない事を言う（今の文）。組み込んだ Agent は、`..._JOINED` だけの版で「つないだ映像を押すと両台の AF 枠が動きます」、`..._JOINED_FOCUS` も入れた版で「つないだ映像を押すと両台の AF 枠が動きます。ダブルクリックで AF も行います」を返す（`live_af_area.hpp` の `LiveAfJoinedHintText`）。欄の形は変えない |
+| `mergedHint` | つないだ映像の上で枠をどう動かすかを、画面が出す文。空にしない。つないだ映像の押下（下の「つないだ映像の AF 枠」）を組み込んでいない Agent は、合成の画像の上では動かせない事を言う（今の文）。組み込んだ Agent は、`..._JOINED` だけの版で「つないだ映像を押すと両台の AF 枠が動きます」、`..._JOINED_FOCUS` も入れた版で「つないだ映像を押すと両台の AF 枠が動きます。ダブルクリックで AF も行います」を返す（`live_af_area.hpp` の `LiveAfJoinedHintText`）。撮影用アプリの組み立てでは `..._JOINED_FOCUS` を使わない（#444）ので、撮影用アプリには後の文は出ない。欄の形は変えない |
 | `cameras` | `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台） |
 
 `cameras[]` の要素は次の 9 項目（この順）。
@@ -481,12 +483,14 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 ### つないだ映像の AF 枠（任意の操作と押下。#442）
 
-撮影用アプリのつないだ映像の上の 1 点で、両台の AF 枠を動かす。ダブルクリックの 2 回目で、枠が置けたカメラに AF を 1 回ずつ送る。WPF が送るのは、押したつないだ映像の画素とその絵の番号・位置の番号・大きさだけで、カメラの名も、カメラごとの点も、命令の引数も送らない。つないだ映像の点からカメラごとの点を求める事（その絵を描いた計画の表を引く・向きを戻す・縮めた倍率を戻す）、送る決め、画面の文は、全部 Agent が持つ。カメラごとの移動は、上の `MoveAfArea` と同じ予約の入口を、カメラごとに 1 回ずつ通る。
+撮影用アプリのつないだ映像の上の 1 点で、両台の AF 枠を動かす。ダブルクリックの 2 回目で、枠が置けたカメラに AF を 1 回ずつ送る（`..._JOINED_FOCUS` を入れた Agent だけ。#444 から撮影用アプリは送らない）。WPF が送るのは、押したつないだ映像の画素とその絵の番号・位置の番号・大きさだけで、カメラの名も、カメラごとの点も、命令の引数も送らない。つないだ映像の点からカメラごとの点を求める事（その絵を描いた計画の表を引く・向きを戻す・縮めた倍率を戻す）、送る決め、画面の文は、全部 Agent が持つ。カメラごとの移動は、上の `MoveAfArea` と同じ予約の入口を、カメラごとに 1 回ずつ通る。
+
+ダブルクリックの AF は、#444（2026-12-10 の所有者の決定。ADR-0050 の「所有者の要件と決定」の 16）で取り下げた。撮影用アプリは `FocusAfterJoinedMove` を送らず（ダブルクリックの 2 回目・3 回目は何も送らない）、撮影用アプリの組み立てでは `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS` を使わない。配る Agent はこの押下を知らない押下（`UnknownPress`）として断る。Agent の C++ のコードは変えていないので、下の `FocusAfterJoinedMove` の取り決め（欄・2 秒・答え）は、その option を入れた Agent の事実として残す。ソースと取り決め（pipe・C# の読み書き）の片付けは #304。枠の位置での AF は、撮影用アプリの Ctrl+F（上の「フォーカスを組み込んだ Agent と、組み込んでいない Agent」の後の段落）で頼む。
 
 | option | 組み込む物 | 組み込んでいない Agent の答え |
 | --- | --- | --- |
 | `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED`（`A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA` が要る） | `afAreaJoined`・`MoveAfAreaJoined` | `afAreaJoined` は `UnsupportedOperation`、`MoveAfAreaJoined` は `UnknownPress` |
-| `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS`（上の option が要る） | `FocusAfterJoinedMove` | `UnknownPress` |
+| `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS`（上の option が要る。撮影用アプリの組み立てでは使わない。#444） | `FocusAfterJoinedMove` | `UnknownPress` |
 
 どちらも既定 OFF。組み込んでいない時、撮影用アプリはこの入口を出さない。`hello`・`state`・`afArea` の欄は変えない（`afArea` に欄を足すと、古い画面が読めずに止まるため）。
 
@@ -500,7 +504,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `placementSerial` | その絵を描いた位置の番号（0〜9,007,199,254,740,991。JSON の数が正確に持てる最大の 2^53 − 1）。押下の `seenSerial` が指す物 |
 | `frameWidth`・`frameHeight` | その絵の大きさ（1〜1,024。合成ライブ画像の上限と同じ） |
 | `click` | 1 回目のクリック（`MoveAfAreaJoined`）を送れるか。`allowed`（真偽）と `reason`（文）の 2 つ（この順）。押せない時だけ `reason` に文が入る。絵が無い時は押せない |
-| `focus` | ダブルクリックの 2 回目（`FocusAfterJoinedMove`）を送れるか。同じ形。`click` が押せない時は押せない |
+| `focus` | ダブルクリックの 2 回目（`FocusAfterJoinedMove`）を送れるか。同じ形。`click` が押せない時は押せない。#444 から撮影用アプリはこの押下を送らないので、この欄を使わない |
 | `line` | フォーカスの行へ出す文。2 回目の押下の結果の文か、押した絵が今の絵と違った時の文。空でもよい |
 | `requested` | 押した位置の□。`x`・`y`・`width`・`height` のつないだ映像の画素。無い時は `null`。大きさは最初のカメラの `reported` と同じ（無い時は絵の短い辺の 1/20、最小 4 画素）で、絵の中に切り詰める。押してから 10 秒（`LiveAfRequestShown`）の間、押した絵が今の絵と同じ時だけ出す |
 | `cameras` | `hello` の `cameras` と同じ順で 1 台 1 要素（1〜8 台） |
@@ -547,7 +551,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 #### `FocusAfterJoinedMove`（押す）
 
-欄は `press`・`pressId` だけ（座標なし）。意味は「今のつないだ映像の枠の移動が済んだら、AF を 1 回」。
+欄は `press`・`pressId` だけ（座標なし）。意味は「今のつないだ映像の枠の移動が済んだら、AF を 1 回」。#444 から撮影用アプリはこの押下を送らず、配る組み立てにも入れない（上の「つないだ映像の AF 枠」の冒頭）。この節は、`..._JOINED_FOCUS` を入れた Agent の取り決めとして残す。
 
 - 直前の `MoveAfAreaJoined` で移動を予約したカメラごとに、本体が枠の移動を「置けた」と答えた時だけ、AF（0x90C1）を 1 回送る。移動がまだ予約中か実行中なら、置けたと答えた時に AF を予約する。もう置けていれば、新しい frame がある時にその場で予約する。移動が断られた・送れなかった・結果が分からない時、1 回目の押下から 2 秒（`wpd_product_live_focus.hpp` の `kProductLiveAfAreaFollowWindow`。※仮定の値）を過ぎた時は、そのカメラに AF を送らない
 - 答えの形: どれかのカメラで AF を予約できた時は `PressAccepted`。遅すぎた・つないだ映像の直前の移動が無い・絵が変わって何も予約していない・どのカメラも置けなかった時も `PressAccepted` で、何も送らず、`afAreaJoined` の `line` で理由を言う（「AF は、枠を動かした直後のダブルクリックで行います」か「枠が置けなかったため、AF は送りません」）
@@ -555,7 +559,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 - 移動の予約から AF の終わりまで、そのカメラは操作中のまま。撮影とほかの押下は受けない
 - 1 回のダブルクリックで、カメラごとの AF は多くて 1 回。同じ移動に 2 つ目の `FocusAfterJoinedMove` が来た時は、何も送らず `PressNotAllowed`（`focusUnavailable`）で断る（`wpd_product_live_af_area_follow.hpp` の `FollowProductLiveAfAreaJoinedCore`）
 - 断りの `code` は `MoveAfAreaJoined` と同じ 4 つ。帳簿もフォーカス系の押下の表
-- 「移動の後に AF」の決めは Agent の中に 1 つだけ持つ。WPF にタイマーや順番の制御は置かない。WPF は ClickCount が 1 の時に `MoveAfAreaJoined`、2 の時に `FocusAfterJoinedMove` を送り、3 以上では何も送らない。窓を前に出すだけのクリックは捨てる
+- 「移動の後に AF」の決めは Agent の中に 1 つだけ持つ。WPF にタイマーや順番の制御は置かない。#442 の WPF は ClickCount が 1 の時に `MoveAfAreaJoined`、2 の時に `FocusAfterJoinedMove` を送り、3 以上では何も送らなかった。#444 から、WPF は ClickCount が 1 の時だけ `MoveAfAreaJoined` を送り、2 以上では何も送らない。窓を前に出すだけのクリックは捨てる
 - AF は、#331 の AF と同じ確かめ（DeviceReady、0xD061。MF では送らない）と同じ gate を通る
 
 #### 枠の色と、カメラごとの合焦の印
@@ -589,7 +593,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 #### 共通の決まり
 
-- 押下は、人が撮影用アプリのつないだ映像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さず、ダブルクリックもしない。カメラ無しの試験だけが合成した入力を送る
+- 押下は、人が撮影用アプリのつないだ映像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さず、ダブルクリックもしない。Ctrl+F の `AutoFocus` も、合成したキーで送らない（#444）。カメラ無しの試験だけが合成した入力を送る
 - ログに、つないだ映像の点とカメラごとの座標を並べて書かない（並べると、映像と写真の対応 `S` に近い物が読めるため）
 - 0x9205 と 0x90C1 を作る所と許す所（`BuildLiveAfAreaRequest`・`AdmitAfArea`・`BuildLiveFocusRequest`・`AdmitFocus`）は変えない
 - 実機では※未確認: 0x9205 が D810 で効くか、端へ寄せた位置を本体が断るか、両台へほぼ同時に送る事、移動の直後に AF を送る事
@@ -938,7 +942,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `MoveAfArea`・`MoveAfAreaJoined` を押した時に画面の絵が古くなっていた時は、断らずに受けて何も送らず、文で言う（上の各節）。4 つの符号で足り、固定の表（17）は増やさない。`seenFrame` を Agent が比べない事（比べるのは大きさと、つないだ映像では位置の番号だけ）は今の実装の事実で、番号も比べるかは決めていない（※未定。開発用の窓のクリックも番号を比べず、一番新しい frame の header で位置を作る）
 - `afAreaMarks` の C++ の検証（`CheckWpdAgentV3AfAreaMarks`）は、`frameNumber` が 1 以上で `focusMark` が `null` の答えを通す。C# の読み手は同じ答えを拒む。Agent が印を作る所（`ProductLiveAfAreaMarksOf`）はこの形を作らないので、今の Agent の答えは食い違わない。C++ の検証を C# にそろえるかは※未定（見本の README と `index.json` の文は C# の側の「0 ⇔ `null`」）
 - `MoveAfAreaJoined`・`FocusAfterJoinedMove` が登録 2 台の時だけ受ける事（上の「つないだ映像の AF 枠」）
-- `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。実機で、人のダブルクリックの間隔と、移動が置けるまでの時間を見て決め直す
+- `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。#444 から撮影用アプリはこの押下を送らないので、撮影用アプリのために決め直す事は今は無い。Ctrl+F の 2 台目を送る 1 秒（WPF の側）も※仮定の値で、実機で 1 台目の AF の答えから次の `state` までの時間を見て決め直す
 
 ## この schema に無い物
 

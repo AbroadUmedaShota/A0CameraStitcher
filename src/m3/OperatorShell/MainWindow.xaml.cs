@@ -552,27 +552,20 @@ public partial class MainWindow : Window
         stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));
     }
 
-    // The same for the joined picture (#442), where the press count of the left button says which step it is: the first press moves the AF
-    // frames of both cameras, the second press of a double click asks for AF after that move, and a third or later press sends nothing. The
-    // position is in the pixels of the joined picture's JPEG; the Agent finds each camera's place and decides what applies.
+    // The same for the joined picture (#442): one press of the left button moves the AF frames of both cameras, and the second and later presses
+    // of a double click send nothing (the AF at the frames is Ctrl+F, below). The position is in the pixels of the joined picture's JPEG; the
+    // Agent finds each camera's place and decides what applies.
     private void OnWpdJoinedPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
     {
-        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount is not (1 or 2) ||
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
             sender is not FrameworkElement picture || _viewModel.WpdCaptureStage is not { } stage)
         {
             return;
         }
 
+        var position = eventArgs.GetPosition(picture);
         eventArgs.Handled = true;
-        if (eventArgs.ClickCount == 1)
-        {
-            var position = eventArgs.GetPosition(picture);
-            stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(position.X, position.Y));
-        }
-        else
-        {
-            stage.JoinedFocusCommand.Execute(null);
-        }
+        stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(position.X, position.Y));
     }
 
     private void OnSourceInitialized(object? sender, EventArgs eventArgs)
@@ -836,10 +829,51 @@ public partial class MainWindow : Window
     // A / B で表示カメラを切り替え、F でAFを実行する（docs/OPERATOR_UI_SPEC.md キー操作）。
     // Window.InputBindings に置くと修飾キーなしの1文字が文字入力より先に走り、保存先へ
     // "F:\..." と打っただけでAFが動いてしまう。入力欄にフォーカスがある間は何もしない。
+    //
+    // Ctrl+F and Ctrl+Enter are the keys with a modifier. On the two-camera route Ctrl+F asks for one AF on each camera, whatever has the
+    // keyboard focus (a text box included, since a Ctrl chord types no character). A key that is held down repeats and is taken once. On the
+    // other routes the chords are left alone.
     private void Window_PreviewKeyDown(object sender, KeyEventArgs eventArgs)
     {
-        if (eventArgs.Handled ||
-            eventArgs.KeyboardDevice.Modifiers != ModifierKeys.None ||
+        if (eventArgs.Handled)
+        {
+            return;
+        }
+
+        if (eventArgs.KeyboardDevice.Modifiers == ModifierKeys.Control && eventArgs.Key == Key.F)
+        {
+            if (_viewModel.WpdCaptureStage is { } stage)
+            {
+                if (!eventArgs.IsRepeat && stage.FocusAtFramesCommand.CanExecute(null))
+                {
+                    stage.FocusAtFramesCommand.Execute(null);
+                }
+
+                eventArgs.Handled = true;
+            }
+
+            return;
+        }
+
+        // Ctrl+Enter presses the capture button of the two-camera route: the same command, taken only when the button's own condition
+        // holds. It is always taken on that route, so that a button that has the keyboard focus is not pressed by this Enter. A held key
+        // is taken once. On the other routes the chord is left alone.
+        if (eventArgs.KeyboardDevice.Modifiers == ModifierKeys.Control && eventArgs.Key == Key.Enter)
+        {
+            if (_viewModel.WpdCaptureStage is { } captureStage)
+            {
+                if (!eventArgs.IsRepeat && captureStage.CaptureCommand.CanExecute(null))
+                {
+                    captureStage.CaptureCommand.Execute(null);
+                }
+
+                eventArgs.Handled = true;
+            }
+
+            return;
+        }
+
+        if (eventArgs.KeyboardDevice.Modifiers != ModifierKeys.None ||
             Keyboard.FocusedElement is TextBoxBase or PasswordBox)
         {
             return;

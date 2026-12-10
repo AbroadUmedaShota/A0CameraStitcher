@@ -1341,9 +1341,10 @@
                                                     <Viewbox Grid.Row="1" Stretch="Uniform"
                                                              Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <!-- つないだ映像の上で両台のAF枠を動かす（#442）: 格子の中の座標がつないだ映像のJPEGの画素なので、窓の大きさ・DPI・拡大率に左右されない。
-                                                             枠は見せるだけで、クリックを受けるのは格子の1か所（1回目＝枠の移動、ダブルクリックの2回目＝その後のAF）。 -->
+                                                             枠は見せるだけで、クリックを受けるのは格子の1か所（1回のクリック＝枠の移動。AFは Ctrl+F）。 -->
                                                         <Grid Width="{Binding LivePictureWidth}" Height="{Binding LivePictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
                                                               AutomationProperties.AutomationId="WpdJoinedPicture" AutomationProperties.HelpText="{Binding JoinedAfClickReasonText}"
+                                                              controls:WpdPictureMagnifier.IsEnabled="True"
                                                               MouseLeftButtonDown="OnWpdJoinedPictureMouseLeftButtonDown">
                                                             <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Fill"
                                                                    AutomationProperties.Name="つないだ映像" />
@@ -1403,6 +1404,7 @@
                                                                             <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                                        TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <Image Source="{Binding Image}" Stretch="Uniform"
+                                                                                  controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                   Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
                                                                                  窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
@@ -1410,6 +1412,7 @@
                                                                                     Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                                 <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
                                                                                       AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
+                                                                                      controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
                                                                                     <Image Source="{Binding Image}" Stretch="Fill" />
                                                                                     <Canvas IsHitTestVisible="False">
@@ -1531,8 +1534,33 @@
                                                             </ItemsControl>
                                                         </StackPanel>
                                                     </ScrollViewer>
-                                                    <ItemsControl Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
-                                                                  ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                                                        <!-- AF: 案内の1行（Ctrl+F）と、カメラごとのAFの文。文はカメラ用プログラムの文をそのまま、別名を付けて出す。 -->
+                                                        <TextBlock x:Name="WpdCaptureStage_FocusGuide" Margin="0,8,0,0" Text="{Binding FocusGuide}" Style="{StaticResource MutedTextStyle}"
+                                                                   Visibility="{Binding IsFocusGuideVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <ItemsControl x:Name="WpdCaptureStage_FocusLines" ItemsSource="{Binding FocusLines}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
+                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                    </StackPanel>
+                                                    <!-- ライブの映像の拡大の吹き出し: 映像にマウスを乗せると、カーソルの近くにその部分を映像の画素の4倍で出す（表示だけ）。
+                                                         中身は WpdPictureMagnifier が決める。クリックは取らず、枠と描画だけの要素なので読み上げの木にも出ない。最後の子なので他の欄の上に重なる。 -->
+                                                    <Canvas Grid.RowSpan="3" Grid.ColumnSpan="2" IsHitTestVisible="False">
+                                                        <Border x:Name="WpdPictureMagnifierCallout" Width="236" Height="236" Visibility="Collapsed"
+                                                                IsHitTestVisible="False"
+                                                                Background="{StaticResource StageBrush}"
+                                                                BorderBrush="{StaticResource AccentBrightBrush}" BorderThickness="1"
+                                                                Effect="{StaticResource LoupeShadow}">
+                                                            <Rectangle IsHitTestVisible="False" />
+                                                        </Border>
+                                                    </Canvas>
                                                 </Grid>
                                                 <Grid Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                     <Grid.RowDefinitions>
@@ -2072,6 +2100,16 @@
                                 <Border Grid.Row="0" Padding="12,10,12,12"
                                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
                                         AutomationProperties.Name="フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作">
+                                    <!-- 2台の道では枠ごと出さない（AFは映像の下の案内のとおり Ctrl+F）。 -->
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
                                     <StackPanel>
                                         <DockPanel LastChildFill="False">
                                             <TextBlock DockPanel.Dock="Left" Text="フォーカス" Style="{StaticResource SectionTitleStyle}" />
@@ -2100,26 +2138,6 @@
                                                        Foreground="{StaticResource InfoBrush}" />
                                         </Border>
 
-                                        <Grid Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                                            <StackPanel DataContext="{Binding WpdCaptureStage}" Margin="0,6,0,0">
-                                                <ComboBox ItemsSource="{Binding FocusCameras}" SelectedItem="{Binding FocusAlias, Mode=TwoWay}"
-                                                          AutomationProperties.Name="ピントを合わせるカメラ" />
-                                                <UniformGrid Rows="1" Margin="0,4,0,0">
-                                                    <Button Content="AF" Command="{Binding FocusCommand}" CommandParameter="AutoFocus" AutomationProperties.AutomationId="WpdAutoFocus" ToolTipService.ShowOnDisabled="True"
-                                                            ToolTip="{Binding SelectedFocus.AutoFocus.Reason}" AutomationProperties.HelpText="{Binding SelectedFocus.AutoFocus.Reason}"
-                                                            AutomationProperties.Name="AF 選択したカメラのピント合わせ" />
-                                                    <Button Content="近くへ" Command="{Binding FocusCommand}" CommandParameter="FocusNear" AutomationProperties.AutomationId="WpdFocusNear" ToolTipService.ShowOnDisabled="True"
-                                                            ToolTip="{Binding SelectedFocus.Near.Reason}" AutomationProperties.HelpText="{Binding SelectedFocus.Near.Reason}"
-                                                            AutomationProperties.Name="近くへ 選択したカメラのピント合わせ" />
-                                                    <Button Content="遠くへ" Command="{Binding FocusCommand}" CommandParameter="FocusFar" AutomationProperties.AutomationId="WpdFocusFar" ToolTipService.ShowOnDisabled="True"
-                                                            ToolTip="{Binding SelectedFocus.Far.Reason}" AutomationProperties.HelpText="{Binding SelectedFocus.Far.Reason}"
-                                                            AutomationProperties.Name="遠くへ 選択したカメラのピント合わせ" />
-                                                </UniformGrid>
-                                                <TextBlock Text="{Binding FocusReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
-                                                <TextBlock Text="{Binding SelectedFocus.Text}" TextWrapping="Wrap"
-                                                           AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
-                                            </StackPanel>
-                                        </Grid>
                                         <StackPanel Visibility="{Binding IsFocusPanelAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
                                             <DockPanel Margin="0,10,0,0" LastChildFill="False">
                                                 <Button DockPanel.Dock="Left" Content="AF実行" Command="{Binding AutoFocusCommand}"
@@ -2249,17 +2267,30 @@
                                                     </TextBlock>
                                                 </Border>
                                             </DockPanel>
-                                            <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
-                                            <DockPanel LastChildFill="False">
-                                                <TextBlock DockPanel.Dock="Left" Text="予定する自動補正" VerticalAlignment="Center"
-                                                           Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding CorrectionText}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                                       FontSize="{StaticResource FontSizeBody}" />
-                                            <TextBlock Text="{Binding PhysicalAdjustmentText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                                       FontSize="{StaticResource FontSizeBody}"
-                                                       Foreground="{StaticResource CautionBrush}"
-                                                       AutomationProperties.Name="必要な物理調整" />
+                                            <!-- 予定する自動補正・必要な物理調整: 設置の判定の結果を出す所。2台の道（撮影の段）ではその判定をしておらず、
+                                                 すぐ下に［自動で合わせる］と「手で直す」があるので、この3行は出さない（所有者 2026-12-10）。 -->
+                                            <StackPanel x:Name="SetupPlannedCorrectionRows">
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
+                                                <DockPanel LastChildFill="False">
+                                                    <TextBlock DockPanel.Dock="Left" Text="予定する自動補正" VerticalAlignment="Center"
+                                                               Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding CorrectionText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                           FontSize="{StaticResource FontSizeBody}" />
+                                                <TextBlock Text="{Binding PhysicalAdjustmentText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                           FontSize="{StaticResource FontSizeBody}"
+                                                           Foreground="{StaticResource CautionBrush}"
+                                                           AutomationProperties.Name="必要な物理調整" />
+                                            </StackPanel>
                                             <!-- 自動で合わせる・手で直す: 押せる判定は OperatorActionAvailability の 1 か所。押せない間は理由を出す。 -->
                                             <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
                                             <StackPanel x:Name="IntegrationSlot_AutoAdjust"
