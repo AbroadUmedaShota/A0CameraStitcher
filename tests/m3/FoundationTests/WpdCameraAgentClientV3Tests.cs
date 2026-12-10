@@ -133,8 +133,21 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.Recalibration => client.RecalibrationAsync(WpdRecalibrationPresses.Open(), cancellationToken),
             WpdV3Press.MoveAfArea => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, cancellationToken),
             WpdV3Press.CaptureOne => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, cancellationToken),
+            WpdV3Press.MoveAfAreaJoined => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(JoinedAfAreaPressForCalls, cancellationToken),
+            WpdV3Press.FocusAfterJoinedMove => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
+
+    // A click on the joined picture that the client accepts.
+    private static readonly WpdV3AfAreaJoinedPress JoinedAfAreaPressForCalls = new()
+    {
+        SeenFrame = 17,
+        SeenSerial = 0,
+        FrameWidth = 960,
+        FrameHeight = 320,
+        X = 480,
+        Y = 200,
+    };
 
     // A click on the picture of CAM-A that the client accepts.
     private static readonly WpdV3AfAreaPress AfAreaPressForCalls = new()

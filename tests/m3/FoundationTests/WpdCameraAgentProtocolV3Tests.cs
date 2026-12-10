@@ -399,7 +399,9 @@ static partial class WpdCameraAgentProtocolV3Tests
             .Append(WpdCameraAgentProtocolV3.PressNames.CameraSettings)
             .Append(WpdCameraAgentProtocolV3.PressNames.Recalibration)
             .Append(WpdCameraAgentProtocolV3.PressNames.MoveAfArea)
-            .Append(WpdCameraAgentProtocolV3.PressNames.CaptureOne).ToArray());
+            .Append(WpdCameraAgentProtocolV3.PressNames.CaptureOne)
+            .Append(WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined)
+            .Append(WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove).ToArray());
         AssertEnumFollows<WpdV3StepDirection>(WpdCameraAgentProtocolV3.DirectionNames);
         AssertEnumFollows<WpdV3StepSize>(WpdCameraAgentProtocolV3.StepSizeNames);
         AssertEnumFollows<WpdV3CompositeStatus>(WpdCameraAgentProtocolV3.CompositeStatuses);
