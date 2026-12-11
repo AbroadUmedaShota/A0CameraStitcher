@@ -830,10 +830,18 @@ void TestUnknownPeerIsDroppedAndServingContinues() {
     Check(std::count(logs.begin(), logs.end(), std::string("agent_peer_refused=2")) == 0 &&
               std::count(logs.begin(), logs.end(), std::string("agent_peer_refused=3")) == 0,
           "a flood is not logged line by line");
-    // still accepting: a fourth peer is dropped as well
+    // still accepting: a fourth peer is dropped as well. Like the first three it stays connected until the Agent drops it: a client that
+    // closes before the Agent has taken its connection (ConnectNamedPipe then answers ERROR_NO_DATA) is a peer the Agent never saw, and
+    // is not counted.
     const HANDLE fourth = ConnectClient(server.name, 5000ms);
     Check(fourth != INVALID_HANDLE_VALUE, "a fourth connection is accepted");
-    if (fourth != INVALID_HANDLE_VALUE) CloseHandle(fourth);
+    if (fourth != INVALID_HANDLE_VALUE) {
+        unsigned char byte = 0;
+        DWORD read = 0;
+        const BOOL ok = ReadFile(fourth, &byte, 1, &read, nullptr);
+        Check(!(ok && read > 0), "the fourth refused peer gets no answer");
+        CloseHandle(fourth);
+    }
     Check(WaitUntil([&] { return server.dispatcher.PeerRefusedCount() == 4U; }, 3000ms), "four refusals counted");
 }
 

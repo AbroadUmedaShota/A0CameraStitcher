@@ -1685,7 +1685,11 @@ void Sources(const fs::path& root) {
     CHECK(Count(agent_main, "WpdCameraAgentV3Dispatcher<ProductSession>") == 1);
     CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<") == 0 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
     CHECK(Count(agent_main, "boundaries.settings_folder = AgentSettingsFolder();") == 1);
-    CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 1);
+    // The encoder is named twice and nowhere else: for the lane of C, and for the crops of the result preview (#446), each on its own thread.
+    CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 2);
+    CHECK(Count(agent_main, "boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
+    CHECK(Count(agent_main,
+              "boundaries.result_preview_encoder = [](const WpdAgentPreviewCropPixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
     for (const char* word : {"check_hold", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
         Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not name ") + word);
     }
