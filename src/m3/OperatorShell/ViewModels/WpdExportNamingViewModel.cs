@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows.Input;
 using A0CameraStitcher.M3.Foundation;
 
@@ -33,6 +34,7 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     private string? _folder;
     private string _folderMessage = string.Empty;
     private string _preview = string.Empty;
+    private string? _nextNumberDraft;
     private bool _editable = true;
     private Func<DateTime> _clock;
 
@@ -129,6 +131,34 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     public int Digits => _rule.Digits;
     public int NextNumber => _rule.NextNumber;
 
+    /// <summary>
+    /// The text of the next number box: what is being typed there, or the next number itself when nothing is. Typed text that is a whole
+    /// number from 1 to the maximum becomes the next number at once and is kept, as every change of the card is. Any other text (empty, 0,
+    /// past the maximum, anything that is not a digit) changes nothing: it stays in the box until <see cref="EndNextNumberEdit"/>, and it is
+    /// never rounded to another number. Full-width digits are read as the same digits.
+    /// </summary>
+    public string NextNumberText
+    {
+        get => _nextNumberDraft ?? FormatNumber(_rule.NextNumber);
+        set
+        {
+            if (!_editable)
+            {
+                // Nothing of the card can be changed while the stage is at work: the box shows the next number again.
+                _nextNumberDraft = null;
+                OnPropertyChanged(nameof(NextNumberText));
+                return;
+            }
+
+            _nextNumberDraft = value ?? string.Empty;
+            if (ParseNextNumber(_nextNumberDraft) is { } number && number != _rule.NextNumber)
+                Apply(_rule with { NextNumber = number }, keepNextNumberDraft: true);
+        }
+    }
+
+    /// <summary>The most characters the next number box takes: the digits of the maximum.</summary>
+    public int NextNumberMaxLength => NextNumberLength;
+
     public ICommand DigitsDownCommand => _digitsDown;
     public ICommand DigitsUpCommand => _digitsUp;
     public ICommand NextNumberDownCommand => _numberDown;
@@ -161,7 +191,66 @@ public sealed class WpdExportNamingViewModel : ObservableObject
             return;
         _editable = editable;
         OnPropertyChanged(nameof(IsEditable));
+        if (!editable && _nextNumberDraft is not null)
+        {
+            // What was being typed is dropped; the box shows the next number in use.
+            _nextNumberDraft = null;
+            OnPropertyChanged(nameof(NextNumberText));
+        }
+
         NotifyCommands();
+    }
+
+    /// <summary>
+    /// Ends the typing in the next number box (the box was left, or Enter was pressed): the box shows the next number in use again. A number
+    /// that was typed correctly is already the next number; anything else is dropped.
+    /// </summary>
+    internal void EndNextNumberEdit()
+    {
+        if (_nextNumberDraft is null)
+            return;
+        _nextNumberDraft = null;
+        OnPropertyChanged(nameof(NextNumberText));
+    }
+
+    /// <summary>
+    /// The next number that a text of the box stands for, or null when it stands for none: only digits (half-width or full-width), with a
+    /// value from 1 to the maximum. Signs, spaces, separators and other characters make it none.
+    /// </summary>
+    internal static int? ParseNextNumber(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return null;
+        long value = 0;
+        foreach (var character in text)
+        {
+            int digit = character switch
+            {
+                >= '0' and <= '9' => character - '0',
+                >= '０' and <= '９' => character - '０',
+                _ => -1,
+            };
+            if (digit < 0)
+                return null;
+            value = value * 10 + digit;
+            if (value > WpdExportNamingRule.MaximumNumber)
+                return null;
+        }
+
+        return value >= 1 ? (int)value : null;
+    }
+
+    /// <summary>
+    /// Whether a paste into the next number box fits in it whole. The box keeps the first line of a paste and would cut what is past its
+    /// length, which would make another number than the one pasted; such a paste is refused instead.
+    /// </summary>
+    internal static bool PasteFitsNextNumberBox(string current, int selectionStart, int selectionLength, string pasted)
+    {
+        var lineEnd = pasted.IndexOfAny(['\r', '\n']);
+        var firstLine = lineEnd >= 0 ? pasted[..lineEnd] : pasted;
+        var start = Math.Clamp(selectionStart, 0, current.Length);
+        var length = Math.Clamp(selectionLength, 0, current.Length - start);
+        return current.Length - length + firstLine.Length <= NextNumberLength;
     }
 
     /// <summary>Makes the preview again at the clock's time. A name with a time changes with it; the others stay as they were.</summary>
@@ -213,8 +302,16 @@ public sealed class WpdExportNamingViewModel : ObservableObject
 
     private void SetNextNumber(int number) => Apply(_rule with { NextNumber = Math.Clamp(number, 1, WpdExportNamingRule.MaximumNumber) });
 
-    private void Apply(WpdExportNamingRule rule)
+    private static readonly int NextNumberLength = FormatNumber(WpdExportNamingRule.MaximumNumber).Length;
+
+    private static string FormatNumber(int number) => number.ToString(CultureInfo.InvariantCulture);
+
+    // Every change of the rule drops what was being typed in the next number box (the buttons, the move after a written file), except the
+    // change made by that typing itself, which keeps the text as it was typed.
+    private void Apply(WpdExportNamingRule rule, bool keepNextNumberDraft = false)
     {
+        if (!keepNextNumberDraft)
+            _nextNumberDraft = null;
         _rule = rule;
         _preview = MakePreview();
         OnPropertyChanged(string.Empty);

@@ -79,6 +79,7 @@ internal static partial class WpdCaptureStageContracts
         await OneStepNamingCardKeepsItsRuleAsync();
         await OneStepNamingCardFolderChoiceAsync();
         Console.WriteLine("  wpd-one-step-output: written files, stops, names, the card and its folder");
+        await NextNumberInputAllAsync();
     }
 
     private static async Task OneStepOutputWritesTheFileAsync()

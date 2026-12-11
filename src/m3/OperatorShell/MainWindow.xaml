@@ -2475,9 +2475,15 @@
                                                                 Command="{Binding DigitsUpCommand}" AutomationProperties.Name="桁数 ＋" />
                                                         <Button DockPanel.Dock="Right" Content="＋" Padding="0" MinWidth="26"
                                                                 Command="{Binding NextNumberUpCommand}" AutomationProperties.Name="次番 ＋" />
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding NextNumber}" Margin="8,0" VerticalAlignment="Center"
-                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}"
-                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <TextBox DockPanel.Dock="Right" x:Name="WpdCaptureStage_NextNumber" Margin="8,0" Padding="4,2" MinWidth="44"
+                                                                 VerticalAlignment="Center" TextAlignment="Center"
+                                                                 Text="{Binding NextNumberText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="{Binding NextNumberMaxLength, Mode=OneWay}" IsEnabled="{Binding IsEditable}"
+                                                                 InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="次番"
+                                                                 PreviewMouseLeftButtonDown="NextNumberBox_PreviewMouseLeftButtonDown"
+                                                                 GotKeyboardFocus="NextNumberBox_GotKeyboardFocus"
+                                                                 LostKeyboardFocus="NextNumberBox_LostKeyboardFocus"
+                                                                 KeyDown="NextNumberBox_KeyDown" DataObject.Pasting="NextNumberBox_Pasting" />
                                                         <Button DockPanel.Dock="Right" Content="−" Padding="0" MinWidth="26"
                                                                 Command="{Binding NextNumberDownCommand}" AutomationProperties.Name="次番 −" />
                                                         <TextBlock DockPanel.Dock="Right" Text="次番" Margin="0,0,8,0" VerticalAlignment="Center"
