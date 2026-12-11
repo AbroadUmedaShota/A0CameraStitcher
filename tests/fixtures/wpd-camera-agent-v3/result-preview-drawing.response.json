@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8601",
+  "success": true,
+  "resultCode": "ResultPreview",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "previewSerial": 5,
+    "status": "drawing",
+    "rows": [
+      "下見を描いています…"
+    ],
+    "crop": null
+  }
+}

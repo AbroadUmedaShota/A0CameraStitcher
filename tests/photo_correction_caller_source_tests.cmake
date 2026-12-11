@@ -31,12 +31,12 @@ set(allowed
     "src/m2/include/a0/m2/experimental/capture_registration.hpp|boollive_takes_photo_correction{false}@SC@"
     "src/m2/uncalibrated_review_impl.hpp|q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction@SC@"
     "src/m2/capture_registration.cpp|if(!r.live_takes_photo_correction)returnstd::nullopt@SC@"
-    "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|boollive_takes_photo_correction=false){"
+    "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|boollive_takes_photo_correction=false,a0::m2::experimental::StillReviewRequest*assembled_only=nullptr){"
     "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|request.fixed_composite_registration->live_takes_photo_correction=live_takes_photo_correction@SC@"
     "src/phase0/experimental/wpd_dual_preview_ui.hpp|inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
     "src/phase0/experimental/wpd_dual_preview_ui.hpp|autocomposed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction)@SC@"
     "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp|inlineconstexprboolagent_live_takes_photo_correction=true@SC@"
-    "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp|request.setup.position,true,agent_live_takes_photo_correction)@SC@")
+    "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp|request.setup.position,true,agent_live_takes_photo_correction,assembled_only)@SC@")
 set(max_elements 6)
 # ComposePairWithSelection takes the declaration as its sixth argument: only the window's pair capture and the Agent's pair capture give it,
 # each exactly once.
@@ -316,7 +316,7 @@ a0_expect_fault("another call that gives the declaration by its place" "${window
 a0_expect_fault("a second call of the window that gives it by its place" "${window_main}" "" "\nvoid Injected(){(void)ComposePairWithSelection(a,b,c,d,e,true);}\n")
 a0_expect_fault("the window's call without the declaration" "${window_main}" ",window_live_takes_photo_correction);" ");")
 a0_expect_fault("a second call of the Agent that gives it by its place" "${agent_capture}" "" "\nvoid Injected(){(void)ComposePairWithSelection(a,b,c,d,e,true);}\n")
-a0_expect_fault("the Agent's call without the declaration" "${agent_capture}" ", agent_live_takes_photo_correction);" ");")
+a0_expect_fault("the Agent's call without the declaration" "${agent_capture}" ", true, agent_live_takes_photo_correction, assembled_only);" ", true);")
 a0_expect_fault("another name made with using" "${window_file}" "" "\nusing InjectedRegistration=a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration;\n")
 a0_expect_fault("another name made with typedef" "${window_file}" "" "\ntypedef a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration InjectedRegistration;\n")
 a0_expect_fault("one made with make_optional" "${window_file}" "" "\nauto injected=std::make_optional<a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration>(a,b,c,d,e,f,true);\n")

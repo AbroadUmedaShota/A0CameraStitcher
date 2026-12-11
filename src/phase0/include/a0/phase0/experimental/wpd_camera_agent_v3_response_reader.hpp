@@ -21,6 +21,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -53,7 +54,7 @@ struct WpdAgentV3Response {
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
                  WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks,
-                 WpdAgentV3ResultAdjust>
+                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview>
         payload;
 };
 
@@ -164,6 +165,13 @@ struct WpdAgentV3ResponseExpectation {
     // are not in it. An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForResultAdjust(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ResultAdjust, std::move(request_id));
+    }
+
+    // The preview of the seam crops of the result screen of an Agent that offers it (#446). It needs nothing of the request: the registered
+    // cameras are not in it, and the crop and the number that were asked for are compared by the caller. An Agent that does not offer it
+    // answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForResultPreview(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ResultPreview, std::move(request_id));
     }
 
     // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
@@ -1389,6 +1397,12 @@ namespace wpd_agent_v3_detail {
     return IsAfAreaJoinedRefusal(refusal, is_press);
 }
 
+// The refusals an answer to resultPreview may carry (#446): the common ones. The operation names no camera and has no press; it has two
+// fields, so a field that is added, missing or of the wrong type is among them.
+[[nodiscard]] constexpr bool IsResultPreviewRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return IsAfAreaJoinedRefusal(refusal, false);
+}
+
 // The refusals an answer to oneCameraCapture or to a CaptureOne press may carry: the same set as the AF area has, for the same
 // reasons. The operation has no camera, so UnknownCameraAlias can only be the press's own.
 [[nodiscard]] constexpr bool IsOneCameraRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
@@ -1650,6 +1664,81 @@ namespace wpd_agent_v3_detail {
     const JsonValue* remake = Member(*allowed, "remake", JsonKind::boolean);
     if (step == nullptr || reset == nullptr || remake == nullptr) return "a button of the result adjust has the wrong type";
     out.allowed = WpdAgentV3ResultAdjustAllowed{step->boolean, reset->boolean, remake->boolean};
+    return nullptr;
+}
+
+// The reader of the crop of the answer to resultPreview (#446): the nine documented fields, each of its type and range, the picture as
+// canonical base64 whose length is the declared one, SOI first and EOI last. The rules that tie the crop to the answer and the rules of
+// the place and the label are CheckWpdAgentV3ResultPreview, which the caller applies after this.
+[[nodiscard]] inline const char* ReadResultPreviewCrop(const JsonValue& element, WpdAgentV3ResultPreviewCrop& out) {
+    out = WpdAgentV3ResultPreviewCrop{};
+    if (!HasExactKeys(element, {"slot", "left", "top", "width", "height", "seamIndex", "label", "frameBytes", "frameBase64"})) {
+        return "the preview crop fields are not the documented fields";
+    }
+    const JsonValue* slot = Member(element, "slot", JsonKind::string);
+    const JsonValue* label = Member(element, "label", JsonKind::string);
+    const JsonValue* data = Member(element, "frameBase64", JsonKind::string);
+    if (slot == nullptr || label == nullptr || data == nullptr) return "a preview crop field has the wrong type";
+    const auto known_slot = WpdAgentV3SeamCropSlotFromName(slot->string);
+    if (!known_slot.has_value()) return "the preview crop slot is unknown";
+    constexpr auto limit = kWpdAgentV3SeamViewMaxDimension;
+    const auto left = ReadCount(element.object.at("left"), 0U, limit);
+    const auto top = ReadCount(element.object.at("top"), 0U, limit);
+    const auto width = ReadCount(element.object.at("width"), 1U, kWpdAgentMaxFrameDimension);
+    const auto height = ReadCount(element.object.at("height"), 1U, kWpdAgentMaxFrameDimension);
+    const auto seam_index = ReadCount(element.object.at("seamIndex"), 0U, limit);
+    const auto bytes = ReadCount(element.object.at("frameBytes"), 1U, static_cast<std::uint32_t>(kWpdAgentMaxFrameBytes));
+    if (!left || !top || !width || !height || !seam_index) return "a preview crop number has the wrong type or range";
+    if (!bytes) return "the preview picture byte count is out of range";
+    std::optional<std::vector<std::uint8_t>> decoded = DecodeWpdAgentBase64(data->string, kWpdAgentMaxFrameBytes);
+    if (!decoded.has_value()) return "the preview picture data is not canonical base64";
+    if (decoded->size() != *bytes) return "the preview picture byte count does not match the data";
+    out.place = WpdAgentV3SeamViewCrop{*known_slot, *left, *top, *width, *height, *seam_index, label->string};
+    out.jpeg.assign(decoded->begin(), decoded->end());
+    return nullptr;
+}
+
+// The reader of the answer to resultPreview (#446): the six documented fields only, each of its type and range. The rules that tie one
+// field to another (the result there or not, the crop only for a shown preview, the sentences, the picture) are
+// CheckWpdAgentV3ResultPreview, which the caller applies after this.
+[[nodiscard]] inline const char* ReadResultPreviewState(const JsonValue& payload, WpdAgentV3ResultPreview& out) {
+    out = WpdAgentV3ResultPreview{};
+    if (!HasExactKeys(payload, {"runId", "revision", "previewSerial", "status", "rows", "crop"})) {
+        return "the result preview fields are not the documented fields";
+    }
+    const JsonValue* status = Member(payload, "status", JsonKind::string);
+    const JsonValue* rows = Member(payload, "rows", JsonKind::array);
+    if (status == nullptr || rows == nullptr) return "a result preview field has the wrong type";
+    const JsonValue& run_id = payload.object.at("runId");
+    if (run_id.kind == JsonKind::string) {
+        out.run_id = run_id.string;
+    } else if (run_id.kind != JsonKind::null_value) {
+        return "the run of the result preview is neither null nor a string";
+    }
+    const JsonValue& revision = payload.object.at("revision");
+    if (revision.kind != JsonKind::null_value) {
+        const auto version = ReadCount(revision, 1U, kWpdAgentV3MaxResultRevision);
+        if (!version.has_value()) return "the version of the result preview is neither null nor a whole number in range";
+        out.revision = *version;
+    }
+    const auto known_status = WpdAgentV3ResultPreviewStatusFromName(status->string);
+    if (!known_status.has_value()) return "the status of the result preview is not a known status";
+    const auto serial = ReadCount(payload.object.at("previewSerial"), 0U, kWpdAgentV3MaxCounter);
+    if (!serial.has_value()) return "the preview serial is out of range";
+    out.status = *known_status;
+    out.preview_serial = *serial;
+    if (rows->array.size() > kWpdAgentV3MaxRows) return "there are more rows than the limit";
+    for (const auto& element : rows->array) {
+        if (element.kind != JsonKind::string) return "a row of the result preview is not a string";
+        out.rows.push_back(element.string);
+    }
+    const JsonValue& crop = payload.object.at("crop");
+    if (crop.kind != JsonKind::null_value) {
+        WpdAgentV3ResultPreviewCrop read;
+        if (crop.kind != JsonKind::object) return "the crop of the result preview is neither null nor an object";
+        if (const char* reason = ReadResultPreviewCrop(crop, read)) return reason;
+        out.crop = std::move(read);
+    }
     return nullptr;
 }
 
@@ -1972,6 +2061,9 @@ namespace wpd_agent_v3_detail {
             !IsResultAdjustRefusal(*rejection, result_adjust_press)) {
             return violation("the refusal code is not a code of the result adjust");
         }
+        if (expectation.operation == WpdAgentV3Operation::ResultPreview && !IsResultPreviewRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the result preview");
+        }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
             !IsOneCameraRefusal(*rejection, one_camera_press)) {
@@ -2018,7 +2110,7 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
               WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks,
-              WpdAgentV3Operation::ResultAdjust}) {
+              WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -2192,6 +2284,13 @@ namespace wpd_agent_v3_detail {
         if (const char* reason = ReadResultAdjustState(*payload, adjust)) return violation(reason);
         if (const char* reason = CheckWpdAgentV3ResultAdjust(adjust)) return violation(reason);
         response.payload = std::move(adjust);
+        break;
+    }
+    case WpdAgentV3Operation::ResultPreview: {
+        WpdAgentV3ResultPreview preview;
+        if (const char* reason = ReadResultPreviewState(*payload, preview)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3ResultPreview(preview)) return violation(reason);
+        response.payload = std::move(preview);
         break;
     }
     }

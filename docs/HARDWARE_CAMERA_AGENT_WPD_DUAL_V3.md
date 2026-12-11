@@ -34,8 +34,9 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `afAreaJoined` | v3 で増えた任意の操作。つないだ映像の AF 枠を組み込んだ Agent だけが受ける（下の「つないだ映像の AF 枠」）。持たない Agent は `UnsupportedOperation` |
 | `afAreaMarks` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent が一緒に持つ（下の「枠の色と、カメラごとの合焦の印」）。持たない Agent は `UnsupportedOperation` |
 | `resultAdjust` | v3 で増えた任意の操作。結果の画面の手直しを持つ Agent だけが受ける（下の「結果の画面の手直し」）。持たない Agent は `UnsupportedOperation` |
+| `resultPreview` | v3 で増えた任意の操作（#446。書いて組み立ては通った。試験は一部が未了、実機は※要確認）。結果の画面の手直しの下見を持つ Agent だけが受ける（下の「結果の画面の手直しの下見」）。持たない Agent は `UnsupportedOperation` |
 
-画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。
+画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。例外は `resultPreview` の切り抜き（下見の JPEG 1 枚）で、これは保存しない画像なので置き場が無く、答えに載せて運ぶ（`frame`・`compositeFrame` と同じ base64 の欄）。
 
 ## `compositeFrame`
 
@@ -817,6 +818,153 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 - 書く所と読む所: `wpd_camera_agent_protocol_v3.hpp`（操作・押下・`action`・`revision` の欄と検査）、`wpd_camera_agent_v3_result_adjust.hpp`（答えの型・検査・書き手・文）、`wpd_camera_agent_v3_response_reader.hpp`（読み手）、`wpd_camera_agent_v3_session.hpp`（判定と作り直しの係）、C# の `src/m3/Foundation/Hardware/WpdCameraAgentResultAdjustV3.cs`・`WpdCameraAgentProtocolV3ResultAdjust.cs`・`WpdCameraAgentClientV3.cs`（`IWpdResultAdjustClient`）。見本は `tests/fixtures/wpd-camera-agent-v3/result-adjust-*` と `state-capture-composite-revision`（`index.json` の別の節 `resultAdjust`）
 - 状態: 取り決め・文・見本・C# の読み書き・画面は書いた。Agent の判定と作り直しの係は作っている最中で、この節は継ぎ目の取り決めを正として書いた（※未実装の部分あり）。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。作り直し 1 回の時間と、その間のライブへの影響は実機で測る
 
+#### 続けて押した矢印（#446）
+
+Issue #446 で、矢印（`action` が `step`）を続けて押した時に落とさず順に受ける形に変えた。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 18。押下の名前・欄・`action`・断りの符号（3 つ）・`resultAdjust` の 8 項目と `status` の表は変えない。上の「押下の判定」の表から変わる所だけを書く。
+
+状態: Agent の側（`wpd_camera_agent_v3_session.hpp`）と画面の側は書き、組み立ては通った（2026-12-11）。Agent の側の試験は流している最中で結果はまだ無い（※未検証）。画面の試験は未実行（※未検証）。実機では確かめていない（※要確認）。
+
+- 待ち: Agent は、確かめている `step` の後ろに、受けた `step` を最大 10 個待たせ（`kResultStepQueueMax`）、確かめを 1 つずつ順に行う。各段は、その前の段までに入った合計に対して確かめる。確かめの途中でも、待ちが 10 個未満なら `step` は受ける（`PressAccepted`）。待ちが 10 個ある時に来た `step` は `captureRunning`（新しい符号は作らない）。待ちに入れた時も `adjustSerial` は 1 進む
+- 捨てる: 範囲の外か確かめの断り（確かめを始められなかった時を含む）が出たら、待っている `step` を全部捨てる。端には寄せない。`resultAdjust` の `rows` は `StepsDroppedText(r, 捨てた数)` で、今の `StepRefusedText(r)` の後に同じ行で「（続けて押した残りの N 回は入れていません）」を続ける（別の行にはしない。捨てた数が 0 の時は今の `StepRefusedText(r)` と同じ文）。結果が替わった時・校正が変わった時・作り直しが始まった時も、待ちは捨てる（この時は文を出さない）
+- 確かめの途中の文: `resultAdjust` の `rows` に、ライブの手の押下と同じ `LiveHandBusyText(待っている数)` を出す。下見（`resultPreview`）の `rows` には出さない
+- 番号: Agent は `adjustSerial` のほかに、基準の番号（basis）を持つ。basis は、結果が替わった時・作り直しの始まりと終わり（書けなかった時を含む）・［元に戻す］の時・校正が変わった時に、`adjustSerial` を 1 進めてその値を写す（版が替わるのは作り直しの終わり、手直しの提供が無くなるのは校正が変わった時）。`step` と `reset` は `basis ≤ seenAdjustSerial ≤ adjustSerial` なら受け、外なら `seenSerialChanged`。`remake` は今のまま `seenAdjustSerial` が `adjustSerial` と等しい時だけ受ける（画面で見ていた量で作るため）。basis は線に載せない
+- 判定の 2 行目（確かめの途中）: `step` は上の待ちの規則に替わる。確かめているか待ちがある間の `reset`・`remake` は今のまま `captureRunning`
+- `allowed`: `step` は待ちが 10 個未満なら確かめの途中でも真。`reset` と `remake` は確かめと待ちが空の時だけ真（`reset` は量が 0 でない時、`remake` は量と版の番号の条件も今のまま）
+- 下見ができても `adjustSerial` は進めない（進めると［作り直す］が `seenSerialChanged` で断られるため）。下見は自分の番号 `previewSerial` を持つ（次の節）
+
+### 結果の画面の手直しの下見（任意の操作。#446）
+
+状態（2026-12-11）: 取り決め、C++ と C# の codec（依頼・答え・検査・書き手・読み手・文）、見本、Agent の係（session・dispatcher・capture）、画面は書き、組み立ては通った（C++ はカメラ用プログラムと試験の全体、C# は FoundationTests と OperatorShellTests。エラー 0）。試験のうち、つなぎ目の描き方を分ける前と同じ絵になる事（`m2_seam_blend_split_contracts`）と合成・色合わせの今ある 5 本は、まとめ役が流して通ったと報告した（コマンドと出力はこの文書に写していない。※未検証）。下見の絵と作り直しの絵の一致（`still_review_registration_contracts`）とカメラ用プログラム側の試験は流している最中で、結果はまだ無い（※未検証）。窓の試験は未実行（※未検証）。実機では確かめていない（※要確認）。下見が出るまでの秒数と作り直しの秒数は実機で測っていない（※要確認）。
+
+手直しの欄を開いている間、矢印を押すたびに、つなぎ目の 3 か所（上・中・下）を原寸で描き直して画面に出す。合成の全体と保存は［作り直す］（`AdjustResult` の `remake`）の時だけ。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 18 と、`AGENTS.md` の #437 の項（#446 の文）。
+
+- 描く元: 保存した 2 枚の原画像。カメラにもライブの映像にも触らない。位置は［作り直す］と同じ関数（`WpdAgentRemakePositionOf`）で根の位置に手直しの合計を足した物。合成の書き手への要求は［作り直す］と同じ 1 か所（`wpd_camera_agent_v3_capture.hpp` の `RemakeCallOf`）で作り、Agent の合成の書き手の呼び出し（`ComposeAgentPair`）を、何も書かずに要求だけを組み立てる形で通す
+- 描き方: ［作り直す］と同じ段 4 と同じつなぎ目の描き方（m2 の `DrawRemakePreview`）で、3 か所の矩形だけを描く。混ぜ方の計画は全体で測ってから矩形を描く。つなぎ目の判定・写真からの直し・書き出し・記録は走らせない。描く糸の数は論理プロセッサの数から 2 を引いた数（1 以上。ライブの映像の分を残すため）で、画素は糸の数で変わらない
+- 一致: 下見の画素（JPEG にする前）は、同じ位置で［作り直す］が保存する合成の同じ矩形とバイトで同じ。これを試験（`still_review_registration_contracts`）で固定する（試験は書いた。結果はまだ無い ※未検証）。例外は、手直しの合計が 0 で根の位置が手で決めた物でなく、条件が写真からの直しに使う最小のつなぎ目の差を持つ時で、作り直しで写真からの直しが働くことがある（下見は判定も写真からの直しも走らせないので、作り直しの絵と違いうる）。その時、m2 は `photo_correction_may_differ` を真にし、下見は `PhotoCorrectionMayDifferText()` の行を出す
+- 書かない物: 記録（`review-rNNNN` を含む）・出力のフォルダ・報告・設定。下見の画像は保存せず、出力にも品質の根拠にも使わない。ログには 1 回の描画ごとに数だけの 1 行（`result_preview_ms` で始まり、読み込み・段 4・計画・矩形・JPEG の各ミリ秒、糸の数、読み込んだ写真が持つ MB）を書く。run・パス・ハッシュ・位置は書かない
+- 矩形: 画面に出ている版の `seamView` の `crops`（上・中・下）と同じ場所・同じ大きさ。`seamView` に 3 つそろっていない時は `failed`（`internal`）
+- 読み込み: 保存した 2 枚を読み込むのは、矢印（または［元に戻す］）の押下を Agent が受けて、量が画面の版の量と違った最初の時だけ。`state`・`resultAdjust`・`resultPreview` を読む操作では読み込みを始めない。読み込みの時に、［作り直す］と同じ照合（2 枚の写真と最初の合成の記録の SHA-256）をする。違えば `failed`（`photos_changed`）
+- 後勝ち: 走る下見の仕事は 1 本だけ。描いている間に量が変わったら、終わった絵は捨て、最新の量で 1 本だけ描き直す。古い量の絵は返さない
+
+#### `hello` と任意の部品
+
+任意の部品は旗 `WpdAgentV3OptionalParts::result_preview`。持つのは session の `SupportsResultPreview()` が真の Agent（手直し `resultAdjust` を持ち、切り抜きの JPEG の書き手 `result_preview_encoder` を渡された session。撮影用アプリのカメラ用プログラム `wpd_camera_agent_main.cpp` は、ライブのつないだ絵と同じ書き手 `AgentCompositeJpegOnLaneThread` を渡す）。止めている間の Agent も持たない側に倒す。持たない Agent は `resultPreview` を `UnsupportedOperation` で断り、撮影用アプリは下見を出さず、#445 のまま保存した版の切り抜きを出す。操作の表は末尾に `resultPreview` を足すだけ（C++ の `WpdAgentV3Operation::ResultPreview`）。押下の表（11 個）・断りの符号の表（17 個）・`AdjustResult` の `action`・`resultAdjust` の 8 項目と `status` の表・`seamView` の slot の表は変えない。新しい押下は無い。
+
+#### `resultPreview`（読む）
+
+```json
+{ "slot": "middle", "previewSerial": 7 }
+```
+
+上は操作 `resultPreview` の依頼の欄だけを書いた（封筒の欄は他の操作と同じ。欄の名前は継ぎ目の決めで `slot`・`previewSerial` に固定した）。欄の順は `slot`・`previewSerial`。
+
+| 欄 | 中身 |
+| --- | --- |
+| `slot` | `top`・`middle`・`bottom`（`seamView` の slot の表と同じ綴り）か `null`。`null` なら状態だけを返し、切り抜きを付けない |
+| `previewSerial` | 欲しい下見の番号（0〜2,147,483,647）。切り抜きは、この番号が今の下見の番号と同じ時だけ付く |
+
+- 何も変えない（読み込みも描画も始めない）
+- 欄の過不足は `UnexpectedField`、型の違い・範囲外・知らない slot の名前は `InvalidFieldType`（C で決めた。断りの符号の表は増やさない）
+
+答えの `resultCode` は `ResultPreview`。`payload` は次の 6 項目（この順）。
+
+```json
+{
+  "runId": "run-111-1",
+  "revision": 1,
+  "previewSerial": 7,
+  "status": "shown",
+  "rows": ["下見です。まだ保存していません（出力されるのは版 1 のままです）。［作り直す］を押すと、この位置で合成を作って保存します"],
+  "crop": {
+    "slot": "middle", "left": 3200, "top": 2136, "width": 481, "height": 640,
+    "seamIndex": 240, "label": "…", "frameBytes": 123456, "frameBase64": "…"
+  }
+}
+```
+
+（数は形を見せるための作り物）
+
+| 項目 | 中身 |
+| --- | --- |
+| `runId` | 画面の結果の run。結果が無い時は `null` |
+| `revision` | 画面に出ている（保存した）版。`runId` と一緒に `null` |
+| `previewSerial` | 今の下見の番号。下見を描く量が新しく変わるたびに 1 進む（0〜2,147,483,647。上限に届いたらそこで止まる）。写真を手放しても番号は戻さない（古い番号が新しい絵を指さないため） |
+| `status` | 下の 5 つのどれか |
+| `rows` | Agent が作った文（16 行まで）。WPF は上から出すだけ |
+| `crop` | 切り抜き 1 枚か `null`。付く条件は下 |
+
+`status` の 5 つ:
+
+| `status` | いつ | `rows` |
+| --- | --- | --- |
+| `none` | 下見が要らない。撮影の最中か結果が無い、合成の無い結果、手直しの対象外、校正が変わった、量が画面の版の量と同じ、作り直しの最中、写真を手放してからまだ押下が無い | 撮影の最中か結果が無い時と、合成の無い結果の時は `[]`（行を出さない）。校正が変わった時は今の `ConditionChangedText()`。それ以外は `[SavedText(版)]` |
+| `loading` | 保存した 2 枚を読み込んでいる | `[LoadingText()]` |
+| `drawing` | 下見を描いている（量が変わってまだ描き始めていない時を含む） | 前の下見が無い時は `[DrawingText(false)]`、前の下見を持っている時は `[DrawingText(true)]` |
+| `shown` | 番号 `previewSerial` の 3 枚がそろっている | `[ShownText(保存した版)]`。写真からの直しの例外の時は 2 行目に `PhotoCorrectionMayDifferText()` |
+| `failed` | 描けなかった | `[FailedText(理由)]` |
+
+矢印の確かめの途中の文 `LiveHandBusyText(待ちの数)` は、`resultAdjust` の `rows` に置き、下見の `rows` には置かない（上の「続けて押した矢印」）。
+
+`crop` が付く条件は 3 つすべて: `status` が `shown`、依頼の `previewSerial` が今の `previewSerial` と同じ、`slot` が `null` でない。違う番号の絵は決して返さない。
+
+`crop` の欄:
+
+- 位置の欄（`slot`・`left`・`top`・`width`・`height`・`seamIndex`・`label`）は `seamView` の `crops` の 1 つと同じ型（`WpdAgentV3SeamViewCrop`）。`label` は `seamView` と同じ文
+- `frameBytes`・`frameBase64`: 下見の JPEG。262,144 バイト（`kWpdAgentMaxFrameBytes`）以下、長い辺 1,024 以下。`width`・`height` は JPEG の大きさと同じ（Agent は描いた矩形の大きさが `crops` の大きさと同じ事を確かめてから JPEG にする。codec は JPEG を開かない）。検査は `frame` の画像と同じ（先頭 `FFD8`・末尾 `FFD9`・大きさ・辺）
+- 品質: ライブのつないだ絵と同じ書き手で 1 回だけ JPEG にする。画質を段階的に下げて書き直す処理は入れていない。262,144 バイトか辺の上限を超えた切り抜きは `failed`（`internal`）になる（※要確認: 実際の切り抜きの大きさで超えるかは実機の写真で見ていない）
+
+`failed` の理由は 3 つだけで、例外の文（パスが入りうる）は画面に出さない。
+
+| 理由 | 文の（理由: ○○）の所 |
+| --- | --- |
+| `photos_changed` | 保存した写真が撮影の時と違います |
+| `memory` | メモリが足りません |
+| `internal` | 内部のエラーです（詳細はログ） |
+
+`memory` は、読み込みか描画でメモリが取れなかった時。`internal` は、それ以外の例外のほか、描いた時の条件の SHA-256 が空の時、`seamView` の 3 か所がそろわない時、切り抜きが JPEG の上限を超えた時、仕事の糸を始められなかった時。ログの行は理由の符号（`photos_changed`・`memory`・`internal`）だけを書く。
+
+答えが守る事（C++ の書き手と C# の読み手の両方に置く検査 `CheckWpdAgentV3ResultPreview`。書き手は破る答えを書かず、読み手は破る答えを不正な答えにする）:
+
+1. `runId` と `revision` は両方あるか両方 `null`。形は `resultAdjust` と同じ
+2. 結果が無い（`runId` が `null`）なら `status` は `none`、`rows` は空、`crop` は `null`
+3. `crop` があるのは `status` が `shown` の時だけ
+4. `rows` は 16 行まで、各行は「文の決まり」に従う（台の名前を入れない）
+5. `previewSerial` は 0〜2,147,483,647
+6. `crop` の画像は上の検査を満たし、位置の欄は `seamView` の範囲の検査を満たす
+7. 知らない欄は拒む
+
+読み方（WPF、`WpdCaptureStageViewModel`）: 手直しの欄が開いていて、手直しが提供され、保存した版の 3 か所の切り抜きが分かっている間、`state` の回ごとに `slot` を `null` にして 1 回読む。`shown` で番号がまだ受け取っていない物の時だけ、`top`・`middle`・`bottom` を 3 回読む。3 枚が同じ番号でそろってから、その番号の文と 3 枚を一度に替える。そろう前に新しい番号の文だけを先に出す事はしない。1 枚でも番号・slot・結果・大きさが違うか、読めない時は、前の 3 枚と文を残し、次の回に読み直す。答えが別の結果か版を名指す時は使わない。最初の読みが `UnsupportedOperation` なら、その Agent には二度と頼まず、#445 の形のまま。
+
+上の「文と 3 枚を同じ番号の組で出す」所は、レビューを受けて画面の側で直した（2026-12-11。`SetPreviewAnswer` は、まだ絵を受け取っていない番号の `shown` の文を取り込まず、3 枚がそろった所で文と絵を一度に入れ替える）。窓の試験は未実行（※未検証）。
+
+#### 文
+
+文の正本は新しいヘッダ `wpd_camera_agent_v3_result_preview.hpp` の `result_preview_text`（と、捨てた数の文だけ `result_adjust_text`）。WPF は文を作らない。
+
+| 関数 | 文 |
+| --- | --- |
+| `ShownText(saved_revision)` | 下見です。まだ保存していません（出力されるのは版 N のままです）。［作り直す］を押すと、この位置で合成を作って保存します |
+| `DrawingText(false)` | 下見を描いています… |
+| `DrawingText(true)` | 下見を描き直しています。いま見えているのは前の位置の下見です |
+| `LoadingText()` | 保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）… |
+| `FailedText(failure)` | 下見を描けませんでした（理由: ○○）。保存した合成はそのままです |
+| `SavedText(revision)` | 保存した合成（版 N）のつなぎ目です |
+| `PhotoCorrectionMayDifferText()` | この位置で作り直すと写真からの直しが働くため、下見と少し違う合成になることがあります |
+| `result_adjust_text::StepsDroppedText(result, dropped)` | （今の `StepRefusedText(result)` の後に）（続けて押した残りの N 回は入れていません） |
+
+#### 撮影・作り直し・閉じる時
+
+- 下見を始めない時: 撮影の準備・撮影・校正・設定の書き込みが動いている時、作り直しの最中、止めている時、結果が無い時と手直しの対象外の時。下見の仕事を始める前に毎回、校正の SHA-256 を確かめる（作り直しの始まりと同じ）。撮影の時と違えば手直しを提供しない形に変え（`ConditionChangedText()`）、待っている矢印を捨て、写真を手放す
+- 走っている下見は途中で止めない。終わった時に古ければ捨てる。撮影は下見の仕事を待たずに進める
+- 読み込んだ 2 枚を手放す時: 撮影の押下を受けて前の結果を片付けた時（その撮影が後で断られても戻さない）、校正の撮影の結果を出した時、結果（run か版）が替わった時、作り直しが始まった時、校正が変わった時、止める・閉じる時、最後に使ってから 5 分（`kResultPreviewIdleRelease`）使われなかった時。5 分の時だけは写真だけを手放し、下見の状態と出ている 3 枚の JPEG は残す。それ以外は下見も忘れ、次の押下まで下見を描かない。手放した後に量が変わると、写真をもう一度読み込む（文は `LoadingText()` の「初めの 1 回だけ」のまま）
+- 写真を持っている間のメモリは、2 枚を展開した分で約 200 MB（※推定。実機の写真で測っていない）
+- 閉じる時は、カメラを閉じた後に、下見の読み込みと描画の仕事を待つ（作り直しの係と同じ）
+- 作り直しは、下見の読み込みも絵も使わない。自分で読み、照合し、描く。作り直しが始まる時に下見の写真を手放すので、2 組を同時には持たない
+
+#### 書く所と読む所
+
+`wpd_camera_agent_protocol_v3.hpp`（操作・任意部品・依頼の欄 `preview_slot`・`preview_serial`・`resultCode`）、新 `wpd_camera_agent_v3_result_preview.hpp`（答えの型 `WpdAgentV3ResultPreview`・`WpdAgentV3ResultPreviewStatus`・`WpdAgentV3ResultPreviewCrop`・検査・書き手 `BuildWpdAgentV3ResultPreviewResponse`・文）、`wpd_camera_agent_v3_session.hpp`（`SupportsResultPreview()`・`ResultPreviewAnswer`・待ちと番号・下見の係 `AdvanceResultPreview`）、`wpd_camera_agent_v3_dispatcher.hpp`（`resultPreview` の受け口）、`wpd_camera_agent_v3_capture.hpp`（`RemakeCallOf`・`RemakePreviewCallOf` と、作り直しの元 `WpdAgentRemakeBasis` の `load_preview`・`draw_preview`）、`wpd_camera_agent_v3_capture_job.hpp`（その型）、`wpd_camera_agent_main.cpp`（切り抜きの JPEG の書き手）、m2 の `still_review.hpp`（`LoadRemakePreviewSource`・`DrawRemakePreview`）。C# は新 `WpdCameraAgentProtocolV3ResultPreview.cs`・`WpdCameraAgentResultPreviewV3.cs` と `WpdCameraAgentClientV3.cs`（`IWpdResultPreviewClient.ReadResultPreviewAsync`。答えの `crop` の `slot` と番号が依頼と違えば不正な答え）、撮影用アプリの `WpdCameraAgentLifecycleV3.cs` の `PressTrackingClient`（同じ入口を通す読み）、`WpdCaptureStageViewModel.cs`・`MainWindow.xaml`・新 `Themes/SeamCrops.xaml`（［詳細確認（継ぎ目・原寸）］の窓と同じ升の部品）。
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -1083,6 +1231,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 24. `resultAdjust`（任意）: 項目が 8 つ（`runId`・`revision`・`available`・`status`・`adjustSerial`・`entered`・`rows`・`allowed`）で、「結果の画面の手直し」の「答えが守る事」の 6 つを満たす
 25. `AdjustResult`（任意）の答え: `PressAccepted` は送った欄を同じ順でそのまま返す（`press`・`pressId` の後に、`step` は 5 つ、`reset`・`remake` は 3 つ）。`PressNotAllowed` の `code` は `captureRunning`・`seenSerialChanged`・`compositeNotReady` のどれか
 26. 結果の `revision`: 欄の組が「9 項目」「9 項目 + `oneCamera`」「9 項目 + `revision`」のどれか。`revision` は 2〜999 で、`kind` が `composite` の時だけ
+27. `resultPreview`（任意、#446）: 項目が 6 つ（`runId`・`revision`・`previewSerial`・`status`・`rows`・`crop`）で、「結果の画面の手直しの下見」の「答えが守る事」の 7 つを満たす。加えて、`crop` の `slot` と `previewSerial` は依頼の値と同じ（違えば不正な答え）
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 
@@ -1092,7 +1241,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。つないだ映像の AF 枠（任意）の見本は `af-area-joined-*` で、別の節 `afAreaJoined` が一覧（29 組。操作の答え 4・操作の断り 2・押下の受理 3・押下の断り 20）。合焦の印（任意）の見本は `af-area-marks-*` で、別の節 `afAreaMarks` が一覧（5 組。答え 3・断り 2）。どちらも `cases` の数と固定の表は変えない。結果の画面の手直し（任意）の見本は `result-adjust-*` と状態の `state-capture-composite-revision` で、別の節 `resultAdjust` が一覧と表（`pressNotAllowedCodes`・`limits`）を持つ（`cases` の数と固定の表は変えない。文は試験用の作り物）。C++ と C# の codec の試験が同じ節を読む。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。つないだ映像の AF 枠（任意）の見本は `af-area-joined-*` で、別の節 `afAreaJoined` が一覧（29 組。操作の答え 4・操作の断り 2・押下の受理 3・押下の断り 20）。合焦の印（任意）の見本は `af-area-marks-*` で、別の節 `afAreaMarks` が一覧（5 組。答え 3・断り 2）。どちらも `cases` の数と固定の表は変えない。結果の画面の手直し（任意）の見本は `result-adjust-*` と状態の `state-capture-composite-revision` で、別の節 `resultAdjust` が一覧と表（`pressNotAllowedCodes`・`limits`）を持つ（`cases` の数と固定の表は変えない。文は試験用の作り物）。C++ と C# の codec の試験が同じ節を読む。結果の画面の手直しの下見（任意）の見本は `result-preview-*` で、別の節 `resultPreview` が一覧と表（`statuses`・`slots`・`limits`）を持つ（14 組。答え 9・断り 5。画像を持つ答えは 1 つで、画像は `frame.response.json` と同じ作り物の JPEG。`cases` の数と固定の表は変えない。文は `result_preview_text` の文）。C++ と C# の codec の試験が同じ節を読む。
 
 ## 決めていない所・※要確認
 
@@ -1110,8 +1259,15 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - `afAreaMarks` の C++ の検証（`CheckWpdAgentV3AfAreaMarks`）は、`frameNumber` が 1 以上で `focusMark` が `null` の答えを通す。C# の読み手は同じ答えを拒む。Agent が印を作る所（`ProductLiveAfAreaMarksOf`）はこの形を作らないので、今の Agent の答えは食い違わない。C++ の検証を C# にそろえるかは※未定（見本の README と `index.json` の文は C# の側の「0 ⇔ `null`」）
 - `MoveAfAreaJoined`・`FocusAfterJoinedMove` が登録 2 台の時だけ受ける事（上の「つないだ映像の AF 枠」）
 - 結果の画面の手直し（任意）: 作り直しの間に Agent を閉じた時、閉じる処理が作り直しの係を待つ長さ（書き手は 180 秒を過ぎても止まらない）。`adjustSerial` が上限に届いた時の扱い。矢印の確かめに使う覆いの確かめを、ライブの物と分けて持つか。任意の部品の答えの「押せるか」を作り直しの間に偽にする所（※未実装・※未定）
+- 結果の画面の手直しの下見（任意、#446）: 書いて組み立ては通った（2026-12-11）。下見の絵と作り直しの絵の一致の試験とカメラ用プログラム側の試験は結果待ち、窓の試験は未実行（※未検証）。実機では確かめていない（※要確認）。分かっている限り:
+  - 下見は、画面が欄を閉じている時や、下見を読まない古い画面がつながっている時も、Agent が受けた矢印ごとに写真の読み込み（約 200 MB ※推定）と描画が走る。画面が読むかどうかを Agent は見ていない（#304 に送る）
+  - 切り抜きの JPEG が 262,144 バイトを超えると、画質を下げて書き直さずに `failed`（`internal`）になる
+  - 手直しの合計が 0 で根の位置が手で決めた物でない時は、下見と作り直しの絵が少し違う事がある（`PhotoCorrectionMayDifferText()` で言う）
+  - 下見が出るまでの秒数と作り直しの秒数は実機で測っていない
+  - 続けて押した矢印の待ちの上限 10（Agent と画面の両方）は所有者の決定の数で、実機で押して足りるかは見ていない
+  - 見本の節の名前は `index.json` の `resultPreview`。`width`・`height` が JPEG の大きさと同じかを codec は検査しない（JPEG を開かないため）。Agent は描いた矩形の大きさを確かめてから JPEG にし、画面は JPEG を開いた大きさが `crops` と違えばその組を使わない
 - `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。#444 から撮影用アプリはこの押下を送らないので、撮影用アプリのために決め直す事は今は無い。Ctrl+F の 2 台目を送る 1 秒（WPF の側）も※仮定の値で、実機で 1 台目の AF の答えから次の `state` までの時間を見て決め直す
 
 ## この schema に無い物
 
-前の校正へ戻す押下（最初の版は無し。ADR-0048）、1 組の道（開発用プレビューに残る）、レンズの校正、条件の最初の 1 枚の作成、許容を選ぶ画面（校正は許容＝警告の線を動かさない）、4 台（2×2）の校正、撮影とAFの一体操作、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、画像そのものの受け渡し、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。
+前の校正へ戻す押下（最初の版は無し。ADR-0048）、1 組の道（開発用プレビューに残る）、レンズの校正、条件の最初の 1 枚の作成、許容を選ぶ画面（校正は許容＝警告の線を動かさない）、4 台（2×2）の校正、撮影とAFの一体操作、設定の値そのものの受け渡し（設定の書き込みは任意の「カメラの設定」で、値は線に乗らない）、結果の画像そのものの受け渡し（例外は保存しない下見の切り抜きで、任意の `resultPreview` が 1 枚ずつ運ぶ）、撮影用アプリの設定ファイルの書き込み、映像からの推定に渡す値（数・位置・刻み・待ち時間）。写真から位置を直す事（撮影の中で、条件がそろった時だけ。`placement.source` の `after-capture`）と、ライブの映像から位置を合わせる事（上の「自動調整」。`auto-start`・`auto-button`）は、ここにある。

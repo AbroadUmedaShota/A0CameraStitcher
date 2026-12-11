@@ -3879,5 +3879,172 @@
         "note": "a composite made again from the saved photos: the result has a revision row and revision 2, the last field"
       }
     ]
+  },
+  "resultPreview": {
+    "note": "the optional operation resultPreview, the preview of the three seam crops of the result screen (#446): the request names the crop it asks for (slot: top, middle, bottom or null for the state only) and the number of the preview the screen waits for (previewSerial); the answer tells the run and the version on the screen, the number it speaks of, what the Agent is doing (none, loading, drawing, shown, failed), the sentences to show, and, only when the preview is shown, the number is the one asked for and a slot was asked for, the crop as a JPEG. It changes nothing in the Agent: the preview is never saved. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. The picture of the crop is a small synthetic JPEG (the one of frame.response.json), not a photo. Sentences are the ones of result_preview_text.",
+    "operation": "resultPreview",
+    "resultCode": "ResultPreview",
+    "statuses": [
+      "none",
+      "loading",
+      "drawing",
+      "shown",
+      "failed"
+    ],
+    "slots": [
+      "top",
+      "middle",
+      "bottom"
+    ],
+    "limits": {
+      "maxCounter": 2147483647,
+      "maxRevision": 999,
+      "maxRows": 16,
+      "maxTextBytes": 512,
+      "maxFrameBytes": 262144,
+      "maxFrameDimension": 1024
+    },
+    "cases": [
+      {
+        "id": "result-preview-none",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-none.response.json",
+        "resultCode": "ResultPreview",
+        "note": "no result: runId and revision are null, serial 0, status none, no row and no crop"
+      },
+      {
+        "id": "result-preview-saved",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-saved.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a result with no preview yet: status none and the row that says the crops are the saved composite"
+      },
+      {
+        "id": "result-preview-loading",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-loading.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the two saved photos are read for the first preview: no crop"
+      },
+      {
+        "id": "result-preview-drawing",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-drawing.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the first preview is being drawn: no crop"
+      },
+      {
+        "id": "result-preview-drawing-again",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-drawing-again.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a preview of a later position is being drawn while an earlier one is on the screen: no crop is returned while drawing"
+      },
+      {
+        "id": "result-preview-shown",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-shown.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview is shown and no crop was asked for: the state only, no crop"
+      },
+      {
+        "id": "result-preview-shown-crop",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview-crop.request.json",
+        "response": "result-preview-shown-crop.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview is shown, the crop middle of the asked number is returned as a picture (a small synthetic JPEG)"
+      },
+      {
+        "id": "result-preview-shown-other-serial",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview-crop-other-serial.request.json",
+        "response": "result-preview-shown-other-serial.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a crop of an older number was asked for: the answer speaks of the current number and carries no picture"
+      },
+      {
+        "id": "result-preview-failed",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-failed.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview could not be drawn: the reason is in the row and the saved composite is untouched"
+      },
+      {
+        "id": "result-preview-unsupported",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-preview.request.json",
+        "response": "result-preview-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the preview of the result does not know the operation"
+      },
+      {
+        "id": "result-preview-extra-field",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-extra-field.request.json",
+        "response": "result-preview-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a field that is not slot or previewSerial is refused"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-slot",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-slot.request.json",
+        "response": "result-preview-refuse-invalid-field-type-slot.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a slot that is not top, middle, bottom or null"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-serial",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-serial.request.json",
+        "response": "result-preview-refuse-invalid-field-type-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a negative preview serial"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-serial-limit",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-serial-limit.request.json",
+        "response": "result-preview-refuse-invalid-field-type-serial-limit.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a preview serial past 2^31 - 1"
+      }
+    ]
   }
 }

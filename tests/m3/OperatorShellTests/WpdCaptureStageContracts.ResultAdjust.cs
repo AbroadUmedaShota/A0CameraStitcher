@@ -43,8 +43,9 @@ internal static partial class WpdCaptureStageContracts
         public DateTimeOffset Now { get; set; } = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
     }
 
-    // A client that has the hand adjustment. Nothing set: the Agent has none and refuses the read as unsupported.
-    private sealed class AdjustFake : FakeClient, IWpdResultAdjustClient
+    // A client that has the hand adjustment. Nothing set: the Agent has none and refuses the read as unsupported. The preview of #446 adds
+    // its own part to it (PreviewFake).
+    private class AdjustFake : FakeClient, IWpdResultAdjustClient
     {
         public WpdV3ResultAdjust? Answer { get; set; }
         public int AdjustReads { get; private set; }

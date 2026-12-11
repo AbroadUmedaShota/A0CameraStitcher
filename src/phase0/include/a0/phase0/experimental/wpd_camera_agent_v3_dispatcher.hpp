@@ -2,6 +2,7 @@
 
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -59,6 +61,7 @@ public:
             parts.af_area_joined_focus = parts.af_area_joined && AfAreaJoinedFocusEnabled();
             parts.af_area_marks = !stopping && AfAreaMarksEnabled();
             parts.result_adjust = !stopping && ResultAdjustEnabled();
+            parts.result_preview = !stopping && ResultPreviewEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -263,6 +266,21 @@ private:
         return false;
     }
 
+    // The preview of a remake (optional, #446): offered only by a session that has it and says so; otherwise resultPreview is refused with
+    // UnsupportedOperation, as by an Agent built without it. Reading it changes nothing in the session.
+    static constexpr bool kSessionSupportsResultPreview = requires(const Session& session, std::optional<WpdAgentV3SeamCropSlot> slot,
+        std::uint32_t serial) {
+        { session.SupportsResultPreview() } -> std::same_as<bool>;
+        { session.ResultPreviewAnswer(slot, serial) } -> std::same_as<WpdAgentV3ResultPreview>;
+    };
+
+    bool ResultPreviewEnabled() {
+        if constexpr (kSessionSupportsResultPreview) {
+            return session_.SupportsResultPreview();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -376,6 +394,14 @@ private:
         case WpdAgentV3Operation::ResultAdjust:
             if constexpr (kSessionSupportsResultAdjust) {
                 if (ResultAdjustEnabled()) return BuildWpdAgentV3ResultAdjustResponse(request.request_id, session_.ResultAdjust());
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::ResultPreview:
+            if constexpr (kSessionSupportsResultPreview) {
+                if (ResultPreviewEnabled()) {
+                    return BuildWpdAgentV3ResultPreviewResponse(request.request_id,
+                        session_.ResultPreviewAnswer(request.preview_slot, request.preview_serial));
+                }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);
         }

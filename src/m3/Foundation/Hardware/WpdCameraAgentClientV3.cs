@@ -203,6 +203,25 @@ public interface IWpdResultAdjustClient
 }
 
 /// <summary>
+/// The preview of the seam crops of the result screen (#446, optional). A refusal with UnsupportedOperation means the Agent has no such
+/// part, and the screen keeps the saved crops. Reading changes nothing in the Agent: the Agent draws the preview by itself when the hand
+/// amount changes, and the screen only reads what is drawn. The composite is saved by the remake of <see cref="IWpdResultAdjustClient"/>
+/// alone.
+/// </summary>
+public interface IWpdResultPreviewClient
+{
+    /// <summary>
+    /// The state of the preview and, when it is shown, the crop <paramref name="slot"/> of it as a JPEG. <paramref name="previewSerial"/>
+    /// is the number of the preview the screen waits for: a crop of any other number is not returned, so a picture of an older amount is
+    /// never shown as the current one. With no slot, only the state is read. It changes nothing in the Agent.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3ResultPreview>> ReadResultPreviewAsync(
+        WpdV3SeamCropSlot? slot,
+        int previewSerial,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The capture of one camera of an Agent built with it (#351, optional). The first read tells whether the Agent has it: a refusal with
 /// <c>UnsupportedOperation</c> means this Agent has no capture of one camera, and the app shows none. The read lists the cameras and
 /// the sentence of each button; it does not say whether a button may be pressed now, which is the capture permission of
@@ -254,7 +273,8 @@ public interface IWpdOneCameraClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
+    IWpdResultPreviewClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -712,6 +732,25 @@ public sealed class WpdCameraAgentClientV3 :
         var request = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.AdjustResult, PressId = pressId, AdjustResult = press };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>
+    /// The request is checked before it is written. The answer is held to the slot and the number that were asked for: a crop of another
+    /// slot or of another number is a violation, and the Agent is distrusted as for any answer that breaks the agreement.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3ResultPreview>> ReadResultPreviewAsync(
+        WpdV3SeamCropSlot? slot,
+        int previewSerial,
+        CancellationToken cancellationToken = default)
+    {
+        RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateResultPreviewRequest(requestId, slot, previewSerial);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeResultPreviewResponse(json, requestId, slot, previewSerial),
+            cancellationToken);
     }
 
     public Task<WpdV3Reply<WpdV3OneCameraCapture>> ReadOneCameraCaptureAsync(CancellationToken cancellationToken = default)

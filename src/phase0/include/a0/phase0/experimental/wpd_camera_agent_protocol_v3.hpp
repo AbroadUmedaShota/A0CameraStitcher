@@ -98,10 +98,13 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // `afAreaMarks` (#442: the focus mark of each camera's own frame, for the colour of that frame on the picture of the camera) has its answer
 // in wpd_camera_agent_v3_af_area_marks.hpp; it takes no field and changes no answer of the others. The operation `resultAdjust` (#445: the
 // hand adjustment of the result screen, which makes the composite again from the saved photos) takes no field either; its answer is in
-// wpd_camera_agent_v3_result_adjust.hpp and its press `AdjustResult` and the `revision` of a result are here.
+// wpd_camera_agent_v3_result_adjust.hpp and its press `AdjustResult` and the `revision` of a result are here. The operation
+// `resultPreview` (#446: the three crops of the seam drawn again for the hand amount entered on the result screen, shown before the
+// composite is made again) is the last of the table; it has its own part and its own answer in wpd_camera_agent_v3_result_preview.hpp,
+// and it changes no field, no press and no answer of the others.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -295,9 +298,9 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 14> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 15> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
-    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust"};
+    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -315,6 +318,9 @@ inline constexpr std::string_view kWpdAgentV3ResultAfAreaMarks = "AfAreaMarks";
 // The hand adjustment of the result screen (optional, #445): the name of the answer to `resultAdjust`, written by
 // wpd_camera_agent_v3_result_adjust.hpp. The press `AdjustResult` is answered with the ordinary answer of a press.
 inline constexpr std::string_view kWpdAgentV3ResultResultAdjust = "ResultAdjust";
+// The seam crops drawn for the hand amount entered on the result screen (optional, #446): the name of the answer to `resultPreview`,
+// written by wpd_camera_agent_v3_result_preview.hpp. The operation has no press.
+inline constexpr std::string_view kWpdAgentV3ResultResultPreview = "ResultPreview";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -539,6 +545,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     case WpdAgentV3Operation::AfAreaJoined: return kWpdAgentV3ResultAfAreaJoined;
     case WpdAgentV3Operation::AfAreaMarks: return kWpdAgentV3ResultAfAreaMarks;
     case WpdAgentV3Operation::ResultAdjust: return kWpdAgentV3ResultResultAdjust;
+    case WpdAgentV3Operation::ResultPreview: return kWpdAgentV3ResultResultPreview;
     }
     return {};
 }
@@ -562,7 +569,8 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWp
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 2U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -904,6 +912,10 @@ struct WpdAgentV3Request {
     WpdAgentV3ResultAdjustAction adjust_action{WpdAgentV3ResultAdjustAction::Step};
     std::string adjust_run_id;
     std::uint32_t seen_adjust_serial{0};
+    // ResultPreview only (#446): the crop that is asked for (empty: no crop, the state of the preview only) and the number of the
+    // preview the screen is waiting for (0 to kWpdAgentV3MaxCounter). A crop is returned for that number only.
+    std::optional<WpdAgentV3SeamCropSlot> preview_slot;
+    std::uint32_t preview_serial{0};
 };
 
 // The fields of a MoveAfAreaJoined press, as the Agent's session takes them (#442). Made from the request by
@@ -950,7 +962,8 @@ struct WpdAgentV3AdjustResultPress {
 // offers the operation `afAreaJoined` and the press MoveAfAreaJoined; `af_area_joined_focus` offers the press FocusAfterJoinedMove (an
 // Agent offers it only together with `af_area_joined`: that is the caller's rule, this reader does not tie the two). `af_area_marks`
 // offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
-// `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445).
+// `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445). `result_preview` offers the operation
+// `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again).
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
@@ -959,6 +972,7 @@ struct WpdAgentV3OptionalParts {
     bool af_area_joined_focus{false};
     bool af_area_marks{false};
     bool result_adjust{false};
+    bool result_preview{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -1294,7 +1308,8 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::OneCameraCapture && !optional_parts.one_camera_capture) ||
         (*known_operation == WpdAgentV3Operation::AfAreaJoined && !optional_parts.af_area_joined) ||
         (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks) ||
-        (*known_operation == WpdAgentV3Operation::ResultAdjust && !optional_parts.result_adjust)) {
+        (*known_operation == WpdAgentV3Operation::ResultAdjust && !optional_parts.result_adjust) ||
+        (*known_operation == WpdAgentV3Operation::ResultPreview && !optional_parts.result_preview)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1330,6 +1345,23 @@ namespace wpd_agent_v3_detail {
             return RefuseRequest(WpdAgentV3Rejection::UnknownCameraAlias, id);
         }
         request.camera_alias = alias->string;
+        break;
+    }
+    case WpdAgentV3Operation::ResultPreview: {
+        // The two fields (#446): the crop that is asked for (a slot of the seam view's table, or null for the state only) and the
+        // number of the preview the screen waits for. A slot that is not in the table and a number out of range are the wrong type.
+        if (!HasExactKeys(*payload, {"slot", "previewSerial"})) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
+        const JsonValue& slot = payload->object.at("slot");
+        if (slot.kind == JsonKind::string) {
+            const auto known_slot = WpdAgentV3SeamCropSlotFromName(slot.string);
+            if (!known_slot.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.preview_slot = *known_slot;
+        } else if (slot.kind != JsonKind::null_value) {
+            return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        }
+        const auto serial = ReadCount(payload->object.at("previewSerial"), 0U, kWpdAgentV3MaxCounter);
+        if (!serial.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        request.preview_serial = *serial;
         break;
     }
     case WpdAgentV3Operation::Press: {
@@ -2802,6 +2834,14 @@ inline void AppendAdjustResultPressFields(
     case WpdAgentV3Operation::Frame:
         RequireBuild(IsWpdAgentCameraAlias(request.camera_alias));
         payload = "{\"cameraAlias\":" + Quote(request.camera_alias) + "}";
+        break;
+    case WpdAgentV3Operation::ResultPreview:
+        // The same rules as the reader: a slot of the table or null, and a number in range.
+        RequireBuild(request.preview_serial <= kWpdAgentV3MaxCounter);
+        if (request.preview_slot.has_value()) RequireBuild(!WpdAgentV3SeamCropSlotName(*request.preview_slot).empty());
+        payload = "{\"slot\":" +
+                  (request.preview_slot.has_value() ? Quote(WpdAgentV3SeamCropSlotName(*request.preview_slot)) : std::string("null")) +
+                  ",\"previewSerial\":" + Number(request.preview_serial) + "}";
         break;
     }
     RequireBuild(!payload.empty());

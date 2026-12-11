@@ -29,6 +29,8 @@
                 <!-- ダークテーマは MainWindow だけに適用する。Application.Resources へ入れると
                      実機1台画面・起動モード選択画面の既存配色まで巻き込むため。 -->
                 <ResourceDictionary Source="Themes/Controls.xaml" />
+                <!-- The cells of the three crops of the seam, shared with the seam review window (#446). -->
+                <ResourceDictionary Source="Themes/SeamCrops.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
@@ -1575,6 +1577,29 @@
                                                     <Image x:Name="WpdCaptureStage_OneCameraImage" Grid.Row="1" Margin="0,8,0,0"
                                                            Source="{Binding OneCameraResultImage}" Stretch="Uniform" AutomationProperties.Name="{Binding OneCameraImageName}"
                                                            Visibility="{Binding IsOneCameraImageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- While the hand adjustment is open, the top, middle and bottom of the seam take the place of the whole picture
+                                                         (#446): the saved composite's own crops, or the Agent's preview of them, changed three at once. The cells are
+                                                         the seam review window's (Themes/SeamCrops.xaml), at native size and only made smaller when they do not fit.
+                                                         The sentences above them are the Agent's, as they came. -->
+                                                    <DockPanel x:Name="WpdCaptureStage_ResultSeamCrops" Grid.Row="1" Margin="0,8,0,0"
+                                                               Visibility="{Binding IsResultSeamCropsShown, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <ItemsControl x:Name="WpdCaptureStage_ResultPreviewRows" DockPanel.Dock="Top" Margin="0,0,0,6"
+                                                                      ItemsSource="{Binding ResultPreviewRows}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <Viewbox Stretch="Uniform" StretchDirection="DownOnly"
+                                                                 HorizontalAlignment="Left" VerticalAlignment="Top">
+                                                            <ItemsControl x:Name="WpdCaptureStage_ResultSeamCropCells" ItemsSource="{Binding ResultSeamCrops}"
+                                                                          TextElement.Foreground="{StaticResource TextPrimaryBrush}"
+                                                                          ItemsPanel="{StaticResource SeamCropRowPanel}"
+                                                                          ItemTemplate="{StaticResource SeamCropCellTemplate}" />
+                                                        </Viewbox>
+                                                    </DockPanel>
                                                 </Grid>
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                                               Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibilityConverter}}">

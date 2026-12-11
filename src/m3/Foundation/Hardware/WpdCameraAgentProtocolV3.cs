@@ -134,6 +134,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// refuses with <c>UnsupportedOperation</c>, and the app then shows no hand adjustment on the result screen.
         /// </summary>
         public const string ResultAdjust = "resultAdjust";
+
+        /// <summary>
+        /// Optional (#446): the three crops of the seam drawn again for the hand amount entered on the result screen, before the composite is
+        /// made again. It takes two fields (the crop that is asked for, or null, and the number of the preview the screen waits for). An Agent
+        /// built without it refuses with <c>UnsupportedOperation</c>, and the app then shows the saved crops only.
+        /// </summary>
+        public const string ResultPreview = "resultPreview";
     }
 
     public static class PressNames
@@ -239,6 +246,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string AfAreaJoined = "AfAreaJoined";
         public const string AfAreaMarks = "AfAreaMarks";
         public const string ResultAdjust = "ResultAdjust";
+        public const string ResultPreview = "ResultPreview";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -1658,6 +1666,10 @@ public static partial class WpdCameraAgentProtocolV3Codec
 
     // The refusals of the operation resultAdjust: it takes no field and names no camera.
     private static readonly string[] ResultAdjustRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the operation resultPreview: it names no camera and has no press. A field that is added, missing or of the wrong type
+    // (a slot that is not in the table, a number out of range) is refused with the common codes.
+    private static readonly string[] ResultPreviewRefusalCodes = [.. CommonRefusalCodes];
 
     // The refusals of the press AdjustResult: the ones of the joined AF area (no camera is named), and the two of a step's direction and size (#445).
     private static readonly string[] AdjustResultPressRefusalCodes =

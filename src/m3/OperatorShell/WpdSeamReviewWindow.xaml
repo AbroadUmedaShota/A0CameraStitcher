@@ -7,16 +7,22 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         AutomationProperties.Name="{Binding Title}">
     <Window.Resources>
-        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
-        <!-- The button of the scale in use is bold. The sentences on the buttons are the Agent's, bound below. -->
-        <Style x:Key="ModeButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Padding" Value="16,6" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                    <Setter Property="FontWeight" Value="Bold" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- The cells of the three crops, shared with the result screen (#446). -->
+                <ResourceDictionary Source="Themes/SeamCrops.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+            <!-- The button of the scale in use is bold. The sentences on the buttons are the Agent's, bound below. -->
+            <Style x:Key="ModeButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="Padding" Value="16,6" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                        <Setter Property="FontWeight" Value="Bold" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
     </Window.Resources>
     <Grid Margin="12">
         <Grid.RowDefinitions>
@@ -104,33 +110,11 @@
                               SnapsToDevicePixels="True" UseLayoutRounding="False"
                               Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
                     </Grid>
+                    <!-- The cells are the shared ones (Themes/SeamCrops.xaml), as the result screen shows them. -->
                     <ItemsControl x:Name="SeamReview_Crops_Sheet" ItemsSource="{Binding Crops}"
                                   HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8"
-                                  Visibility="{Binding IsCropsShown, Converter={StaticResource BoolToVisibility}}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Width="{Binding CellWidthUnits}" Margin="{Binding CellMargin}">
-                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                    <Grid HorizontalAlignment="Left" Width="{Binding WidthUnits}" Height="{Binding HeightUnits}">
-                                        <Image Source="{Binding Image}" Stretch="Fill"
-                                               UseLayoutRounding="True" SnapsToDevicePixels="True"
-                                               RenderOptions.BitmapScalingMode="NearestNeighbor"
-                                               AutomationProperties.Name="{Binding Label}" />
-                                        <Line X1="{Binding SeamLineX}" X2="{Binding SeamLineX}"
-                                              Y1="0" Y2="{Binding HeightUnits}" Stroke="#FF00FF" StrokeThickness="{Binding SeamLineThickness}"
-                                              HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
-                                              SnapsToDevicePixels="True" UseLayoutRounding="False"
-                                              Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
-                                    </Grid>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                                  ItemsPanel="{StaticResource SeamCropRowPanel}" ItemTemplate="{StaticResource SeamCropCellTemplate}"
+                                  Visibility="{Binding IsCropsShown, Converter={StaticResource BoolToVisibility}}" />
                 </Grid>
             </ScrollViewer>
 

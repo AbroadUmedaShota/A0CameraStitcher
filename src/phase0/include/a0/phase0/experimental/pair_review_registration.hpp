@@ -54,10 +54,12 @@ struct PairCompositeOutcome {
 // The last argument is the caller's declaration that its live view takes a position corrected from the photos (#437; StillReviewRequest's
 // FixedCompositeRegistration::live_takes_photo_correction, set here by name). False (the default) for every caller but the pair capture of the
 // development preview's window; tests/photo_correction_caller_source_tests.cmake holds that.
+// `assembled_only` (#446): when given, the request that the writer would be given is moved there and nothing is written or composed (the
+// outcome is empty); the preview of a remake is drawn from that request, so that it is assembled by the same lines as the remake's.
 [[nodiscard]] inline PairCompositeOutcome ComposePairWithSelection(const a0::m2::experimental::FixedCompositeSelection& selection,
     a0::m2::experimental::StillReviewRequest request,const std::optional<a0::m2::experimental::StillMergePolicy>& merge_policy,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt,bool survives_deadline=false,
-    bool live_takes_photo_correction=false){
+    bool live_takes_photo_correction=false,a0::m2::experimental::StillReviewRequest* assembled_only=nullptr){
     namespace m2e=a0::m2::experimental;
     PairCompositeOutcome outcome;
     const m2e::LoadedFixedCompositeCondition* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeCondition>(&*selection.loaded):nullptr;
@@ -82,6 +84,7 @@ struct PairCompositeOutcome {
         outcome.skip=selection.reason;
         return outcome;
     }
+    if(assembled_only){*assembled_only=std::move(request);return outcome;}
     try{outcome.review=m2e::WriteUncalibratedStillReview(request);}
     catch(const m2e::FixedCompositeUnavailable& unavailable){outcome.skip=unavailable.Skip();outcome.detail=unavailable.what();}
     return outcome;

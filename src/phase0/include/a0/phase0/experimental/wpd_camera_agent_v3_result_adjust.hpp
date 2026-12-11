@@ -162,6 +162,13 @@ enum class RemakeFailure { prior_changed, composite_unavailable, write_failed, i
     return LiveHandRefusalText(result, false, false, false);
 }
 
+// The same, said when the steps pressed behind the refused one were dropped (#446): they are not entered, and how many they were. With
+// none dropped it is the sentence of StepRefusedText.
+[[nodiscard]] inline std::string StepsDroppedText(const LiveHandResult& result, std::uint32_t dropped) {
+    if (dropped == 0U) return StepRefusedText(result);
+    return StepRefusedText(result) + "（続けて押した残りの " + std::to_string(dropped) + " 回は入れていません）";
+}
+
 // While the check of a step runs (no press waits behind it).
 [[nodiscard]] inline std::string CheckingText() {
     return LiveHandBusyText(0);
