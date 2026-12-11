@@ -59,7 +59,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand<string> _adjustStep;
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
-    private readonly RelayCommand _retake;
+    private readonly AsyncRelayCommand _retake;
     private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
     private readonly RelayCommand _openSettings;
@@ -121,6 +121,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private string[] _adjustRows = [];
     private string[] _adjustDetailRows = [];
     private bool _adjustExpanded;
+
+    // The put-away of the result (#449, optional): the retake button tells the Agent once that a person put the result away. An Agent without
+    // it answers UnknownPress to the first press and is not sent it again on this connection. Whether Live View starts is the Agent's
+    // decision alone; the screen never sends a start of its own for it.
+    private bool? _supportsResultDismiss;
 
     // True while the serial of the answer moved between the last two reads of the same run: the Agent is still taking or checking steps
     // (the answer has no field of its own for that), and the answer is read at every pass until the serial stays.
@@ -234,7 +239,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             direction => ParseDirection(direction) is not null && CanAdjustStep);
         _adjustReset = new AsyncRelayCommand(AdjustResetAsync, () => CanAdjustReset);
         _adjustRemake = new AsyncRelayCommand(AdjustRemakeAsync, () => CanAdjustRemake);
-        _retake = new RelayCommand(Retake, () => !_busy && !_stepPump && CanRetake && !IsAdjustRemaking && !ShownVersionBehind);
+        _retake = new AsyncRelayCommand(RetakeAsync, () => !_busy && !_stepPump && CanRetake && !IsAdjustRemaking && !ShownVersionBehind);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
         _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration && CanOpenCalibrationPage);
         _openSettings = new RelayCommand(() => SetSettings(true),
@@ -2112,7 +2117,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
         bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false,
-        FocusAtFramesRun? focusRun = null, bool namesOwnSerial = false)
+        FocusAtFramesRun? focusRun = null, bool namesOwnSerial = false, string? silentResultCode = null)
     {
         // A press of any other kind ends a Ctrl+F that is waiting to send to its next camera.
         if (focusRun is null)
@@ -2156,7 +2161,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 {
                     // The sentence of the old-picture refusal is about the picture; a settings press that named an old panel is
                     // answered by reading the panel again, below.
-                    if (!(settings && refusal.Code == SeenSerialChangedCode))
+                    // A press that an Agent without that part refuses (UnknownPress) is not a failure to tell the person about.
+                    if (!(settings && refusal.Code == SeenSerialChangedCode) && refusal.ResultCode != silentResultCode)
                         _notice = RefusalNotice(refusal);
                     if (capture)
                         _waitingForCapture = false;
@@ -2198,14 +2204,30 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
-    private void Retake()
+    private async Task RetakeAsync()
     {
         // While the Agent makes the composite again, or the screen has not taken the version it made, a retake would put away the result
         // that its answer is about.
-        if (_busy || _stepPump || !CanRetake || IsAdjustRemaking || ShownVersionBehind)
+        if (_busy || _stepPump || !CanRetake || IsAdjustRemaking || ShownVersionBehind || _result is not { } shown)
             return;
+        // The result is put away here, before anything is awaited: the screen does not wait for the Agent. Then the Agent is told once.
+        // It alone decides whether Live View starts; the screen does not choose by the kind of the result.
+        var runId = shown.RunId;
         ClearResult();
         NotifyControls();
+        if (_supportsResultDismiss == false || _client is not IWpdResultDismissClient)
+            return;
+        var press = new WpdV3DismissResultPress { RunId = runId };
+        await SendAsync(async (client, token) =>
+            {
+                var reply = await ((IWpdResultDismissClient)client).DismissResultAsync(press, token).ConfigureAwait(true);
+                if (reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress)
+                    _supportsResultDismiss = false;
+                else if (reply.Succeeded)
+                    _supportsResultDismiss = true;
+                return reply;
+            },
+            silentResultCode: WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress).ConfigureAwait(true);
     }
 
     // The result on the screen is put away, and the same run is not shown again.
@@ -2261,7 +2283,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return;
         _resultSpansFlow = false;
         if (_state.Capture.Result is { } held && held.RunId == _result.RunId)
+        {
+            // Only the Agent's rows are taken again (#449): a row such as the one that says the camera is held is the Agent's to add and to
+            // drop while the flow is open, and the same result must not show a row that the Agent no longer says. The record, the images, the
+            // choices and the version stay as they were shown. The checks that wait on a result compare its run and its version, not the
+            // instance, and none of them is under way here (this runs at the start of applying a state, under the Agent lock).
+            if (!held.Rows.SequenceEqual(_result.Rows))
+                _result = _result with { Rows = held.Rows };
             return;
+        }
         // The sentence that the flow left in the notice (a refused press) is not about this result and stays.
         var notice = _notice;
         ClearResult();

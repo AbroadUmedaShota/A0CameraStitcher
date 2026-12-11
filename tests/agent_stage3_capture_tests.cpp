@@ -2309,6 +2309,12 @@ struct AdjustRig {
     std::atomic<unsigned> checkers{0};
     std::string last_run_id;                                  // written by the capture's worker before `captures` is counted
     std::optional<records::RecordRun> last_run;
+    // How the next capture ends (#449): whether the host lets Live start after it, whether the result offers a retake, and the rows the
+    // result is padded to (0: not padded).
+    bool may_restart{true};
+    bool offer_retake{true};
+    std::size_t pad_rows{0};
+    RowList made_rows;                                        // the rows of the result the last capture made
     // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
     std::int32_t step_limit{3};
     bool check_hold{false};                                   // a check waits while this is set
@@ -2325,7 +2331,8 @@ struct AdjustRig {
     std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
     std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
 
-    explicit AdjustRig(bool with_checker = true, bool with_preview = true) {
+    // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449; WpdAgentStage3Boundaries::hold_live_for_result).
+    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false) {
         const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
         const auto profile = synthetic::ReadText(fixture);
         Check(!profile.empty(), "the synthetic rig profile fixture is available");
@@ -2342,7 +2349,8 @@ struct AdjustRig {
         boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
         boundaries.capture_ready = [](AdjustStage&) { return true; };
         boundaries.capture_lifetime_permits = [] { return true; };
-        boundaries.before_capture_restart = [] {};
+        boundaries.before_capture_restart = [this] { ++counts.restart_logs; };
+        boundaries.hold_live_for_result = hold_live;
         boundaries.capture_log = [this](std::string_view line) {
             const std::lock_guard lock(mutex);
             log.emplace_back(line);
@@ -2409,14 +2417,16 @@ struct AdjustRig {
         auto& result = completion.result;
         result.run_id = id.Str();
         result.camera_side = WpdAgentV3CameraSide::Complete;
-        result.choices = {WpdAgentV3Choice::Retake};
+        if (offer_retake) result.choices = {WpdAgentV3Choice::Retake};
         result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
             {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
         const auto before = result;
         wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}));
+        while (pad_rows != 0U && result.rows.size() < pad_rows) result.rows.push_back({"result", "テスト用の行"});
+        made_rows = RowsOfResult(result);
         // The seam view of the composite: its three crops are where the preview draws (#446).
         completion.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), id.Str(), false);
-        completion.may_restart = true;
+        completion.may_restart = may_restart;
         WpdAgentRemakeBasis basis;
         basis.run_id = id.Str();
         basis.root = next_root;
@@ -2530,6 +2540,49 @@ struct AdjustRig {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
         throw std::runtime_error("the pair capture did not end with Live started again");
+    }
+
+    // Takes a pair capture and waits until its result is shown, whether or not Live starts again (#449).
+    std::string CaptureShown() {
+        const unsigned before = captures.load();
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session->Press(capture), "the pair capture is taken");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            if (captures.load() == before + 1U) {
+                const auto answer = session->ResultAdjust();
+                if (answer.run_id && *answer.run_id == last_run_id) return last_run_id;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the pair capture did not show its result");
+    }
+
+    // The press that puts the result of `run` away (#449). The session answers no refusal for it.
+    std::optional<WpdAgentV3PressCode> Dismiss(const std::string& run) {
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::DismissResult;
+        request.dismiss_run_id = run;
+        return session->Press(request);
+    }
+
+    WpdAgentV3StatePayload StatePayload() {
+        const auto state = session->State();
+        const auto* payload = std::get_if<WpdAgentV3StatePayload>(&state);
+        Check(payload != nullptr, "the state keeps the rules of the client");
+        return *payload;
+    }
+
+    // The lines of the capture log about the start of Live View (#449), in order.
+    std::vector<std::string> LiveRestartLog() {
+        const std::lock_guard lock(mutex);
+        std::vector<std::string> lines;
+        for (const auto& line : log) {
+            if (line.find("live_restart=") != std::string::npos) lines.push_back(line);
+        }
+        return lines;
     }
 
     std::optional<WpdAgentV3PressCode> Adjust(WpdAgentV3ResultAdjustAction action, WpdAgentV2Direction direction = WpdAgentV2Direction::Right,
@@ -2985,6 +3038,53 @@ void ResultAdjustIsAnOptionalPart() {
     }
 }
 
+// A DismissResult press as text with a run written as it is (to break its form).
+std::string DismissPressText(const std::string& press_id, const std::string& run) {
+    return "{\"schemaVersion\":\"a0.camera-agent.wpd-dual.v3\",\"simulation\":false,\"marker\":\"WpdDual\",\"requestId\":\"test-result-dismiss\","
+           "\"operation\":\"press\",\"payload\":{\"press\":\"DismissResult\",\"pressId\":\"" + press_id + "\",\"runId\":\"" + run + "\"}}";
+}
+
+// The press DismissResult is an optional part: read and answered when the session holds Live View for the result, an unknown press
+// otherwise. The answer repeats the press, the press id and the run; a press id is single-use; a refusal of the form is the one of the other
+// presses; the press sends the one start once, through the dispatcher.
+void ResultDismissIsAnOptionalPart() {
+    const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+    const auto request_of = [](std::string_view id, std::string_view run) {
+        WpdAgentV3Request request;
+        request.request_id = "test-result-dismiss";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = WpdAgentV3Press::DismissResult;
+        request.press_id = std::string(id);
+        request.dismiss_run_id = std::string(run);
+        return request;
+    };
+    const std::string first(32, 'a');
+    {
+        AdjustRig rig(true, true, true);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        const auto run = rig.CaptureShown();
+        const auto request = request_of(first, run);
+        const auto answer = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        const auto read = ParseWpdAgentV3Response(answer, WpdAgentV3ResponseExpectation::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+        Check(read.ok && read.response.success && read.response.result_code == "PressAccepted", "the press is accepted");
+        Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "the press that came through the dispatcher sent one start");
+        const auto again = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        Check(again.find("PressAlreadySeen") != std::string::npos && rig.counts.starts == 1U, "the same press id is refused and sends nothing");
+        const auto other = request_of(std::string(32, 'b'), run);
+        const auto accepted = dispatcher.Handle(BuildWpdAgentV3Request(other));
+        Check(accepted.find("PressAccepted") != std::string::npos && rig.counts.starts == 1U, "a new press id is accepted and sends nothing more");
+        const auto bad_run = dispatcher.Handle(DismissPressText(std::string(32, 'c'), "latest"));
+        Check(bad_run.find("InvalidFieldType") != std::string::npos && rig.counts.starts == 1U, "a run that is not a run id is refused by its form");
+    }
+    {
+        AdjustRig rig(true, true, false);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        const auto answer = dispatcher.Handle(BuildWpdAgentV3Request(request_of(first, "run-1-1")));
+        Check(answer.find("UnknownPress") != std::string::npos && answer.find("PressAccepted") == std::string::npos,
+            "the press is an unknown press without the boundary");
+    }
+}
+
 // ---- The preview of a remake and the steps pressed faster than the check (#446, T-P6 and the session's part of T-P4) ----
 
 // The shade the rig's preview draws for Δ on the rig's own root (a position not set by hand, count 0): the total is Δ.
@@ -3419,6 +3519,163 @@ void ResultPreviewIsAnOptionalPart() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The result screen keeps Live View stopped (#449)
+// ---------------------------------------------------------------------------
+
+std::size_t LiveHeldRows(const std::optional<WpdAgentV3Result>& result) {
+    if (!result) return 0U;
+    return static_cast<std::size_t>(std::ranges::count_if(result->rows, [](const WpdAgentV3Row& row) {
+        return row.kind == capture_stage_text::kLiveHeldRowKind;
+    }));
+}
+
+bool AllCamerasStopped(const WpdAgentV3StatePayload& state) {
+    return !state.cameras.empty() && std::ranges::all_of(state.cameras, [](const WpdAgentCameraStatus& camera) {
+        return camera.state == WpdAgentCameraState::Stopped;
+    });
+}
+
+// A pair capture that ends with a result that offers a retake leaves Live View stopped, and sends nothing to the cameras. The one start is
+// sent when the result of that run is put away; another run, and a second press, send nothing. The hand adjustment and the preview of the
+// result run while the start is kept, and the log names the way the start was used without any run id.
+void ResultHoldKeepsLiveStoppedUntilTheResultIsPutAway() {
+    AdjustRig rig(true, true, true);
+    Check(rig.session->SupportsResultDismiss(), "a session with the boundary and a capture offers the press");
+    const auto run = rig.CaptureShown();
+    Check(rig.counts.starts == 0U && rig.counts.restart_logs == 0U && rig.counts.stops == 1U,
+        "no start is sent and the host is not told when the result is shown");
+    {
+        const auto state = rig.StatePayload();
+        Check(AllCamerasStopped(state), "the cameras are stopped while the result is shown");
+        const auto& result = state.capture.result;
+        Check(result && LiveHeldRows(result) == 1U && result->rows.back().kind == capture_stage_text::kLiveHeldRowKind &&
+            result->rows.back().text == capture_stage_text::kLiveHeldRowText, "the last row of the result says that the camera is stopped");
+        Check(result->rows.back().text == "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。", "the sentence of the row is as the owner agreed");
+        Check(std::ranges::any_of(state.presses, [](const WpdAgentV3PressStatus& press) {
+            return press.press == WpdAgentV3Press::StartLive && press.allowed; }), "a person can still start Live View");
+    }
+    // The hand adjustment and the preview of the result work without the cameras, and the start stays kept.
+    Check(!rig.Adjust(WpdAgentV3ResultAdjustAction::Step), "a step is taken while the start is kept");
+    (void)rig.Settle();
+    (void)rig.SettlePreview();
+    Check(!rig.Adjust(WpdAgentV3ResultAdjustAction::Remake), "a remake is taken while the start is kept");
+    const auto remade = rig.Settle();
+    Check(remade.revision == 2U && rig.counts.starts == 0U && rig.counts.stops == 1U,
+        "the remake ends without a message to the cameras");
+    Check(LiveHeldRows(rig.ShownResult()) == 1U, "the remade result still says that the camera is stopped");
+
+    // Another result: nothing is sent and the start is kept.
+    Check(!rig.Dismiss("run-1-1") && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "the press of another run sends nothing");
+    Check(LiveHeldRows(rig.ShownResult()) == 1U, "the press of another run keeps the start");
+    // This result: one start, after the holds were read again and the host was told.
+    Check(!rig.Dismiss(run), "the press of the shown result is taken");
+    Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U && rig.counts.camera == WpdAgentCameraState::Live,
+        "the press sends one start and tells the host once");
+    Check(LiveHeldRows(rig.ShownResult()) == 0U, "the row goes when the start is sent");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "a second press sends nothing");
+
+    // The log: the words of the way the start was kept and used, and no run id.
+    const auto lines = rig.LiveRestartLog();
+    Check(lines.size() == 4U && lines[0] == "capture_pair live_restart=held" && lines[1] == "capture_pair live_restart=none reason=other_result" &&
+        lines[2] == "capture_pair live_restart=dismissed" && lines[3] == "capture_pair live_restart=none reason=nothing_kept",
+        "the log names how the start was kept and used");
+    Check(std::ranges::none_of(lines, [&](const std::string& line) { return line.find(run) != std::string::npos || line.find("run-") != std::string::npos; }),
+        "the log has no run id");
+}
+
+// The part is off or the result cannot be left: Live View starts when the capture ends, as it did before.
+void ResultHoldIsOffWithoutItsBoundaryOrItsRetake() {
+    {
+        AdjustRig rig(true, true, false);
+        Check(!rig.session->SupportsResultDismiss(), "a session without the boundary does not offer the press");
+        const auto run = rig.Capture();
+        Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U && LiveHeldRows(rig.ShownResult()) == 0U && rig.LiveRestartLog().empty(),
+            "without the boundary Live View starts when the capture ends, as before");
+        bool refused = false;
+        try { (void)rig.Dismiss(run); } catch (const std::runtime_error&) { refused = true; }
+        Check(refused, "the press is not taken by a session that does not offer it");
+    }
+    {
+        AdjustRig rig(true, true, true);
+        rig.offer_retake = false;
+        const auto run = rig.Capture();
+        // The state of such a result is not read here: the rules of the client refuse a result without the retake choice, so no screen
+        // shows it. What is fixed is that the camera is not left stopped behind it.
+        Check(rig.counts.starts == 1U && rig.LiveRestartLog().empty(), "a result without a retake never leaves Live View stopped");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press of such a result sends nothing");
+    }
+    {
+        AdjustRig rig(true, true, true);
+        rig.may_restart = false;
+        const auto run = rig.CaptureShown();
+        Check(rig.counts.starts == 0U && LiveHeldRows(rig.ShownResult()) == 0U && rig.LiveRestartLog().empty(),
+            "a capture that may not restart Live keeps no start");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "the press sends nothing when nothing was kept");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 1U && lines[0] == "capture_pair live_restart=none reason=nothing_kept", "the log says that nothing was kept");
+    }
+}
+
+// The kept start goes when a person starts Live View, when the Agent stops, and when another capture begins; it is sent only if nothing in the
+// way of a start has come up since (a hold). A start that cannot be sent is not kept for later.
+void ResultHoldDropsTheKeptStart() {
+    {
+        // A person starts Live View: one start, and the press that follows sends nothing.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        Check(!rig.PressOnly(WpdAgentV3Press::StartLive) && rig.counts.starts == 1U, "a person starts Live View");
+        Check(LiveHeldRows(rig.ShownResult()) == 0U, "the row goes when Live View starts");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press after a person's start sends nothing");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 3U && lines[1] == "capture_pair live_restart=dropped reason=live_started" &&
+            lines[2] == "capture_pair live_restart=none reason=nothing_kept", "the log says why the start went");
+        // The next capture keeps its own start; the press of the first run sends nothing, the press of the second sends one.
+        const auto second = rig.CaptureShown();
+        Check(second != run && rig.counts.starts == 1U && LiveHeldRows(rig.ShownResult()) == 1U, "the next capture keeps its own start");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press of the first run sends nothing");
+        Check(!rig.Dismiss(second) && rig.counts.starts == 2U, "the press of the second run sends one start");
+    }
+    {
+        // The Agent stops: nothing is sent.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        rig.session->RequestStop();
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U, "a stopping Agent sends no start");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() >= 2U && lines[1] == "capture_pair live_restart=dropped reason=stopping", "the log says that the Agent stopped");
+    }
+    {
+        // A hold of a camera that came up after the capture ended: no start is sent and none is kept.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        namespace hold = camera_hold_detail;
+        const auto location = records::HoldsLocation::From(rig.root);
+        records::CreateHoldExclusive(location, records::HoldFileKind::power_cycle, hold::Name("CAM-B"),
+            hold::HoldBytes("CAM-B", CameraHoldKind::power_cycle, 31));
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "a hold that came up stops the start");
+        rig.session->Tick();
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U, "the start is not kept for later");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 3U && lines[1] == "capture_pair live_restart=dropped reason=not_started" &&
+            lines[2] == "capture_pair live_restart=none reason=nothing_kept", "the log says that the start was not sent and is gone");
+    }
+}
+
+// When the rows of the result are at the limit, the row that says Live View is stopped is not added and no other row is dropped; the start
+// is kept and the press still sends it once.
+void ResultHoldAddsNoRowToAFullResult() {
+    AdjustRig rig(true, true, true);
+    rig.pad_rows = kWpdAgentV3MaxRows;
+    const auto run = rig.CaptureShown();
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->rows.size() == kWpdAgentV3MaxRows && LiveHeldRows(shown) == 0U, "a full result gets no liveHeld row");
+    Check(RowsOfResult(*shown) == rig.made_rows, "no row of the capture was dropped for it");
+    Check(rig.counts.starts == 0U, "the start is kept for the full result");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "the press still sends the start once");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "and only once");
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -3459,6 +3716,11 @@ int main() {
         ResultPreviewSaysWhyItFailed();
         ResultPreviewWritesNothingAndUsesNoCamera();
         ResultPreviewIsAnOptionalPart();
+        ResultHoldKeepsLiveStoppedUntilTheResultIsPutAway();
+        ResultHoldIsOffWithoutItsBoundaryOrItsRetake();
+        ResultHoldDropsTheKeptStart();
+        ResultHoldAddsNoRowToAFullResult();
+        ResultDismissIsAnOptionalPart();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

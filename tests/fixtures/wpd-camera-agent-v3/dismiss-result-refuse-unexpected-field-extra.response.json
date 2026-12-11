@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8605",
+  "success": false,
+  "resultCode": "UnexpectedField",
+  "payload": {
+    "detail": "the payload has a field that is not part of the operation"
+  }
+}

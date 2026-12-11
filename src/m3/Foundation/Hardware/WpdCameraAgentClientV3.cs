@@ -203,6 +203,17 @@ public interface IWpdResultAdjustClient
 }
 
 /// <summary>
+/// The put-away of the result screen (#449, optional). The press is sent once, only when a person puts the result away with the retake
+/// button; it is never sent by a timer, a change of the screen or a read of the state. Whether Live View starts after it is decided by
+/// the Agent alone, and the answer says only that the press was taken. A refusal with UnknownPress means the Agent has no such part.
+/// </summary>
+public interface IWpdResultDismissClient
+{
+    /// <summary>One call sends one request and is never sent again; what the Agent did is read from <c>state</c>.</summary>
+    Task<WpdV3Reply<WpdV3PressResult>> DismissResultAsync(WpdV3DismissResultPress press, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The preview of the seam crops of the result screen (#446, optional). A refusal with UnsupportedOperation means the Agent has no such
 /// part, and the screen keeps the saved crops. Reading changes nothing in the Agent: the Agent draws the preview by itself when the hand
 /// amount changes, and the screen only reads what is drawn. The composite is saved by the remake of <see cref="IWpdResultAdjustClient"/>
@@ -274,7 +285,7 @@ public interface IWpdOneCameraClient
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
     IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-    IWpdResultPreviewClient
+    IWpdResultPreviewClient, IWpdResultDismissClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -731,6 +742,23 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateAdjustResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.AdjustResult, PressId = pressId, AdjustResult = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent answers when it has taken the press; whether Live View started is read
+    /// from <c>state</c>. One call sends one request: nothing is sent again.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> DismissResultAsync(
+        WpdV3DismissResultPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateDismissResultPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateDismissResultPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.DismissResult, PressId = pressId, DismissResult = press };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 

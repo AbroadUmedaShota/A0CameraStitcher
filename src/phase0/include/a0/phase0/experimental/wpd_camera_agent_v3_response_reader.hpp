@@ -918,6 +918,11 @@ namespace wpd_agent_v3_detail {
         out.af_x = *pixel_x;
         out.af_y = *pixel_y;
     }
+    if (*known_press == WpdAgentV3Press::DismissResult) {
+        const JsonValue* run_id = Member(payload, "runId", JsonKind::string);
+        if (run_id == nullptr || !IsWpdAgentV3RunId(run_id->string)) return "the run id of the dismiss result press has the wrong shape";
+        out.dismiss_run_id = run_id->string;
+    }
     if (*known_press == WpdAgentV3Press::MoveAfAreaJoined) {
         const auto seen_frame = ReadCount(payload.object.at("seenFrame"), 1U, kWpdAgentV3MaxCounter);
         const auto seen_serial = ReadCount64(payload.object.at("seenSerial"), 0U, kWpdAgentV3MaxJoinedSerial);
@@ -993,6 +998,8 @@ namespace wpd_agent_v3_detail {
                left.seen_adjust_serial == right.seen_adjust_serial &&
                (left.adjust_action != WpdAgentV3ResultAdjustAction::Step ||
                 (left.direction == right.direction && left.size == right.size));
+    case WpdAgentV3Press::DismissResult:
+        return left.dismiss_run_id == right.dismiss_run_id;
     }
     return false;
 }
@@ -1395,6 +1402,12 @@ namespace wpd_agent_v3_detail {
 [[nodiscard]] constexpr bool IsResultAdjustRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
     if (is_press && (refusal == WpdAgentV3Rejection::UnknownDirection || refusal == WpdAgentV3Rejection::UnknownStepSize)) return true;
     return IsAfAreaJoinedRefusal(refusal, is_press);
+}
+
+// The refusals an answer to a DismissResult press may carry (#449): the set of the joined AF area (the press names no camera) without
+// PressNotAllowed, which the Agent never answers it with (it takes the press and does nothing when it has no use for it).
+[[nodiscard]] constexpr bool IsResultDismissRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return refusal != WpdAgentV3Rejection::PressNotAllowed && IsAfAreaJoinedRefusal(refusal, true);
 }
 
 // The refusals an answer to resultPreview may carry (#446): the common ones. The operation names no camera and has no press; it has two
@@ -2060,6 +2073,9 @@ namespace wpd_agent_v3_detail {
         if ((result_adjust_press || expectation.operation == WpdAgentV3Operation::ResultAdjust) &&
             !IsResultAdjustRefusal(*rejection, result_adjust_press)) {
             return violation("the refusal code is not a code of the result adjust");
+        }
+        if (expectation.refused_press == WpdAgentV3Press::DismissResult && !IsResultDismissRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the result dismiss");
         }
         if (expectation.operation == WpdAgentV3Operation::ResultPreview && !IsResultPreviewRefusal(*rejection)) {
             return violation("the refusal code is not a code of the result preview");

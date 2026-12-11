@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8603",
+  "operation": "press",
+  "payload": {
+    "press": "DismissResult",
+    "pressId": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+    "runId": "latest"
+  }
+}

@@ -362,8 +362,13 @@ void CheckCapture(const JsonValue& state) {
     std::vector<JsonValue> expected;
     std::size_t unconfirmed_rows = 0;
     std::size_t revision_rows = 0;
+    std::size_t live_held_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
+        if (row_kind == text::kLiveHeldRowKind) {
+            ++live_held_rows;
+            continue;
+        }
         if (row_kind == "unconfirmed") {
             ++unconfirmed_rows;
             continue;
@@ -375,6 +380,15 @@ void CheckCapture(const JsonValue& state) {
         if (row_kind != "seam" && row_kind != "correction") expected.push_back(row);
     }
     CheckRows(actual, expected);
+
+    // The row that says Live View is held (#449) is not a row of the result itself: the session adds it to the state that it writes, once,
+    // as the last row, with the one sentence of capture_stage_text.
+    Require(live_held_rows <= 1U, "the liveHeld row stands at most once in a result");
+    if (live_held_rows == 1U) {
+        const auto& rows = Field(result, "rows").array;
+        Require(StringField(rows.back(), "kind") == text::kLiveHeldRowKind, "the liveHeld row is the last row of the result");
+        CheckText(text::kLiveHeldRowText, StringField(rows.back(), "text"));
+    }
 
     // A result that shows a composite image says that the composite is unconfirmed, in the row after the result sentence, with the sentence
     // of the live composite band. A result without a composite image has no such row.
@@ -529,6 +543,17 @@ void CheckDisplayRow(const text::Row& actual, std::string_view expected_kind, st
     Require(IsWpdAgentV3DisplayText(actual.text), "one-camera row is not a displayed sentence of the pipe");
 }
 
+// The row of a result that is shown while Live View is held stopped (#449), pinned as the owner agreed it: the kind and the sentence are the
+// ones of the document, the sentence is a displayed sentence of the pipe, and no alias, run id, path or time is in it.
+void CheckLiveHeldRow() {
+    Require(text::kLiveHeldRowKind == "liveHeld", "the kind of the row that says Live View is held changed");
+    CheckText(std::string(text::kLiveHeldRowText), "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。");
+    Require(IsWpdAgentV3DisplayText(std::string(text::kLiveHeldRowText)), "the liveHeld row is not a displayed sentence of the pipe");
+    Require(text::kLiveHeldRowText.find("CAM-") == std::string_view::npos && text::kLiveHeldRowText.find("run-") == std::string_view::npos,
+        "the liveHeld row names a camera or a run");
+    Require(text::kLiveHeldRowKind != text::kNoCompositeRowKind, "the liveHeld row has the kind of another row");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -656,6 +681,7 @@ int main(int argc, char** argv) {
         CheckCombinedRecoveryText();
         CheckAdditionalText();
         CheckOneCameraText();
+        CheckLiveHeldRow();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

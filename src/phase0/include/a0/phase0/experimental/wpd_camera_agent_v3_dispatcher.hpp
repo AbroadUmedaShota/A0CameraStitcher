@@ -62,6 +62,7 @@ public:
             parts.af_area_marks = !stopping && AfAreaMarksEnabled();
             parts.result_adjust = !stopping && ResultAdjustEnabled();
             parts.result_preview = !stopping && ResultPreviewEnabled();
+            parts.result_dismiss = !stopping && ResultDismissEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -262,6 +263,19 @@ private:
     bool ResultAdjustEnabled() {
         if constexpr (kSessionSupportsResultAdjust) {
             return session_.SupportsResultAdjust();
+        }
+        return false;
+    }
+
+    // The put-away of the result (optional, #449): offered only by a session that has it and says so. Otherwise the press DismissResult is
+    // refused with UnknownPress, as by an Agent built without it. The press itself goes to the session's Press.
+    static constexpr bool kSessionSupportsResultDismiss = requires(const Session& session) {
+        { session.SupportsResultDismiss() } -> std::same_as<bool>;
+    };
+
+    bool ResultDismissEnabled() {
+        if constexpr (kSessionSupportsResultDismiss) {
+            return session_.SupportsResultDismiss();
         }
         return false;
     }

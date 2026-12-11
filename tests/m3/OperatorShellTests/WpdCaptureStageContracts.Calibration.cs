@@ -149,7 +149,7 @@ internal static partial class WpdCaptureStageContracts
     // ---- The stage ----
 
     // The stage's own client with the calibration. Each read answers with a new object, as a read of the wire does.
-    private sealed class CalibratingFake : FakeClient, IWpdCalibrationClient
+    private class CalibratingFake : FakeClient, IWpdCalibrationClient
     {
         public WpdV3Calibration? Current { get; set; }
         public int CalibrationReads { get; private set; }

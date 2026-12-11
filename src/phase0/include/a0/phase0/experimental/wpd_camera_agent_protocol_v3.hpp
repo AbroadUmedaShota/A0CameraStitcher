@@ -149,6 +149,10 @@ enum class WpdAgentV3Press {
     // Optional (#445), not in the hello table either: the hand adjustment of the result screen (one step, back to no hand amount, or the
     // composite again from the saved photos). Its `action` says which, see WpdAgentV3ResultAdjustAction.
     AdjustResult,
+    // Optional (#449), not in the hello table either: the result on the screen was put away with the retake button. It carries the run
+    // of that result and nothing else; the Agent alone decides whether Live View starts after it. It is never refused with
+    // PressNotAllowed.
+    DismissResult,
 };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
@@ -328,6 +332,7 @@ inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaJoinedPressName = "MoveAfAreaJoined";
 inline constexpr std::string_view kWpdAgentV3FocusAfterJoinedMovePressName = "FocusAfterJoinedMove";
 inline constexpr std::string_view kWpdAgentV3AdjustResultPressName = "AdjustResult";
+inline constexpr std::string_view kWpdAgentV3DismissResultPressName = "DismissResult";
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
 inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
 // The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
@@ -482,6 +487,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (press == WpdAgentV3Press::MoveAfAreaJoined) return kWpdAgentV3MoveAfAreaJoinedPressName;
     if (press == WpdAgentV3Press::FocusAfterJoinedMove) return kWpdAgentV3FocusAfterJoinedMovePressName;
     if (press == WpdAgentV3Press::AdjustResult) return kWpdAgentV3AdjustResultPressName;
+    if (press == WpdAgentV3Press::DismissResult) return kWpdAgentV3DismissResultPressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
@@ -494,6 +500,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (name == kWpdAgentV3MoveAfAreaJoinedPressName) return WpdAgentV3Press::MoveAfAreaJoined;
     if (name == kWpdAgentV3FocusAfterJoinedMovePressName) return WpdAgentV3Press::FocusAfterJoinedMove;
     if (name == kWpdAgentV3AdjustResultPressName) return WpdAgentV3Press::AdjustResult;
+    if (name == kWpdAgentV3DismissResultPressName) return WpdAgentV3Press::DismissResult;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
 }
 
@@ -568,6 +575,7 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgent
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 8U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
 static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 2U == kWpdAgentV3OperationNames.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 1U == kWpdAgentV3OperationNames.size());
@@ -653,6 +661,9 @@ inline constexpr std::array<C, 3> kAdjustResultCodes{C::CaptureRunning, C::SeenS
     case WpdAgentV3Press::MoveAfAreaJoined:
     case WpdAgentV3Press::FocusAfterJoinedMove: return kFocusCodes;
     case WpdAgentV3Press::AdjustResult: return kAdjustResultCodes;
+    // The put-away of the result (#449) is never refused with PressNotAllowed: the Agent takes it and does nothing when it has no use
+    // for it. No code of its own either.
+    case WpdAgentV3Press::DismissResult: return {};
     }
     return {};
 }
@@ -916,6 +927,8 @@ struct WpdAgentV3Request {
     // preview the screen is waiting for (0 to kWpdAgentV3MaxCounter). A crop is returned for that number only.
     std::optional<WpdAgentV3SeamCropSlot> preview_slot;
     std::uint32_t preview_serial{0};
+    // DismissResult only (#449): the run of the result that was on the screen when it was put away.
+    std::string dismiss_run_id;
 };
 
 // The fields of a MoveAfAreaJoined press, as the Agent's session takes them (#442). Made from the request by
@@ -963,7 +976,8 @@ struct WpdAgentV3AdjustResultPress {
 // Agent offers it only together with `af_area_joined`: that is the caller's rule, this reader does not tie the two). `af_area_marks`
 // offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
 // `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445). `result_preview` offers the operation
-// `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again).
+// `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again). `result_dismiss`
+// offers the press DismissResult (#449); it has no operation.
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
@@ -973,6 +987,7 @@ struct WpdAgentV3OptionalParts {
     bool af_area_marks{false};
     bool result_adjust{false};
     bool result_preview{false};
+    bool result_dismiss{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -1049,6 +1064,9 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::AdjustResult:
         // The fields depend on the action: AdjustResultFieldsMatch.
         return false;
+    case WpdAgentV3Press::DismissResult:
+        // The run of the result that was put away, and nothing else: no camera, no serial, no value.
+        return HasExactKeys(payload, {"press", "pressId", "runId"});
     }
     return false;
 }
@@ -1379,7 +1397,8 @@ namespace wpd_agent_v3_detail {
             (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture) ||
             (*known_press == WpdAgentV3Press::MoveAfAreaJoined && !optional_parts.af_area_joined) ||
             (*known_press == WpdAgentV3Press::FocusAfterJoinedMove && !optional_parts.af_area_joined_focus) ||
-            (*known_press == WpdAgentV3Press::AdjustResult && !optional_parts.result_adjust)) {
+            (*known_press == WpdAgentV3Press::AdjustResult && !optional_parts.result_adjust) ||
+            (*known_press == WpdAgentV3Press::DismissResult && !optional_parts.result_dismiss)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
@@ -1396,6 +1415,14 @@ namespace wpd_agent_v3_detail {
         if (!PressFieldsMatch(*payload, *known_press)) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         const JsonValue* press_id = Member(*payload, "pressId", JsonKind::string);
         if (press_id == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+        if (*known_press == WpdAgentV3Press::DismissResult) {
+            // The run has the form of a run id (a string of another form is the wrong type, as in an AdjustResult press).
+            const JsonValue* run_id = Member(*payload, "runId", JsonKind::string);
+            if (run_id == nullptr || !IsWpdAgentV3RunId(run_id->string)) {
+                return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            }
+            request.dismiss_run_id = run_id->string;
+        }
         const bool step = *known_press == WpdAgentV3Press::StepPosition;
         const JsonValue* alias = nullptr;
         const JsonValue* direction = nullptr;
@@ -2122,6 +2149,8 @@ struct WpdAgentV3PressPayload {
     WpdAgentV3ResultAdjustAction adjust_action{WpdAgentV3ResultAdjustAction::Step};
     std::string adjust_run_id;
     std::uint32_t seen_adjust_serial{0};
+    // DismissResult only (#449): the run of the result that was put away. The acceptance repeats it.
+    std::string dismiss_run_id;
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -2151,6 +2180,7 @@ struct WpdAgentV3PressPayload {
     press.adjust_action = request.adjust_action;
     press.adjust_run_id = request.adjust_run_id;
     press.seen_adjust_serial = request.seen_adjust_serial;
+    press.dismiss_run_id = request.dismiss_run_id;
     return press;
 }
 
@@ -2764,6 +2794,13 @@ inline void AppendAdjustResultPressFields(
     }
 }
 
+// The field of a DismissResult press after its id: the run of the result that was put away, and nothing else. The press and the
+// acceptance of it are written with this one function, so the acceptance repeats the press field for field (#449).
+inline void AppendDismissResultPressFields(std::string& payload, std::string_view run_id) {
+    RequireBuild(IsWpdAgentV3RunId(run_id));
+    payload += ",\"runId\":" + Quote(run_id);
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2807,6 +2844,9 @@ inline void AppendAdjustResultPressFields(
         if (request.press == WpdAgentV3Press::AdjustResult) {
             AppendAdjustResultPressFields(payload, request.adjust_action, request.adjust_run_id, request.seen_adjust_serial,
                 request.direction, request.size);
+        }
+        if (request.press == WpdAgentV3Press::DismissResult) {
+            AppendDismissResultPressFields(payload, request.dismiss_run_id);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press) ||
             request.press == WpdAgentV3Press::CaptureOne) {
@@ -3312,6 +3352,9 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     if (press.press == WpdAgentV3Press::AdjustResult) {
         AppendAdjustResultPressFields(output, press.adjust_action, press.adjust_run_id, press.seen_adjust_serial, press.direction,
             press.size);
+    }
+    if (press.press == WpdAgentV3Press::DismissResult) {
+        AppendDismissResultPressFields(output, press.dismiss_run_id);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press) ||
         press.press == WpdAgentV3Press::CaptureOne) {

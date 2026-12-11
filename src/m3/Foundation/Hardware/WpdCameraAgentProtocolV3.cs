@@ -206,6 +206,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// </summary>
         public const string AdjustResult = "AdjustResult";
 
+        /// <summary>
+        /// Optional (#449) and not in <see cref="Required"/>: the person put the result on the screen away with the retake button. It carries
+        /// the run of that result and nothing else. The Agent alone decides whether Live View starts after it; the answer is
+        /// <c>PressAccepted</c> only, and what the Agent did is read from <c>state</c>.
+        /// </summary>
+        public const string DismissResult = "DismissResult";
+
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
         [
@@ -387,6 +394,8 @@ public static partial class WpdCameraAgentProtocolV3
 
             // The hand adjustment of the result screen is refused with three of the codes that exist (#445).
             [PressNames.AdjustResult] = Array.AsReadOnly(["captureRunning", "seenSerialChanged", "compositeNotReady"]),
+
+            // The put-away of the result screen (#449) is never refused with PressNotAllowed, so it has no row here.
         };
 
     // ---- the camera settings (optional, #416) ----
@@ -602,6 +611,9 @@ public enum WpdV3Press
 
     // Optional (#445), not in the hello table either.
     AdjustResult,
+
+    // Optional (#449), not in the hello table either. Last, so that the numbers of the presses before it do not move.
+    DismissResult,
 }
 
 public enum WpdV3CameraSettingsAction
@@ -1186,6 +1198,9 @@ public sealed record WpdV3PressResult
 
     /// <summary>AdjustResult only: the action, the run and the serial that were on the screen.</summary>
     public WpdV3AdjustResultPress? AdjustResult { get; init; }
+
+    /// <summary>DismissResult only: the run of the result that was put away.</summary>
+    public WpdV3DismissResultPress? DismissResult { get; init; }
 }
 
 /// <summary>
@@ -1677,6 +1692,18 @@ public static partial class WpdCameraAgentProtocolV3Codec
         .. AfAreaJoinedPressRefusalCodes,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownStepSize,
+    ];
+
+    // The refusals of the press DismissResult (#449): the common ones and the four of a press. No camera is named and the press is never
+    // refused with PressNotAllowed (the Agent takes it and does nothing when it has no use for it), so neither of those two is listed: an
+    // answer with one of them breaks the agreement.
+    private static readonly string[] DismissResultPressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
     ];
 
     private static readonly string[] FrameRefusalCodes =
@@ -2883,6 +2910,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.CaptureOne => CaptureOnePressRefusalCodes,
                 WpdV3Press.MoveAfAreaJoined or WpdV3Press.FocusAfterJoinedMove => AfAreaJoinedPressRefusalCodes,
                 WpdV3Press.AdjustResult => AdjustResultPressRefusalCodes,
+                WpdV3Press.DismissResult => DismissResultPressRefusalCodes,
                 _ => PressRefusalCodes,
             };
             return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
@@ -2899,6 +2927,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.CaptureOne => CaptureOneFieldNames(),
                 WpdV3Press.MoveAfAreaJoined => MoveAfAreaJoinedFieldNames(),
                 WpdV3Press.AdjustResult => AdjustResultFieldNames(sent.AdjustResult!),
+                WpdV3Press.DismissResult => DismissResultFieldNames(),
                 _ => AcceptedFieldNames(sent.Press),
             }]);
         var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
@@ -2944,6 +2973,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.AdjustResult:
                 mismatch |= AdjustResultAnswerDiffers(fields, sent.AdjustResult!);
+                break;
+            case WpdV3Press.DismissResult:
+                mismatch |= DismissResultAnswerDiffers(fields, sent.DismissResult!);
                 break;
         }
 
@@ -3093,6 +3125,11 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
                 sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
                 AdjustResultShapeIsValid(sent.AdjustResult),
+            WpdV3Press.DismissResult =>
+                sent.DismissResult is not null && sent.AdjustResult is null && sent.AfAreaJoined is null && sent.AfArea is null &&
+                sent.CameraSettings is null && sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null &&
+                sent.Size is null && sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
+                DismissResultShapeIsValid(sent.DismissResult),
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -4301,6 +4338,7 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.MoveAfAreaJoined => WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined,
         WpdV3Press.FocusAfterJoinedMove => WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove,
         WpdV3Press.AdjustResult => WpdCameraAgentProtocolV3.PressNames.AdjustResult,
+        WpdV3Press.DismissResult => WpdCameraAgentProtocolV3.PressNames.DismissResult,
         _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
     };

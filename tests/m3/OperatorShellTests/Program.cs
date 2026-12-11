@@ -155,6 +155,20 @@ if (args is ["--wpd-capture-screen"])
         return 1;
     }
 }
+if (args is ["--wpd-result-live-hold"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultLiveHoldAsync);
+        Console.WriteLine("PASS the result screen keeps Live View stopped until the result is put away (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the result screen's Live View hold: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try

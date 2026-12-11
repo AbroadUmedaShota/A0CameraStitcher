@@ -4046,5 +4046,101 @@
         "note": "a preview serial past 2^31 - 1"
       }
     ]
+  },
+  "dismissResult": {
+    "note": "the optional press DismissResult (#449): the screen tells the Agent that the result on the screen was put away or that [Retake] was pressed; the Agent decides whether the live starts. The press repeats nothing but the press, the press id and the run, and it is never refused as PressNotAllowed: a press that finds nothing to do does nothing. While the Agent holds the live for the result, the result has the row kind liveHeld as its last row and the cameras are stopped. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. Sentences are the ones of capture_stage_text.",
+    "press": "DismissResult",
+    "resultCode": "PressAccepted",
+    "pressNotAllowedCodes": [],
+    "rowKind": "liveHeld",
+    "limits": {
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "dismiss-result-press",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "dismiss-result-press.request.json",
+        "response": "dismiss-result-press.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the Agent is told that the result was put away: the acceptance repeats the press, the press id and the run; the Agent decides whether the live starts"
+      },
+      {
+        "id": "dismiss-result-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "dismiss-result-press-unsupported.request.json",
+        "response": "dismiss-result-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent that does not hold the live for the result does not know the press"
+      },
+      {
+        "id": "dismiss-result-refuse-invalid-field-type-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-invalid-field-type-run-id.request.json",
+        "response": "dismiss-result-refuse-invalid-field-type-run-id.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a run that is not a run id"
+      },
+      {
+        "id": "dismiss-result-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-invalid-press-id.request.json",
+        "response": "dismiss-result-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not 32 hex characters"
+      },
+      {
+        "id": "dismiss-result-refuse-unexpected-field-extra",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-unexpected-field-extra.request.json",
+        "response": "dismiss-result-refuse-unexpected-field-extra.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press with a field that is not press, pressId or runId"
+      },
+      {
+        "id": "dismiss-result-refuse-unexpected-field-missing-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-unexpected-field-missing-run-id.request.json",
+        "response": "dismiss-result-refuse-unexpected-field-missing-run-id.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without its run"
+      },
+      {
+        "id": "dismiss-result-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-press-reuse.request.json",
+        "response": "dismiss-result-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "dismiss-result-press"
+        ],
+        "note": "the press id of dismiss-result-press sent again"
+      },
+      {
+        "id": "state-capture-composite-live-held",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "state-capture-composite-live-held.response.json",
+        "resultCode": "AgentState",
+        "note": "a result on the screen while the Agent holds the live: the cameras are stopped, StartLive is allowed, and the last row of the result is the liveHeld row"
+      }
+    ]
   }
 }

@@ -304,3 +304,20 @@
 - 文は `result_preview_text` の文と同じ字。見本の画像は `frame.response.json` と同じ 32×16 の作り物の JPEG で、写真ではない
 - 値は作り物（run、番号 0〜5、範囲の場所）。画像は 256 KiB 以下・1 辺 1024 以下・先頭が SOI で末尾が EOI。範囲の場所と継ぎ目の列は、継ぎ目の窓の範囲と同じ決まりで読む
 - 画像を持つ答えは 1 つの範囲だけ。3 つ分を 1 つの答えに入れると 1 MiB に収まらない
+
+## 結果を片付けた時の押下（#449）
+
+押下 `DismissResult` と、結果の行の種類 `liveHeld` の見本。結果の画面があるあいだ Agent はライブを止めたままにし、人が結果を片付けた時、または［撮り直す］を押した時に、画面がそれを Agent に伝える。ライブを始めるかどうかは Agent が決め、押下は伝えるだけ。`index.json` の `cases` には入れず、別の節 `dismissResult` に一覧と表（`pressNotAllowedCodes` は空・`rowKind`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `dismiss-result` で始め、状態の見本だけ `state-capture-composite-live-held`。C++ の codec の試験が、この節を読む。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。
+
+| 見本 | 内容 |
+|---|---|
+| `dismiss-result-press` | 受けた押下。答えは `press`・`pressId`・`runId` をそのまま返す。この押下は `PressNotAllowed` では断られない（することが無ければ何もしない） |
+| `dismiss-result-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
+| `dismiss-result-refuse-invalid-field-type-run-id` | `runId` の形が違う（`InvalidFieldType`） |
+| `dismiss-result-refuse-invalid-press-id` | 書式の違う `pressId`（`InvalidPressId`） |
+| `dismiss-result-refuse-unexpected-field-extra`・`-missing-run-id` | 欄が多い、`runId` が無い（`UnexpectedField`） |
+| `dismiss-result-refuse-press-reuse` | `dismiss-result-press` の `pressId` をもう一度送った（`PressAlreadySeen`） |
+| `state-capture-composite-live-held` | 結果の画面があり、Agent がライブを止めている状態。カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveHeld`（文は `capture_stage_text` の `kLiveHeldRowText`） |
+
+- `liveHeld` の行は、結果が `retake` の選択肢を持ち、Agent が始めるライブを取っておいている間だけ、状態の結果の最後の行に付く。記録した結果には入らない
+- 値は作り物（run は `run-111-1`）

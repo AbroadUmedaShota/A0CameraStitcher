@@ -10,6 +10,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <regex>
 #include <set>
@@ -299,6 +300,7 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
     case Press::MoveAfAreaJoined:
     case Press::FocusAfterJoinedMove:
     case Press::AdjustResult:
+    case Press::DismissResult:
         break;
     }
     return std::nullopt;
@@ -5414,6 +5416,330 @@ void CheckResultAdjustSamples(const JsonValue& index, const fs::path& fixtures, 
     }
 }
 
+// ---------------------------------------------------------------------------
+// The press that tells the Agent that a result was put away (optional, #449): the press `DismissResult` and the row kind `liveHeld`
+// ---------------------------------------------------------------------------
+
+constexpr WpdAgentV3OptionalParts kDismissParts{.result_dismiss = true};
+
+// The field of a DismissResult press after its id, as text so that a test can break one.
+std::string DismissFields(std::string_view run = "\"run-111-1\"") { return ",\"runId\":" + std::string(run); }
+
+void CheckResultDismissPress(const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    using Outcome = WpdAgentV3PressLedger::Outcome;
+    const std::string id = PressId(93);
+
+    // The names and the tables: the press is outside the fixed tables, which keep their size, and it follows the other presses.
+    Check(WpdAgentV3PressName(Press::DismissResult) == "DismissResult" && kWpdAgentV3DismissResultPressName == "DismissResult" &&
+        WpdAgentV3PressFromName("DismissResult") == Press::DismissResult && !WpdAgentV3PressFromName("dismissResult") &&
+        !WpdAgentV3PressFromName("ResultDismiss"), "the press name is exact");
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
+        std::ranges::find(kWpdAgentV3Presses, Press::DismissResult) == kWpdAgentV3Presses.end(), "the press is outside the fixed tables");
+    Check(static_cast<std::size_t>(Press::DismissResult) == kWpdAgentV3Presses.size() + 8U &&
+        static_cast<std::size_t>(Press::DismissResult) == static_cast<std::size_t>(Press::AdjustResult) + 1U, "the new press follows the others");
+    Check(WpdAgentV3PressCodesOf(Press::DismissResult).empty(), "the press has no refusal code of its own");
+
+    // A press: read with its run, written back to the same bytes, and repeated by the acceptance in the order press, pressId, runId.
+    const auto request = RecalPressRequest("DismissResult", id, DismissFields());
+    const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, kDismissParts);
+    Check(parsed.ok, "a DismissResult press is read");
+    if (parsed.ok) {
+        const auto& read = parsed.request;
+        Check(read.operation == Operation::Press && read.press == Press::DismissResult && read.press_id == id && read.camera_alias.empty() &&
+            read.dismiss_run_id == "run-111-1", "the fields of the press are read");
+        Check(BuildWpdAgentV3Request(read) == request, "the press round trips to the same bytes");
+        const auto payload = WpdAgentV3PressPayloadOf(read);
+        Check(payload.press == Press::DismissResult && payload.press_id == id && payload.dismiss_run_id == "run-111-1",
+            "the payload of the answer repeats the fields");
+        const auto answer = BuildWpdAgentV3PressResponse(read.request_id, payload);
+        Check(answer.find("\"press\":\"DismissResult\",\"pressId\":\"" + id + "\",\"runId\":\"run-111-1\"}") != std::string::npos &&
+                  answer.find("action") == std::string::npos && answer.find("cameraAlias") == std::string::npos,
+            "the acceptance repeats the press, the press id and the run, in this order");
+        const auto expectation = Expect(read, aliases);
+        const auto received = ParseWpdAgentV3Response(answer, expectation);
+        Check(received.ok && Rewrite(received.response, expectation, aliases) == answer, "the acceptance is read and written back");
+        // The client holds the answer to the press it sent: another run or another id is a violation.
+        auto other_run = payload;
+        other_run.dismiss_run_id = "run-111-2";
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3PressResponse(read.request_id, other_run), expectation).ok,
+            "an acceptance that changes the run is refused");
+        auto other_id = payload;
+        other_id.press_id = PressId(94);
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3PressResponse(read.request_id, other_id), expectation).ok,
+            "an acceptance that changes the press id is refused");
+    }
+
+    // The refusals of the reader, in the order of the other presses: the fields, then the types, then the values.
+    const auto refusal = [&](const std::string& text) {
+        const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kDismissParts);
+        return read.ok ? std::optional<Rejection>() : std::optional<Rejection>(read.rejection);
+    };
+    Check(refusal(RecalPressRequest("DismissResult", id)) == Rejection::UnexpectedField, "a press without its run");
+    Check(refusal(RecalPressRequest("DismissResult", id, DismissFields() + ",\"action\":\"remake\"")) == Rejection::UnexpectedField, "an action has no place");
+    Check(refusal(RecalPressRequest("DismissResult", id, DismissFields() + ",\"cameraAlias\":\"CAM-A\"")) == Rejection::UnexpectedField, "the press names no camera");
+    Check(refusal(RecalPressRequest("DismissResult", id, DismissFields() + ",\"seenSerial\":1")) == Rejection::UnexpectedField, "a serial has no place");
+    Check(refusal(RecalPressRequest("DismissResult", id, ",\"run\":\"run-111-1\"")) == Rejection::UnexpectedField, "the run has one name");
+    for (const std::string_view run : {"\"latest\"", "\"run-111\"", "\"\"", "7", "null", "\"run-1-2-3\"", "true"}) {
+        Check(refusal(RecalPressRequest("DismissResult", id, DismissFields(run))) == Rejection::InvalidFieldType, "a run that is not a run id", run);
+    }
+    Check(refusal(RecalPressRequest("DismissResult", id, DismissFields("\"run-111-1\""))) == std::nullopt, "a run id is read");
+    for (const std::string& bad : {std::string("short"), std::string(32, 'g'), std::string(33, 'a')}) {
+        Check(refusal(RecalPressRequest("DismissResult", bad, DismissFields())) == Rejection::InvalidPressId, "a press id that is not valid", bad);
+    }
+    Check(refusal(RecalPressRequest("DismissResult", "short", DismissFields("\"latest\""))) == Rejection::InvalidFieldType, "the types are judged before the id");
+
+    // Without the part the press is unknown, whatever its fields; no other part opens it.
+    for (const auto& text : {request, RecalPressRequest("DismissResult", id, ",\"extra\":1")}) {
+        const auto unknown = ParseWpdAgentV3Request(text, aliases);
+        Check(!unknown.ok && unknown.rejection == Rejection::UnknownPress, "an Agent without the part does not know the press");
+        const auto flags_only = ParseWpdAgentV3Request(text, aliases, true, true, true);
+        Check(!flags_only.ok && flags_only.rejection == Rejection::UnknownPress, "the three flags do not open the press");
+        for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
+                 WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true, .af_area_joined_focus = true},
+                 WpdAgentV3OptionalParts{.af_area_marks = true}, WpdAgentV3OptionalParts{.result_adjust = true},
+                 WpdAgentV3OptionalParts{.result_preview = true}}) {
+            const auto wrong = ParseWpdAgentV3Request(text, aliases, false, false, false, other);
+            Check(!wrong.ok && wrong.rejection == Rejection::UnknownPress, "another part does not open the press");
+        }
+    }
+    // The part opens no other press and no operation.
+    Check(!ParseWpdAgentV3Request(RecalPressRequest("AdjustResult", id, AdjustFields("reset", false)), aliases, false, false, false, kDismissParts).ok,
+        "the part does not open the adjustment");
+    Check(!ParseWpdAgentV3Request(RecalOperationRequest("resultAdjust", "{}"), aliases, false, false, false, kDismissParts).ok &&
+        !ParseWpdAgentV3Request(RecalOperationRequest("resultPreview", "{\"slot\":null,\"previewSerial\":0}"), aliases, false, false, false, kDismissParts).ok,
+        "the part opens no operation");
+
+    // The writers refuse a value that the reader would refuse.
+    WpdAgentV3Request built;
+    built.request_id = "wd-8001";
+    built.operation = Operation::Press;
+    built.press = Press::DismissResult;
+    built.press_id = id;
+    built.dismiss_run_id = "run-111-1";
+    Check(!CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a complete DismissResult request is written");
+    for (const std::string_view bad : {"latest", "", "run-111", "run-1-2-3"}) {
+        auto copy = built;
+        copy.dismiss_run_id = std::string(bad);
+        Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(copy)); }) &&
+                  CalThrows([&] { static_cast<void>(BuildWpdAgentV3PressResponse(copy.request_id, WpdAgentV3PressPayloadOf(copy))); }),
+            "a run that is not a run id is not written", bad);
+    }
+    auto short_id = built;
+    short_id.press_id = "short";
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(short_id)); }), "a press id of the wrong shape is not written");
+
+    // The ledger: the ids go to the control table, and an id is single-use across the presses.
+    WpdAgentV3PressLedger ledger;
+    Check(ledger.Remember(Press::DismissResult, PressId(1)) == Outcome::Fresh && ledger.ControlSize() == 1U && ledger.StepSize() == 0U &&
+        ledger.FocusSize() == 0U && ledger.SettingsSize() == 0U, "a DismissResult press id goes to the control table");
+    Check(ledger.Remember(Press::StartLive, PressId(1)) == Outcome::AlreadySeen && ledger.Remember(Press::DismissResult, PressId(1)) == Outcome::AlreadySeen,
+        "an id is single-use across the presses");
+    Check(ledger.Remember(Press::AdjustResult, PressId(2)) == Outcome::Fresh && ledger.Remember(Press::DismissResult, PressId(2)) == Outcome::AlreadySeen,
+        "an id of the step table is not reused");
+
+    // The judgement: the press is always taken (it has no refusal of its own); a code is never sent for it; an id used before is refused.
+    WpdAgentV3PressLedger fresh;
+    const auto taken = WpdAgentV3JudgePress(built, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(!taken.rejection.has_value() && taken.IdRemembered(), "an accepted DismissResult press is remembered");
+    auto next = built;
+    next.press_id = PressId(95);
+    const auto wrong = WpdAgentV3JudgePress(next, fresh, aliases, [] { return std::optional<Code>(Code::CaptureRunning); });
+    Check(wrong.rejection == Rejection::AgentFailure && !wrong.code.has_value(), "a code is not sent for this press");
+    const auto reuse = WpdAgentV3JudgePress(built, fresh, aliases, [] { return std::optional<Code>(); });
+    Check(reuse.rejection == Rejection::PressAlreadySeen, "the id of a taken press is refused");
+
+    // The refusals the client reads: the common ones; never PressNotAllowed, a camera, a direction or a size.
+    const auto expectation = Expect(built, aliases);
+    for (const auto code : {Rejection::UnexpectedField, Rejection::InvalidFieldType, Rejection::UnknownPress, Rejection::InvalidPressId,
+             Rejection::PressAlreadySeen, Rejection::AgentFailure}) {
+        Check(ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok, "a refusal of the press is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownCameraAlias, Rejection::UnknownDirection, Rejection::UnknownStepSize, Rejection::LiveViewFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok, "a refusal that is not of the press is refused",
+            WpdAgentV3RejectionCode(code));
+    }
+    // PressNotAllowed, with a code of another press, is a refusal the Agent never gives: the sample of the adjustment is not read.
+    const auto not_allowed = ReadFile(fixtures / "result-adjust-refuse-capture-running.response.json");
+    const auto not_allowed_id = Parse(not_allowed).object.at("requestId").string;
+    Check(!ParseWpdAgentV3Response(not_allowed, Expectation::ForPressRefusal(not_allowed_id, Press::DismissResult)).ok,
+        "PressNotAllowed is not an answer to this press");
+
+    // The acceptance of the sample: a change of any field is a violation.
+    const auto sample_request = ReadFile(fixtures / "dismiss-result-press.request.json");
+    const auto sample = ParseWpdAgentV3Request(sample_request, aliases, false, false, false, kDismissParts);
+    Check(sample.ok, "the sample press is read");
+    if (sample.ok) {
+        const auto sample_expectation = Expect(sample.request, aliases);
+        const char* file = "dismiss-result-press.response.json";
+        CheckMutation(fixtures, file, sample_expectation, "a run that is another run",
+            [](JsonValue& root) { At(root, {"payload", "runId"}) = Value(JsonKind::string, "run-111-2"); });
+        CheckMutation(fixtures, file, sample_expectation, "a run that is not a run id",
+            [](JsonValue& root) { At(root, {"payload", "runId"}) = Value(JsonKind::string, "latest"); });
+        CheckMutation(fixtures, file, sample_expectation, "a press id that is another id",
+            [](JsonValue& root) { At(root, {"payload", "pressId"}) = Value(JsonKind::string, std::string(32, 'c')); });
+        CheckMutation(fixtures, file, sample_expectation, "a press that is another press",
+            [](JsonValue& root) { At(root, {"payload", "press"}) = Value(JsonKind::string, "StartLive"); });
+        CheckMutation(fixtures, file, sample_expectation, "an extra field",
+            [](JsonValue& root) { At(root, {"payload"}).object["action"] = Value(JsonKind::string, "remake"); });
+        CheckMutation(fixtures, file, sample_expectation, "a missing run",
+            [](JsonValue& root) { At(root, {"payload"}).object.erase("runId"); });
+    }
+}
+
+// The samples of the section `dismissResult` of the index (#449): the tables against the codec's, then every sample read and written back
+// the way the Agent and the client do. They are not among the cases, so that the counts and the fixed tables of v3 stay as they were.
+void CheckResultDismissSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("dismissResult").object;
+    Check(section.at("press").string == WpdAgentV3PressName(Press::DismissResult) && section.at("resultCode").string == "PressAccepted",
+        "dismissResult index names");
+    Check(section.at("pressNotAllowedCodes").array.empty() && WpdAgentV3PressCodesOf(Press::DismissResult).empty(), "dismissResult index codes");
+    Check(section.at("rowKind").string == capture_stage_text::kLiveHeldRowKind, "dismissResult index row kind");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("maxRows").string == std::to_string(kWpdAgentV3MaxRows) && limits.at("maxTextBytes").string == std::to_string(kWpdAgentMaxTextBytes),
+        "dismissResult index limits");
+
+    // The fixed tables and the counts of the cases are the ones before, and hello does not name the press.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the press is outside the fixed tables");
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("dismiss-result", 0) != 0U, "the dismissResult samples are not among the cases", item.object.at("id").string);
+        Check(item.object.at("id").string != "state-capture-composite-live-held", "the state with a held live is not among the cases");
+    }
+    for (const auto& press : Strings(index.object.at("presses"))) {
+        Check(press != section.at("press").string, "the press table of hello does not hold the press", press);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("DismissResult") == std::string::npos && hello.find("liveHeld") == std::string::npos, "hello does not name the press");
+
+    // Every dismiss-result file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        for (const char* key : {"request", "response"}) {
+            const auto& name = item.object.at(key).string;
+            if (name.starts_with("dismiss-result")) listed.insert(name);
+            Check(fs::exists(fixtures / name), "a listed file is there", name);
+        }
+    }
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("dismiss-result")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the dismiss-result files of the folder are the files of the section", std::to_string(listed.size()) + " listed, " +
+        std::to_string(in_folder.size()) + " in the folder");
+
+    std::map<std::string, const JsonValue*> by_id;
+    for (const auto& item : section.at("cases").array) by_id[item.object.at("id").string] = &item;
+
+    std::set<std::string> ids;
+    std::set<std::string> refused_results;
+    std::size_t states = 0, press_accepts = 0, press_refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "dismissResult sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const bool offered = fields.at("offered").boolean;
+            const WpdAgentV3OptionalParts parts{.result_dismiss = offered};
+            const bool is_press = fields.at("operation").string == "press";
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, parts);
+            const std::string result_code = fields.at("resultCode").string;
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it.
+                Check(kind == "refuse" && is_press, id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto stand_in = WpdAgentV3PressPayload{.press = Press::DismissResult, .press_id = PressId(1)};
+                const auto received = ParseWpdAgentV3Response(answer, Expectation::ForPress(parsed.request_id, stand_in));
+                Check(received.ok && !received.response.success && received.response.result_code == result_code, id,
+                    "the refusal is read: " + received.violation);
+                ++press_refusals;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            Check(WpdAgentV3OperationName(parsed.request.operation) == fields.at("operation").string, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+
+            if (!is_press) {
+                // The state with a held live: the cameras are stopped and the last row of the result is the liveHeld row.
+                Check(kind == "accept" && parsed.request.operation == Operation::State && received.response.success &&
+                    received.response.result_code == result_code, id, "the state is accepted");
+                const auto* state = std::get_if<WpdAgentV3StatePayload>(&received.response.payload);
+                Check(state != nullptr && state->capture.result.has_value() && !state->capture.result->rows.empty(), id, "the state has a result with rows");
+                if (state != nullptr && state->capture.result && !state->capture.result->rows.empty()) {
+                    const auto& rows = state->capture.result->rows;
+                    Check(rows.back().kind == capture_stage_text::kLiveHeldRowKind && rows.back().text == capture_stage_text::kLiveHeldRowText, id,
+                        "the last row of the result is the liveHeld row, with the sentence of the table");
+                    Check(std::ranges::count_if(rows, [](const WpdAgentV3Row& row) { return row.kind == capture_stage_text::kLiveHeldRowKind; }) == 1, id,
+                        "the result has one liveHeld row");
+                    Check(std::ranges::find(state->capture.result->choices, WpdAgentV3Choice::Retake) != state->capture.result->choices.end(), id,
+                        "a result with a liveHeld row offers a retake");
+                    Check(IsWpdAgentV3DisplayText(rows.back().text), id, "the liveHeld sentence is a displayed sentence of the pipe");
+                    Check(rows.size() <= kWpdAgentV3MaxRows, id, "the rows are within the limit");
+                }
+                if (state != nullptr) {
+                    Check(!state->cameras.empty() && std::ranges::all_of(state->cameras, [](const auto& camera) {
+                        return camera.state == WpdAgentCameraState::Stopped; }), id, "the cameras are stopped while the live is held");
+                }
+                ++states;
+                continue;
+            }
+
+            // A press: the ledger and the session judge it, and the answer is the Agent's bytes.
+            Check(parsed.request.press == Press::DismissResult, id, "the press is the dismiss");
+            WpdAgentV3PressLedger ledger;
+            bool refused = false;
+            if (const auto after = fields.find("after"); after != fields.end()) {
+                // A press id that was used: the press before it is judged first, with the same ledger.
+                for (const auto& prior_id : after->second.array) {
+                    const auto& prior = by_id.at(prior_id.string)->object;
+                    const auto prior_request = ParseWpdAgentV3Request(ReadFile(fixtures / prior.at("request").string), aliases, false, false, false, parts);
+                    Check(prior_request.ok, id, "the press before is read");
+                    bool prior_refused = false;
+                    Check(prior_request.ok && JudgeRecalibration(prior_request.request, ledger, aliases, std::nullopt, prior_refused) ==
+                        Compact(ReadFile(fixtures / prior.at("response").string)) && !prior_refused, id, "the press before is taken");
+                }
+            }
+            if (kind == "accept") {
+                ++press_accepts;
+                Check(JudgeRecalibration(parsed.request, ledger, aliases, std::nullopt, refused) == compact_answer && !refused, id,
+                    "the accepted press is judged to the bytes of the sample");
+                const auto* repeated = std::get_if<WpdAgentV3PressPayload>(&received.response.payload);
+                Check(received.response.success && result_code == "PressAccepted" && repeated != nullptr &&
+                    repeated->press == parsed.request.press && repeated->press_id == parsed.request.press_id &&
+                    repeated->dismiss_run_id == parsed.request.dismiss_run_id && repeated->camera_alias.empty(), id,
+                    "the acceptance repeats the press, the press id and the run");
+                continue;
+            }
+            ++press_refusals;
+            refused_results.insert(result_code);
+            Check(JudgeRecalibration(parsed.request, ledger, aliases, std::nullopt, refused) == compact_answer && refused, id,
+                "the refused press is judged to the bytes of the sample");
+            Check(!received.response.success && received.response.result_code == result_code && result_code != "PressNotAllowed", id,
+                "the refusal is read and is never PressNotAllowed");
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(states == 1U && press_accepts == 1U && press_refusals == 6U, "dismissResult sample counts",
+        std::to_string(states) + "/" + std::to_string(press_accepts) + "/" + std::to_string(press_refusals));
+    for (const char* needed : {"UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "PressAlreadySeen"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+}
+
 // The sentences of the hand adjustment of the result screen (#445), pinned as written: the Agent makes them with result_adjust_text and
 // the screen shows what it is given, so a change of a sentence is a change of these lines. Each is a displayed sentence of the pipe.
 void CheckResultAdjustSentences() {
@@ -6027,6 +6353,8 @@ int main(int argc, char** argv) {
         CheckResultRevision(fixtures, aliases);
         CheckResultAdjustSamples(index, fixtures, aliases);
         CheckResultAdjustSentences();
+        CheckResultDismissPress(fixtures, aliases);
+        CheckResultDismissSamples(index, fixtures, aliases);
         CheckResultPreviewOperation(aliases);
         CheckResultPreviewAnswer(fixtures, aliases);
         CheckResultPreviewSamples(index, fixtures, aliases);
