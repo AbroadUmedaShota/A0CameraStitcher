@@ -418,7 +418,7 @@ ADR-0050・ADR-0036決定2で改定（Accepted、#351）: いつもの撮影用�
 
 所有者の要望（2026-12-11、原文）: 「ちなみに、アプリの画面内に移ってる位置合わせとか水準器とか。水準器は良いとして、それ以外のって右カラム内に入れられない？　文字とかも極力減らして（例えば←左へ　とかは別に←　これだけでわかるんだよね）」
 
-この節は、撮影用アプリの2台の道（`--hardware-dual-wpd`）の撮影の画面（`IsWpdCaptureStageVisible` が真の画面）だけの物。最初の段（`WpdCompositeStage`、上の段2のステージの節）、1台の道、SIMULATEDの道は変えない。状態（2026-12-11）: 画面（`MainWindow.xaml`）・ViewModel（`WpdCaptureStageViewModel`）・試験（`tests/m3/OperatorShellTests/WpdCaptureStageContracts.RightColumn.cs`、入口 `--wpd-right-column`）は書いた。組み立てと試験の結果は未記入（※未検証。試験は最後に1回。結果は後で記入）。画面と実機では確かめていない（※要確認）。
+この節は、撮影用アプリの2台の道（`--hardware-dual-wpd`）の撮影の画面（`IsWpdCaptureStageVisible` が真の画面）だけの物。最初の段（`WpdCompositeStage`、上の段2のステージの節）、1台の道、SIMULATEDの道は変えない。状態（2026-12-11）: 画面（`MainWindow.xaml`）・ViewModel（`WpdCaptureStageViewModel`）・試験（`tests/m3/OperatorShellTests/WpdCaptureStageContracts.RightColumn.cs`、入口 `--wpd-right-column`）は書いた。組み立ては0エラー・0警告。試験は2026-12-11に1回流した（`A0CameraStitcher.M3.OperatorShellTests.exe --wpd-right-column` が `PASS`、窓を開く試験（`--wpd-capture-screen`）は2026-12-11に1回流して `exit=0`・`PASS`（`hardwareOperations=0`））。画面と実機では確かめていない（※要確認）。
 
 何を・どこへ:
 
@@ -555,7 +555,7 @@ ADR-0050・ADR-0036決定2で改定（Accepted、#351）: いつもの撮影用�
 
 #### 撮影結果の画面の間のライブ（#449）
 
-決まりはADR-0050の「所有者の要件と決定」の19、変更表の`FR-LV-002`の行の追記（#449）、`AGENTS.md`のADR-0050の項の(a)と操作の列。取り決め（押下 `DismissResult`・結果の行の種類 `liveHeld`）は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「結果の画面の間のライブ」。状態（2026-12-11）: 実装・組み立て・カメラなしの試験は済んだ（流した試験と結果は同じ節の状態の行）。窓を開く試験と実機は※未検証。
+決まりはADR-0050の「所有者の要件と決定」の19、変更表の`FR-LV-002`の行の追記（#449）、`AGENTS.md`のADR-0050の項の(a)と操作の列。取り決め（押下 `DismissResult`・結果の行の種類 `liveHeld`）は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「結果の画面の間のライブ」。状態（2026-12-11）: 実装・組み立て・カメラなしの試験は済んだ（流した試験と結果は同じ節の状態の行）。窓を開く試験（`--wpd-capture-screen`）は2026-12-11に1回流して `exit=0`・`PASS`（`hardwareOperations=0`）。実機は※未検証。
 
 - 何が変わるか: カメラの熱を抑えるため、撮影結果の画面が出ている間は2台ともライブを止めたままにする。撮り終えた時にライブを戻していた1回は、カメラ用プログラムが持ち、人が［撮り直す］で結果を片付けた時か、結果から［校正］を開いて校正を始めた時に送る。開発用プレビューは変えない。
 - 新しいボタンは無い。見た目も変えない。
@@ -569,7 +569,7 @@ ADR-0050・ADR-0036決定2で改定（Accepted、#351）: いつもの撮影用�
 
 #### 結果の片付けの確かめと、カメラ用プログラムの終わり（#451）
 
-点検（#450）のHIGH 4件の直し。所有者の言葉は「HIGHの4件から直していって」。決まりはADR-0050の「所有者の要件と決定」の20と`AGENTS.md`のADR-0050の項（どちらも所有者に見せてから入れた）。取り決め（任意の読み`readSendsEnded`）は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「撮影の画面の Agent の終わりと閉じ方」。状態（2026-12-11）: 実装済み（`450666ec`）。試験: 2026-12-11に、変えた所に当たる試験だけを1回流した。C#は `A0CameraStitcher.M3.FoundationTests.exe` が `Foundation tests: 250/250 passed.`、`A0CameraStitcher.M3.OperatorShellTests.exe` の `--wpd-result-put-away`・`--wpd-agent-restart`・`--wpd-close-when-sends-ended`・`--wpd-result-live-hold`・`--wpd-agent-lifecycle` がどれも `PASS`（`hardwareOperations=0`）。C++は `ctest -C Release -R` で1本ずつ流した14本（`wpd_camera_agent_protocol_v3_contracts`・`agent_stage3_session_contracts`・`wpd_camera_agent_source_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_session_behavior_contracts`・`wpd_camera_agent_dispatcher_contracts`・`wpd_camera_agent_fixes_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_capture_agreement_contracts`・`agent_stage4_session_contracts`・`agent_stage4_recalibration_contracts`・`agent_stage4_live_agreement_contracts`・`capture_stage_text_contracts`）がどれも `Passed`。窓を開く試験（`--wpd-capture-screen`）は※未検証。実機は※未検証（所有者が確かめる）。
+点検（#450）のHIGH 4件の直し。所有者の言葉は「HIGHの4件から直していって」。決まりはADR-0050の「所有者の要件と決定」の20と`AGENTS.md`のADR-0050の項（どちらも所有者に見せてから入れた）。取り決め（任意の読み`readSendsEnded`）は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「撮影の画面の Agent の終わりと閉じ方」。状態（2026-12-11）: 実装済み（`450666ec`）。試験: 2026-12-11に、変えた所に当たる試験だけを1回流した。C#は `A0CameraStitcher.M3.FoundationTests.exe` が `Foundation tests: 250/250 passed.`、`A0CameraStitcher.M3.OperatorShellTests.exe` の `--wpd-result-put-away`・`--wpd-agent-restart`・`--wpd-close-when-sends-ended`・`--wpd-result-live-hold`・`--wpd-agent-lifecycle` がどれも `PASS`（`hardwareOperations=0`）。C++は `ctest -C Release -R` で1本ずつ流した14本（`wpd_camera_agent_protocol_v3_contracts`・`agent_stage3_session_contracts`・`wpd_camera_agent_source_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_session_behavior_contracts`・`wpd_camera_agent_dispatcher_contracts`・`wpd_camera_agent_fixes_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_capture_agreement_contracts`・`agent_stage4_session_contracts`・`agent_stage4_recalibration_contracts`・`agent_stage4_live_agreement_contracts`・`capture_stage_text_contracts`）がどれも `Passed`。窓を開く試験（`--wpd-capture-screen`）も同じ日に1回流して `exit=0`・`PASS`（`hardwareOperations=0`）。実機は※未検証（所有者が確かめる）。
 
 下の文（T1・T2・T3・T6）は所有者が2026-12-11に認めた文で、実装の定数と同じ（T1・T2・T3は`src/m3/OperatorShell/ViewModels/WpdCaptureStageViewModel.cs`の`RetakeConfirmation`・`CloseConfirmation`・`AgentEndedReason`、T6は`src/m3/OperatorShell/Hardware/WpdCameraAgentLifecycle.cs`の`LifetimeEndedCause`・`LifetimeEndedAction`）。文を変える時は、実装とこの節と`docs/OPERATOR_GUIDE.md`の該当の所を一緒に直す。
 
