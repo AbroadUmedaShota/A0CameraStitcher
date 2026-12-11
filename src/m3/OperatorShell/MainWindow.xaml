@@ -13,9 +13,14 @@
         UseLayoutRounding="True"
         PreviewKeyDown="Window_PreviewKeyDown">
 
-    <!-- 撮影画面は 1920×1080 の固定キャンバスとして組み、ウィンドウ側では等比縮小だけを行う。
-         操作者ごとに画面サイズが違ってもレイアウトが崩れず、要素の相対位置が撮影手順の記憶と
-         一致し続けるため。縮小で生じる余白はマスク色で塗り、スクロールは発生させない。 -->
+    <!-- 撮影画面は 1920×1080 を基準のキャンバスとして組み、ウィンドウ側では等比の拡大縮小を行う。
+         キャンバスの大きさはウィンドウの縦横比に合わせて変える（RootCanvasSizing）。窓が 16:9 より横長なら高さ 1080 のまま
+         幅を、縦長なら幅 1920 のまま高さを広げるので、余白の帯は出ず、広がった分は * の列・行（ステージ・映像の場所）が受け取る。
+         文字とボタンの大きさは窓の短いほうの辺に合わせて従来どおり縮む。16:9 ちょうどなら 1920×1080 のまま。
+         キャンバスの大きさは整数に丸めるので、等比で合わせた後に 1 単位に満たない端数（画面上で 1〜2 画素まで）が片方の辺に残る事がある。
+         外側の Grid（CanvasHost）はキャンバスと同じ WindowBrush で塗り、その端数が別の色の線として見えないようにする。
+         ウィンドウが縦横比の上限・下限（RootCanvasSizing）を超えた時の残りも同じ色になる。スクロールは発生させない。
+         大きさの更新は外側の Grid（CanvasHost）の実寸の変化で行う（MainWindow.xaml.cs の FitRootCanvas）。 -->
     <WindowChrome.WindowChrome>
         <!-- CaptionHeight=0: タイトルバーはキャンバス内にあり縮小率で実高が変わるため、
              物理座標で効く OS のキャプション判定は使わず、ドラッグを自前で処理する。 -->
@@ -68,8 +73,9 @@
     </Window.Resources>
 
 
-    <Grid Background="{StaticResource DesktopBrush}">
+    <Grid x:Name="CanvasHost" Background="{StaticResource WindowBrush}" SizeChanged="CanvasHost_SizeChanged">
         <Viewbox Stretch="Uniform">
+            <!-- Width/Height はまだ大きさが分からない間の基準値。CanvasHost の実寸が決まるたびに FitRootCanvas が入れ直す。 -->
             <Grid x:Name="RootCanvas" Width="1920" Height="1080" Background="{StaticResource WindowBrush}"
                   TextElement.Foreground="{StaticResource TextPrimaryBrush}">
                 <Grid.RowDefinitions>

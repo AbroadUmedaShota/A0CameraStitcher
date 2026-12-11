@@ -257,6 +257,7 @@ public partial class MainWindow : Window
             }
             Loaded += OnLoaded;
             SourceInitialized += OnSourceInitialized;
+            DpiChanged += (_, _) => FitRootCanvas();
             Closing += OnClosing;
             // Start last: a later constructor failure must not leave an observation endpoint alive.
             // Observation only: reads the same UI gates on the Dispatcher and never dispatches commands.
@@ -776,7 +777,27 @@ public partial class MainWindow : Window
 
     private void ExitMenuItem_Click(object sender, RoutedEventArgs eventArgs) => Close();
 
-    // タイトルバーは 1920×1080 キャンバスの中にあり、ウィンドウ縮小率に応じて実際の高さが変わる。
+    private void CanvasHost_SizeChanged(object sender, SizeChangedEventArgs eventArgs) => FitRootCanvas();
+
+    // The canvas takes the aspect ratio of the room the window gives it (the actual size of the host of the Viewbox, so a maximized window
+    // that the frame makes a few pixels larger or smaller than the screen is followed as it is laid out). The scale of the Viewbox then
+    // fills the host on both axes and no band is left. A change too small to see is not applied, so that a size that only differs by
+    // the noise of a DPI conversion does not lay the window out again.
+    private void FitRootCanvas()
+    {
+        var size = RootCanvasSizing.For(CanvasHost.ActualWidth, CanvasHost.ActualHeight);
+        if (Math.Abs(RootCanvas.Width - size.Width) > 1e-6)
+        {
+            RootCanvas.Width = size.Width;
+        }
+
+        if (Math.Abs(RootCanvas.Height - size.Height) > 1e-6)
+        {
+            RootCanvas.Height = size.Height;
+        }
+    }
+
+    // タイトルバーは基準 1920×1080 のキャンバスの中にあり、ウィンドウの拡大縮小率に応じて実際の高さが変わる。
     // OS の caption 判定（WindowChrome.CaptionHeight）は物理座標で効くため実領域とずれる。
     // そこで CaptionHeight=0 とし、移動・最大化の操作をここで受ける。
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)

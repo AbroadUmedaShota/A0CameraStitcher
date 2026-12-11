@@ -127,6 +127,20 @@ if (args is ["--wpd-composite-screen-shot", _])
         return 1;
     }
 }
+if (args is ["--root-canvas-sizing"])
+{
+    try
+    {
+        WpdCaptureStageContracts.RunRootCanvasSizing();
+        Console.WriteLine("PASS the root canvas size follows the shape of the window (pure function, no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the root canvas size: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-capture-screen"])
 {
     try
