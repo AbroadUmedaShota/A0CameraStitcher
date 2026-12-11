@@ -187,10 +187,16 @@ internal static partial class WpdCaptureStageContracts
     {
         var canvas = (Grid)window.FindName("RootCanvas");
         var stageArea = (Grid)window.FindName("StageDisplayArea");
-        var cell = VisualDescendants<Viewbox>(window).Single(viewbox => ReferenceEquals(viewbox.Child, picture));
+        // The place of the live picture is the cell of the grid that holds the picture's scaler (the star row and the star column). The scaler
+        // itself is only as large as the picture it shows: a picture that the width limits does not grow with the height of its place.
+        var scaler = VisualDescendants<Viewbox>(window).Single(viewbox => ReferenceEquals(viewbox.Child, picture));
+        var place = (Grid)VisualTreeHelper.GetParent(scaler);
+        var row = place.RowDefinitions[Grid.GetRow(scaler)];
+        var column = place.ColumnDefinitions[Grid.GetColumn(scaler)];
+        Check.True(row.Height.IsStar && column.Width.IsStar, "The live picture sits in the star row and the star column of its grid.");
         var side = AncestorOf<ScrollViewer>((DependencyObject)window.FindName("WpdCaptureStage_AutoAdjust"));
         return new WindowFillMeasure(canvas.ActualWidth, canvas.ActualHeight, stageArea.ActualWidth, stageArea.ActualHeight,
-            cell.ActualWidth, cell.ActualHeight, side.ActualWidth);
+            column.ActualWidth, row.ActualHeight, side.ActualWidth);
     }
 
     private static T AncestorOf<T>(DependencyObject element) where T : DependencyObject
