@@ -1181,17 +1181,23 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品�
 
 パイプの受け口は、答えを書いた後に相手の受け取りの印（ACK）が来ないと、今まで Agent を終わらせていた（終了コード 3。終わり方は `PipeCut`。ACK を待つのは 1 秒で、`docs/HARDWARE_CAMERA_AGENT_V1.md` のとおり）。PC が重い瞬間などで `state` の読みの ACK が 1 秒遅れただけでも終わる事が点検（#450）で見つかった。v3 の Agent だけ、読みの答えについて次の取り決めにする。
 
-- 押下でない依頼（`hello`・`state`・`frame` など、押下以外のすべて）の答えが受け取られなかった時は、Agent を終わらせずに続ける。続けて失った答えが 5 回目で終わる（4 回まで続ける。定数 `kWpdAgentV3LostReadAnswersTolerated`。画面が 5 回続けて読めないと「Agent が終わった」と出す数と揃えた。※仮の値）。答えが受け取られたら数は 0 に戻る。依頼を読み切る前に切れた場合は、数を変えない
+- 押下でない依頼（`hello`・`state`・`frame` など、押下以外のすべて）の答えが受け取られなかった時は、Agent を終わらせずに続ける。続けて失った答えが 5 回目で終わる（4 回まで続ける。定数 `kWpdAgentV3LostReadAnswersTolerated`。画面が状態を 5 回続けて読めないと知らせ「カメラ用のプログラムと連絡が取れません。映像の表示は止めました。カメラが止まったかは確かめていません」（`WpdLiveStageText.AlertAgentGone`）を出す数と揃えた。※仮の値）。答えが受け取られたら数は 0 に戻る。依頼を読み切る前に切れた場合は、数を変えない
 - 押下の答えが受け取られなかった時は、今どおり終わる。相手は押下が行われたかを知れず、画面は同じ押下を送り直さないため
 - 読めなかった依頼（断りを返すだけで何もしない）は押下に数えない。依頼を読む前に例外が出た時は押下に数える（安全側）
 - 失った答えがあるたびに、固定の 1 行 `agent_answer_lost=<連続の数> serving=<0 か 1>` を書く（道・識別子は入らない）
 - ループは Agent の dispatcher が判断の入り口（`KeepServingAfterLostAnswer`）を持つ時だけ続ける。持たない受け口（1 台の Agent・2 台の束ねの Agent・v2）は今と同じに終わる。ACK を待つ 1 秒・`serve_once`・親が終わった時に閉じる事・閉じを確かめられなかった時に預かりの印を残す事（強制終了しない）は変えない
-- 窓を閉じる時（M-3）に画面が飛んでいる読みを取り消すと、その答えは渡せないが、Agent は終わらずに続け、今の閉じ方（撮影が終わるのを待つ）に乗る。Agent 側に別の変更は無い。画面には「閉じる時に飛んでいる依頼を取り消さず、終わりを待ってから今の閉じ方に進む」（押下を取り消すと Agent は終わる）を頼む。この頼みは C# の担当の分で、この票の C++ には含まれない
-- ※要確認: 読みに見えて副作用のある操作が無いか（`cameraSettings`・`calibration` は状態を返すだけに見える）。V1 の文書の「ACK が無ければ終了コード 3」は 1 台の Agent の取り決めで、そのまま（この文書の v3 の読みだけが例外）。実機は※未検証
+- 窓を閉じる時（M-3）に画面が飛んでいる読みを取り消すと、その答えは渡せないが、Agent は終わらずに続け、今の閉じ方（撮影が終わるのを待つ）に乗る。Agent 側に別の変更は無い。画面の側は、同じ票（#453）で「閉じる時に飛んでいる依頼を取り消さず、答えを受け取ってから今の閉じ方に進む」形にした（押下を取り消すと Agent は終わる）。撮影用アプリの `WpdCaptureStageViewModel.PollOnceAsync` は、状態の読みの要求に、窓を閉じる時（`Close()`）にだけ取り消される札を使う。読みの輪の札は、鍵の待ちと読みの間の待ちだけを終わらせる（`docs/OPERATOR_UI_SPEC.md` の「閉じる時に、飛んでいる読みを取り消さない（M-3の画面の側）」）
+- ※要確認: 読みに見えて副作用のある操作が無いか（`cameraSettings`・`calibration` は状態を返すだけに見える）。2026-12-11 の読み（`wpd_camera_agent_v3_dispatcher.hpp` の `Answer` の分岐を読んだ範囲）では、押下（`press`）以外の操作はすべて状態を返すだけだった。分岐が呼ぶ session の各関数の中は、この読みの範囲に入っていない。V1 の文書の「ACK が無ければ終了コード 3」は 1 台の Agent の取り決めで、そのまま（この文書の v3 の読みだけが例外）。実機は※未検証
 
 #### #453 の 1 本目の直し（点検 #450 の残り。取り決めは変えない）
 
-状態（2026-12-11 の夜）: 書いた（※未検証。組み立て・試験は未実行）。画面の文も決まりも変えない直しだけ。session・作り直しの試験の分は、別の担当が同じ夜に書いていて、この表はその行を設計に従って先に書いた（書き終わりは組み立ての前に確かめる。※要確認）。
+状態（2026-12-11）: 書いて、組み立ては通った（カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と下の表の試験のプログラム。エラー 0）。画面の文も決まりも変えない直しだけ。実機は※未検証。
+
+試験は 2026-12-11 に 1 本ずつ流した（`ctest --test-dir <試験の組み立て先> -C Release -R "^<名前>$" --output-on-failure`）。
+
+- 1 回目で `Passed`: `wpd_camera_agent_protocol_v3_contracts`（2.78 秒）・`agent_stage3_session_contracts`（3.42 秒）・`agent_stage3_capture_contracts`（37.28 秒）・`agent_stage3_fixture_agreement_contracts`（4.52 秒）・`agent_stage3_capture_agreement_contracts`（323.54 秒）。表の外であわせて流した `dual_hardware_camera_agent_pipe_contracts`・`hardware_camera_agent_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_source_contracts`・`agent_stage4_live_agreement_contracts` も `Passed`
+- `agent_stage2_host_contracts` は 1 回目 `Failed`（3,467 の検査のうち 1 つ）。`wpd_camera_agent_main.cpp` の `AgentCompositeJpegOnLaneThread(` の数を 1 と決めた検査が古かった。#446 から、つないだ映像と結果の下見の 2 か所で使っている。#453 の変更が原因ではない。検査を「2 か所を名指しして合計 2」に直し、この 1 本だけ流し直して `Passed`（35.81 秒）
+- `wpd_camera_agent_dispatcher_contracts` は 1 回目と 2 回目が `Failed`（`four refusals counted`）。4 人目の知らない相手だけ「つないですぐ切る」書き方で、Agent が接続を受け取る前に切れると Agent はその相手を見ないので数えない。どちらが速いかで決まる検査だった。#453 の前（`857d76cc`）の試験のプログラムでは 2 回 `Passed`、#453 の後は 2 回 `Failed`。知らない相手を落とす道のコードは #453 で変えていない。4 人目も先の 3 人と同じく落とされるまでつないだままにし、この 1 本だけ 2 回流し直して 2 回 `Passed`（28.08 秒・37.12 秒）。検査（4 回数える事）は変えていない
 
 | 件 | 直した事 | 試験（ctest） |
 | --- | --- | --- |
