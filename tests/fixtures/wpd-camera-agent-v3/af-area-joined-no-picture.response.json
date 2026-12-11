@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8301",
+  "success": true,
+  "resultCode": "AfAreaJoined",
+  "payload": {
+    "frameNumber": 0,
+    "placementSerial": 0,
+    "frameWidth": 0,
+    "frameHeight": 0,
+    "click": {
+      "allowed": false,
+      "reason": "Placeholder reason for a picture that is not there yet"
+    },
+    "focus": {
+      "allowed": false,
+      "reason": "Placeholder reason for a picture that is not there yet"
+    },
+    "line": "",
+    "requested": null,
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "reported": null,
+        "focusMark": null,
+        "line": "",
+        "reason": ""
+      },
+      {
+        "alias": "CAM-B",
+        "reported": null,
+        "focusMark": null,
+        "line": "",
+        "reason": ""
+      }
+    ]
+  }
+}

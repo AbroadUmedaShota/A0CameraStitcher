@@ -6,11 +6,8 @@
 // D810WritePlan that the controller (wpd_settings_write.hpp) confirms and runs. The plan is the only thing that
 // reaches a gate: the draft, the panel and the picks hold no authority of their own.
 //
-// Only targets built with A0_ENABLE_WPD_SETTINGS_WRITE (the CMake option A0_BUILD_WPD_SETTINGS_WRITE, OFF by
-// default, and the contract tests) can include this header, for the reason given in d810_settings_choice.hpp.
-#if !defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#error "d810_settings_plan_chosen.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
-#endif
+// No conditional compilation: the development preview reaches it only through its entry
+// (wpd_settings_write_preview_entry.hpp), for the reason given in d810_settings_choice.hpp.
 #include "a0/phase0/experimental/d810_settings_choice.hpp"
 #include <algorithm>
 #include <string>

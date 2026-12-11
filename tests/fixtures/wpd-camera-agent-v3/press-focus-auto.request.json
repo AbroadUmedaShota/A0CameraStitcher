@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "focus-1",
+  "operation": "press",
+  "payload": {
+    "press": "AutoFocus",
+    "pressId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cameraAlias": "CAM-A"
+  }
+}

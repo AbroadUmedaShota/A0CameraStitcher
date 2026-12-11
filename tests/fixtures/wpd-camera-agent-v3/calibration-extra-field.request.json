@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0911",
+  "operation": "calibration",
+  "payload": {
+    "cameraAlias": "CAM-B"
+  }
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include "a0/phase0/experimental/capture_hold_signals.hpp"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace a0::phase0::experimental {
 struct VerifiedStillOriginal {
@@ -20,16 +22,19 @@ struct VerifiedStillOriginal {
     // session waited for the completion notice before Close (#430). The body may still hold an
     // image that nothing in this transaction retrieved.
     bool late_object_event{};
+    bool published{};
+    CaptureHoldSignals holds{.notification_read_complete=true};
 };
 // Why a body's read-only preflight stopped (#430). The first seven kinds are the camera's own
 // state (a notice it still held, a capture setting, readiness, focus): the camera answered and
 // the session closed. The last four are not: identity, transport, Close and the deadline or a
 // stop request say nothing certain about the body.
-enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop};
+enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop};
 inline bool StillPreflightIsBodyState(StillPreflightKind kind){
     switch(kind){
     case StillPreflightKind::Event:case StillPreflightKind::LiveViewOn:case StillPreflightKind::Quality:case StillPreflightKind::Size:
-    case StillPreflightKind::NotSettled:case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:return true;
+    case StillPreflightKind::RecordingMedia:case StillPreflightKind::NotSettled:
+    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:return true;
     default:return false;
     }
 }
@@ -39,6 +44,7 @@ inline const char* StillPreflightKindText(StillPreflightKind kind){
     case StillPreflightKind::LiveViewOn:return "live_view_on";
     case StillPreflightKind::Quality:return "quality";
     case StillPreflightKind::Size:return "size";
+    case StillPreflightKind::RecordingMedia:return "recording_media";
     case StillPreflightKind::NotSettled:return "not_settled";
     case StillPreflightKind::NotReady:return "not_ready";
     case StillPreflightKind::OutOfFocus:return "out_of_focus";
@@ -53,6 +59,7 @@ struct VerifiedStillPreflight {
     bool ready{},closed{};std::string error;bool out_of_focus{};
     // Why it stopped, and the notice code when an event stopped it. Set only on a refusal.
     StillPreflightKind kind{};std::optional<std::uint16_t> event_code;
+    CaptureHoldSignals holds{.notification_read_complete=true};
 };
 struct VerifiedStillPair {
     std::array<VerifiedStillOriginal,2> originals;bool complete{};std::string error;bool out_of_focus{},preflight_complete{};
@@ -67,6 +74,8 @@ struct VerifiedStillPair {
     // Dispatch of B minus dispatch of A, whole milliseconds. Set only when both
     // shutters were dispatched (#389).
     std::optional<long long> shutter_gap_ms;
+    bool published{};
+    std::array<CaptureHoldSignals,2> holds;
 };
 // A body opened for exposure whose capture state was rechecked. `ready` false
 // means no shutter may be sent to either body.
@@ -118,20 +127,42 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
     const auto name=[](int i){return i==0?"CAM-A":"CAM-B";};
     const auto may_start=[&]{return admission() && Clock::now()<deadline;};
     const auto log=[&](const std::string& line){if(steps.log)steps.log(line);};
+    const auto finished=[&]{
+        result.published=result.originals[0].published && result.originals[1].published;
+        for(int i=0;i<2;++i){
+            const auto& preflight=result.preflight[i].holds;
+            const auto& original=result.originals[i];
+            const auto& capture=original.holds;
+            auto& facts=result.holds[i];
+            facts.alias=name(i);
+            facts.shutter_not_sent=!result.shutter_dispatched[i];
+            facts.original_published_and_verified=original.published;
+            facts.notification_read_complete=preflight.notification_read_complete &&
+                capture.notification_read_complete;
+            facts.authorized_import_incomplete=capture.authorized_import_incomplete && !original.published;
+            facts.shutter_uncertain=facts.shutter_uncertain || capture.shutter_uncertain;
+            facts.object_after_failure=capture.object_after_failure;
+            facts.additional_unattributed_object=capture.additional_unattributed_object;
+            facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
+            facts.card_image=preflight.card_image || capture.card_image;
+        }
+        return std::move(result);
+    };
     // #430: when A's preflight stops for the camera's own state and A's Close is confirmed, B is
     // checked and closed too, so one press reads what both bodies still hold. No exposure either
     // way. Anything else about A (identity, transport, Close, deadline, stop) leaves B unopened.
     std::string refusals;
     for(int i=0;i<2;++i){
         if(!may_start()){
-            if(refusals.empty()){result.error="pair preflight deadline/admission";return result;}
+            if(refusals.empty()){result.error="pair preflight deadline/admission";return finished();}
             break;
         }
         VerifiedStillPreflight status;
         try{status=steps.preflight(i,deadline);}
         catch(const std::exception& error){
-            if(refusals.empty()){result.error=error.what();return result;}
             status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
+            status.holds.notification_read_complete=false;
+            if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;
         if(!status.ready || !status.closed){
@@ -148,7 +179,7 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         };
         log("pair_preflight_result a="+token(0)+" b="+token(1)+" a_kind="+StillPreflightKindText(result.preflight[0].kind)+" b_kind="+StillPreflightKindText(result.preflight[1].kind)+
             " a_code="+code(0)+" b_code="+code(1)+" shutter_commands=0");
-        result.error=refusals;return result;
+        result.error=refusals;return finished();
     }
     result.preflight_complete=true;
     std::array<bool,2> opened{};
@@ -164,22 +195,23 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         }
     };
     for(int i=0;i<2;++i){
-        if(!may_start()){result.error="pair shutter deadline/admission";close_all();return result;}
+        if(!may_start()){result.error="pair shutter deadline/admission";close_all();return finished();}
         opened[i]=true;
         StillPairPrepared prepared;
         try{prepared=steps.prepare(i,deadline);}catch(const std::exception& error){prepared.ready=false;prepared.error=error.what();}
         if(!prepared.ready){
             result.out_of_focus=prepared.out_of_focus;
             result.error=std::string(name(i))+" exposure preflight: "+(prepared.error.empty()?"not ready":prepared.error);
-            close_all();return result;
+            close_all();return finished();
         }
     }
-    if(!may_start()){result.error="pair shutter deadline/admission";close_all();return result;}
+    if(!may_start()){result.error="pair shutter deadline/admission";close_all();return finished();}
     const auto send=[&](int i){
         StillShutterOutcome outcome;
         try{outcome=steps.shutter(i);}
         catch(const std::exception& error){outcome.state=StillShutterState::Uncertain;outcome.error=error.what();}
         result.shutter_dispatched[i]=outcome.state!=StillShutterState::NotSent;
+        result.holds[i].shutter_uncertain=outcome.state==StillShutterState::Uncertain;
         return outcome;
     };
     std::array<StillShutterOutcome,2> shutters;
@@ -198,7 +230,7 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         auto& original=result.originals[i];
         if(shutters[i].state==StillShutterState::Sent){
             try{original=steps.collect(i);}
-            catch(const std::exception& error){original=VerifiedStillOriginal{};original.error=error.what();}
+            catch(const std::exception& error){original=VerifiedStillOriginal{};original.error=error.what();original.holds.notification_read_complete=false;}
         }else{
             if(shutters[i].state==StillShutterState::Uncertain){try{steps.rescue(i);}catch(...){}}
             original.error=shutters[i].error.empty()?std::string(name(i))+" shutter not completed":shutters[i].error;
@@ -211,10 +243,143 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         if(!original.success || !original.closed || original.path.empty() || !original.bytes || original.sha256.size()!=64 ||
             original.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos){
             result.out_of_focus=original.out_of_focus;
-            result.error=original.error.empty()?"pair original not fully verified and closed":original.error;return result;
+            result.error=original.error.empty()?"pair original not fully verified and closed":original.error;return finished();
         }
     }
-    if(!admission() || Clock::now()>=deadline){result.error="pair completed after deadline/admission";return result;}
-    result.complete=true;return result;
+    if(!admission() || Clock::now()>=deadline){result.error="pair completed after deadline/admission";return finished();}
+    result.complete=true;return finished();
+}
+// The saved original is whole: imported, hashed and closed.
+[[nodiscard]] inline bool StillOriginalVerifiedAndClosed(const VerifiedStillOriginal& original){
+    return original.success && original.closed && !original.path.empty() && original.bytes && original.sha256.size()==64 &&
+        original.sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
+}
+// One transaction for one body (the one-camera capture, #351): `target` is 0 for CAM-A or 1 for CAM-B. It runs the same steps in the
+// same order as CaptureStillPairShutterFirstOnce, with one difference: only the target is exposed.
+//   preflight+Close A, preflight+Close B          (both bodies are read whichever is the target; a refusal stops both, and B is
+//                                                  still checked after a camera-state refusal of A: #430)
+//   open the target and recheck it                (still no exposure; the other body is not opened again)
+//   shutter target                                (once)
+//   import+save target, close it
+// The other body gets its read-only preflight and nothing else: no prepare, shutter, collect, rescue or close is called for it, its
+// hold facts say `shutter_not_sent` and carry what its preflight read, and its original stays empty. No shutter is ever resent, no old or
+// other image is substituted, and nothing starts after the deadline. A stop request prevents a shutter that has not been dispatched; the
+// import of a dispatched one continues.
+// Reading the result: `complete` and `published` say a PAIR (both originals verified, closed and published) and are always false here, so
+// a reader written for the pair never takes this result for one. The target is read from `originals[target]` and `holds[target]`
+// (`original_published_and_verified`), or with StillOneShutterTargetCaptured for "the target was exposed, imported and closed". The other
+// body's `originals[other]` stays empty (`closed` false too: it was never opened) and its `holds[other]` carry what its preflight read;
+// whether its preflight closed is `preflight[other].closed`. `shutter_dispatched` holds the target only; `shutter_gap_ms` stays empty.
+// `steps.shutter` is called at most once, with the target, and that call is always the first and only shutter of the transaction.
+// `error` is empty exactly when the target was captured. An invalid target calls no step.
+inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,int target,const std::function<bool()>& admission,
+    std::chrono::steady_clock::time_point deadline){
+    using Clock=std::chrono::steady_clock;
+    VerifiedStillPair result;
+    const auto name=[](int i){return i==0?"CAM-A":"CAM-B";};
+    const auto may_start=[&]{return admission() && Clock::now()<deadline;};
+    const auto log=[&](const std::string& line){if(steps.log)steps.log(line);};
+    const auto finished=[&]{
+        for(int i=0;i<2;++i){
+            const auto& preflight=result.preflight[i].holds;
+            const auto& original=result.originals[i];
+            const auto& capture=original.holds;
+            auto& facts=result.holds[i];
+            facts.alias=name(i);
+            facts.shutter_not_sent=!result.shutter_dispatched[i];
+            facts.original_published_and_verified=original.published;
+            facts.notification_read_complete=preflight.notification_read_complete &&
+                capture.notification_read_complete;
+            facts.authorized_import_incomplete=capture.authorized_import_incomplete && !original.published;
+            facts.shutter_uncertain=facts.shutter_uncertain || capture.shutter_uncertain;
+            facts.object_after_failure=capture.object_after_failure;
+            facts.additional_unattributed_object=capture.additional_unattributed_object;
+            facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
+            facts.card_image=preflight.card_image || capture.card_image;
+        }
+        return std::move(result);
+    };
+    if(target!=0 && target!=1){result.error="one-camera target is not a registered body";return finished();}
+    // The preflight of both bodies: the same reading, the same stops and the same log line as the pair's (#430).
+    std::string refusals;
+    for(int i=0;i<2;++i){
+        if(!may_start()){
+            if(refusals.empty()){result.error="one-camera preflight deadline/admission";return finished();}
+            break;
+        }
+        VerifiedStillPreflight status;
+        try{status=steps.preflight(i,deadline);}
+        catch(const std::exception& error){
+            status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
+            status.holds.notification_read_complete=false;
+            if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
+        }
+        result.preflight[i]=status;result.preflight_checked[i]=true;
+        if(!status.ready || !status.closed){
+            result.out_of_focus=result.out_of_focus || status.out_of_focus;
+            refusals+=std::string(refusals.empty()?"":"; ")+name(i)+" preflight: "+(status.error.empty()?"readiness/close unconfirmed":status.error);
+            if(i==0 && !(status.closed && StillPreflightIsBodyState(status.kind)))break;
+        }
+    }
+    if(!refusals.empty()){
+        const auto token=[&](int i)->std::string{return !result.preflight_checked[i]?"not_checked":(result.preflight[i].ready && result.preflight[i].closed)?"ready":"refused";};
+        const auto code=[&](int i)->std::string{
+            if(!result.preflight[i].event_code)return "none";
+            char text[8]{};std::snprintf(text,sizeof text,"0x%04x",static_cast<unsigned>(*result.preflight[i].event_code));return text;
+        };
+        log("pair_preflight_result a="+token(0)+" b="+token(1)+" a_kind="+StillPreflightKindText(result.preflight[0].kind)+" b_kind="+StillPreflightKindText(result.preflight[1].kind)+
+            " a_code="+code(0)+" b_code="+code(1)+" shutter_commands=0");
+        result.error=refusals;return finished();
+    }
+    result.preflight_complete=true;
+    bool opened=false;
+    const auto close_target=[&]{
+        if(!opened)return;
+        auto& original=result.originals[target];
+        try{steps.close(target,original);}
+        catch(const std::exception& error){
+            original.success=false;original.closed=false;
+            original.error+=std::string(original.error.empty()?"":"; ")+"session close failed: "+error.what();
+        }
+    };
+    if(!may_start()){result.error="one-camera shutter deadline/admission";return finished();}
+    opened=true;
+    StillPairPrepared prepared;
+    try{prepared=steps.prepare(target,deadline);}catch(const std::exception& error){prepared.ready=false;prepared.error=error.what();}
+    if(!prepared.ready){
+        result.out_of_focus=prepared.out_of_focus;
+        result.error=std::string(name(target))+" exposure preflight: "+(prepared.error.empty()?"not ready":prepared.error);
+        close_target();return finished();
+    }
+    if(!may_start()){result.error="one-camera shutter deadline/admission";close_target();return finished();}
+    StillShutterOutcome shutter;
+    try{shutter=steps.shutter(target);}
+    catch(const std::exception& error){shutter.state=StillShutterState::Uncertain;shutter.error=error.what();}
+    result.shutter_dispatched[target]=shutter.state!=StillShutterState::NotSent;
+    result.holds[target].shutter_uncertain=shutter.state==StillShutterState::Uncertain;
+    log(std::string("one_shutter target=")+name(target)+" dispatched="+(result.shutter_dispatched[target]?"1":"0"));
+    auto& original=result.originals[target];
+    if(shutter.state==StillShutterState::Sent){
+        try{original=steps.collect(target);}
+        catch(const std::exception& error){original=VerifiedStillOriginal{};original.error=error.what();original.holds.notification_read_complete=false;}
+    }else{
+        if(shutter.state==StillShutterState::Uncertain){try{steps.rescue(target);}catch(...){}}
+        original.error=shutter.error.empty()?std::string(name(target))+" shutter not completed":shutter.error;
+    }
+    original.out_of_focus=original.out_of_focus || shutter.out_of_focus;
+    close_target();
+    if(!StillOriginalVerifiedAndClosed(original)){
+        result.out_of_focus=original.out_of_focus;
+        result.error=original.error.empty()?"one-camera original not fully verified and closed":original.error;return finished();
+    }
+    if(!admission() || Clock::now()>=deadline){result.error="one-camera completed after deadline/admission";return finished();}
+    // The target is captured; `complete` and `published` stay false because they say a pair (see the contract above).
+    return finished();
+}
+// Whether the result of CaptureStillOneShutterOnce says the target was exposed, imported and closed in time: no error, and the target's
+// original verified and closed. It is the one-camera reading of what `complete` is for the pair. It does not say the original was
+// published: that is `originals[target].published` (and `holds[target].original_published_and_verified`).
+[[nodiscard]] inline bool StillOneShutterTargetCaptured(const VerifiedStillPair& result,int target){
+    return (target==0 || target==1) && result.error.empty() && StillOriginalVerifiedAndClosed(result.originals[target]);
 }
 }

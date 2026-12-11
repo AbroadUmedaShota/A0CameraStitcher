@@ -82,6 +82,13 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v2\**\*"
           Link="fixtures\wpd-camera-agent-v2\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\wpd-camera-agent-v3\*.response.json"
+          Link="fixtures\wpd-camera-agent-v3\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The input table of the click-to-JPEG-pixel conversion, read by this project's tests and by the C++ test preview_af_point_tests (#351, #426). -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\fixtures\live-af-area\*.json"
+          Link="fixtures\live-af-area\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

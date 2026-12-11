@@ -273,6 +273,45 @@ struct OldWindowHand {
         LogLiveHandPressesDropped("capture",hand_queued_presses);
         hand_queued={};hand_queued_presses=0;hand_run_waits=false;hand_stale_retries=0;
     }
+    // The button "back to automatic" as the window had it before it called the lane: the same statements over the screen of the test.
+    void PressReturnToAutomatic(){
+        if(!screen.runtime){screen.Log("C ui_live_return_to_automatic result=no-session quality_accepted=0");return;}
+        if(LiveHandBusy() || hand_queued_presses){
+            LiveHandLog("C ui_live_return_to_automatic result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" quality_accepted=0");
+            if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
+            return;
+        }
+        const auto before=screen.runtime->Status();
+        const auto result=screen.runtime->ReturnToAutomatic(screen.drawn,!screen.stopping && !screen.closing);
+        LiveHandLog(std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(result.outcome))+" quality_accepted=0");
+        const bool returning=before.placement.hand_wanted && before.placement.hand_wanted->IsZero();
+        const bool photo_waiting=before.placement.photo_corrected_wanted.has_value();
+        SetLiveNotice(LiveReturnToAutomaticText(result,photo_waiting,returning,before.bake_failed),
+            result.outcome==LiveHandOutcome::accepted || (result.outcome==LiveHandOutcome::refused_not_drawn && !before.bake_failed));
+    }
+    // The button "自動調整" as the window had it before it called the lane (AskLiveEstimate at 4475cefd): the same statements over the screen of the test.
+    bool AskLiveEstimate(const std::shared_ptr<const FixedPreviewPlan>& drawn){
+        if(!screen.runtime || !screen.runtime->Enabled())return false;
+        {
+            const auto status=screen.runtime->Status();
+            if(status.placement.photo_corrected_wanted){
+                LiveHandLog("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0");
+                SetLiveNotice(LiveEstimateRefusedByPhotoCorrectionText(),true);
+                return true;
+            }
+            const bool awaiting_draw=(status.placement.hand_wanted.has_value() || (hand_undrawn && !screen.runtime->DrawnWithPlacement(drawn))) && !status.bake_failed;
+            if((LiveHandBusy() || hand_queued_presses || awaiting_draw) && !status.placement.capturing){
+                LiveHandLog("C ui_live_estimate_requested=1 result=hand-busy presses_waiting="+std::to_string(hand_queued_presses)+" awaiting_draw="+(awaiting_draw?"1":"0")+" quality_accepted=0");
+                if(live_notice!=LiveEstimateRefusedByHandText())SetLiveNotice(LiveEstimateRefusedByHandText());
+                return true;
+            }
+        }
+        const auto result=screen.runtime->RequestEstimate(LiveEstimateAsk::button);
+        LiveHandLog(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
+        if(result!=LiveAskResult::busy)SetLiveNotice(LiveEstimateRefusedText(result));
+        if(result==LiveAskResult::accepted)hand_undrawn=false;
+        return true;
+    }
 };
 
 }

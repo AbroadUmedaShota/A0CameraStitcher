@@ -5,7 +5,7 @@
 //
 // The core has no send port of its own. Dispatch is final and hands the request to Derived::Send, and the derived camera writes that
 // one function with its own checks. The core has no default for anything the derived camera decides: Send, IdentityMapPath,
-// RunCleanupOnly, BetweenFrames, OnTransferFailed, OnFrame, OnFirstFrameLocked, OnFrameStored, OnLoopEnd and OnWorkerEnd are called on
+// RunCleanupOnly, BetweenFrames, OnTransferFailed, OnTransferEnded, OnFrame, OnFirstFrameLocked, OnFrameStored, OnLoopEnd and OnWorkerEnd are called on
 // the derived type, so a camera that does not write one of them does not compile. The core names no environment variable and no
 // identity map location: the camera gives it through IdentityMapPath, and DiscoverRegistered takes it as an argument.
 //
@@ -284,6 +284,7 @@ struct LiveCameraCore:WpdLiveViewCommandChannel {
                         Self().OnTransferFailed(result);
                         throw std::runtime_error("frame transfer failed");
                     }
+                    Self().OnTransferEnded(); // the END of this frame was confirmed; the decode below sends nothing
                     if(stopping)break; // Transfer was drained, do not publish a stopped frame.
                     auto next=Decode(factory.Get(),D810PreviewJpeg(result.payload));
                     const auto next_level=D810PreviewLevel(result.payload);

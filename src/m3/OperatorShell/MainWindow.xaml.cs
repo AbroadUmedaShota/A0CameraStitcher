@@ -1,13 +1,16 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using Microsoft.Win32;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using A0CameraStitcher.M3.Foundation;
 using A0CameraStitcher.M3.Foundation.DualCamera;
+using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.Foundation.OperatorStatus;
 using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.Simulated;
@@ -58,10 +61,10 @@ public partial class MainWindow : Window
         int captureRecoveryRunCount = 1,
         string? wpdCameraAgentExecutablePath = null)
         : this(environment, dualCameraAgentExecutablePath, dualWpdCameraMapPath, captureRecoveryOnly,
-            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null, null, null,
+            approvedCaptureProfilePath, dualIdentityProofPath, captureRecoveryRunCount, null, null, null, null,
             wpdCameraAgentExecutablePath is null
                 ? null
-                : new WpdCompositeStageViewModel(new WpdCameraAgentLifecycleV2(AppContext.BaseDirectory, wpdCameraAgentExecutablePath)))
+                : new WpdCaptureStageViewModel(new WpdCameraAgentLifecycleV3(AppContext.BaseDirectory, wpdCameraAgentExecutablePath)))
     {
     }
 
@@ -83,8 +86,7 @@ public partial class MainWindow : Window
     {
     }
 
-    // The same window with the joined video stage (the stage 2 agreement) on a fake Agent life. For the test assembly only:
-    // the window of the product is made by the public constructor, which makes the same stage on the real Agent life.
+    // The earlier joined video screen can still be exercised with a fake Agent and isolated data.
     internal MainWindow(string syntheticTestRoot, WpdCompositeStageViewModel compositeStage)
         : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
             Path.GetFullPath(syntheticTestRoot), null, null,
@@ -92,11 +94,18 @@ public partial class MainWindow : Window
     {
     }
 
+    internal MainWindow(string syntheticTestRoot, WpdCaptureStageViewModel captureStage)
+        : this(DualCameraExecutionEnvironment.HardwareDual, null, null, false, null, null, 1,
+            Path.GetFullPath(syntheticTestRoot), null, null, null,
+            captureStage ?? throw new ArgumentNullException(nameof(captureStage)))
+    {
+    }
+
     private MainWindow(DualCameraExecutionEnvironment environment, string? dualCameraAgentExecutablePath,
         string? dualWpdCameraMapPath, bool captureRecoveryOnly, string? approvedCaptureProfilePath,
         string? dualIdentityProofPath, int captureRecoveryRunCount, string? syntheticTestRoot,
         IWpdAgentHost? wpdAgentHost, WpdLiveStageOptions? wpdLiveStageOptions,
-        WpdCompositeStageViewModel? compositeStage)
+        WpdCompositeStageViewModel? compositeStage, WpdCaptureStageViewModel? captureStage = null)
     {
         if (captureRecoveryOnly && environment != DualCameraExecutionEnvironment.HardwareDual)
         {
@@ -122,23 +131,23 @@ public partial class MainWindow : Window
 
         // A test root may stand in for the hardware environment only together with a fake WPD Agent life.
         if (syntheticTestRoot is not null && environment != DualCameraExecutionEnvironment.TestSynthetic &&
-            wpdAgentHost is null && compositeStage is null)
+            wpdAgentHost is null && compositeStage is null && captureStage is null)
             throw new ArgumentException("Synthetic test root cannot be used with hardware.", nameof(syntheticTestRoot));
         if (wpdAgentHost is not null && environment != DualCameraExecutionEnvironment.HardwareDual)
             throw new ArgumentException("The WPD route runs only in the hardware environment.", nameof(wpdAgentHost));
         // A test root never starts a real Agent: the host that does is refused there.
         if (syntheticTestRoot is not null && wpdAgentHost is WpdCameraAgentLifecycle)
             throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(wpdAgentHost));
-        // The joined video stage is the stage of the product's WPD route. The product (no test root) runs it on the real Agent
-        // life only, and a test root runs it on a fake life only: a test root never starts a real Agent.
         if (compositeStage is not null &&
-            (environment != DualCameraExecutionEnvironment.HardwareDual || wpdAgentHost is not null))
-            throw new ArgumentException("The joined video stage runs only on the WPD route of the hardware dual environment.", nameof(compositeStage));
-        if (compositeStage is not null && syntheticTestRoot is not null && compositeStage.StartsRealAgent)
-            throw new ArgumentException("A test root cannot be combined with the real Agent life.", nameof(compositeStage));
-        if (compositeStage is not null && syntheticTestRoot is null && !compositeStage.StartsRealAgent)
-            throw new ArgumentException("The window of the product runs on the real Agent life only.", nameof(compositeStage));
-        if ((wpdAgentHost is not null || compositeStage is not null) &&
+            (environment != DualCameraExecutionEnvironment.HardwareDual || syntheticTestRoot is null ||
+             compositeStage.StartsRealAgent || wpdAgentHost is not null))
+            throw new ArgumentException("The stage 2 window requires a fake Agent and an isolated hardware-dual test root.", nameof(compositeStage));
+        if (captureStage is not null &&
+            (environment != DualCameraExecutionEnvironment.HardwareDual || wpdAgentHost is not null || compositeStage is not null))
+            throw new ArgumentException("The capture stage requires the hardware dual WPD route.", nameof(captureStage));
+        if (captureStage is not null && captureStage.StartsRealAgent != (syntheticTestRoot is null))
+            throw new ArgumentException("The capture stage requires a product root for a real Agent or an isolated root for a fake Agent.", nameof(captureStage));
+        if ((wpdAgentHost is not null || compositeStage is not null || captureStage is not null) &&
             (captureRecoveryOnly || dualWpdCameraMapPath is not null || dualCameraAgentExecutablePath is not null))
             throw new ArgumentException("The WPD route takes none of the dual Camera Agent options.");
 
@@ -167,7 +176,7 @@ public partial class MainWindow : Window
             IHardwareDualCaptureRecoveryOnlyWorkflow? captureRecoveryOnlyWorkflow = null;
             CaptureRecoveryOnlyFiveRunCoordinator? captureRecoveryOnlyFiveRunCoordinator = null;
             // The WPD route has no dual Camera Agent and no WPD camera map: its Agent finds its own.
-            if (environment == DualCameraExecutionEnvironment.HardwareDual && _wpdAgentHost is null && compositeStage is null &&
+            if (environment == DualCameraExecutionEnvironment.HardwareDual && captureStage is null && _wpdAgentHost is null && compositeStage is null &&
                 syntheticTestRoot is null)
             {
                 var resolvedCaptureProfilePath = captureRecoveryOnly
@@ -212,6 +221,13 @@ public partial class MainWindow : Window
             // product capture identity Ready or permit a capture by itself.
             _dualProductRoot = dualProductRoot;
             _historicalReviewKind = environment == DualCameraExecutionEnvironment.HardwareDual ? "Product" : "Simulated";
+            if (captureStage is not null)
+            {
+                captureStage.Confirm ??= ConfirmWpdCaptureOperation;
+                captureStage.ChooseExportFile ??= ChooseWpdExportFile;
+                captureStage.ExportNaming.ChooseFolder ??= ChooseWpdExportFolder;
+                captureStage.ShowSeamReview ??= ShowWpdSeamReview;
+            }
             _viewModel = new OperatorShellViewModel(
                 new SimulationFoundationService(simulatedRoot),
                 DualCameraProductComposition.Create(dualProductRoot, environment, _dualAgentLifecycle),
@@ -226,7 +242,8 @@ public partial class MainWindow : Window
                 captureRecoveryOnlyFiveRunCoordinator: captureRecoveryOnlyFiveRunCoordinator,
                 operatorReviewStore: new FileOperatorReviewStore(Path.Combine(dualProductRoot, "operator-review")),
                 wpdLiveStage: _wpdAgentHost is null ? null : new WpdLiveStageViewModel(_wpdAgentHost, wpdLiveStageOptions),
-                wpdCompositeStage: compositeStage);
+                wpdCompositeStage: compositeStage,
+                wpdCaptureStage: captureStage);
             DataContext = _viewModel;
             if (_dualAgentLifecycle is not null)
             {
@@ -239,6 +256,8 @@ public partial class MainWindow : Window
                 _dualBindingHostLifetimeMonitor.Tick += OnDualBindingHostLifetimeMonitorTick;
             }
             Loaded += OnLoaded;
+            SourceInitialized += OnSourceInitialized;
+            DpiChanged += (_, _) => FitRootCanvas();
             Closing += OnClosing;
             // Start last: a later constructor failure must not leave an observation endpoint alive.
             // Observation only: reads the same UI gates on the Dispatcher and never dispatches commands.
@@ -416,6 +435,11 @@ public partial class MainWindow : Window
         {
             return;
         }
+        // A result that was not output is put away only after a person says so (#451). Going back leaves everything as it was.
+        if (_viewModel.WpdCaptureStage is { } captureStage && !captureStage.ConfirmCloseWithResult())
+        {
+            return;
+        }
         _shutdownStarted = true;
         // Issue #239: the order of this close attempt lives in HardwareDualWindowCloseSequence so
         // that the tests run the same code. This handler only supplies the window's own actions.
@@ -468,6 +492,7 @@ public partial class MainWindow : Window
 
         if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
         if (_statusServer is not null) await _statusServer.DisposeAsync();
+        _viewModel.WpdCaptureStage?.Close();
         _liveViewFramePump.Dispose();
         _lifetime.Dispose();
         _sessionLease?.Dispose();
@@ -479,7 +504,7 @@ public partial class MainWindow : Window
     // stopped keeps the window open and says why; closing again is a new attempt.
     private async Task<bool> ShutdownWpdLiveStageAsync()
     {
-        if (_viewModel.WpdLiveStage is null && _viewModel.WpdCompositeStage is null)
+        if (_viewModel.WpdLiveStage is null && _viewModel.WpdCompositeStage is null && _viewModel.WpdCaptureStage is null)
         {
             return true;
         }
@@ -487,7 +512,9 @@ public partial class MainWindow : Window
         WpdAgentShutdownResult result;
         try
         {
-            result = _viewModel.WpdLiveStage is { } wpdStage
+            result = _viewModel.WpdCaptureStage is { } captureStage
+                ? await captureStage.ShutdownAsync()
+                : _viewModel.WpdLiveStage is { } wpdStage
                 ? await wpdStage.ShutdownAsync()
                 : await _viewModel.WpdCompositeStage!.ShutdownAsync();
         }
@@ -510,6 +537,154 @@ public partial class MainWindow : Window
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
         return false;
+    }
+
+    // ---- the AF area move on the per-camera pictures (#351, #426) and on the joined picture (#442) ----
+    // The window only forwards a person's left click on the picture of one camera or on the joined picture, with the position in the pixels of that picture's JPEG.
+    // What the Agent allows, the pixel and the press are decided by the capture stage; nothing is computed here.
+
+    private void OnWpdAfPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        // One press of the left button is one click. The second press of a double click and any other button send nothing.
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+            sender is not FrameworkElement { DataContext: WpdLivePaneViewModel pane } picture ||
+            _viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        var position = eventArgs.GetPosition(picture);
+        eventArgs.Handled = true;
+        stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));
+    }
+
+    // The same for the joined picture (#442): one press of the left button moves the AF frames of both cameras, and the second and later presses
+    // of a double click send nothing (the AF at the frames is Ctrl+F, below). The position is in the pixels of the joined picture's JPEG; the
+    // Agent finds each camera's place and decides what applies.
+    private void OnWpdJoinedPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+            sender is not FrameworkElement picture || _viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        var position = eventArgs.GetPosition(picture);
+        eventArgs.Handled = true;
+        stage.JoinedMoveCommand.Execute(new WpdJoinedAfClick(position.X, position.Y));
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs eventArgs)
+    {
+        SourceInitialized -= OnSourceInitialized;
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            source.AddHook(OnWindowMessage);
+        }
+    }
+
+    // The click that brings the window to the front is not an instruction: over a picture of the AF area move (a camera's own picture or the
+    // joined one) it activates the window and is eaten, as in the development window, so it never reaches the handlers above.
+    private IntPtr OnWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message != WpdAfActivationClick.MessageMouseActivate || IsActive)
+        {
+            return IntPtr.Zero;
+        }
+
+        try
+        {
+            if (!WpdAfActivationClick.IsEaten(IsActive, lParam.ToInt64(), IsMouseOverWpdAfPicture()))
+            {
+                return IntPtr.Zero;
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // A window that cannot say where the cursor is leaves the click as it is.
+            return IntPtr.Zero;
+        }
+
+        handled = true;
+        return (IntPtr)WpdAfActivationClick.ActivateAndEat;
+    }
+
+    private bool IsMouseOverWpdAfPicture()
+    {
+        var current = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is FrameworkElement element &&
+                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture")
+            {
+                return true;
+            }
+
+            current = current is Visual ? VisualTreeHelper.GetParent(current) : (current as FrameworkContentElement)?.Parent;
+        }
+
+        return false;
+    }
+
+    private bool ConfirmWpdCaptureOperation(WpdV3Confirm confirm)
+    {
+        var dialog = new Window
+        {
+            Owner = this,
+            Title = "確認",
+            Width = 470,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            Background = (Brush)FindResource("CardBrush"),
+            Foreground = Foreground,
+            FontFamily = FontFamily,
+            Resources = Resources,
+        };
+        var accept = new Button { Content = confirm.Accept, MinWidth = 100, Padding = new Thickness(10, 5, 10, 5) };
+        accept.Click += (_, _) => dialog.DialogResult = true;
+        var cancel = new Button { Content = confirm.Cancel, IsCancel = true, MinWidth = 100, Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        buttons.Children.Add(accept);
+        buttons.Children.Add(cancel);
+        var content = new StackPanel { Margin = new Thickness(16) };
+        content.Children.Add(new TextBlock { Text = confirm.Text, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        return dialog.ShowDialog() == true;
+    }
+
+    // The window owns nothing of the picture: it shows the model the stage made from the checked bytes of the result.
+    private void ShowWpdSeamReview(WpdSeamReviewViewModel model) =>
+        new WpdSeamReviewWindow(model) { Owner = this }.ShowDialog();
+
+    private string? ChooseWpdExportFile()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "合成画像を書き出す",
+            Filter = "JPEG 画像 (*.jpg;*.jpeg)|*.jpg;*.jpeg",
+            DefaultExt = ".jpg",
+            AddExtension = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    // The folder the output button writes into. Whether the chosen folder can be used is decided by the naming card, not here.
+    private string? ChooseWpdExportFolder(string? current)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "撮影結果の保存先を選択（このPC内のフォルダのみ）",
+            Multiselect = false,
+        };
+        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        {
+            dialog.InitialDirectory = current;
+        }
+
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)
@@ -582,10 +757,12 @@ public partial class MainWindow : Window
     private void ShowTechnicalDetail_Click(object sender, RoutedEventArgs eventArgs) =>
         MessageBox.Show(this, BuildTechnicalDetail(), "技術情報（error code・ログ位置）", MessageBoxButton.OK, MessageBoxImage.Information);
 
-    // The technical information: the shell's own text, then the lines of the WPD route's Agent life (the stage 1 life or the
-    // stage 2 one, whichever this window has).
+    // Stage 3 reports the state from its own Agent. Earlier routes still use the shell's summary.
     internal string BuildTechnicalDetail()
     {
+        if (_viewModel.WpdCaptureStage is { } capture)
+            return capture.DiagnosticText;
+
         var detail = _viewModel.TechnicalDetail;
         var agentDiagnostics = _wpdAgentHost?.DiagnosticText ?? _viewModel.WpdCompositeStage?.DiagnosticText ?? string.Empty;
         if (agentDiagnostics.Length > 0)
@@ -605,7 +782,27 @@ public partial class MainWindow : Window
 
     private void ExitMenuItem_Click(object sender, RoutedEventArgs eventArgs) => Close();
 
-    // タイトルバーは 1920×1080 キャンバスの中にあり、ウィンドウ縮小率に応じて実際の高さが変わる。
+    private void CanvasHost_SizeChanged(object sender, SizeChangedEventArgs eventArgs) => FitRootCanvas();
+
+    // The canvas takes the aspect ratio of the room the window gives it (the actual size of the host of the Viewbox, so a maximized window
+    // that the frame makes a few pixels larger or smaller than the screen is followed as it is laid out). The scale of the Viewbox then
+    // fills the host on both axes and no band is left. A change too small to see is not applied, so that a size that only differs by
+    // the noise of a DPI conversion does not lay the window out again.
+    private void FitRootCanvas()
+    {
+        var size = RootCanvasSizing.For(CanvasHost.ActualWidth, CanvasHost.ActualHeight);
+        if (Math.Abs(RootCanvas.Width - size.Width) > 1e-6)
+        {
+            RootCanvas.Width = size.Width;
+        }
+
+        if (Math.Abs(RootCanvas.Height - size.Height) > 1e-6)
+        {
+            RootCanvas.Height = size.Height;
+        }
+    }
+
+    // タイトルバーは基準 1920×1080 のキャンバスの中にあり、ウィンドウの拡大縮小率に応じて実際の高さが変わる。
     // OS の caption 判定（WindowChrome.CaptionHeight）は物理座標で効くため実領域とずれる。
     // そこで CaptionHeight=0 とし、移動・最大化の操作をここで受ける。
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
@@ -658,10 +855,51 @@ public partial class MainWindow : Window
     // A / B で表示カメラを切り替え、F でAFを実行する（docs/OPERATOR_UI_SPEC.md キー操作）。
     // Window.InputBindings に置くと修飾キーなしの1文字が文字入力より先に走り、保存先へ
     // "F:\..." と打っただけでAFが動いてしまう。入力欄にフォーカスがある間は何もしない。
+    //
+    // Ctrl+F and Ctrl+Enter are the keys with a modifier. On the two-camera route Ctrl+F asks for one AF on each camera, whatever has the
+    // keyboard focus (a text box included, since a Ctrl chord types no character). A key that is held down repeats and is taken once. On the
+    // other routes the chords are left alone.
     private void Window_PreviewKeyDown(object sender, KeyEventArgs eventArgs)
     {
-        if (eventArgs.Handled ||
-            eventArgs.KeyboardDevice.Modifiers != ModifierKeys.None ||
+        if (eventArgs.Handled)
+        {
+            return;
+        }
+
+        if (eventArgs.KeyboardDevice.Modifiers == ModifierKeys.Control && eventArgs.Key == Key.F)
+        {
+            if (_viewModel.WpdCaptureStage is { } stage)
+            {
+                if (!eventArgs.IsRepeat && stage.FocusAtFramesCommand.CanExecute(null))
+                {
+                    stage.FocusAtFramesCommand.Execute(null);
+                }
+
+                eventArgs.Handled = true;
+            }
+
+            return;
+        }
+
+        // Ctrl+Enter presses the capture button of the two-camera route: the same command, taken only when the button's own condition
+        // holds. It is always taken on that route, so that a button that has the keyboard focus is not pressed by this Enter. A held key
+        // is taken once. On the other routes the chord is left alone.
+        if (eventArgs.KeyboardDevice.Modifiers == ModifierKeys.Control && eventArgs.Key == Key.Enter)
+        {
+            if (_viewModel.WpdCaptureStage is { } captureStage)
+            {
+                if (!eventArgs.IsRepeat && captureStage.CaptureCommand.CanExecute(null))
+                {
+                    captureStage.CaptureCommand.Execute(null);
+                }
+
+                eventArgs.Handled = true;
+            }
+
+            return;
+        }
+
+        if (eventArgs.KeyboardDevice.Modifiers != ModifierKeys.None ||
             Keyboard.FocusedElement is TextBoxBase or PasswordBox)
         {
             return;

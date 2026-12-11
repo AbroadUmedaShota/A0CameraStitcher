@@ -16,7 +16,7 @@
     "maxCameras": 8,
     "maxHolds": 17,
     "maxImages": 9,
-    "maxWarnings": 10,
+    "maxWarnings": 25,
     "holdSerialBits": 31
   },
   "registeredAliases": [
@@ -45,7 +45,11 @@
     "CapturePair",
     "ReturnToAutomatic",
     "ReleaseCameraHold",
-    "ApproveCaptureSettings"
+    "ApproveCaptureSettings",
+    "AutoFocus",
+    "FocusNear",
+    "FocusFar",
+    "AutoAdjust"
   ],
   "holdKinds": [
     "powerCycle",
@@ -72,7 +76,9 @@
     "none",
     "fixed-condition",
     "manual",
-    "after-capture"
+    "after-capture",
+    "auto-start",
+    "auto-button"
   ],
   "captureStatuses": [
     "none",
@@ -108,7 +114,22 @@
     "gate-not-run",
     "geometry-level",
     "time-budget",
-    "capture-deadline"
+    "capture-deadline",
+    "camera-position",
+    "camera-rotation",
+    "camera-tilt",
+    "camera-height",
+    "surface-height",
+    "surface-tilt",
+    "output-edge-uncovered",
+    "seam-lift",
+    "seam-lift-limit",
+    "fold-near-seam",
+    "gutter-in-band",
+    "seam-wide-search",
+    "position-by-hand",
+    "position-from-live",
+    "estimate-beyond-envelope"
   ],
   "photoCorrectionCodes": [
     "not-given",
@@ -155,7 +176,9 @@
     "holdChanged",
     "holdNotFound",
     "holdMoveFailed",
-    "noManualPosition"
+    "noManualPosition",
+    "focusUnavailable",
+    "autoAdjustUnavailable"
   ],
   "pressCodes": {
     "StartLive": [
@@ -196,6 +219,29 @@
       "settingsMismatch",
       "settingsSerialChanged",
       "noSettingsToApprove"
+    ],
+    "AutoFocus": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "FocusNear": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "FocusFar": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "AutoAdjust": [
+      "liveNotRunning",
+      "captureRunning",
+      "autoAdjustUnavailable"
     ]
   },
   "preconditions": {
@@ -205,6 +251,8 @@
     "liveSettingsPending": "as live, with the settings read in a preflight and not approved (settingsSerial 73519)",
     "liveReady": "as live, with the settings approved (settingsSerial 73519); CapturePair allowed",
     "liveManual": "as liveReady, with a hand-moved position (source manual, serial 2); ReturnToAutomatic allowed",
+    "liveAutoAdjusted": "as liveReady, after AutoAdjust: the estimate from the Live View is drawn (source auto-button, serial 1); ReturnToAutomatic refused with noManualPosition, AutoAdjust allowed",
+    "liveNoLiveEstimate": "both cameras live, with no condition read or a condition without a live estimate; AutoAdjust is refused with autoAdjustUnavailable",
     "liveRebaking": "as liveReady, right after a photo correction: the new position is set and the composite is not drawn at it yet; CapturePair is refused with compositeNotReady",
     "liveSettingsWriteHold": "as liveReady, with a hold of the settings write of the development window in effect; CapturePair is refused with settingsWriteHold",
     "capturing": "a capture is running (stoppingLive, capturing or composing); every press but StopLive is refused with captureRunning",
@@ -223,6 +271,12 @@
         "response": "v2-codec-refuses-v3-hello.response.json",
         "resultCode": "WpdDualProtocolRequired"
       }
+    ]
+  },
+  "compositeFrameReader": {
+    "cases": [
+      { "response": "composite-frame-seam-missing.response.json", "readerVerdict": "violation" },
+      { "response": "composite-frame-seam-outside.response.json", "readerVerdict": "violation" }
     ]
   },
   "refusalDetails": "refusal-details.json",
@@ -310,6 +364,16 @@
       "response": "state-live-manual.response.json",
       "resultCode": "AgentState",
       "note": "placement source manual (serial 2); ReturnToAutomatic allowed"
+    },
+    {
+      "id": "state-live-auto-adjusted",
+      "operation": "state",
+      "kind": "accept",
+      "precondition": "liveAutoAdjusted",
+      "request": "state.request.json",
+      "response": "state-live-auto-adjusted.response.json",
+      "resultCode": "AgentState",
+      "note": "after AutoAdjust: placement source auto-button (serial 1) and CapturePair allowed at that serial; no hand-set position, so ReturnToAutomatic is refused; the composite rows say the position in the development preview's words"
     },
     {
       "id": "state-capture-stopping-live",
@@ -623,6 +687,16 @@
       "note": "seenSerial of the picture on the screen (state-live-manual); the rule is the one of StepPosition"
     },
     {
+      "id": "press-auto-adjust",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-auto-adjust.request.json",
+      "response": "press-auto-adjust.response.json",
+      "resultCode": "PressAccepted",
+      "note": "the estimate button; seenSerial of the picture on the screen (state-live); the rule is the one of StepPosition. The acceptance is not the result: the composite rows of state say it"
+    },
+    {
       "id": "press-release-hold",
       "operation": "press",
       "kind": "accept",
@@ -813,6 +887,26 @@
       "note": "code noManualPosition"
     },
     {
+      "id": "refuse-auto-adjust-unavailable",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "liveNoLiveEstimate",
+      "request": "refuse-auto-adjust-unavailable.request.json",
+      "response": "refuse-auto-adjust-unavailable.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code autoAdjustUnavailable; no estimate can be asked for (state-capture-no-condition)"
+    },
+    {
+      "id": "refuse-auto-adjust-live-not-running",
+      "operation": "press",
+      "kind": "refuse",
+      "precondition": "initial",
+      "request": "refuse-auto-adjust-live-not-running.request.json",
+      "response": "refuse-auto-adjust-live-not-running.response.json",
+      "resultCode": "PressNotAllowed",
+      "note": "code liveNotRunning"
+    },
+    {
       "id": "refuse-capture-missing-seen-serial",
       "operation": "press",
       "kind": "refuse",
@@ -964,6 +1058,3178 @@
       "response": "composite-frame.response.json",
       "resultCode": "CompositeFrame",
       "note": "frameNumber and placementSerial match state-live"
+    },
+    {
+      "id": "press-focus-auto",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-auto.request.json",
+      "response": "press-focus-auto.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-focus-near",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-near.request.json",
+      "response": "press-focus-near.response.json",
+      "resultCode": "PressAccepted"
+    },
+    {
+      "id": "press-focus-far",
+      "operation": "press",
+      "kind": "accept",
+      "precondition": "live",
+      "request": "press-focus-far.request.json",
+      "response": "press-focus-far.response.json",
+      "resultCode": "PressAccepted"
     }
-  ]
+  ],
+  "cameraSettings": {
+    "note": "optional (#416): what an Agent built with the settings write answers to cameraSettings and to the CameraSettings press, and what one without it answers ('offered' false). The sentences are the words of the shared settings parts of the development preview for a made-up read, unchanged; the values are made up. Not in 'cases': the fixed tables and counts of v3 are not changed.",
+    "operation": "cameraSettings",
+    "press": "CameraSettings",
+    "pressCodes": [
+      "liveRunning",
+      "captureRunning",
+      "seenSerialChanged",
+      "settingsWriteHold"
+    ],
+    "actions": [
+      "openPanel",
+      "closePanel",
+      "pick",
+      "pickSameAsA",
+      "cancelPicks",
+      "planPicks",
+      "copyAToB",
+      "confirmWrite",
+      "discardPlan",
+      "reread"
+    ],
+    "items": [
+      "iso",
+      "shutterSpeed",
+      "aperture",
+      "whiteBalance",
+      "metering"
+    ],
+    "rowItems": [
+      "exposureMode",
+      "isoAuto",
+      "iso",
+      "shutterSpeed",
+      "aperture",
+      "whiteBalance",
+      "metering"
+    ],
+    "steps": [
+      "idle",
+      "readingForPlan",
+      "confirming",
+      "writing",
+      "rereading",
+      "readingForPanel",
+      "readingForChosen"
+    ],
+    "controls": [
+      "openPanel",
+      "closePanel",
+      "cancelPicks",
+      "planPicks",
+      "copyAToB",
+      "reread",
+      "confirmWrite",
+      "discardPlan"
+    ],
+    "limits": {
+      "maxEntry": 1024,
+      "maxViewLines": 32,
+      "ledgerCapacity": 65536
+    },
+    "cases": [
+      {
+        "id": "camera-settings-panel-opened",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-panel-opened.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the panel just opened: both cameras read (made-up values), Live was stopped by hand, nothing picked"
+      },
+      {
+        "id": "camera-settings-panel-opened-held",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-panel-opened-held.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 557 bytes joined and under 512 each"
+      },
+      {
+        "id": "camera-settings-picked",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-picked.response.json",
+        "resultCode": "CameraSettings",
+        "note": "two picks in the draft (CAM-B ISO, CAM-A white balance); nothing is sent to a camera"
+      },
+      {
+        "id": "camera-settings-confirming",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-confirming.response.json",
+        "resultCode": "CameraSettings",
+        "note": "the confirmation of the two picks, read again from both cameras; the confirm button is offered"
+      },
+      {
+        "id": "camera-settings-written-match",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-written-match.response.json",
+        "resultCode": "CameraSettings",
+        "note": "both written and read back the same; the panel's values are old until they are read again"
+      },
+      {
+        "id": "camera-settings-stopped-mismatch",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-stopped-mismatch.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B read back another value: stopped there, CAM-A not written, capture held (a known mismatch)"
+      },
+      {
+        "id": "camera-settings-stopped-unknown",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-stopped-unknown.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B could not be read back: stopped there, capture held (unknown); no plan until a reread"
+      },
+      {
+        "id": "camera-settings-unreadable-cell",
+        "operation": "cameraSettings",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-unreadable-cell.response.json",
+        "resultCode": "CameraSettings",
+        "note": "CAM-B's white balance cannot be read; CAM-A reads a Preset, which stands first and cannot be picked"
+      },
+      {
+        "id": "camera-settings-unsupported",
+        "operation": "cameraSettings",
+        "kind": "refuse",
+        "offered": false,
+        "request": "camera-settings.request.json",
+        "response": "camera-settings-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the settings write: the operator app shows no settings panel"
+      },
+      {
+        "id": "camera-settings-press-pick",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings-press-pick.request.json",
+        "response": "camera-settings-press-pick.response.json",
+        "resultCode": "PressAccepted",
+        "note": "a pick names the camera, the item and the place of the entry; the Agent takes the value back from its own read"
+      },
+      {
+        "id": "camera-settings-press-confirm",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "camera-settings-press-confirm.request.json",
+        "response": "camera-settings-press-confirm.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the confirm names the confirmation it was pressed on, nothing of the plan"
+      },
+      {
+        "id": "camera-settings-press-stale",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "sessionCode": "seenSerialChanged",
+        "request": "camera-settings-press-stale.request.json",
+        "response": "camera-settings-press-stale.response.json",
+        "resultCode": "PressNotAllowed",
+        "note": "a pick on a panel that was read again since: the draft does not change"
+      },
+      {
+        "id": "camera-settings-press-value",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-value.request.json",
+        "response": "camera-settings-press-value.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a value on the pipe is refused: a pick carries no value"
+      },
+      {
+        "id": "camera-settings-press-entry-range",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-entry-range.request.json",
+        "response": "camera-settings-press-entry-range.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "an entry past the longest list a camera can give"
+      },
+      {
+        "id": "camera-settings-press-item",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "camera-settings-press-item.request.json",
+        "response": "camera-settings-press-item.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "an item other than the five (the exposure mode is only read)"
+      },
+      {
+        "id": "camera-settings-press-unknown",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "camera-settings-press-pick.request.json",
+        "response": "camera-settings-press-unknown.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the settings write does not know the press"
+      }
+    ]
+  },
+  "seamView": {
+    "note": "the optional operation of the seam window (#351, #418); the samples are not in cases, so that the counts and the fixed tables of v3 do not change",
+    "operation": "seamView",
+    "resultCode": "SeamView",
+    "slots": [
+      "top",
+      "middle",
+      "bottom"
+    ],
+    "limits": {
+      "maxDimension": 65535,
+      "cropCount": 3
+    },
+    "cases": [
+      {
+        "id": "seam-view-available",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-available.response.json",
+        "resultCode": "SeamView",
+        "note": "a saved composite with its seam column, the point of the go-to-seam command, three crops and every sentence"
+      },
+      {
+        "id": "seam-view-unavailable",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-unavailable.response.json",
+        "resultCode": "SeamView",
+        "note": "a composite with no seam column (a linear feather): the picture can be looked at, and the answer says why there is no seam, point or crop"
+      },
+      {
+        "id": "seam-view-absent",
+        "operation": "seamView",
+        "kind": "accept",
+        "offered": true,
+        "request": "seam-view.request.json",
+        "response": "seam-view-absent.response.json",
+        "resultCode": "SeamView",
+        "note": "no saved composite to look at: the one field present, false; the operator app shows no entrance"
+      },
+      {
+        "id": "seam-view-unsupported",
+        "operation": "seamView",
+        "kind": "refuse",
+        "offered": false,
+        "request": "seam-view.request.json",
+        "response": "seam-view-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the seam view: the operator app shows no entrance"
+      },
+      {
+        "id": "seam-view-extra-field",
+        "operation": "seamView",
+        "kind": "refuse",
+        "offered": true,
+        "request": "seam-view-extra-field.request.json",
+        "response": "seam-view-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      }
+    ]
+  },
+  "calibration": {
+    "note": "the optional operation calibration and the optional press Recalibration, the one-button recalibration of the operator app (#351, #439); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Converted from the v4 samples of commit 29cbd9d9 (the answer of calibration only; the presses with the action word; the refusals with the seven codes of CapturePair)",
+    "operation": "calibration",
+    "resultCode": "Calibration",
+    "press": "Recalibration",
+    "phases": [
+      "idle",
+      "guide",
+      "capturingMat",
+      "awaitingDrawing",
+      "capturingDrawing",
+      "computing",
+      "result",
+      "committing",
+      "composing"
+    ],
+    "actions": [
+      "open",
+      "shootMat",
+      "shootDrawing",
+      "abort",
+      "use",
+      "useUnchecked",
+      "retake",
+      "quit",
+      "leave"
+    ],
+    "verdicts": [
+      "usable",
+      "usableUnverified",
+      "unusable"
+    ],
+    "unverifiedKinds": [
+      "none",
+      "unchecked",
+      "lineNotMet"
+    ],
+    "imageParts": [
+      "sample",
+      "seamCrops"
+    ],
+    "marks": [
+      "checked",
+      "unchecked",
+      "lineNotMet",
+      "unknown",
+      "notCalibrated"
+    ],
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "seenSerialChanged",
+      "compositeNotReady",
+      "cameraHold",
+      "holdRecordUnreadable",
+      "settingsWriteHold"
+    ],
+    "limits": {
+      "maxRows": 16,
+      "maxChoices": 4,
+      "maxImages": 2,
+      "maxSequence": 999999,
+      "maxCounter": 2147483647,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "calibration-state-guide",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-guide.response.json",
+        "resultCode": "Calibration",
+        "phase": "guide",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-guide (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-computing",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-computing.response.json",
+        "resultCode": "Calibration",
+        "phase": "computing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-computing (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-quit",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-quit.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-quit (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-committing",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-committing.response.json",
+        "resultCode": "Calibration",
+        "phase": "committing",
+        "verdict": "usable",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-committing (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-guide-hold",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-guide-hold.response.json",
+        "resultCode": "Calibration",
+        "phase": "guide",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-guide-hold (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-composing-m3",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-composing-m3.response.json",
+        "resultCode": "Calibration",
+        "phase": "composing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-composing-m3 (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-guide-manual",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-guide-manual.response.json",
+        "resultCode": "Calibration",
+        "phase": "guide",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-guide-manual (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-aborted",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-aborted.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-aborted (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-suggest",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-suggest.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-suggest (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-updated",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-updated.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-updated (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-capturing-mat",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-capturing-mat.response.json",
+        "resultCode": "Calibration",
+        "phase": "capturingMat",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-capturing-mat (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-result-usable",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-result-usable.response.json",
+        "resultCode": "Calibration",
+        "phase": "result",
+        "verdict": "usable",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-result-usable (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-mat-failed",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-mat-failed.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-mat-failed (the calibration block only), with the rows of the failed shot as warning rows, as docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md says: the calibration's sentence, then the sentence of the capture's failed result for a mat shot whose originals were not verified (the v4 sample had one notice row)"
+      },
+      {
+        "id": "calibration-state-result-unusable",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-result-unusable.response.json",
+        "resultCode": "Calibration",
+        "phase": "result",
+        "verdict": "unusable",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-result-unusable (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-awaiting-drawing",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-awaiting-drawing.response.json",
+        "resultCode": "Calibration",
+        "phase": "awaitingDrawing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-awaiting-drawing (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-not-written",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-not-written.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-not-written (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-result-unchecked",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-result-unchecked.response.json",
+        "resultCode": "Calibration",
+        "phase": "result",
+        "verdict": "usableUnverified",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-result-unchecked (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-capturing-drawing",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-capturing-drawing.response.json",
+        "resultCode": "Calibration",
+        "phase": "capturingDrawing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-capturing-drawing (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-composing-decided",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-composing-decided.response.json",
+        "resultCode": "Calibration",
+        "phase": "composing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-composing-decided (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-guide-no-condition",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-guide-no-condition.response.json",
+        "resultCode": "Calibration",
+        "phase": "guide",
+        "mark": "notCalibrated",
+        "note": "the answer of v4 sample state-cal-guide-no-condition (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-lifetime-short",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-lifetime-short.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-lifetime-short (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-result-line-not-met",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-result-line-not-met.response.json",
+        "resultCode": "Calibration",
+        "phase": "result",
+        "verdict": "usableUnverified",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-result-line-not-met (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-drawing-deadline",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-drawing-deadline.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-idle-drawing-deadline (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-in-force-unknown",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-in-force-unknown.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "unknown",
+        "note": "the answer of v4 sample state-cal-idle-in-force-unknown (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-updated-unchecked",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-updated-unchecked.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "unchecked",
+        "note": "the answer of v4 sample state-cal-idle-updated-unchecked (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-computing-abort-requested",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-computing-abort-requested.response.json",
+        "resultCode": "Calibration",
+        "phase": "computing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-computing-abort-requested (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-in-force-line-not-met",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-in-force-line-not-met.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "lineNotMet",
+        "note": "the answer of v4 sample state-cal-idle-in-force-line-not-met (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-idle-in-force-not-calibrated",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-idle-in-force-not-calibrated.response.json",
+        "resultCode": "Calibration",
+        "phase": "idle",
+        "mark": "notCalibrated",
+        "note": "the answer of v4 sample state-cal-idle-in-force-not-calibrated (the calibration block only)"
+      },
+      {
+        "id": "calibration-state-awaiting-drawing-live-stopped",
+        "operation": "calibration",
+        "kind": "accept",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-state-awaiting-drawing-live-stopped.response.json",
+        "resultCode": "Calibration",
+        "phase": "awaitingDrawing",
+        "mark": "checked",
+        "note": "the answer of v4 sample state-cal-awaiting-drawing-live-stopped (the calibration block only)"
+      },
+      {
+        "id": "calibration-unsupported",
+        "operation": "calibration",
+        "kind": "refuse",
+        "offered": false,
+        "request": "calibration.request.json",
+        "response": "calibration-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the recalibration: the operator app shows no entrance"
+      },
+      {
+        "id": "calibration-extra-field",
+        "operation": "calibration",
+        "kind": "refuse",
+        "offered": true,
+        "request": "calibration-extra-field.request.json",
+        "response": "calibration-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "calibration-invalid-alias-in-text",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-alias-in-text.response.json",
+        "resultCode": "Calibration",
+        "rule": "entryRows-row",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-alias-in-text); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-computing-not-busy",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-computing-not-busy.response.json",
+        "resultCode": "Calibration",
+        "rule": "busy-phase",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-computing-not-busy); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-disabled-without-reason",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-disabled-without-reason.response.json",
+        "resultCode": "Calibration",
+        "rule": "choice-reason-enabled",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-disabled-without-reason); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-flow-serial-zero",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-flow-serial-zero.response.json",
+        "resultCode": "Calibration",
+        "rule": "flowSerial",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-flow-serial-zero); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-guide-choice-order",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-guide-choice-order.response.json",
+        "resultCode": "Calibration",
+        "rule": "choices-phase",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-guide-choice-order); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-idle-with-outcome",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-idle-with-outcome.response.json",
+        "resultCode": "Calibration",
+        "rule": "outcome-phase",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-idle-with-outcome); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-inforce-chip-empty",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-inforce-chip-empty.response.json",
+        "resultCode": "Calibration",
+        "rule": "inForce-chip-mark",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-inforce-chip-empty); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-inforce-null-sequence",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-inforce-null-sequence.response.json",
+        "resultCode": "Calibration",
+        "rule": "inForce-null-sequence",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-inforce-null-sequence); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-outcome-duplicate-part",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-outcome-duplicate-part.response.json",
+        "resultCode": "Calibration",
+        "rule": "image-part-twice",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-outcome-duplicate-part); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-outcome-kind",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-outcome-kind.response.json",
+        "resultCode": "Calibration",
+        "rule": "verdict-kind",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-outcome-kind); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-outcome-seam-columns",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-outcome-seam-columns.response.json",
+        "resultCode": "Calibration",
+        "rule": "sample-missing",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-outcome-seam-columns); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-result-choices",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-result-choices.response.json",
+        "resultCode": "Calibration",
+        "rule": "choices-phase",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-result-choices); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-row-kind",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-row-kind.response.json",
+        "resultCode": "Calibration",
+        "rule": "rows-row",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-row-kind); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-suggest-in-guide",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-suggest-in-guide.response.json",
+        "resultCode": "Calibration",
+        "rule": "suggest-outside-idle",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-suggest-in-guide); the reader refuses it"
+      },
+      {
+        "id": "calibration-invalid-time-in-text",
+        "operation": "calibration",
+        "kind": "invalid",
+        "offered": true,
+        "request": "calibration.request.json",
+        "response": "calibration-invalid-time-in-text.response.json",
+        "resultCode": "Calibration",
+        "rule": "rows-row",
+        "note": "an answer that breaks one rule of the answer (v4 sample invalid-cal-time-in-text); the reader refuses it"
+      },
+      {
+        "id": "calibration-press-open",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-press-open.request.json",
+        "response": "calibration-press-open.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-shoot-mat",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-press-shoot-mat.request.json",
+        "response": "calibration-press-shoot-mat.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-shoot-drawing",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "shootDrawing",
+        "request": "calibration-press-shoot-drawing.request.json",
+        "response": "calibration-press-shoot-drawing.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-abort",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "abort",
+        "request": "calibration-press-abort.request.json",
+        "response": "calibration-press-abort.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-leave",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "leave",
+        "request": "calibration-press-leave.request.json",
+        "response": "calibration-press-leave.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-use",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "use",
+        "request": "calibration-press-use.request.json",
+        "response": "calibration-press-use.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-use-unchecked",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "useUnchecked",
+        "request": "calibration-press-use-unchecked.request.json",
+        "response": "calibration-press-use-unchecked.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-retake",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "retake",
+        "request": "calibration-press-retake.request.json",
+        "response": "calibration-press-retake.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-press-quit",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "action": "quit",
+        "request": "calibration-press-quit.request.json",
+        "response": "calibration-press-quit.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: its action and the numbers that the action names"
+      },
+      {
+        "id": "calibration-refuse-live-not-running-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-live-not-running-open.request.json",
+        "response": "calibration-refuse-live-not-running-open.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "open with the live stopped"
+      },
+      {
+        "id": "calibration-refuse-live-not-running-shoot-drawing",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootDrawing",
+        "request": "calibration-refuse-live-not-running-shoot-drawing.request.json",
+        "response": "calibration-refuse-live-not-running-shoot-drawing.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "shootDrawing with the live stopped"
+      },
+      {
+        "id": "calibration-refuse-capture-running-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-capture-running-open.request.json",
+        "response": "calibration-refuse-capture-running-open.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "open while a capture runs"
+      },
+      {
+        "id": "calibration-refuse-capture-running-shoot-mat",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-capture-running-shoot-mat.request.json",
+        "response": "calibration-refuse-capture-running-shoot-mat.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "shootMat while a capture runs"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-seen-serial-changed-open.request.json",
+        "response": "calibration-refuse-seen-serial-changed-open.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "open while a flow is already open (the screen does not know that flow)"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-shoot-mat",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-seen-serial-changed-shoot-mat.request.json",
+        "response": "calibration-refuse-seen-serial-changed-shoot-mat.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "shootMat for a flow that is no longer the one on the screen"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-shoot-drawing",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootDrawing",
+        "request": "calibration-refuse-seen-serial-changed-shoot-drawing.request.json",
+        "response": "calibration-refuse-seen-serial-changed-shoot-drawing.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "shootDrawing that the phase does not offer, and a condition or a registration that changed"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-abort",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "abort",
+        "request": "calibration-refuse-seen-serial-changed-abort.request.json",
+        "response": "calibration-refuse-seen-serial-changed-abort.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "abort when no computation can be stopped"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-leave",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "leave",
+        "request": "calibration-refuse-seen-serial-changed-leave.request.json",
+        "response": "calibration-refuse-seen-serial-changed-leave.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "leave for an old flow"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-use",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "use",
+        "request": "calibration-refuse-seen-serial-changed-use.request.json",
+        "response": "calibration-refuse-seen-serial-changed-use.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "use for an old outcome, and for an old flow"
+      },
+      {
+        "id": "calibration-refuse-seen-serial-changed-use-unchecked",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "useUnchecked",
+        "request": "calibration-refuse-seen-serial-changed-use-unchecked.request.json",
+        "response": "calibration-refuse-seen-serial-changed-use-unchecked.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "useUnchecked that the choices do not offer"
+      },
+      {
+        "id": "calibration-refuse-composite-not-ready-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-composite-not-ready-open.request.json",
+        "response": "calibration-refuse-composite-not-ready-open.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "open before the two frames are ready, and with too little life left"
+      },
+      {
+        "id": "calibration-refuse-composite-not-ready-shoot-mat",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-composite-not-ready-shoot-mat.request.json",
+        "response": "calibration-refuse-composite-not-ready-shoot-mat.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "shootMat before the two frames are ready, with too little life left, and with no source condition"
+      },
+      {
+        "id": "calibration-refuse-camera-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-camera-hold.request.json",
+        "response": "calibration-refuse-camera-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "cameraHold",
+        "note": "shootMat while a hold is set"
+      },
+      {
+        "id": "calibration-refuse-hold-record-unreadable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-hold-record-unreadable.request.json",
+        "response": "calibration-refuse-hold-record-unreadable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "holdRecordUnreadable",
+        "note": "shootMat while the hold record is unreadable"
+      },
+      {
+        "id": "calibration-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-settings-write-hold.request.json",
+        "response": "calibration-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "shootMat while the settings write hold is set"
+      },
+      {
+        "id": "calibration-refuse-unexpected-field-open",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "open",
+        "request": "calibration-refuse-unexpected-field-open.request.json",
+        "response": "calibration-refuse-unexpected-field-open.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "open with a seenFlowSerial it does not take"
+      },
+      {
+        "id": "calibration-refuse-unexpected-field-missing-seen-flow",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-unexpected-field-missing-seen-flow.request.json",
+        "response": "calibration-refuse-unexpected-field-missing-seen-flow.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "shootMat without its seenFlowSerial"
+      },
+      {
+        "id": "calibration-refuse-unexpected-field-missing-outcome",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "use",
+        "request": "calibration-refuse-unexpected-field-missing-outcome.request.json",
+        "response": "calibration-refuse-unexpected-field-missing-outcome.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "use without its seenOutcomeId"
+      },
+      {
+        "id": "calibration-refuse-invalid-field-type-outcome-zero",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "quit",
+        "request": "calibration-refuse-invalid-field-type-outcome-zero.request.json",
+        "response": "calibration-refuse-invalid-field-type-outcome-zero.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "quit with a seenOutcomeId of 0"
+      },
+      {
+        "id": "calibration-refuse-invalid-field-type-seen-flow-zero",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-invalid-field-type-seen-flow-zero.request.json",
+        "response": "calibration-refuse-invalid-field-type-seen-flow-zero.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "shootMat with a seenFlowSerial of 0"
+      },
+      {
+        "id": "calibration-refuse-invalid-field-type-seen-flow-string",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "leave",
+        "request": "calibration-refuse-invalid-field-type-seen-flow-string.request.json",
+        "response": "calibration-refuse-invalid-field-type-seen-flow-string.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "leave with a seenFlowSerial that is a string"
+      },
+      {
+        "id": "calibration-refuse-unknown-press-action-both",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "both",
+        "request": "calibration-refuse-unknown-press-action-both.request.json",
+        "response": "calibration-refuse-unknown-press-action-both.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an action word that is not one of the nine (v4: a shot that is not mat or drawing)"
+      },
+      {
+        "id": "calibration-refuse-unknown-press-action-rollback",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "rollback",
+        "request": "calibration-refuse-unknown-press-action-rollback.request.json",
+        "response": "calibration-refuse-unknown-press-action-rollback.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an action word that is not one of the nine (v4: a decision that is not offered by name)"
+      },
+      {
+        "id": "calibration-refuse-unknown-press-action-bad-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "both",
+        "request": "calibration-refuse-unknown-press-action-bad-press-id.request.json",
+        "response": "calibration-refuse-unknown-press-action-bad-press-id.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an unknown action with a press id that is not valid: the action is read before the press id"
+      },
+      {
+        "id": "calibration-refuse-unexpected-field-missing-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "calibration-refuse-unexpected-field-missing-action.request.json",
+        "response": "calibration-refuse-unexpected-field-missing-action.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press with no action"
+      },
+      {
+        "id": "calibration-refuse-invalid-field-type-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "calibration-refuse-invalid-field-type-action.request.json",
+        "response": "calibration-refuse-invalid-field-type-action.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a press whose action is not a string"
+      },
+      {
+        "id": "calibration-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "shootMat",
+        "request": "calibration-refuse-invalid-press-id.request.json",
+        "response": "calibration-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a valid press whose press id is not a valid press id"
+      },
+      {
+        "id": "calibration-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "action": "use",
+        "request": "calibration-refuse-press-reuse.request.json",
+        "response": "calibration-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "calibration-press-use"
+        ],
+        "note": "the press id of calibration-press-use sent again"
+      },
+      {
+        "id": "calibration-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "action": "open",
+        "request": "calibration-press-unsupported.request.json",
+        "response": "calibration-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the recalibration does not know the press"
+      }
+    ]
+  },
+  "afArea": {
+    "note": "the optional operation afArea and the optional press MoveAfArea, the AF area move of the operator app (#351, #426); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Sentences are placeholders: the Agent makes the real ones.",
+    "operation": "afArea",
+    "resultCode": "AfArea",
+    "press": "MoveAfArea",
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "limits": {
+      "maxCameras": 8,
+      "maxFrameDimension": 1024,
+      "maxCounter": 2147483647,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "af-area-state-ready",
+        "operation": "afArea",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area.request.json",
+        "response": "af-area-ready.response.json",
+        "resultCode": "AfArea",
+        "note": "two cameras: CAM-A with a reported and a requested AF area, CAM-B with a reported area only; clicks are allowed"
+      },
+      {
+        "id": "af-area-state-busy",
+        "operation": "afArea",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area.request.json",
+        "response": "af-area-busy.response.json",
+        "resultCode": "AfArea",
+        "note": "a move is running on CAM-A (click not allowed, a line is shown); CAM-B has no frame yet"
+      },
+      {
+        "id": "af-area-unsupported",
+        "operation": "afArea",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area.request.json",
+        "response": "af-area-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the AF area does not know the operation"
+      },
+      {
+        "id": "af-area-extra-field",
+        "operation": "afArea",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-extra-field.request.json",
+        "response": "af-area-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "af-area-press-move",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-press-move.request.json",
+        "response": "af-area-press-move.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: camera alias, frame number, frame size and the clicked pixel"
+      },
+      {
+        "id": "af-area-press-move-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-press-move-corner.request.json",
+        "response": "af-area-press-move-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the last pixel of the frame is inside the frame"
+      },
+      {
+        "id": "af-area-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-live-not-running.request.json",
+        "response": "af-area-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "MoveAfArea refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-capture-running.request.json",
+        "response": "af-area-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "MoveAfArea refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-settings-write-hold.request.json",
+        "response": "af-area-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "MoveAfArea refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-focus-unavailable.request.json",
+        "response": "af-area-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "MoveAfArea refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-x.request.json",
+        "response": "af-area-refuse-invalid-field-type-x.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "x equals the frame width, which is outside the frame"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-seen-frame",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-seen-frame.request.json",
+        "response": "af-area-refuse-invalid-field-type-seen-frame.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame number of zero"
+      },
+      {
+        "id": "af-area-refuse-invalid-field-type-frame-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-field-type-frame-size.request.json",
+        "response": "af-area-refuse-invalid-field-type-frame-size.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame width above 1024"
+      },
+      {
+        "id": "af-area-refuse-unknown-camera-alias",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-unknown-camera-alias.request.json",
+        "response": "af-area-refuse-unknown-camera-alias.response.json",
+        "resultCode": "UnknownCameraAlias",
+        "note": "a camera alias that is not registered"
+      },
+      {
+        "id": "af-area-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-invalid-press-id.request.json",
+        "response": "af-area-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not a valid press id"
+      },
+      {
+        "id": "af-area-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-press-reuse.request.json",
+        "response": "af-area-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "af-area-press-move"
+        ],
+        "note": "the press id of af-area-press-move sent again"
+      },
+      {
+        "id": "af-area-refuse-unexpected-field-missing-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-refuse-unexpected-field-missing-x.request.json",
+        "response": "af-area-refuse-unexpected-field-missing-x.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without x"
+      },
+      {
+        "id": "af-area-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-press-unsupported.request.json",
+        "response": "af-area-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the AF area does not know the press"
+      }
+    ]
+  },
+  "afAreaJoined": {
+    "note": "the optional operation afAreaJoined and the optional presses MoveAfAreaJoined and FocusAfterJoinedMove, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. A case with focusOffered false is read by an Agent that has the operation and the first press and not the second.",
+    "operation": "afAreaJoined",
+    "resultCode": "AfAreaJoined",
+    "press": "MoveAfAreaJoined",
+    "focusPress": "FocusAfterJoinedMove",
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "settingsWriteHold",
+      "focusUnavailable"
+    ],
+    "limits": {
+      "maxCameras": 8,
+      "maxFrameDimension": 1024,
+      "maxCounter": 2147483647,
+      "maxSerial": 9007199254740991,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "af-area-joined-state-ready",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-ready.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "a picture, both presses allowed, the place that was asked for, and both cameras with a frame: CAM-A marked in focus, CAM-B marked not in focus"
+      },
+      {
+        "id": "af-area-joined-state-busy",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-busy.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "a move is running: neither press is allowed, a line is shown; CAM-A is marked not in focus and has a sentence, CAM-B has no frame on the picture"
+      },
+      {
+        "id": "af-area-joined-state-one-side",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-one-side.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "only one camera maps: CAM-A has a frame marked in focus, CAM-B has none (no mark) and says why; the first press is allowed and AF after it is not"
+      },
+      {
+        "id": "af-area-joined-state-no-picture",
+        "operation": "afAreaJoined",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-no-picture.response.json",
+        "resultCode": "AfAreaJoined",
+        "note": "the Agent has no picture yet: the frame number, the serial and the size are 0, no press is allowed, no place is given"
+      },
+      {
+        "id": "af-area-joined-unsupported",
+        "operation": "afAreaJoined",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined.request.json",
+        "response": "af-area-joined-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the joined AF area does not know the operation"
+      },
+      {
+        "id": "af-area-joined-extra-field",
+        "operation": "afAreaJoined",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-extra-field.request.json",
+        "response": "af-area-joined-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "af-area-joined-press-move",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-move.request.json",
+        "response": "af-area-joined-press-move.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: the picture (number, serial, size) and the clicked pixel; no camera is named"
+      },
+      {
+        "id": "af-area-joined-press-move-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-move-corner.request.json",
+        "response": "af-area-joined-press-move-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the largest frame number, the largest serial (2^53 - 1), the largest picture and its last pixel"
+      },
+      {
+        "id": "af-area-joined-press-focus",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-joined-press-focus.request.json",
+        "response": "af-area-joined-press-focus.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the second click of a double click: no field but the name and the id; the acceptance repeats them"
+      },
+      {
+        "id": "af-area-joined-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-live-not-running.request.json",
+        "response": "af-area-joined-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "MoveAfAreaJoined refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-joined-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-capture-running.request.json",
+        "response": "af-area-joined-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "MoveAfAreaJoined refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-joined-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-settings-write-hold.request.json",
+        "response": "af-area-joined-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "MoveAfAreaJoined refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-joined-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-focus-unavailable.request.json",
+        "response": "af-area-joined-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "MoveAfAreaJoined refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-x",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-x.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-x.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "x equals the picture width, which is outside the picture"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-seen-frame",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-seen-frame.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-seen-frame.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a frame number of zero"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-seen-serial.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-seen-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a placement serial of 2^53, one more than the largest"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-field-type-frame-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-field-type-frame-size.request.json",
+        "response": "af-area-joined-refuse-invalid-field-type-frame-size.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a picture width above 1024"
+      },
+      {
+        "id": "af-area-joined-refuse-unexpected-field-missing-y",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-unexpected-field-missing-y.request.json",
+        "response": "af-area-joined-refuse-unexpected-field-missing-y.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without y"
+      },
+      {
+        "id": "af-area-joined-refuse-unexpected-field-camera-alias",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-unexpected-field-camera-alias.request.json",
+        "response": "af-area-joined-refuse-unexpected-field-camera-alias.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the press names no camera: a camera alias is a field that is not part of it"
+      },
+      {
+        "id": "af-area-joined-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-invalid-press-id.request.json",
+        "response": "af-area-joined-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not a valid press id"
+      },
+      {
+        "id": "af-area-joined-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-refuse-press-reuse.request.json",
+        "response": "af-area-joined-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "af-area-joined-press-move"
+        ],
+        "note": "the press id of af-area-joined-press-move sent again"
+      },
+      {
+        "id": "af-area-joined-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined-press-unsupported.request.json",
+        "response": "af-area-joined-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the joined AF area does not know MoveAfAreaJoined"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-live-not-running.request.json",
+        "response": "af-area-joined-focus-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "FocusAfterJoinedMove refused with the code liveNotRunning"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-capture-running.request.json",
+        "response": "af-area-joined-focus-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "FocusAfterJoinedMove refused with the code captureRunning"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-settings-write-hold.request.json",
+        "response": "af-area-joined-focus-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "FocusAfterJoinedMove refused with the code settingsWriteHold"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-focus-unavailable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-focus-unavailable.request.json",
+        "response": "af-area-joined-focus-refuse-focus-unavailable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "focusUnavailable",
+        "note": "FocusAfterJoinedMove refused with the code focusUnavailable"
+      },
+      {
+        "id": "af-area-joined-focus-refuse-unexpected-field-extra",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-joined-focus-refuse-unexpected-field-extra.request.json",
+        "response": "af-area-joined-focus-refuse-unexpected-field-extra.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the press has no field but its name and its id: a camera alias is refused"
+      },
+      {
+        "id": "af-area-joined-focus-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-joined-focus-unsupported.request.json",
+        "response": "af-area-joined-focus-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the joined AF area does not know FocusAfterJoinedMove"
+      },
+      {
+        "id": "af-area-joined-focus-unsupported-with-move",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "focusOffered": false,
+        "request": "af-area-joined-focus-unsupported-with-move.request.json",
+        "response": "af-area-joined-focus-unsupported-with-move.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent that moves the frames but cannot ask for AF after the move does not know FocusAfterJoinedMove"
+      }
+    ]
+  },
+  "afAreaMarks": {
+    "note": "the optional operation afAreaMarks, the focus mark of the Live View header of each camera, for the colour of the AF frame on the picture of that camera (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. It has no press and takes no field. Each camera carries the number of the frame whose header gave the mark: a screen colours the frame of afArea with the mark only when its frameNumber is the same number. focusMark is true, false, or null when there is no usable header; frameNumber is 0 exactly when focusMark is null. The Agent sends nothing to a camera to answer it. An Agent built without it does not know the operation.",
+    "operation": "afAreaMarks",
+    "resultCode": "AfAreaMarks",
+    "limits": {
+      "maxCameras": 8,
+      "maxCounter": 2147483647
+    },
+    "cases": [
+      {
+        "id": "af-area-marks-ready",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-ready.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "both cameras have a usable header: CAM-A is marked in focus, CAM-B is marked not in focus, each with the number of its frame"
+      },
+      {
+        "id": "af-area-marks-one-side",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-one-side.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "only CAM-A has a usable header: CAM-B has no frame number and no mark"
+      },
+      {
+        "id": "af-area-marks-no-header",
+        "operation": "afAreaMarks",
+        "kind": "accept",
+        "offered": true,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-no-header.response.json",
+        "resultCode": "AfAreaMarks",
+        "note": "no camera has a usable header (Live View not running, or the header is too old): the numbers are 0 and the marks are null"
+      },
+      {
+        "id": "af-area-marks-unsupported",
+        "operation": "afAreaMarks",
+        "kind": "refuse",
+        "offered": false,
+        "request": "af-area-marks.request.json",
+        "response": "af-area-marks-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the AF frame move does not know the operation"
+      },
+      {
+        "id": "af-area-marks-extra-field",
+        "operation": "afAreaMarks",
+        "kind": "refuse",
+        "offered": true,
+        "request": "af-area-marks-extra-field.request.json",
+        "response": "af-area-marks-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      }
+    ]
+  },
+  "oneCamera": {
+    "note": "the optional operation oneCameraCapture (each camera carries its button and whether a press of CaptureOne would be taken now, with the reason when not), the optional press CaptureOne and the optional field oneCamera of the result of a state, the capture of one camera of the operator app (#351); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. A violation is an answer that the reader must refuse. Sentences are placeholders: the Agent makes the real ones. A non-one-camera result is the same as before: see the state samples of cases.",
+    "operation": "oneCameraCapture",
+    "resultCode": "OneCameraCapture",
+    "press": "CaptureOne",
+    "pressNotAllowedCodes": [
+      "liveNotRunning",
+      "captureRunning",
+      "seenSerialChanged",
+      "compositeNotReady",
+      "cameraHold",
+      "holdRecordUnreadable",
+      "settingsWriteHold"
+    ],
+    "resultField": "oneCamera",
+    "resultRowKind": "noComposite",
+    "limits": {
+      "maxCameras": 8,
+      "maxFrameDimension": 1024,
+      "maxCounter": 2147483647,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "one-camera-ready",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-ready.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "both cameras may be asked for, in the order of hello; each button names its own camera, and each capture is allowed with no reason"
+      },
+      {
+        "id": "one-camera-subset",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-subset.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a camera may be left out: the list is hello's list with cameras missing, never reordered"
+      },
+      {
+        "id": "one-camera-not-allowed",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-not-allowed.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "both cameras may be asked for, and the capture of each is not allowed now: the reason is a sentence that names no camera"
+      },
+      {
+        "id": "one-camera-unsupported",
+        "operation": "oneCameraCapture",
+        "kind": "refuse",
+        "offered": false,
+        "request": "one-camera.request.json",
+        "response": "one-camera-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the capture of one camera does not know the operation"
+      },
+      {
+        "id": "one-camera-extra-field",
+        "operation": "oneCameraCapture",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-extra-field.request.json",
+        "response": "one-camera-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "one-camera-invalid-button-other-camera",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-other-camera.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button of CAM-A names CAM-B"
+      },
+      {
+        "id": "one-camera-invalid-button-both-cameras",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-both-cameras.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button of CAM-A names two cameras"
+      },
+      {
+        "id": "one-camera-invalid-button-no-alias",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-no-alias.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button names no camera"
+      },
+      {
+        "id": "one-camera-invalid-button-lower-case-alias",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-lower-case-alias.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button names its camera in another case"
+      },
+      {
+        "id": "one-camera-invalid-button-empty",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-empty.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button sentence is empty"
+      },
+      {
+        "id": "one-camera-invalid-button-time",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-button-time.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the button sentence has a time"
+      },
+      {
+        "id": "one-camera-invalid-capture-missing",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-missing.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the capture of a camera is missing"
+      },
+      {
+        "id": "one-camera-invalid-capture-extra-field",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-extra-field.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the capture of a camera has a field that is not allowed or reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-allowed-not-boolean",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-allowed-not-boolean.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "allowed is a string"
+      },
+      {
+        "id": "one-camera-invalid-capture-allowed-with-reason",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-allowed-with-reason.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a capture that is allowed has a reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-not-allowed-without-reason",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-not-allowed-without-reason.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a capture that is not allowed has no reason"
+      },
+      {
+        "id": "one-camera-invalid-capture-reason-names-camera",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-reason-names-camera.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the reason names a camera"
+      },
+      {
+        "id": "one-camera-invalid-capture-reason-time",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-capture-reason-time.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the reason has a time"
+      },
+      {
+        "id": "one-camera-invalid-order",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-order.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the cameras are not in the order of hello"
+      },
+      {
+        "id": "one-camera-invalid-duplicate",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-duplicate.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a camera is listed twice"
+      },
+      {
+        "id": "one-camera-invalid-unregistered-camera",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-unregistered-camera.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "a camera that is not registered"
+      },
+      {
+        "id": "one-camera-invalid-no-cameras",
+        "operation": "oneCameraCapture",
+        "kind": "violation",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-invalid-no-cameras.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "no camera is listed: an Agent that offers none refuses the operation instead"
+      },
+      {
+        "id": "one-camera-press-capture-a",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera-press-capture-a.request.json",
+        "response": "one-camera-press-capture-a.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the acceptance repeats the press: the camera and the serial of the picture on the screen"
+      },
+      {
+        "id": "one-camera-press-capture-b",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera-press-capture-b.request.json",
+        "response": "one-camera-press-capture-b.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the other camera, with the smallest serial"
+      },
+      {
+        "id": "one-camera-refuse-live-not-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-live-not-running.request.json",
+        "response": "one-camera-refuse-live-not-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "liveNotRunning",
+        "note": "CaptureOne refused with the code liveNotRunning, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-capture-running.request.json",
+        "response": "one-camera-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "CaptureOne refused with the code captureRunning, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-seen-serial-changed",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-seen-serial-changed.request.json",
+        "response": "one-camera-refuse-seen-serial-changed.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "CaptureOne refused with the code seenSerialChanged, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-composite-not-ready",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-composite-not-ready.request.json",
+        "response": "one-camera-refuse-composite-not-ready.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "CaptureOne refused with the code compositeNotReady, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-camera-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-camera-hold.request.json",
+        "response": "one-camera-refuse-camera-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "cameraHold",
+        "note": "CaptureOne refused with the code cameraHold, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-hold-record-unreadable",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-hold-record-unreadable.request.json",
+        "response": "one-camera-refuse-hold-record-unreadable.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "holdRecordUnreadable",
+        "note": "CaptureOne refused with the code holdRecordUnreadable, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-settings-write-hold",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-settings-write-hold.request.json",
+        "response": "one-camera-refuse-settings-write-hold.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "settingsWriteHold",
+        "note": "CaptureOne refused with the code settingsWriteHold, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-unexpected-field-missing-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-unexpected-field-missing-seen-serial.request.json",
+        "response": "one-camera-refuse-unexpected-field-missing-seen-serial.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without the serial of the picture on the screen"
+      },
+      {
+        "id": "one-camera-refuse-unexpected-field-missing-camera",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-unexpected-field-missing-camera.request.json",
+        "response": "one-camera-refuse-unexpected-field-missing-camera.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without the camera"
+      },
+      {
+        "id": "one-camera-refuse-unexpected-field-frame-fields",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-unexpected-field-frame-fields.request.json",
+        "response": "one-camera-refuse-unexpected-field-frame-fields.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a field of another press"
+      },
+      {
+        "id": "one-camera-refuse-invalid-field-type-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-invalid-field-type-seen-serial.request.json",
+        "response": "one-camera-refuse-invalid-field-type-seen-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a negative serial"
+      },
+      {
+        "id": "one-camera-refuse-invalid-field-type-camera",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-invalid-field-type-camera.request.json",
+        "response": "one-camera-refuse-invalid-field-type-camera.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a camera that is not a string"
+      },
+      {
+        "id": "one-camera-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-invalid-press-id.request.json",
+        "response": "one-camera-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not a valid press id"
+      },
+      {
+        "id": "one-camera-refuse-unknown-camera-alias",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-unknown-camera-alias.request.json",
+        "response": "one-camera-refuse-unknown-camera-alias.response.json",
+        "resultCode": "UnknownCameraAlias",
+        "note": "a camera alias that is not registered"
+      },
+      {
+        "id": "one-camera-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-press-reuse.request.json",
+        "response": "one-camera-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "one-camera-press-capture-a"
+        ],
+        "note": "the id of a taken press is refused whatever else the request says"
+      },
+      {
+        "id": "one-camera-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "one-camera-press-unsupported.request.json",
+        "response": "one-camera-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent built without the capture of one camera does not know the press"
+      },
+      {
+        "id": "one-camera-state-saved",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-saved.response.json",
+        "resultCode": "AgentState",
+        "note": "the original of CAM-A was saved: kind originalsOnly, one original of the camera named by oneCamera, the retake choice only, no composite field"
+      },
+      {
+        "id": "one-camera-state-saved-camera-b",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-saved-camera-b.response.json",
+        "resultCode": "AgentState",
+        "note": "the same for CAM-B"
+      },
+      {
+        "id": "one-camera-state-not-saved",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-not-saved.response.json",
+        "resultCode": "AgentState",
+        "note": "nothing was saved: kind none, no image, the retake choice only"
+      },
+      {
+        "id": "one-camera-state-invalid-output-choice",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-output-choice.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result that offers output"
+      },
+      {
+        "id": "one-camera-state-invalid-calibrate-choice",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-calibrate-choice.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result that offers calibrate (allowed for a result without oneCamera)"
+      },
+      {
+        "id": "one-camera-state-invalid-two-originals",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-two-originals.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result with the originals of both cameras"
+      },
+      {
+        "id": "one-camera-state-invalid-other-camera-original",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-other-camera-original.response.json",
+        "resultCode": "AgentState",
+        "note": "the original is the original of another camera than oneCamera"
+      },
+      {
+        "id": "one-camera-state-invalid-unregistered-camera",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-unregistered-camera.response.json",
+        "resultCode": "AgentState",
+        "note": "oneCamera names a camera that is not registered"
+      },
+      {
+        "id": "one-camera-state-invalid-seam-column",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-seam-column.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result with a seam column"
+      },
+      {
+        "id": "one-camera-state-invalid-none-with-image",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-none-with-image.response.json",
+        "resultCode": "AgentState",
+        "note": "kind none with an image"
+      },
+      {
+        "id": "one-camera-state-invalid-originals-only-without-image",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-originals-only-without-image.response.json",
+        "resultCode": "AgentState",
+        "note": "kind originalsOnly without the original"
+      },
+      {
+        "id": "one-camera-state-invalid-photo-correction",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-photo-correction.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result with the photo correction of a composite"
+      },
+      {
+        "id": "one-camera-state-invalid-composite-kind",
+        "operation": "state",
+        "kind": "violation",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "one-camera-state-invalid-composite-kind.response.json",
+        "resultCode": "AgentState",
+        "note": "a one-camera result that is a composite"
+      }
+    ]
+  },
+  "resultAdjust": {
+    "note": "the optional operation resultAdjust and the optional press AdjustResult, the hand adjustment of the result screen (#445): the operation tells whether the adjustment is offered for the result on the screen, what the Agent is doing and which of the three buttons (a step, back to no hand amount, make the composite again) may be pressed; the press has the actions step, reset and remake. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A result made again from the saved photos has a revision (2 or more) as the last field of the result and a row of the kind revision; version 1 and a result without a composite have neither. Sentences are placeholders: the Agent makes the real ones.",
+    "operation": "resultAdjust",
+    "resultCode": "ResultAdjust",
+    "press": "AdjustResult",
+    "pressNotAllowedCodes": [
+      "captureRunning",
+      "seenSerialChanged",
+      "compositeNotReady"
+    ],
+    "limits": {
+      "maxCounter": 2147483647,
+      "maxRevision": 999,
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "result-adjust-state-idle",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-idle.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "offered, an amount entered, all three buttons allowed"
+      },
+      {
+        "id": "result-adjust-state-checking",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-checking.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "while the step that was pressed is checked: no button is allowed"
+      },
+      {
+        "id": "result-adjust-state-remaking",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-remaking.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "while the composite is made again: no button is allowed"
+      },
+      {
+        "id": "result-adjust-state-failed",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-failed.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "after a remake that failed: the amount stays and the buttons are allowed"
+      },
+      {
+        "id": "result-adjust-state-not-offered",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-not-offered.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "a composite the adjustment is not offered for: nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-condition-changed",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-condition-changed.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "the calibration is not the one of the capture: nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-no-result",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-no-result.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "no result: runId and revision are null, nothing is said and nothing is allowed"
+      },
+      {
+        "id": "result-adjust-state-revision",
+        "operation": "resultAdjust",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-revision.response.json",
+        "resultCode": "ResultAdjust",
+        "note": "version 2 is on the screen: the amount entered is the one it was made with, so the remake is not allowed and a step and the reset are"
+      },
+      {
+        "id": "result-adjust-unsupported",
+        "operation": "resultAdjust",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-adjust.request.json",
+        "response": "result-adjust-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the hand adjustment of the result does not know the operation"
+      },
+      {
+        "id": "result-adjust-extra-field",
+        "operation": "resultAdjust",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-extra-field.request.json",
+        "response": "result-adjust-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a run selector is refused"
+      },
+      {
+        "id": "result-adjust-press-step",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-step.request.json",
+        "response": "result-adjust-press-step.response.json",
+        "resultCode": "PressAccepted",
+        "note": "a step: the acceptance repeats the press; the amount a step is worth is not on the wire"
+      },
+      {
+        "id": "result-adjust-press-reset",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-reset.request.json",
+        "response": "result-adjust-press-reset.response.json",
+        "resultCode": "PressAccepted",
+        "note": "back to no hand amount: no direction and no size"
+      },
+      {
+        "id": "result-adjust-press-remake",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-remake.request.json",
+        "response": "result-adjust-press-remake.response.json",
+        "resultCode": "PressAccepted",
+        "note": "make the composite again from the saved photos: no direction and no size"
+      },
+      {
+        "id": "result-adjust-press-step-corner",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-adjust-press-step-corner.request.json",
+        "response": "result-adjust-press-step-corner.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the largest serial (2^31 - 1), a rotation and a coarse step"
+      },
+      {
+        "id": "result-adjust-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-adjust-press-unsupported.request.json",
+        "response": "result-adjust-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent without the hand adjustment of the result does not know the press"
+      },
+      {
+        "id": "result-adjust-refuse-capture-running",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-capture-running.request.json",
+        "response": "result-adjust-refuse-capture-running.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "captureRunning",
+        "note": "AdjustResult refused with the code captureRunning"
+      },
+      {
+        "id": "result-adjust-refuse-seen-serial-changed",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-seen-serial-changed.request.json",
+        "response": "result-adjust-refuse-seen-serial-changed.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "seenSerialChanged",
+        "note": "AdjustResult refused with the code seenSerialChanged"
+      },
+      {
+        "id": "result-adjust-refuse-composite-not-ready",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-composite-not-ready.request.json",
+        "response": "result-adjust-refuse-composite-not-ready.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "AdjustResult refused with the code compositeNotReady"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-action.request.json",
+        "response": "result-adjust-refuse-unknown-action.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an action that is not step, reset or remake is an unknown press"
+      },
+      {
+        "id": "result-adjust-refuse-unexpected-field-missing-action",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unexpected-field-missing-action.request.json",
+        "response": "result-adjust-refuse-unexpected-field-missing-action.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without its action"
+      },
+      {
+        "id": "result-adjust-refuse-unexpected-field-reset-with-direction",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unexpected-field-reset-with-direction.request.json",
+        "response": "result-adjust-refuse-unexpected-field-reset-with-direction.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a reset that names a direction and a size"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-field-type-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-field-type-run-id.request.json",
+        "response": "result-adjust-refuse-invalid-field-type-run-id.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a run id that is not a run id"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-field-type-seen-serial",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-field-type-seen-serial.request.json",
+        "response": "result-adjust-refuse-invalid-field-type-seen-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a negative serial"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-direction",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-direction.request.json",
+        "response": "result-adjust-refuse-unknown-direction.response.json",
+        "resultCode": "UnknownDirection",
+        "note": "a direction that is not in the direction table"
+      },
+      {
+        "id": "result-adjust-refuse-unknown-step-size",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-unknown-step-size.request.json",
+        "response": "result-adjust-refuse-unknown-step-size.response.json",
+        "resultCode": "UnknownStepSize",
+        "note": "a step size that is not in the size table"
+      },
+      {
+        "id": "result-adjust-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-adjust-refuse-invalid-press-id.request.json",
+        "response": "result-adjust-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not 32 hex characters"
+      },
+      {
+        "id": "state-capture-composite-revision",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "state-capture-composite-revision.response.json",
+        "resultCode": "AgentState",
+        "note": "a composite made again from the saved photos: the result has a revision row and revision 2, the last field"
+      }
+    ]
+  },
+  "resultPreview": {
+    "note": "the optional operation resultPreview, the preview of the three seam crops of the result screen (#446): the request names the crop it asks for (slot: top, middle, bottom or null for the state only) and the number of the preview the screen waits for (previewSerial); the answer tells the run and the version on the screen, the number it speaks of, what the Agent is doing (none, loading, drawing, shown, failed), the sentences to show, and, only when the preview is shown, the number is the one asked for and a slot was asked for, the crop as a JPEG. It changes nothing in the Agent: the preview is never saved. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. The picture of the crop is a small synthetic JPEG (the one of frame.response.json), not a photo. Sentences are the ones of result_preview_text.",
+    "operation": "resultPreview",
+    "resultCode": "ResultPreview",
+    "statuses": [
+      "none",
+      "loading",
+      "drawing",
+      "shown",
+      "failed"
+    ],
+    "slots": [
+      "top",
+      "middle",
+      "bottom"
+    ],
+    "limits": {
+      "maxCounter": 2147483647,
+      "maxRevision": 999,
+      "maxRows": 16,
+      "maxTextBytes": 512,
+      "maxFrameBytes": 262144,
+      "maxFrameDimension": 1024
+    },
+    "cases": [
+      {
+        "id": "result-preview-none",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-none.response.json",
+        "resultCode": "ResultPreview",
+        "note": "no result: runId and revision are null, serial 0, status none, no row and no crop"
+      },
+      {
+        "id": "result-preview-saved",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-saved.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a result with no preview yet: status none and the row that says the crops are the saved composite"
+      },
+      {
+        "id": "result-preview-loading",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-loading.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the two saved photos are read for the first preview: no crop"
+      },
+      {
+        "id": "result-preview-drawing",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-drawing.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the first preview is being drawn: no crop"
+      },
+      {
+        "id": "result-preview-drawing-again",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-drawing-again.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a preview of a later position is being drawn while an earlier one is on the screen: no crop is returned while drawing"
+      },
+      {
+        "id": "result-preview-shown",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-shown.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview is shown and no crop was asked for: the state only, no crop"
+      },
+      {
+        "id": "result-preview-shown-crop",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview-crop.request.json",
+        "response": "result-preview-shown-crop.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview is shown, the crop middle of the asked number is returned as a picture (a small synthetic JPEG)"
+      },
+      {
+        "id": "result-preview-shown-other-serial",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview-crop-other-serial.request.json",
+        "response": "result-preview-shown-other-serial.response.json",
+        "resultCode": "ResultPreview",
+        "note": "a crop of an older number was asked for: the answer speaks of the current number and carries no picture"
+      },
+      {
+        "id": "result-preview-failed",
+        "operation": "resultPreview",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-preview.request.json",
+        "response": "result-preview-failed.response.json",
+        "resultCode": "ResultPreview",
+        "note": "the preview could not be drawn: the reason is in the row and the saved composite is untouched"
+      },
+      {
+        "id": "result-preview-unsupported",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-preview.request.json",
+        "response": "result-preview-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the preview of the result does not know the operation"
+      },
+      {
+        "id": "result-preview-extra-field",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-extra-field.request.json",
+        "response": "result-preview-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a field that is not slot or previewSerial is refused"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-slot",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-slot.request.json",
+        "response": "result-preview-refuse-invalid-field-type-slot.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a slot that is not top, middle, bottom or null"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-serial",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-serial.request.json",
+        "response": "result-preview-refuse-invalid-field-type-serial.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a negative preview serial"
+      },
+      {
+        "id": "result-preview-refuse-invalid-field-type-serial-limit",
+        "operation": "resultPreview",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-preview-refuse-invalid-field-type-serial-limit.request.json",
+        "response": "result-preview-refuse-invalid-field-type-serial-limit.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a preview serial past 2^31 - 1"
+      }
+    ]
+  },
+  "dismissResult": {
+    "note": "the optional press DismissResult (#449): the screen tells the Agent that the result on the screen was put away or that [Retake] was pressed; the Agent decides whether the live starts. The press repeats nothing but the press, the press id and the run, and it is never refused as PressNotAllowed: a press that finds nothing to do does nothing. While the Agent holds the live for the result, the result has the row kind liveHeld as its last row and the cameras are stopped. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. Sentences are the ones of capture_stage_text.",
+    "press": "DismissResult",
+    "resultCode": "PressAccepted",
+    "pressNotAllowedCodes": [],
+    "rowKind": "liveHeld",
+    "limits": {
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "cases": [
+      {
+        "id": "dismiss-result-press",
+        "operation": "press",
+        "kind": "accept",
+        "offered": true,
+        "request": "dismiss-result-press.request.json",
+        "response": "dismiss-result-press.response.json",
+        "resultCode": "PressAccepted",
+        "note": "the Agent is told that the result was put away: the acceptance repeats the press, the press id and the run; the Agent decides whether the live starts"
+      },
+      {
+        "id": "dismiss-result-press-unsupported",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": false,
+        "request": "dismiss-result-press-unsupported.request.json",
+        "response": "dismiss-result-press-unsupported.response.json",
+        "resultCode": "UnknownPress",
+        "note": "an Agent that does not hold the live for the result does not know the press"
+      },
+      {
+        "id": "dismiss-result-refuse-invalid-field-type-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-invalid-field-type-run-id.request.json",
+        "response": "dismiss-result-refuse-invalid-field-type-run-id.response.json",
+        "resultCode": "InvalidFieldType",
+        "note": "a run that is not a run id"
+      },
+      {
+        "id": "dismiss-result-refuse-invalid-press-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-invalid-press-id.request.json",
+        "response": "dismiss-result-refuse-invalid-press-id.response.json",
+        "resultCode": "InvalidPressId",
+        "note": "a press id that is not 32 hex characters"
+      },
+      {
+        "id": "dismiss-result-refuse-unexpected-field-extra",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-unexpected-field-extra.request.json",
+        "response": "dismiss-result-refuse-unexpected-field-extra.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press with a field that is not press, pressId or runId"
+      },
+      {
+        "id": "dismiss-result-refuse-unexpected-field-missing-run-id",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-unexpected-field-missing-run-id.request.json",
+        "response": "dismiss-result-refuse-unexpected-field-missing-run-id.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "a press without its run"
+      },
+      {
+        "id": "dismiss-result-refuse-press-reuse",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "dismiss-result-refuse-press-reuse.request.json",
+        "response": "dismiss-result-refuse-press-reuse.response.json",
+        "resultCode": "PressAlreadySeen",
+        "after": [
+          "dismiss-result-press"
+        ],
+        "note": "the press id of dismiss-result-press sent again"
+      },
+      {
+        "id": "state-capture-composite-live-held",
+        "operation": "state",
+        "kind": "accept",
+        "offered": true,
+        "request": "state.request.json",
+        "response": "state-capture-composite-live-held.response.json",
+        "resultCode": "AgentState",
+        "note": "a result on the screen while the Agent holds the live: the cameras are stopped, StartLive is allowed, and the last row of the result is the liveHeld row"
+      }
+    ]
+  },
+  "sendsEnded": {
+    "note": "the optional operation readSendsEnded (#451): whether the Agent sends nothing more to any camera in this process, so that the operator app may close although StartLive is refused for good. It takes no field, has no press and no refusal code of its own, and its answer is the one field ended. ended is true only when a close that was not confirmed (a capture's, the settings screen's, a recording destination preparation's, or the Live session's) refuses StartLive for good AND nothing that sends to a camera or writes is running (no capture, no preparation worker, no settings read or write, no remake of the composite, no focus press, no calibration shot or flow that computes, writes or composes, no Live start, worker or close). Once true it never turns back to false in the same Agent process, and every press is refused or reaches no camera. state, the press table of hello and the refusal codes are not changed by it: an Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation). The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A sample whose id has violation in it is an answer that the reader must refuse.",
+    "operation": "readSendsEnded",
+    "resultCode": "SendsEnded",
+    "cases": [
+      {
+        "id": "sends-ended-true",
+        "operation": "readSendsEnded",
+        "kind": "accept",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-true.response.json",
+        "resultCode": "SendsEnded",
+        "ended": true,
+        "note": "a close was not confirmed and nothing is running: the Agent sends nothing more to a camera, and the app may close"
+      },
+      {
+        "id": "sends-ended-false",
+        "operation": "readSendsEnded",
+        "kind": "accept",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-false.response.json",
+        "resultCode": "SendsEnded",
+        "ended": false,
+        "note": "the ordinary answer (no close is unconfirmed), or a close is unconfirmed but something still runs (a settings write, a preparation worker, a calibration write): the app does not close"
+      },
+      {
+        "id": "sends-ended-unsupported",
+        "operation": "readSendsEnded",
+        "kind": "refuse",
+        "offered": false,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the read, or one that is stopping, does not know the operation: the app closes as before"
+      },
+      {
+        "id": "sends-ended-extra-field",
+        "operation": "readSendsEnded",
+        "kind": "refuse",
+        "offered": true,
+        "request": "sends-ended-extra-field.request.json",
+        "response": "sends-ended-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "sends-ended-violation-extra-field",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-extra-field.response.json",
+        "resultCode": "SendsEnded",
+        "note": "a field next to ended (the state is not told here)"
+      },
+      {
+        "id": "sends-ended-violation-missing-field",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-missing-field.response.json",
+        "resultCode": "SendsEnded",
+        "note": "the one field is missing"
+      },
+      {
+        "id": "sends-ended-violation-not-boolean",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-not-boolean.response.json",
+        "resultCode": "SendsEnded",
+        "note": "ended is a string, not a boolean"
+      },
+      {
+        "id": "sends-ended-violation-press-refusal",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-press-refusal.response.json",
+        "resultCode": "UnknownPress",
+        "note": "the operation has no press, so the refusal of a press is not one of its refusals"
+      }
+    ]
+  }
 }

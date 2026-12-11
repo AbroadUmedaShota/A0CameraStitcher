@@ -32,9 +32,6 @@
 
 namespace a0::phase0::experimental {
 
-template <class Value>
-using WpdAgentV2Answer = std::variant<Value, WpdAgentV2Rejection>;
-
 // What the dispatcher needs from a stage 2 session. All calls except StopAndClose() are made with the host lock held.
 //   RegisteredAliases  as in v1 (the first is the reference camera).
 //   StepSizes          the sentences of the two step sizes (hello).

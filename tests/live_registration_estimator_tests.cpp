@@ -350,7 +350,7 @@ void HoldsUntilPressed(){
     const auto nothing=session.Pass();
     status=session.runtime->Status();
     CHECK(nothing.job_ran && nothing.accept==LiveAcceptKind::kept_previous && !nothing.rebaked && session.runtime->CurrentPlan()==kept && status.placement.serial==serial);
-    CHECK(Contains(status.state_text,"位置を決められませんでした") && Contains(status.state_text,"前の位置のままです（出どころ: ボタンの自動）"));
+    CHECK(Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && Contains(status.state_text,"いまの位置のまま撮影できます（出どころ: ボタンの自動）"));
     CHECK(SeamErrorOf(live,*after.model,status.placement.mapping).maximum<=kSeamTargetPx);   // the position that was right is still the one in force
     for(int k=0;k<100;++k)CHECK(!session.Pass().job_ran);
 }
@@ -366,7 +366,7 @@ void ExpectNoEstimate(LiveRig& live,const char* name,const render::BgrImage& a,c
     Check(pass.job_ran && pass.accept==LiveAcceptKind::kept_previous && !pass.rebaked,(std::string(name)+": no estimate is taken").c_str());
     Check(status.placement.source==LivePlacementSource::fixed_condition && status.placement.mapping.pose.IsZero() && status.placement.mapping.surface.IsZero() && !session.runtime->CurrentPlan(),
         (std::string(name)+": C stays on the condition's position").c_str());
-    Check(Contains(status.state_text,"位置を決められませんでした") && !Contains(status.state_text,"位置を確定しました") && Contains(status.orientation.b_short,"測れていません"),
+    Check(Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && !Contains(status.state_text,"位置を確定しました") && Contains(status.orientation.b_short,"測れていません"),
         (std::string(name)+": the rows say that no position was decided").c_str());
     if(reason)Check(Has(status.placement.last_failure,reason),(std::string(name)+": the reason is "+reason+", got "+Join(status.placement.last_failure)).c_str());
     // Nothing is asked for again by itself; and when it is asked for, on the same kind of frames, a wrong estimate must not slip through

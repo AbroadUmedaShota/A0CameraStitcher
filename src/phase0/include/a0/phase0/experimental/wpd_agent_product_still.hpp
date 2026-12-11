@@ -1,0 +1,450 @@
+#pragma once
+
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/live_capture_handoff.hpp"
+#include "a0/phase0/experimental/live_hand_lane.hpp"
+#include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still_host.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
+#include "a0/phase0/hardware_process_lease.hpp"
+#include "a0/phase0/sha256_hex.hpp"
+
+#include <PortableDevice.h>
+#include <WpdMtpExtensions.h>
+
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace a0::phase0::experimental {
+
+// WpdAgentProductStillHost: wpd_agent_product_still_host.hpp.
+
+namespace wpd_agent_product_still_detail {
+
+inline void Check(HRESULT status) {
+    if (status != S_OK) throw std::runtime_error("camera session operation failed");
+}
+
+inline WpdValues NativeClient() {
+    WpdValues client;
+    Check(CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&client)));
+    Check(client->SetStringValue(WPD_CLIENT_NAME, L"A0 WPD Pair Capture"));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_MAJOR_VERSION, 0));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_MINOR_VERSION, 1));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_REVISION, 0));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_DESIRED_ACCESS, GENERIC_READ | GENERIC_WRITE));
+    Check(client->SetUnsignedIntegerValue(WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, SECURITY_IMPERSONATION));
+    return client;
+}
+
+class NativeStillPort final {
+public:
+    NativeStillPort(WpdAgentStillCaptureControl& control, WpdAgentStillClock::time_point deadline,
+        WpdAgentProductStillHost host)
+        : control_(control), deadline_(deadline), host_(std::move(host)) {}
+    ~NativeStillPort() { (void)Close(); }
+    NativeStillPort(const NativeStillPort&) = delete;
+    NativeStillPort& operator=(const NativeStillPort&) = delete;
+
+    void Open(const std::wstring& id, std::string_view expected_identity) {
+        if (!CanSend() || control_.stop_requested.load() || id.empty() || expected_identity.empty() || !host_.read_identity)
+            throw std::runtime_error("camera binding or capture admission unavailable");
+        Check(CoCreateInstance(CLSID_PortableDeviceFTM, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&device_)));
+        auto client = NativeClient();
+        watchdog_ = std::jthread([this](std::stop_token stop) { Watch(stop); });
+        {
+            Busy call(*this, false);
+            if (!CanSend() || control_.stop_requested.load()) throw std::runtime_error("camera opening was cancelled");
+            open_attempted_ = true;
+            Check(device_->Open(id.c_str(), client.Get()));
+            opened_ = true;
+        }
+        Busy identity(*this, false);
+        if (!CanSend() || control_.stop_requested.load() ||
+            host_.read_identity(device_.Get()) != expected_identity || !CanSend() || control_.stop_requested.load())
+            throw std::runtime_error("camera identity was not confirmed");
+    }
+
+    [[nodiscard]] bool Owns() const noexcept { return opened_ && !closed_; }
+
+    [[nodiscard]] bool CanSend() const noexcept {
+        try {
+            return !cancelled_.load() && !control_.ending.load() && WpdAgentStillClock::now() < deadline_ &&
+                WpdAgentStillClock::now() < host_.expires && host_.parent_alive && host_.parent_alive();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    WpdLiveViewExchange Exchange(IPortableDeviceValues* request) {
+        GUID category{};
+        DWORD command{};
+        const bool has_key = request && ProductLiveGuid(request, WPD_PROPERTY_COMMON_COMMAND_CATEGORY, category) &&
+            ProductLiveUnsigned32(request, WPD_PROPERTY_COMMON_COMMAND_ID, command);
+        const PROPERTYKEY key{category, command};
+        const bool end = has_key && IsEqualPropertyKey(key, WPD_COMMAND_MTP_EXT_END_DATA_TRANSFER);
+        if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
+        Busy call(*this, end);
+        if (!Owns() || (!end && !CanSend())) throw std::runtime_error("camera session ownership or admission ended");
+        WpdLiveViewExchange reply;
+        // The capture channel admits the exact command and context before calling the port.
+        reply.status = device_->SendCommand(0, request, &reply.results);
+        return reply;
+    }
+
+    bool Close() noexcept {
+        if (closed_) return close_confirmed_;
+        closed_ = true;
+        if (open_attempted_) {
+            try {
+                Busy call(*this, true);
+                close_confirmed_ = device_->Close() == S_OK;
+            } catch (...) {}
+            if (!close_confirmed_) control_.close_unconfirmed.store(true);
+        } else {
+            close_confirmed_ = true;
+        }
+        watchdog_.request_stop();
+        if (watchdog_.joinable()) watchdog_.join();
+        return close_confirmed_;
+    }
+
+private:
+    struct Busy {
+        NativeStillPort& owner;
+        Busy(NativeStillPort& port, bool cleanup) : owner(port) {
+            std::unique_lock lock(owner.mutex_);
+            owner.cancel_finished_.wait(lock, [&] { return !owner.cancel_in_progress_; });
+            owner.started_ = WpdAgentStillClock::now();
+            owner.cleanup_ = cleanup;
+            owner.cancelled_current_ = false;
+        }
+        ~Busy() {
+            std::lock_guard lock(owner.mutex_);
+            owner.started_.reset();
+        }
+    };
+
+    void Watch(std::stop_token stop) noexcept {
+        const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(com)) {
+            cancelled_.store(true);
+            return;
+        }
+        while (!stop.stop_requested()) {
+            Microsoft::WRL::ComPtr<IPortableDevice> device;
+            {
+                std::lock_guard lock(mutex_);
+                if (started_ && !cancelled_current_) {
+                    const auto now = WpdAgentStillClock::now();
+                    if (now - *started_ >= std::chrono::seconds{12} ||
+                        (!cleanup_ && (control_.ending.load() || now >= deadline_ || now >= host_.expires))) {
+                        cancelled_current_ = true;
+                        cancel_in_progress_ = true;
+                        cancelled_.store(true);
+                        device = device_;
+                    }
+                }
+            }
+            if (device) {
+                (void)device->Cancel();
+                {
+                    std::lock_guard lock(mutex_);
+                    cancel_in_progress_ = false;
+                }
+                cancel_finished_.notify_all();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        }
+        CoUninitialize();
+    }
+
+    WpdAgentStillCaptureControl& control_;
+    WpdAgentStillClock::time_point deadline_;
+    WpdAgentProductStillHost host_;
+    Microsoft::WRL::ComPtr<IPortableDevice> device_;
+    std::mutex mutex_;
+    std::condition_variable cancel_finished_;
+    std::optional<WpdAgentStillClock::time_point> started_;
+    bool cleanup_{}, cancelled_current_{}, cancel_in_progress_{};
+    std::atomic<bool> cancelled_{false};
+    bool open_attempted_{}, opened_{}, closed_{}, close_confirmed_{};
+    std::jthread watchdog_;
+};
+
+// What the capture is given: the same conversion as the development preview's window (live_capture_handoff.hpp).
+inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGrant& grant) {
+    return ConfirmedPositionOfGrant(grant);
+}
+
+inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,
+    const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant) {
+    namespace review = a0::m2::experimental;
+    WpdAgentStillCaptureSetup setup;
+    setup.geometry.orientation = condition.mount;
+    if (!condition.Read()) return setup;
+    if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
+
+    // The report keeps the reduced source size and the nominal alignment fields
+    // used by the development preview. The registered profile determines the render.
+    setup.geometry = {drawn->view_width, drawn->view_height, drawn->view_width * 30U / 100U,
+        0, grant->serial, condition.mount};
+    (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);
+    setup.selection.loaded = *condition.source.loaded_v3;
+    setup.position = Confirmed(*grant);
+    // #445: the hand base of a position set by hand, for the hand adjustment of the result (empty for every other position).
+    setup.hand_base = grant->hand_base;
+    return setup;
+}
+
+// The verified report's record goes to the live view of the session the capture froze, as in the development preview's window
+// (live_capture_handoff.hpp). A record at the level photo-corrected is taken as the position machine says (never over a position set by
+// hand) and waits to be drawn in the session that starts after the capture; a record that the machine refuses changes nothing. The
+// capture is over either way, and nothing here throws for a level, so the live view starts again after the capture.
+inline void ApplyVerifiedReview(LiveRegistrationRuntime& runtime,
+    const a0::m2::experimental::SavedFixedCompositeRegistration& record) {
+    (void)ApplyCaptureRecordToLive(&runtime, record);
+}
+
+// The end of a capture's job, run by the host before Live View can start again: the stage 2 session closes its still, and the frozen runtime
+// (when the freeze gave one) takes the verified review of a pair capture (ShouldApplyVerifiedReview) or ends its capture for every other
+// purpose, so a calibration shot and a one-camera capture never give the live view a position corrected from their photos.
+template<class Stage2Session, class RuntimePtr, class Review>
+inline void FinishProductCapture(Stage2Session& stage, const RuntimePtr& frozen_runtime, const std::optional<Review>& verified_review,
+    WpdAgentCapturePurpose purpose) {
+    stage.EndStillClose();
+    if (!frozen_runtime) return;
+    try {
+        if (ShouldApplyVerifiedReview(purpose) && verified_review) ApplyVerifiedReview(*frozen_runtime, *verified_review);
+        else frozen_runtime->EndCapture();
+    } catch (...) {
+        frozen_runtime->EndCapture();
+        throw;
+    }
+}
+
+// The row that says how many presses of the hand that were waiting when the capture froze were dropped (the capture is taken without them).
+// Added to the result of a capture when the room of the rows allows it; a failure to make the row changes nothing of the result. A capture
+// of one camera says it in the sentence that the development window shows for one camera (LiveCaptureUnenteredResultText with `pair`
+// false): it makes no composite, so there is no JPEG or live position to speak of.
+inline void AddUnenteredPressRow(WpdAgentStillCaptureCompletion& completion, unsigned unentered, bool pair = true) {
+    if (unentered == 0 || completion.result.rows.size() >= kWpdAgentV3MaxRows) return;
+    try {
+        completion.result.rows.push_back({"handNotice",
+            pair ? LiveCaptureUnenteredAskText(unentered) : LiveCaptureUnenteredResultText(unentered, false)});
+    }
+    catch (...) {}
+}
+
+// The three boundaries of the tilt against the mat (display only; the session never lets the value decide anything). The measuring reads the
+// verified original again as it is stored, checked against the size and the SHA-256 the capture recorded, and measures it with the profile of
+// its camera by the component the development preview uses; a file that cannot be read or does not match its record throws, and the board says
+// the picture could not be read. It runs at the lowest priority of the thread it gets. The log is the host's.
+template<class Stage2Session>
+inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& boundaries, std::function<void(std::string_view)> log) {
+    boundaries.measure_mat_tilt = [](const MatTiltSource& source) {
+        const auto picture = a0::m2::experimental::LoadVerifiedOriginalAsStored(source.original, source.bytes, source.sha256,
+            [](const std::vector<std::uint8_t>& bytes) { return a0::phase0::Sha256Hex(bytes); });
+        return a0::m2::experimental::grid_sheet_tilt_display::MeasureMatTilt(source.camera,
+            a0::m2::experimental::grid_sheet_tilt::ViewOf(picture), source.profile);
+    };
+    boundaries.mat_tilt_low_priority = [](const std::function<void()>& run) {
+        const ScopedThreadPriority low(THREAD_PRIORITY_LOWEST);
+        run();
+    };
+    boundaries.mat_tilt_log = [log = std::move(log)](const std::string& line) {
+        if (log) log(line);
+    };
+}
+
+// The freezing of a capture: the frozen view that `freeze_view` gives for the serial the person saw, the request of `purpose` and the job
+// that the session runs and finishes. The same for every purpose (the capture path does not change for a calibration shot). Only a pair
+// capture gives its verified review to the frozen runtime (ShouldApplyVerifiedReview); for every other purpose the frozen runtime ends its
+// capture at the finish. A one-camera capture (`purpose` one_camera, `one_camera_target` 0 or 1) runs RunWpdAgentStillCaptureOne and
+// applies no photo correction at its finish. `freeze_view` is the stage 2 session's freeze for the kind of capture (FreezeStillView for a
+// pair, the calibration and the one-camera capture with the entrance that the session gives each), so that this function does not take the
+// live position machine in a way of its own.
+template<class Stage2Session, class FreezeView, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCaptureWith(Stage2Session& stage, const FreezeView& freeze_view,
+    const record_store::RunId& id, const std::vector<std::string>& aliases, std::string_view digest,
+    WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial, WpdAgentCapturePurpose purpose, int one_camera_target,
+    const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
+    const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return std::nullopt;
+    if (IsOneCameraCapture(purpose) != (one_camera_target == 0 || one_camera_target == 1)) return std::nullopt;
+    const auto registered = read_registration();
+    if (!registered || registered->map_sha256 != digest) return std::nullopt;
+    auto view = freeze_view(seen_serial);
+    if (!view) return std::nullopt;
+    const auto frozen_runtime = view->runtime;
+    try {
+        // A one-camera capture composes nothing, so it needs no drawn view or placement of the frozen view: its setup is empty.
+        auto setup = IsOneCameraCapture(purpose) ? WpdAgentStillCaptureSetup{}
+                                                 : CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+        // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
+        setup.estimate_button = stage.EstimateConnected();
+        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,
+            one_camera_target};
+        using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
+        auto verified_review = std::make_shared<std::optional<Review>>();
+        WpdAgentStillCaptureJob job;
+        job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
+            unentered=view->unentered_presses, root, host, map_digest,
+            verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+            WpdAgentStillCaptureBoundaries io;
+            io.current_registration_digest = map_digest;
+            io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
+            io.log = host.log;
+            bool result_transfer_failed = false;
+            io.verified_review = [&](const Review& report) {
+                try { verified_review->emplace(report); }
+                catch (...) { result_transfer_failed = true; }
+            };
+            io.open = [&](std::string_view alias, ProductCaptureSession) {
+                if (control.close_unconfirmed.load() || map_digest() != request.registration_digest ||
+                    control.stop_requested.load())
+                    throw std::runtime_error("camera binding or capture admission changed");
+                const auto index = alias == "CAM-A" ? 0U : alias == "CAM-B" ? 1U : 2U;
+                if (index >= ids.size()) throw std::runtime_error("unknown camera alias");
+                auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
+                port->Open(ids[index], hashes[index]);
+                return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
+                    [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
+            };
+            auto completion = IsOneCameraCapture(request.purpose) ? RunWpdAgentStillCaptureOne(request, io, root, holds, control)
+                                                                  : RunWpdAgentStillCapture(request, io, root, holds, control);
+            if (result_transfer_failed) completion.may_restart = false;
+            AddUnenteredPressRow(completion, unentered, !IsOneCameraCapture(request.purpose));
+            return completion;
+        };
+        job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {
+            FinishProductCapture(stage, frozen_runtime, *verified_review, purpose);
+        };
+        return job;
+    } catch (...) {
+        if (frozen_runtime) frozen_runtime->EndCapture();
+        throw;
+    }
+}
+
+// The freezing of a pair capture or of a calibration shot: the stage 2 session's FreezeStillView. A one-camera purpose is refused here: its
+// freeze is FreezeProductOneCamera.
+template<class Stage2Session, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductCapture(Stage2Session& stage, const record_store::RunId& id,
+    const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial,
+    WpdAgentCapturePurpose purpose, const record_store::TrustedRecordRoot& root, const WpdAgentProductStillHost& host,
+    const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    if (IsOneCameraCapture(purpose)) return std::nullopt;
+    return FreezeProductCaptureWith(stage, [&stage](std::uint32_t serial) { return stage.FreezeStillView(serial); }, id, aliases, digest,
+        deadline, seen_serial, purpose, -1, root, host, read_registration, map_digest);
+}
+
+// The freezing of a one-camera capture of body `target` (0 is CAM-A, 1 is CAM-B). `freeze_view` is the stage 2 session's freeze for it: it
+// gives the same view as FreezeStillView, and it does not stop the live position machine P (nothing of a one-camera capture is composed or
+// corrected from the photos); the presses that are waiting to be taken by hand are dropped and counted in `unentered_presses`. The finish
+// applies no verified review (ShouldApplyVerifiedReview is false for the purpose), and it ends the capture of the view's `runtime` when the
+// view has one, as it does for a calibration shot: a view of a freeze that did not begin a capture on P has no `runtime`, and then its
+// `drawn` and `grant` are not read either (the setup of a one-camera capture is empty). Nothing of the stage 2 session is called until a
+// boundary of the session gives this function its `freeze_view`.
+template<class Stage2Session, class FreezeView, class ReadRegistration, class MapDigest>
+[[nodiscard]] std::optional<WpdAgentStillCaptureJob> FreezeProductOneCamera(Stage2Session& stage, const FreezeView& freeze_view,
+    const record_store::RunId& id, const std::vector<std::string>& aliases, std::string_view digest,
+    WpdAgentStillClock::time_point deadline, std::uint32_t seen_serial, int target, const record_store::TrustedRecordRoot& root,
+    const WpdAgentProductStillHost& host, const ReadRegistration& read_registration, const MapDigest& map_digest) {
+    return FreezeProductCaptureWith(stage, freeze_view, id, aliases, digest, deadline, seen_serial, WpdAgentCapturePurpose::one_camera,
+        target, root, host, read_registration, map_digest);
+}
+
+} // namespace wpd_agent_product_still_detail
+
+// Registration reads return the same pinned byte snapshot used by the hold
+// reader. A separate read of an identity-map pathname cannot supply identities.
+template<class Stage2Session, class ReadRegistration>
+WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
+    record_store::TrustedRecordRoot root, WpdAgentProductStillHost host, ReadRegistration read_registration) {
+    using namespace wpd_agent_product_still_detail;
+    WpdAgentStage3Boundaries<Stage2Session> boundaries{root};
+    const auto map_digest = [read_registration] {
+        const auto registration = read_registration();
+        return registration ? registration->map_sha256 : std::string{};
+    };
+    boundaries.registration_map_digest = map_digest;
+    boundaries.capture_ready = [](Stage2Session& stage) { return stage.CanFreezeStillView(); };
+    boundaries.capture_lifetime_permits = [host] {
+        return host.parent_alive && host.parent_alive() && host.expires - WpdAgentStillClock::now() >
+            std::chrono::seconds{180} + kWpdAgentStillCloseBudget;
+    };
+    boundaries.request_capture_stop = [](Stage2Session& stage) { return stage.BeginStillClose(); };
+    boundaries.capture_log = host.log;
+    boundaries.return_to_automatic = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.ReturnToAutomatic(seen_serial); };
+    // "自動調整" (#437): the stage 2 session's button, which estimates only when the main gave it the entrance of the estimate.
+    boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };
+    boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };
+    boundaries.capture_closed = [](Stage2Session& stage) {
+        using Progress = typename Stage2Session::StillCloseProgress;
+        switch (stage.PollStillClose()) {
+        case Progress::waiting: return WpdAgentCaptureCloseProgress::Waiting;
+        case Progress::closed: return WpdAgentCaptureCloseProgress::Closed;
+        default: return WpdAgentCaptureCloseProgress::Failed;
+        }
+    };
+    boundaries.freeze_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+        const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+        std::uint32_t seen_serial) -> std::optional<WpdAgentStillCaptureJob> {
+        return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, WpdAgentCapturePurpose::pair, root, host,
+            read_registration, map_digest);
+    };
+    boundaries.freeze_calibration_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+        const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+        std::uint32_t seen_serial, WpdAgentCapturePurpose purpose) -> std::optional<WpdAgentStillCaptureJob> {
+        if (purpose != WpdAgentCapturePurpose::calibration_mat && purpose != WpdAgentCapturePurpose::calibration_drawing) return std::nullopt;
+        return FreezeProductCapture(stage, id, aliases, digest, deadline, seen_serial, purpose, root, host, read_registration, map_digest);
+    };
+    // The one-camera capture (#351): only a stage 2 session that gives FreezeStillViewOneCamera has it; the boundary stays empty for any other.
+    // Its readiness asks the bodies only (CanFreezeStillViewOneCamera), not the drawn composite that a pair capture waits for.
+    if constexpr (requires(Stage2Session& stage) { stage.FreezeStillViewOneCamera(); stage.CanFreezeStillViewOneCamera(); }) {
+        boundaries.capture_ready_one_camera = [](Stage2Session& stage) { return stage.CanFreezeStillViewOneCamera(); };
+        boundaries.freeze_one_camera = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
+            const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
+            std::uint32_t seen_serial, int target) -> std::optional<WpdAgentStillCaptureJob> {
+            return FreezeProductOneCamera(stage, [&stage](std::uint32_t) { return stage.FreezeStillViewOneCamera(); }, id, aliases, digest,
+                deadline, seen_serial, target, root, host, read_registration, map_digest);
+        };
+    }
+    boundaries.before_capture_restart = [host] {
+        if (!host.parent_alive || !host.parent_alive() || WpdAgentStillClock::now() >= host.expires || !host.log)
+            throw std::runtime_error("capture restart unavailable");
+        host.log("capture_live_restart=1");
+    };
+    // The hand adjustment of the result (#445): the check of a hand step on the condition the capture composed with, through a cover gate of
+    // its own, so that a check of the result screen never waits for the live view's check (and the other way). The gate lives as long as
+    // the last check made with it.
+    boundaries.result_hand_checker = [](const a0::m2::experimental::LoadedFixedCompositeConditionV3& loaded) -> LiveHandChecker {
+        auto gate = std::make_shared<LiveCoverGate>();
+        auto check = MakeLiveHandChecker(loaded, *gate);
+        return [gate, check = std::move(check)](const a0::m2::experimental::RegisteredMapping& hand_base,
+            const a0::m2::experimental::HandCounts& total) { return check(hand_base, total); };
+    };
+    // Live View is kept stopped while a result is on the screen (#449): the one start that a capture sends when it ends is kept and sent
+    // when a person puts the result away (the press DismissResult) or opens the calibration from it. Only the operator app's Agent has it.
+    boundaries.hold_live_for_result = true;
+    AddMatTiltBoundaries(boundaries, host.log);
+    return boundaries;
+}
+
+// How the worker of the live registration (the estimate and the bake of the live C) runs in the camera agent: at the priority of the one place that
+// every host reads (kLiveRegistrationWorkerPriority), set on the worker's own thread for as long as it runs. The stage 2 session takes it as a
+// boundary (WpdAgentStage2Boundaries::live_worker_run), so that its lanes hold no thread priority of the system.
+[[nodiscard]] inline std::function<void(const std::function<void()>&)> MakeWpdAgentLiveWorkerRun() {
+    return [](const std::function<void()>& run) {
+        std::optional<ScopedThreadPriority> lowered;
+        if constexpr (kLiveRegistrationWorkerPriority == LiveWorkerPriority::below_normal) lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
+        run();
+    };
+}
+
+} // namespace a0::phase0::experimental

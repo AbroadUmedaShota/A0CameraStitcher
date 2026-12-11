@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8401",
+  "success": true,
+  "resultCode": "AfAreaMarks",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "frameNumber": 21,
+        "focusMark": true
+      },
+      {
+        "alias": "CAM-B",
+        "frameNumber": 34,
+        "focusMark": false
+      }
+    ]
+  }
+}

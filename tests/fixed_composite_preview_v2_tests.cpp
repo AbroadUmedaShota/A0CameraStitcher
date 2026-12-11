@@ -21,6 +21,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace a0::phase0::experimental;
@@ -649,6 +650,196 @@ void Frames(const FixedPreviewSource& source){
     CHECK(RenderFixedPreview(second.plan,a,Flat(400,267,200)).image.bgr==bright.image.bgr);
 }
 
+// ---- the colour of the live C against the full-size JPEG when the two cameras differ (#351) ----
+// One page, seen by cameras whose exposure (ISO, shutter speed, aperture) or white balance differ, is drawn twice: as a full-size capture
+// with the colour match that a capture applies (RenderDocumentFixedSeam, kColorMatchFeathered) and as the live view at two sizes
+// (RenderFixedPreview). The difference between the cameras is made by scaling each channel of a camera after the scene is drawn, so
+// the scale factors are the expectation: B is brought to A by the ratio of the factors, and the paper on both sides of the seam
+// takes A's level. A comparison of the live C with the JPEG alone would pass when both were wrong in the same way.
+// The tolerances are provisional (#351): they are set from the first run's printed values and are never widened to make a run pass. The
+// one exception is kRetreatRatioRelative below, widened by the owner's decision and used for nothing else.
+using BgrScale=std::array<double,3>; // B, G, R
+constexpr double kGainRelative=0.02;   // a gain or a ratio, relative
+// WIDENED from kGainRelative (2 %) to 3 % on 2026-12-07 (#351), for one check only: the ratio of a live render in the scene where A's
+// paper is clipped and the colour match retreats to the luminance ratio (S4), against the expectation and against the JPEG. Every other
+// check of S4, the JPEG's own ratio, and every check of S1 to S3 keep kGainRelative and the level tolerances.
+// Why: in the 400x267 live view the retreat's ratio came out as 1.78405..1.79426 while the JPEG and the expectation are 1.82143 (255/140),
+// at most 2.05 % apart; at 640x427 the live ratio and the JPEG agree. The estimate of the luminance ratio moves more in a small view (the
+// likely cause is the fewer pixels it is estimated from; not pinned down). The owner decided on 2026-12-07 to accept that the live view and the photo differ slightly only when
+// the left camera's paper is clipped. Do not use this constant for any other check, and do not widen it further without a new decision.
+constexpr double kRetreatRatioRelative=0.03;
+constexpr double kStepLevels=3;        // paper on the A side against the B side of the seam, 8-bit levels
+constexpr double kPaperLevels=3;       // the same paper in the live C and in the JPEG, and against the level that the scale factors give
+constexpr double kControlLevels=20;    // what the luminance ratio leaves in one channel of B's paper, the control that the difference is visible
+constexpr double kBarMarginMm=3;       // paper windows keep this far from a bar (one cell of the smallest live view and a little)
+constexpr double kSeamMarginMm=6;      // and this far from the seam (the blend, the fit's shift of the live seam)
+constexpr std::uint64_t kMinimumPaperPixels=20;
+
+struct ColourScene {const char* name;BgrScale a,b;bool a_clipped,luminance_control;};
+const std::array<ColourScene,5> kColourScenes{{
+    {"S1a brightness only, B x0.5",{1,1,1},{0.5,0.5,0.5},false,false},
+    {"S1b brightness only, B x0.7",{1,1,1},{0.7,0.7,0.7},false,false},
+    // The gains of tests/seam_color_match_tests.cpp (A yellowish, B bluish); the luminance of the two papers is nearly equal.
+    {"S2 colour only",{0.80,0.98,1.06},{1.10,1.02,0.84},false,true},
+    {"S3 brightness and colour",{0.90,0.95,1.00},{0.45,0.50,0.60},false,false},
+    // A's paper is at 255 in every channel: it cannot be measured, so both renders retreat to the luminance ratio.
+    {"S4 A clipped",{2,2,2},{1,1,1},true,false}}};
+
+void ApplyGain(render::BgrImage& image,const BgrScale& gain){
+    for(int c=0;c<3;++c){
+        std::array<std::uint8_t,256> table{};
+        for(int v=0;v<256;++v)table[static_cast<size_t>(v)]=static_cast<std::uint8_t>(std::clamp(std::lround(v*gain[static_cast<size_t>(c)]),0L,255L));
+        for(size_t i=static_cast<size_t>(c);i<image.bgr.size();i+=3)image.bgr[i]=table[image.bgr[i]];
+    }
+}
+
+struct PaperAverage {std::array<double,3> bgr{};std::uint64_t pixels{};};
+// The mean colour of the samples between two sheet X in the middle half of the rows, in the pitch of the picture. A sample that is
+// black in every channel is not seen by a camera and is left out; with no sample the mean is NaN, which no comparison below accepts.
+PaperAverage MeanPaperColour(const render::BgrImage& image,double left_mm,double pitch_mm,double x0_mm,double x1_mm){
+    PaperAverage m;
+    const unsigned first=image.height/4,last=image.height-image.height/4;
+    for(unsigned y=first;y<last;++y)for(unsigned x=0;x<image.width;++x){
+        const double mm=left_mm+(x+.5)*pitch_mm;
+        if(mm<x0_mm || mm>x1_mm)continue;
+        const auto* p=&image.bgr[(static_cast<size_t>(y)*image.width+x)*3];
+        if(p[0]==0 && p[1]==0 && p[2]==0)continue;
+        for(size_t c=0;c<3;++c)m.bgr[c]+=p[c];
+        ++m.pixels;
+    }
+    for(auto& v:m.bgr)v=m.pixels?v/static_cast<double>(m.pixels):std::numeric_limits<double>::quiet_NaN();
+    return m;
+}
+double MaxChannelDifference(const std::array<double,3>& p,const std::array<double,3>& q){
+    double m=0;
+    for(size_t c=0;c<3;++c){
+        const double d=std::abs(p[c]-q[c]);
+        if(std::isnan(d))return std::numeric_limits<double>::infinity();
+        m=std::max(m,d);
+    }
+    return m;
+}
+bool SameWithin(double p,double q,double relative){return std::abs(p-q)<=relative*std::max(std::abs(p),std::abs(q));}
+double Luma(const BgrScale& v){return 0.114*v[0]+0.587*v[1]+0.299*v[2];}
+std::string Triple(const std::array<double,3>& v){return std::to_string(v[0]).substr(0,6)+","+std::to_string(v[1]).substr(0,6)+","+std::to_string(v[2]).substr(0,6);}
+
+// The paper on each side of the seam, in sheet millimetres: between the bar of A and the seam, and between the seam and the
+// bars of B (the first bar of B and the second leave a gap between them).
+struct PaperWindows {double a0,a1,b0,b1;};
+PaperWindows WindowsAround(double seam_mm){
+    return {kBarA.x1+kBarMarginMm,seam_mm-kSeamMarginMm,std::max(seam_mm+kSeamMarginMm,kBarsB[0].x1+kBarMarginMm),kBarsB[1].x0-kBarMarginMm};
+}
+struct ColourSide {SeamBlendResult drawn;PaperAverage a_side,b_side;};
+ColourSide MeasureSide(SeamBlendResult drawn,double left_mm,double pitch_mm,const PaperWindows& w){
+    ColourSide side;
+    side.a_side=MeanPaperColour(drawn.image,left_mm,pitch_mm,w.a0,w.a1);
+    side.b_side=MeanPaperColour(drawn.image,left_mm,pitch_mm,w.b0,w.b1);
+    side.drawn=std::move(drawn);
+    return side;
+}
+
+// Which render a check reads: the full-size JPEG or a live view (only a live view's retreat ratio takes kRetreatRatioRelative).
+enum class ColourRender{jpeg,live};
+
+// What one render must show on its own, against the scale factors of the scene.
+void CheckColourSide(const std::string& where,const ColourScene& scene,const ColourSide& side,ColourRender render){
+    const auto ok=[&](bool value,const std::string& what){Check(value,(where+": "+what).c_str());};
+    const auto& record=side.drawn.record;
+    ok(side.a_side.pixels>=kMinimumPaperPixels && side.b_side.pixels>=kMinimumPaperPixels,"the paper windows hold samples");
+    if(scene.a_clipped){
+        ok(record.color.mode==ColorMatchMode::rgb_paper && !record.color.global_measured && record.color.luminance_fallback && !record.feather.applied,
+            "A's paper is clipped, so the colour match retreats to the luminance ratio and the feather is not applied");
+        // The ratio that ties B to A is A's clipped level over B's level. The luminance ratio fades to 1 toward the right edge, so the
+        // level of B's paper in a window depends on where the seam of each render lies; only A's paper (not changed by B) is compared.
+        const double expected=255.0/kBase;
+        // The widened tolerance (see kRetreatRatioRelative) for a live view only; the JPEG keeps kGainRelative.
+        const double ratio_tolerance=render==ColourRender::live?kRetreatRatioRelative:kGainRelative;
+        ok(SameWithin(record.ratio_minimum,expected,ratio_tolerance) && SameWithin(record.ratio_maximum,expected,ratio_tolerance),"the retreat's ratio is A's level over B's level");
+        for(size_t c=0;c<3;++c)ok(Near(side.a_side.bgr[c],255,kPaperLevels),"A's paper is at its clipped level, channel "+std::to_string(c));
+        return;
+    }
+    ok(record.color.mode==ColorMatchMode::rgb_paper && record.color.global_measured && !record.color.luminance_fallback,"the colour match is measured, not retreated");
+    ok(record.feather.requested && record.feather.applied,"the seam feather is applied");
+    for(size_t c=0;c<3;++c){
+        const std::string channel=", channel "+std::to_string(c);
+        ok(SameWithin(record.color.global_gain[c],scene.a[c]/scene.b[c],kGainRelative),"the global gain is A's scale factor over B's"+channel);
+        const double level=std::min(255.0,std::round(kBase*scene.a[c])); // A's paper, whichever side of the seam it is seen on
+        ok(Near(side.a_side.bgr[c],level,kPaperLevels) && Near(side.b_side.bgr[c],level,kPaperLevels),"the paper on both sides of the seam is at A's level"+channel);
+    }
+    ok(MaxChannelDifference(side.a_side.bgr,side.b_side.bgr)<kStepLevels,"no colour step across the seam");
+    // The luminance equivalent of the gain, from the scale factors alone.
+    const double ratio=Luma(scene.a)/Luma(scene.b);
+    ok(ratio>=record.ratio_minimum*(1-kGainRelative) && ratio<=record.ratio_maximum*(1+kGainRelative),"the recorded ratio holds the ratio of the luminances of the scale factors");
+}
+
+// What the live C and the JPEG must show alike.
+void CheckColourAgreement(const std::string& where,const ColourScene& scene,const ColourSide& live,const ColourSide& jpeg){
+    const auto ok=[&](bool value,const std::string& what){Check(value,(where+": "+what).c_str());};
+    const auto& l=live.drawn.record;const auto& j=jpeg.drawn.record;
+    ok(l.color.global_measured==j.color.global_measured && l.color.luminance_fallback==j.color.luminance_fallback && l.feather.applied==j.feather.applied,
+        "the live C and the JPEG take the same path of the colour match");
+    if(!scene.a_clipped)
+        for(size_t c=0;c<3;++c)ok(SameWithin(l.color.global_gain[c],j.color.global_gain[c],kGainRelative),"the live C and the JPEG measure the same global gain, channel "+std::to_string(c));
+    // After a retreat B's paper depends on the seam of each render (see CheckColourSide), so it is compared for the colour match only.
+    if(!scene.a_clipped)
+        ok(MaxChannelDifference(live.b_side.bgr,jpeg.b_side.bgr)<=kPaperLevels,"B's paper has the same colour in the live C and in the JPEG");
+    // After a retreat (S4 only) the widened tolerance, see kRetreatRatioRelative; every other scene keeps kGainRelative.
+    const double ratio_tolerance=scene.a_clipped?kRetreatRatioRelative:kGainRelative;
+    ok(SameWithin(l.ratio_minimum,j.ratio_minimum,ratio_tolerance) && SameWithin(l.ratio_maximum,j.ratio_maximum,ratio_tolerance),"the live C and the JPEG record the same ratio");
+}
+
+void ColorAgreement(const FixedPreviewSource& source){
+    Check(source.loaded_v2.has_value(),"colour agreement: a v2 condition is loaded");
+    if(!source.loaded_v2)return;
+    const auto& loaded=*source.loaded_v2;
+    const auto& parameters=loaded.profile.parameters;
+    const double jpeg_seam_mm=kRegionLeftMm+(loaded.condition.seam.column+.5)*kJpegPitchMm;
+    const auto windows=WindowsAround(jpeg_seam_mm);
+    Check(windows.a0<windows.a1 && windows.b0<windows.b1,"colour agreement: the paper windows between the bars and the seam are not empty");
+    for(const auto& scene:kColourScenes){
+        // The full-size capture of the scene, as a capture draws it (the colour match with the feather).
+        ColourSide jpeg,jpeg_control;
+        {
+            auto full=FullSize(parameters);
+            ApplyGain(full.a,scene.a);ApplyGain(full.b,scene.b);
+            jpeg=MeasureSide(RenderDocumentFixedSeam(full.a,full.b,parameters,loaded.condition.seam.column,kSeamBlendDesign,kColorMatchFeathered),kRegionLeftMm,kJpegPitchMm,windows);
+            if(scene.luminance_control)
+                jpeg_control=MeasureSide(RenderDocumentFixedSeam(full.a,full.b,parameters,loaded.condition.seam.column,kSeamBlendDesign,kColorMatchLuminanceRatio),kRegionLeftMm,kJpegPitchMm,windows);
+        }
+        const std::string jpeg_where=std::string(scene.name)+" JPEG";
+        Check(jpeg.drawn.image.width==loaded.condition.raster.width_pixels && jpeg.drawn.image.height==loaded.condition.raster.height_pixels,(jpeg_where+": the size of the raster").c_str());
+        CheckColourSide(jpeg_where,scene,jpeg,ColourRender::jpeg);
+        if(scene.luminance_control){
+            // The control: the luminance ratio leaves B's paper in another colour, so a colour that agrees is not a metric that cannot see colour.
+            Check(jpeg_control.drawn.record.color.mode==ColorMatchMode::luminance_ratio && MaxChannelDifference(jpeg_control.b_side.bgr,jpeg.b_side.bgr)>kControlLevels,
+                (jpeg_where+": control, the luminance ratio leaves B's paper in another colour").c_str());
+        }
+        for(const auto& view:std::vector<std::pair<unsigned,unsigned>>{{640,427},{400,267}}){
+            const std::string where=std::string(scene.name)+" live "+std::to_string(view.first)+"x"+std::to_string(view.second);
+            const auto choice=ChoosePreviewC(source,MountOrientation::normal,view.first,view.second);
+            Check(choice.mode==PreviewCMode::fixed_composite && static_cast<bool>(choice.plan.mapped),(where+": the live C is drawn").c_str());
+            if(choice.mode!=PreviewCMode::fixed_composite || !choice.plan.mapped)continue;
+            const auto& plan=choice.plan;
+            auto live=LiveView(parameters,view.first,view.second,MountOrientation::normal);
+            ApplyGain(live.a,scene.a);ApplyGain(live.b,scene.b);
+            const auto drawn=MeasureSide(RenderFixedPreview(plan,live.a,live.b),plan.grid.left_mm,plan.grid.pitch_mm,windows);
+            CheckColourSide(where,scene,drawn,ColourRender::live);
+            CheckColourAgreement(where,scene,drawn,jpeg);
+            if(scene.luminance_control){
+                const auto control=MeasureSide(RenderMappedFixedSeam(live.a,live.b,*plan.mapped,plan.view.seam_column,plan.settings,kColorMatchLuminanceRatio),
+                    plan.grid.left_mm,plan.grid.pitch_mm,windows);
+                Check(control.drawn.record.color.mode==ColorMatchMode::luminance_ratio && MaxChannelDifference(control.b_side.bgr,drawn.b_side.bgr)>kControlLevels,
+                    (where+": control, the luminance ratio leaves B's paper in another colour").c_str());
+            }
+            // The values to read off the first run (#351): the tolerances above are set from these.
+            std::cout<<"colour "<<where<<": gain live "<<Triple(drawn.drawn.record.color.global_gain)<<" jpeg "<<Triple(jpeg.drawn.record.color.global_gain)
+                <<", ratio live "<<drawn.drawn.record.ratio_minimum<<".."<<drawn.drawn.record.ratio_maximum<<" jpeg "<<jpeg.drawn.record.ratio_minimum<<".."<<jpeg.drawn.record.ratio_maximum
+                <<", B paper live "<<Triple(drawn.b_side.bgr)<<" jpeg "<<Triple(jpeg.b_side.bgr)<<", A paper live "<<Triple(drawn.a_side.bgr)<<" jpeg "<<Triple(jpeg.a_side.bgr)
+                <<", step live "<<MaxChannelDifference(drawn.a_side.bgr,drawn.b_side.bgr)<<" jpeg "<<MaxChannelDifference(jpeg.a_side.bgr,jpeg.b_side.bgr)<<'\n';
+        }
+    }
+}
+
 void Texts(const FixedPreviewSource& source){
     auto plan=ChoosePreviewC(source,MountOrientation::normal,320,214).plan;
     CHECK(!plan.skip && plan.lens_aware);
@@ -796,6 +987,7 @@ int main(int argc,char* argv[]){
                 States(normal.folder,rotated.folder);
                 Frames(source);
                 LiveFeather(source);
+                ColorAgreement(source);
                 Texts(source);
                 if(measure)Measure(source);
             }

@@ -2,11 +2,9 @@
 //
 // The entry checks the arguments, the parent process and the absence of the Nikon
 // SDK modules, takes COM and the process lease, and then serves the pipe until the
-// parent ends. It speaks the stage 2 pipe agreement (a0.camera-agent.wpd-dual.v2):
-// the stage 2 session (wpd_camera_agent_v2_session.hpp) keeps the stage 1 session
-// under it, which opens no camera until a StartLive press arrives over the pipe;
-// nothing in this file starts one. The stage is fixed by this build: no argument,
-// file, setting or environment variable chooses it.
+// parent ends. The stage 3 pipe agreement (a0.camera-agent.wpd-dual.v3) wraps the
+// stage 2 live session. Starting live and capturing stills each require their own
+// press over the pipe. The build fixes which agreement the process serves.
 //
 // Order of the entry (each step ends the process with its own exit code):
 //   1. arguments   exactly the three options below, in this order, nothing else
@@ -14,7 +12,7 @@
 //   3. SDK         none of the Nikon SDK modules may be loaded in this process
 //   4. COM         multithreaded apartment
 //   5. lease       the camera-control lease (production name, no waiting)
-//   6. serve       the pipe, until the parent ends (see wpd_camera_agent_v2_dispatcher.hpp).
+//   6. serve       the pipe, until the parent or its session ends (see wpd_camera_agent_v3_dispatcher.hpp).
 //                  The session is stopped and closed before the lease is released. When it cannot be
 //                  confirmed closed, the process ends at once with the lease still held (exit code 7 or 10).
 //
@@ -30,17 +28,27 @@
 #include "a0/phase0/experimental/agent_stage2_level.hpp"
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
+// The estimate of the live C: read by this file only, which gives its entrance to the stage 2 session (ProductBoundaries).
+#include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "a0/phase0/experimental/preview_lifecycle.hpp"
 #include "a0/phase0/experimental/preview_shutdown.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
-#include "a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
+#include "a0/phase0/experimental/wpd_agent_recording_destination.hpp"
+#include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
 #include "a0/phase0/experimental/wpd_live_pair.hpp"
 #include "a0/phase0/experimental/wpd_live_view_transfer.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/transport_error.hpp"
 #include "a0/phase0/wpd_identity.hpp"
+// The focus press: the build puts one of two folders on the include path (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS). The standard build's
+// header is empty; the other reads the focus turn and the session's focus entrance.
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp"
 
 #include <Windows.h>
 #include <objbase.h>
@@ -276,27 +284,33 @@ using namespace a0::phase0;
 using namespace a0::phase0::experimental;
 using Microsoft::WRL::ComPtr;
 #include "a0/phase0/experimental/wpd_live_camera_core.hpp"
-#include "a0/phase0/experimental/wpd_product_live_camera.hpp"
+// The product camera: wpd_product_live_camera.hpp in the standard build, the same camera with its focus turn in the build with the focus press.
+#include "a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
 
 static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
 
-using ProductSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
+using ProductLiveSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
+using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;
 
-// What the stage 2 session is given by the product: the settings folder of the condition and the Agent's own JPEG encoder (COM of the lane's
-// thread is started once, at its first picture). Nothing else: the S of the build (the values of this build folder, or the nominal S), the hash
-// of the condition reader, the period of C and the rest are the session's own.
+// What the stage 2 session is given by the product: the settings folder of the condition, the Agent's own JPEG encoder (COM of the lane's
+// thread is started once, at its first picture), the entrance of the estimate of the live C (the development preview's, with its draft design:
+// the button "自動調整" and the estimate at the start of Live, #437) and the priority of the worker that runs it. Nothing else: the S of the build
+// (the values of this build folder, or the nominal S), the hash of the condition reader, the period of C and the rest are the session's own.
 WpdAgentStage2Boundaries ProductBoundaries() {
     WpdAgentStage2Boundaries boundaries;
     boundaries.settings_folder = AgentSettingsFolder();
     boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
+    boundaries.live_estimate = ConnectedLiveEstimatorEntrance();
+    boundaries.live_worker_run = MakeWpdAgentLiveWorkerRun();
     return boundaries;
 }
 
 // The session could not be confirmed closed: a starter or a Live worker that was given up on may still hold a body. The lease is
 // not released before the process ends, so the process ends here with its exit code and no destructor runs. The operating system
-// ends every thread first and then marks the lease mutex as abandoned, and the next owner of the lease sees that.
+// ends every thread first and then marks the lease mutex as abandoned. The next Agent that takes the lease sees that mark in wmain and ends
+// the same way, without serving and without releasing the lease.
 [[noreturn]] void EndWithoutReleasingLease(int exit_code) noexcept {
     try {
         Log("lease=kept_until_exit");
@@ -309,15 +323,65 @@ WpdAgentStage2Boundaries ProductBoundaries() {
 // Serves the pipe with the lease held. The session is stopped and closed before this
 // returns, so the caller releases the lease only after that. When it was not confirmed
 // closed, this function does not return: the process ends with the lease still held.
-int Serve(const AgentArguments& arguments, HANDLE parent) {
-    ProductSession session(ProductBoundaries());
-    WpdCameraAgentV2Dispatcher<ProductSession> dispatcher(
-        session, arguments.parent_process_id,
-        [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; },
+int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessLease& lease) {
+    const auto start = std::chrono::floor<std::chrono::milliseconds>(WpdAgentStillClock::now());
+    const auto budget = std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime);
+    AgentHostLifetime lifetime(budget, start);
+    const auto parent_alive = [parent] { return WaitForSingleObject(parent, 0) == WAIT_TIMEOUT; };
+    const auto root = record_store::TrustedRecordRoot::ForKnownFolder();
+    const auto read_identity = [](IPortableDevice* device) { return Identity(device); };
+    auto boundaries = MakeWpdAgentProductStillBoundaries<ProductLiveSession>(
+        root,
+        {lease, start + budget, parent_alive, read_identity,
+            [](std::string_view line) { Log(line); }},
+        ReadCaptureRegistrationSnapshot);
+    // The JPEG of a crop of the preview of a remake (#446): the encoder of the live composite picture, with COM started once on the worker's
+    // thread. Without it the operation resultPreview is not offered.
+    boundaries.result_preview_encoder = [](const WpdAgentPreviewCropPixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
+    boundaries.prepare_recording_destination = MakeWpdAgentRecordingDestinationPreparation(
+        lease, start + budget, parent_alive, read_identity, [root](std::string_view digest) -> std::optional<std::array<std::string, 2>> {
+            try {
+                const auto registration = ReadCaptureRegistrationSnapshot();
+                if (!registration || registration->map_sha256 != digest) return std::nullopt;
+                CameraHoldSession hold_session;
+                const auto holds = ReadCameraHolds(hold_session, record_store::HoldsLocation::From(root), {"CAM-A", "CAM-B"}, digest);
+                if (!holds.holds_readable || !holds.holds.empty() || wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture())
+                    return std::nullopt;
+                return registration->identities;
+            } catch (...) {
+                return std::nullopt;
+            }
+        });
+    // The camera settings write (an empty boundary in the standard build, and for a lease taken over from an abandoned owner). The
+    // registered identities are read again at each use, so the boundary never keeps a copy of them.
+    boundaries.settings_write = MakeWpdAgentSettingsWrite(
+        lease, start + budget, parent_alive, read_identity,
+        []() -> std::optional<std::array<std::string, 2>> {
+            try {
+                const auto registration = ReadCaptureRegistrationSnapshot();
+                if (!registration) return std::nullopt;
+                return registration->identities;
+            } catch (...) {
+                return std::nullopt;
+            }
+        },
         [](std::string_view line) { Log(line); });
+    // The one-button recalibration (an empty boundary in the standard build, and for a lease this process does not hold): the operation
+    // `calibration` and the press `Recalibration` exist only when it is there. The compose of the drawing's pair is the capture's: the main
+    // gives it, so that the calibration's parts do not read the capture's code (and with it the capture gate and the send port). It is the
+    // one named function of the capture header that the tests of the desk give too (ComposeDecidedCalibrationPair).
+    boundaries.recalibration = MakeWpdAgentRecalibration(
+        lease, root, start + budget, parent_alive, [](std::string_view line) { Log(line); }, ComposeDecidedCalibrationPair);
+    // The focus entrance (nothing in the standard build). The settings write of the development window runs only under the lease this
+    // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
+    // (the invariant of HeldByThisProcess, not a lookup at the time of the press).
+    InstallAgentLiveFocus(boundaries, [&lease] { return lease.HeldByThisProcess(); });
+    ProductSession session(std::move(boundaries), ProductBoundaries());
+    WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
+        session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });
     WpdAgentServeResult result;
     try {
-        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher);
+        result = RunWpdCameraAgentNamedPipeServer(arguments.pipe_name, dispatcher, lifetime);
     } catch (...) {
         Log("failed=serve");
         if (!dispatcher.Shutdown()) EndWithoutReleasingLease(kExitServeFailed);
@@ -371,8 +435,14 @@ int wmain(int argc, wchar_t** argv) {
             Log("failed=lease category=" + SafeCategory(error.Category()));
             return kExitLeaseFailed;
         }
+        // The previous owner ended while it held the lease, so the operating system handed the mutex over as abandoned. Its camera session
+        // may not have been closed, so nothing is served: the process ends without releasing the lease, which keeps the mark for the next start.
+        if (lease->RecoveredAbandonedOwner()) {
+            Log("failed=lease category=abandoned");
+            EndWithoutReleasingLease(kExitLeaseFailed);
+        }
         Log("lease=acquired");
-        return Serve(*arguments, parent->Get());
+        return Serve(*arguments, parent->Get(), *lease);
     } catch (...) {
         Log("failed=internal");
         return kExitInternal;

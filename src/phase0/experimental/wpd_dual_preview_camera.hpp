@@ -5,6 +5,8 @@
 // Included once by wpd_dual_preview_main.cpp, inside its anonymous namespace, after wpd_live_camera_core.hpp (the common core: Open, Identity,
 // Pixels, Decode and LiveCameraCore), the shared state (the stop flags, the output lock, the WPD I/O lock, the shutdown stages,
 // live_pair_shared, cleanup_only, recovery_workflow_mutex), Log, Check, ComScope and Values, and after the headers that file includes at its top.
+// The send port and the focus press of DevPreviewCamera are the window-free parts of this header, shared with the tests:
+#include "a0/phase0/experimental/preview_live_focus_camera.hpp"
 std::array<std::wstring,2> Discover(){
     auto path=AgentIdentityMapPath();IdentityMap map(path);
     if(!map.FindIdentity("CAM-A") || !map.FindIdentity("CAM-B"))throw std::runtime_error("registered A/B map required");
@@ -118,7 +120,7 @@ public:
             if(!FlushFileBuffers(partial_))throw std::runtime_error("capture partial flush failed");
             CloseHandle(partial_);partial_=INVALID_HANDLE_VALUE;
             const auto saved=PersistVerifiedWpdStill(*evidence_,alias_,std::move(payload),deadline_);
-            outcome_.success=saved.success;outcome_.path=saved.path;outcome_.bytes=saved.bytes;outcome_.sha256=saved.sha256;
+            outcome_.success=saved.success;outcome_.published=saved.published;outcome_.path=saved.path;outcome_.bytes=saved.bytes;outcome_.sha256=saved.sha256;
             Log(alias_+" original_saved=1 bytes="+std::to_string(saved.bytes)+" sha256="+saved.sha256);
             std::wcout<<L"saved_original="<<saved.path.wstring()<<std::endl;
         }catch(const std::exception& error){Fail(error.what(),dynamic_cast<const WpdStillOutOfFocus*>(&error)!=nullptr);}
@@ -137,6 +139,7 @@ public:
     const std::string& Error()const{return outcome_.error;}
     // Why the read-only preflight stopped, for the pair transaction (#430).
     WpdStillRefusal Refusal()const{return refusal_;}
+    void RecordCaptureHoldCleared(std::string_view alias){evidence_->RecordState("capture","HoldCleared",alias);}
     // Always closes the session and the partial. `external_error` names a failure
     // decided outside this lane (e.g. its shutter was never sent) so the log and
     // the journal state agree with the pair result.
@@ -151,6 +154,7 @@ public:
             // reads the notice queue once, bounded, so the completion it is about to emit is not
             // left for the next press. Read-only notices; nothing is imported or resent.
             if(run_ && shutter_dispatched_ && opened_ && !cancelled_)run_->ObserveCompletionBeforeClose();
+            if(run_)outcome_.holds=observed_.holds;
             Log(alias_+" capture_completion "+DescribeWpdStillCaptureObservation(observed_));
             if(observed_.shutter_attempted)Log(alias_+" completion_wait "+DescribeWpdStillCompletionWait(observed_));
             if(observed_.failure.result!=WpdStillFailureObservationResult::NotRun){
@@ -158,6 +162,7 @@ public:
                 outcome_.late_object_event=observed_.failure.late_object_event;
             }
         }
+        if(preflight_only_)outcome_.holds=preflight_record_.holds;
         if(partial_!=INVALID_HANDLE_VALUE){CloseHandle(partial_);partial_=INVALID_HANDLE_VALUE;}
         if(opened_){
             busy_tick_=GetTickCount64();busy_=true;const auto hr=device_->Close();busy_=false;
@@ -217,8 +222,9 @@ private:
 };
 // `refusal` (preflight only, #430) receives why a refused preflight stopped.
 StillCaptureOutcome RunStillOnce(const std::wstring& id,const std::string& alias,bool both_live_sessions_closed,
-    Clock::time_point outer_deadline,bool preflight_only,WpdStillRefusal* refusal=nullptr){
+    Clock::time_point outer_deadline,bool preflight_only,WpdStillRefusal* refusal=nullptr,std::optional<StillLane>* retained_lane=nullptr){
     StillCaptureOutcome outcome;
+    outcome.holds.shutter_not_sent=true;
     if(!both_live_sessions_closed){outcome.error="both Live View sessions must be closed before capture";return outcome;}
     const auto deadline=std::min(outer_deadline,Clock::now()+std::chrono::seconds(180));
     if(Clock::now()>=deadline || capture_stop_requested){
@@ -226,7 +232,8 @@ StillCaptureOutcome RunStillOnce(const std::wstring& id,const std::string& alias
         if(refusal)*refusal=WpdStillRefusal{StillPreflightKind::DeadlineStop,std::nullopt};
         return outcome;
     }
-    StillLane lane(id,alias,outer_deadline,preflight_only);
+    std::optional<StillLane> local_lane;
+    auto& lane=(retained_lane?*retained_lane:local_lane).emplace(id,alias,outer_deadline,preflight_only);
     if(lane.OpenSession()){
         if(preflight_only)lane.RunPreflightOnly();else lane.CaptureSingle();
     }
@@ -242,6 +249,7 @@ VerifiedStillPreflight CheckStillOnce(const std::wstring& id,const std::string& 
     WpdStillRefusal refusal;
     const auto result=RunStillOnce(id,alias,true,deadline,true,&refusal);
     VerifiedStillPreflight status{result.success,result.closed,result.error,result.out_of_focus,StillPreflightKind::None,std::nullopt};
+    status.holds=result.holds;
     if(!result.success){
         // A Close that failed, or a deadline that passed after a clean read, is not the camera's own state.
         status.kind=refusal.kind;status.event_code=refusal.event_code;
@@ -390,50 +398,14 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
     std::optional<D810AfHeader> af_words_last;D810AfReject af_reject_last{}; // latest frame header words; guarded by `mutex`
     void HoldAtFrameBoundary(); // wpd_dual_preview_live_probe.hpp
 #endif
-    // The send port of the development Live path: the development allowlist and admission, then the one SendCommand of this camera.
+    // The send port of the development Live path: the development allowlist and admission, then the one SendCommand of this camera
+    // (PreviewLiveSend, preview_live_focus_camera.hpp, shared with the tests that compare this camera with the operator screen's).
     WpdLiveViewExchange Send(IPortableDeviceValues* request){
-        if(!AllowedD810PreviewRequest(request))throw std::runtime_error("request rejected by allowlist");
+        return PreviewLiveSend(*this,request,[&]{
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
-        if(!owner.MayLiveSend()){++held_dispatch_refused;throw std::runtime_error("session is held or lent; the Live path does not send");}
+            if(!owner.MayLiveSend()){++held_dispatch_refused;throw std::runtime_error("session is held or lent; the Live path does not send");}
 #endif
-        std::lock_guard io_lock(wpd_io_mutex);
-        DWORD operation{};request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,&operation);
-        if(!AdmitD810PreviewDispatch(request,opened && !closed,stopping,Clock::now()>=send_deadline)){
-            if(stopping)admission_cancelled=true;
-            throw std::runtime_error("WPD request not admitted after I/O wait");
-        }
-        ComPtr<IPortableDevice> current;
-        {std::lock_guard lock(mutex);current=device;busy=true;busy_since=Clock::now();cancelled=false;}
-        if(operation==0x9203)frame_dispatched=true;
-        if(operation==0x9201 || operation==0x9202){std::ostringstream event;
-            event<<alias<<" transport_control_dispatch_begin=1 opcode=0x"<<std::hex<<operation;Log(event.str());}
-        WpdLiveViewExchange r;r.status=current->SendCommand(0,request,&r.results);
-        {std::lock_guard lock(mutex);busy=false;}
-        // No per-frame success trace or transfer context/payload dump. Capture
-        // the first failing dispatch boundary before later cleanup obscures it.
-        const auto status=InspectWpdLiveViewCommand(r.status,r.results.Get(),false);
-        if(!status.Ok()){
-            DWORD command_id{};request->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID,&command_id);
-            std::ostringstream event;event<<alias<<" transport_command_failed=1 command_id="<<command_id
-                <<" opcode=0x"<<std::hex<<operation<<" dispatch=0x"<<static_cast<unsigned long>(status.dispatch_status)
-                <<" command=0x"<<static_cast<unsigned long>(status.command_status)<<" mtp=0x"<<status.mtp_response
-                <<" error="<<std::dec<<static_cast<int>(status.error);Log(event.str());
-        }
-        DWORD opcode{};
-        if(request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,&opcode)==S_OK && (opcode==0x9203 || opcode==0x1015)){
-            auto begin=InspectWpdLiveViewTransferBegin(r.status,r.results.Get());
-            if(!begin.result.Ok() && r.results){
-                PROPVARIANT size{},hint{};
-                const auto size_hr=r.results->GetValue(WPD_PROPERTY_MTP_EXT_TRANSFER_TOTAL_DATA_SIZE,&size);
-                const auto hint_hr=r.results->GetValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE,&hint);
-                std::ostringstream info;info<<alias<<" read_opcode=0x"<<std::hex<<opcode<<" begin_error="<<std::dec<<static_cast<int>(begin.result.error)<<" has_context="<<!begin.context.empty()
-                    <<" size_hr=0x"<<std::hex<<static_cast<unsigned long>(size_hr)<<" size_type="<<std::dec<<size.vt
-                    <<" size="<<(size.vt==VT_UI8?size.uhVal.QuadPart:0)<<" hint_hr=0x"<<std::hex<<static_cast<unsigned long>(hint_hr)
-                    <<" hint_type="<<std::dec<<hint.vt<<" hint="<<(hint.vt==VT_UI4?hint.ulVal:0);Log(info.str());
-                PropVariantClear(&size);PropVariantClear(&hint);
-            }
-        }
-        return r;
+        });
     }
     // What the common core asks of the development camera. Each one stands where the same lines stood in the worker.
     std::filesystem::path IdentityMapPath() const {
@@ -466,6 +438,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
         (void)result;
 #endif
     }
+    void OnTransferEnded(){}
     void OnFrame(std::span<const unsigned char> payload,const Pixels& next){
         UpdateAfFrame(payload,next.width,next.height);
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
@@ -487,42 +460,7 @@ struct DevPreviewCamera final:LiveCameraCore<DevPreviewCamera> {
 #endif
     }
     void FocusStatus(std::wstring text){std::lock_guard lock(mutex);focus_status=std::move(text);}
-    void ApplyFocus(PreviewFocusAction action){
-        struct Complete {PreviewFocusMailbox& mailbox;~Complete(){mailbox.Complete();}} complete{focus_mailbox};
-        FocusStatus(action==PreviewFocusAction::AutoFocus?L"AF 実行中…":L"ピント微調整中…");
-        const auto deadline=Clock::now()+std::chrono::seconds(10);
-        send_deadline=deadline;
-        if(!WaitReady(deadline))return;
-        const auto mode=ReadPreviewProperty(0xd061,false,deadline);
-        send_deadline=deadline;
-        const auto admission=AdmitPreviewFocusMode(action,mode);
-        if(admission!=PreviewFocusAdmission::Allow){
-            FocusStatus(admission==PreviewFocusAdmission::NeedsAfSwitch?L"本体・レンズのAF/MスイッチをAF側にしてください":
-                admission==PreviewFocusAdmission::NeedsAfS?L"微調整にはライブビューのAF-S設定が必要です":L"未対応のフォーカス設定です");
-            Log(alias+" focus_blocked mode="+std::to_string(mode));return;
-        }
-        auto request=BuildPreviewFocusRequest(action);
-        if(stopping)return; // Never dispatch a queued drive after close/timeout.
-        auto reply=Dispatch(request.Get());
-        auto result=InspectWpdLiveViewCommand(reply.status,reply.results.Get(),true);
-        {std::lock_guard lock(mutex);++focus_requests;}
-        std::ostringstream log;log<<alias<<" focus="<<static_cast<int>(action)<<" error="<<static_cast<int>(result.error)
-            <<" dispatch=0x"<<std::hex<<static_cast<unsigned long>(result.dispatch_status)<<" command=0x"
-            <<static_cast<unsigned long>(result.command_status)<<" mtp=0x"<<result.mtp_response;Log(log.str());
-        if(!result.Ok() && result.error!=WpdLiveViewResultError::MtpRejected)
-            throw std::runtime_error("focus command completion uncertain; not retried");
-        DWORD completion{};if(!WaitReady(deadline,&completion))return;
-        if(result.Ok() && action==PreviewFocusAction::AutoFocus && completion==0xa002){
-            result.error=WpdLiveViewResultError::MtpRejected;result.mtp_response=completion;
-        }
-        std::ostringstream readiness;readiness<<alias<<" focus_ready=0x"<<std::hex<<completion;Log(readiness.str());
-        if(result.Ok()){
-            {std::lock_guard lock(mutex);++focus_success[static_cast<size_t>(action)];}
-            FocusStatus(action==PreviewFocusAction::AutoFocus?L"AFコマンド完了（合焦は映像で確認）":
-                action==PreviewFocusAction::Near?L"近くへ微調整しました":L"遠くへ微調整しました");
-        }else{
-            std::wostringstream text;text<<L"カメラが操作を拒否: 0x"<<std::hex<<std::uppercase<<result.mtp_response<<L"（AF設定・レンズを確認）";
-            FocusStatus(text.str());
-        }
-    }
+    // One press from the mailbox (ApplyPreviewLiveFocus, preview_live_focus_camera.hpp, shared with the tests that compare this camera
+    // with the operator screen's on the same fake body).
+    void ApplyFocus(PreviewFocusAction action){(void)ApplyPreviewLiveFocus(*this,action);}
 };

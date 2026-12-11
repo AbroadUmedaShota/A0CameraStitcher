@@ -5,12 +5,16 @@
 // draws C calls the same functions, so that a picture of C is made in one place of C++.
 //
 // What this header does not hold: a window, a device context, a message, a timer, a lock, a clock, a log, a camera, a file or an environment
-// variable. Text is returned as UTF-8 (a window widens it). Nothing here changes how C is drawn: the reduction is the one that the preview
-// had (the longer side to 640 pixels at most, by whole-pixel steps), and the drawing is RenderFixedPreview of the plan that was chosen.
+// variable (a time that a rule reads is given by the caller). Text is returned as UTF-8 (a window widens it). Nothing here changes how C is drawn:
+// the reduction is the one that the preview had (the longer side to 640 pixels at most, by whole-pixel steps), and the drawing is RenderFixedPreview
+// of the plan that was chosen.
 #include "a0/m2/experimental/mount_orientation.hpp"
 #include "a0/m2/render.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
+#include "a0/phase0/experimental/live_composite_point.hpp"
+#include "a0/phase0/experimental/preview_pair_fresh.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -23,8 +27,8 @@
 
 namespace a0::phase0::experimental {
 
-// The longest side of a reduced live frame. The same bound as the plan of C accepts (kFixedPreviewMaximumDimension).
-inline constexpr unsigned kLiveFrameReducedDimension=640;
+// The longest side of a reduced live frame (kLiveFrameReducedDimension, in live_composite_point.hpp with the step of the reduction, which the
+// way back from a point of C to the frame reads as well). The same bound as the plan of C accepts (kFixedPreviewMaximumDimension).
 static_assert(kLiveFrameReducedDimension==kFixedPreviewMaximumDimension,"a reduced live frame must be a size that the plan of C accepts");
 
 // A frame as it is held for display: four bytes per pixel in the order blue, green, red and one byte that is not read (it is written as 0).
@@ -40,7 +44,7 @@ template<class Frame>
 a0::m2::render::BgrImage ReduceLiveFrame(const Frame& frame){
     const unsigned width=static_cast<unsigned>(frame.width),height=static_cast<unsigned>(frame.height);
     if(frame.bytes.size()<static_cast<std::size_t>(width)*height*4)throw std::invalid_argument("live frame is smaller than its size says");
-    const unsigned divisor=std::max(1u,(std::max(width,height)+kLiveFrameReducedDimension-1)/kLiveFrameReducedDimension);
+    const unsigned divisor=LiveReducedDivisor(width,height);
     a0::m2::render::BgrImage result{width/divisor,height/divisor,{}};
     result.bgr.resize(static_cast<std::size_t>(result.width)*result.height*3);
     for(unsigned y=0;y<result.height;++y)for(unsigned x=0;x<result.width;++x){
@@ -70,6 +74,25 @@ LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimenta
     a0::m2::experimental::OrientRenderInput(pair.a,orientation);
     a0::m2::experimental::OrientRenderInput(pair.b,orientation);
     return pair;
+}
+
+// The frames that the worker of the live registration estimates from (#417 LC, #437): the same reduced and oriented pair that C is drawn from. The
+// host copies the newest frame of each camera and its time under that camera's own lock (one lock at a time, never inside another and never held
+// longer than a copy) and gives them here with the time now; nothing here takes a lock or reads a clock.
+// Ready: a fresh pair of frames exists (cheap: the times only; `present_a` and `present_b` say that each camera holds a frame).
+[[nodiscard]] inline bool LiveEstimatePairReady(bool present_a,bool present_b,std::chrono::steady_clock::time_point time_a,
+    std::chrono::steady_clock::time_point time_b,std::chrono::steady_clock::time_point now){
+    return present_a && present_b && PreviewPairFresh(now,time_a,time_b);
+}
+// The snapshot: false (and `out_a`, `out_b` untouched) when a frame is empty or the pair is not fresh (PreviewPairFresh, two seconds), otherwise the
+// pair reduced and turned by the mount orientation (ReduceLivePair). `Frame` is any type with width, height and bytes in the layout of LiveFramePixels.
+template<class Frame>
+bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_clock::time_point time_a,std::chrono::steady_clock::time_point time_b,
+    std::chrono::steady_clock::time_point now,a0::m2::experimental::MountOrientation orientation,a0::m2::render::BgrImage& out_a,a0::m2::render::BgrImage& out_b){
+    if(a.bytes.empty() || b.bytes.empty() || !PreviewPairFresh(now,time_a,time_b))return false;
+    auto pair=ReduceLivePair(a,b,orientation);
+    out_a=std::move(pair.a);out_b=std::move(pair.b);
+    return true;
 }
 
 // ChoosePreviewC, with S (the correspondence of the live frame and the photograph) given by the caller when it is not the one that the build

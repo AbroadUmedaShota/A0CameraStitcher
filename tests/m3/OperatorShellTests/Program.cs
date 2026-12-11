@@ -65,6 +65,24 @@ if (args is ["--wpd-window-reach"])
         return 1;
     }
 }
+if (args is ["--wpd-window-guards"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowGuardsAsync);
+        Console.WriteLine("PASS WPD window rejects invalid route combinations");
+        RunOnStaRenderThread(WpdLiveStageContracts.RunWindowTextAsync);
+        Console.WriteLine("PASS WPD window text matches the route");
+        await HardwareDualSingleModeContracts.RunAsync();
+        Console.WriteLine("PASS hardware dual window rejects single-camera mode; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL WPD window guards: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-live-stage-shot", _])
 {
     try
@@ -109,12 +127,111 @@ if (args is ["--wpd-composite-screen-shot", _])
         return 1;
     }
 }
+if (args is ["--root-canvas-sizing"])
+{
+    try
+    {
+        WpdCaptureStageContracts.RunRootCanvasSizing();
+        Console.WriteLine("PASS the root canvas size follows the shape of the window (pure function, no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the root canvas size: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-capture-screen"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunWindowAsync);
+        Console.WriteLine("PASS the Stage 3 capture, review, export and camera hold surface; hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the Stage 3 capture surface: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-result-live-hold"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultLiveHoldAsync);
+        Console.WriteLine("PASS the result screen keeps Live View stopped until the result is put away (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the result screen's Live View hold: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-result-put-away"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultPutAwayAsync);
+        Console.WriteLine("PASS the result that was not output is put away only after a person says so (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the put-away of a result that was not output: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-right-column"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRightColumnAsync);
+        Console.WriteLine("PASS the position controls are in the right column and the arrows keep their words in the tooltip (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the position controls in the right column: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-agent-restart"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunAgentRestartAsync);
+        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the restart of the Agent: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-close-when-sends-ended"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunCloseWhenSendsEndedAsync);
+        Console.WriteLine("PASS the shutdown ends when the Agent says it sends nothing more (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the shutdown when the Agent sends nothing more: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try
     {
         await WpdCameraAgentLifecycleContracts.RunAsync();
         await WpdCameraAgentLifecycleV2Contracts.RunAsync();
+        await WpdCalibrationContracts.RunAsync();
         Console.WriteLine("PASS the WPD dual Camera Agent lifecycle contracts of both versions; hardwareOperations=0");
         return 0;
     }
@@ -429,6 +546,7 @@ try
 {
     await WpdCameraAgentLifecycleContracts.RunAsync();
     await WpdCameraAgentLifecycleV2Contracts.RunAsync();
+    await WpdCalibrationContracts.RunAsync();
     Console.WriteLine("PASS the WPD dual Camera Agent lifecycle starts with three arguments, asks hello only, never starts a live view, never kills an Agent that was pressed on, and stops and waits at shutdown (#351)");
 }
 catch (Exception exception)

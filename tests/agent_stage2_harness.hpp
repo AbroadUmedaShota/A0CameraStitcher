@@ -54,6 +54,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -157,11 +158,9 @@ struct World {
     std::optional<D810LevelSample> level_a, level_b;
     // How long the backend takes to find the bodies (the starter thread of a StartLive waits this long).
     std::atomic<int> discover_ms{0};
-    // What the fake world counts: the bodies looked for, the cameras made, the JPEGs of the stage 1 frame answer read from memory
-    // (LatestJpeg; the lanes of stage 2 read the pixels and not these), and the calls of the watchdog (CancelStalled). The stage 1 session's
-    // tick calls the watchdog once per camera while a session runs; the product's watchdog reaches a body only for a call that has stalled.
-    // And a switch that holds the frames where they are.
-    std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0}, cancel_calls{0};
+    // The bodies looked for, cameras made and answers of the stage 1 frame operation read from memory (the one reader of LatestJpeg: the stage 2
+    // lanes read the pixels of the cameras directly), and a switch that holds the frames where they are.
+    std::atomic<int> discover_calls{0}, cameras_made{0}, jpeg_reads{0};
     std::atomic<bool> frames_held{false};
     // Camera B alone stops publishing (it keeps running, as a camera that has stopped answering); the backend finds one body only.
     std::atomic<bool> hold_b{false}, discover_one{false};
@@ -177,6 +176,25 @@ struct World {
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
 World world;
+
+// The calls of CancelStalled of the fake cameras, by the thread that made them. In the session the one caller is the watchdog of the run: a thread
+// of its own that calls it on a timer for as long as Live runs. That call is a look, not a send (the core of a camera sends a Cancel to the body
+// only for a call that has stalled over its limit, and does nothing otherwise), so a count of the calls says nothing; the thread that made a
+// call does. A call from the thread that presses and ticks, from a lane or from a check is something a press (or what it started) sent.
+std::mutex cancel_mutex;
+std::map<std::thread::id, int> cancel_by_thread;
+void NoteCancelCall() {
+    std::lock_guard lock(cancel_mutex);
+    ++cancel_by_thread[std::this_thread::get_id()];
+}
+std::map<std::thread::id, int> CancelsByThread() {
+    std::lock_guard lock(cancel_mutex);
+    return cancel_by_thread;
+}
+void ClearCancelCalls() {
+    std::lock_guard lock(cancel_mutex);
+    cancel_by_thread.clear();
+}
 
 struct FakeBackend {
     std::vector<std::string> ReadRegisteredAliases() { return {"CAM-A", "CAM-B"}; }
@@ -220,7 +238,7 @@ struct FakeCamera {
         std::lock_guard lock(mutex);
         return jpeg;
     }
-    void CancelStalled() { ++world.cancel_calls; }
+    void CancelStalled() { NoteCancelCall(); }
     void Run() {
         opened = true;
         start_attempted = true;
@@ -284,14 +302,18 @@ std::string ShaOfFakeJpeg(const std::vector<std::uint8_t>& jpeg) {
 fs::path profile_path;
 const auto kNow = std::chrono::system_clock::time_point{std::chrono::seconds{1800000000}};
 const m2::FixedCompositeSha256 kHash = [](const std::vector<unsigned char>& bytes) { return m2::FixedCompositeBytesSha256(bytes); };
-std::string Policy() {
+// `live`: the condition has registration.live (the limits of the live view are the capture's, a value of these tests), so that a host that has the
+// entrance of the estimate estimates; otherwise live is null, as the stage 2 scenes have always had it.
+std::string Policy(bool live = false) {
+    const std::string limits = "{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
+        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25}";
     return std::string("{\"schema\":\"a0.wpd-registration-policy.v1\",\"registration\":{\"envelope\":{\"positionMm\":5,"
         "\"rotationDeg\":1.5,\"tiltDeg\":2.5,\"heightPercent\":3},"
-        "\"limits\":{\"brownLoweAlpha\":8,\"brownLoweBeta\":0.3,\"minimumUniqueBlocks\":3,\"maximumPredictionSigmaPx\":0.5,\"maximumResidualRmsPx\":0.75,"
-        "\"maximumResidualP95Px\":1.5,\"maximumBinBiasPx\":0.4,\"convergencePx\":0.05,\"startAgreementPx\":0.25},"
+        "\"limits\":") + limits + ","
         "\"geometry\":{\"omegaMarginPx\":2,\"guardPx\":72,\"bandHalfWidthPx\":96},\"surfaceEnvelope\":{\"heightMm\":10,\"tiltDeg\":4},"
-        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":null},"
-        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}");
+        "\"applyBeyondEnvelope\":true,\"surfaceScaleWarnPercent\":null,\"parallax\":{\"maxLiftMm\":1},\"live\":" +
+        (live ? "{\"limits\":" + limits + "}" : std::string("null")) + "},"
+        "\"seamGate\":{\"limitPx\":1,\"guardBandPx\":8},\"revisionRules\":{\"manualAdjustmentMaxSeamPx\":null}}";
 }
 constexpr const char* kRotated = "{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
 int folder_serial = 0;
@@ -326,9 +348,9 @@ ToolCondition MakeToolCondition(const ToolConditionRequest& request) {
         return result;
     }, request);
 }
-// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned.
-void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region) {
-    WriteAll(root / "wpd-registration-policy.json", Policy());
+// A condition v3 of the shared profile in `root`, with the registration policy and, when `rotated`, the mount turned. `live`: see Policy.
+void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long, 4> region, bool live = false) {
+    WriteAll(root / "wpd-registration-policy.json", Policy(live));
     if (rotated) WriteAll(root / kMountOrientationSettingsName, kRotated);
     FixedConditionV3Request request;
     request.settings_folder = root;
@@ -341,9 +363,9 @@ void MakeConditionV3In(const fs::path& root, bool rotated, std::array<long long,
     Expect(made.made, "the tool made the condition v3: " + made.message);
     Expect(!made.profile_file.empty() && made.profile_file.parent_path() == root, "the profile copy is in the settings folder");
 }
-fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region) {
+fs::path MakeSettings(const std::string& name, bool rotated, std::array<long long, 4> region, bool live = false) {
     const auto root = NewFolder(name);
-    MakeConditionV3In(root, rotated, region);
+    MakeConditionV3In(root, rotated, region, live);
     return root;
 }
 // The profile copy of a settings folder made by MakeSettings (the one file whose name the condition holds; found by trying each file).
@@ -369,7 +391,7 @@ void RemoveAll(const fs::path& path) {
 
 // The picture that the development preview's functions draw from the same frames with the condition's own plan (the reference).
 // `maps` is a synthetic S to draw with, or null for the build's own S (LiveViewMapsFor, as the window).
-LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
+LiveCompositeFrame ReferenceFrame(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
     const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
     LiveFramePixels a{kFrameWidth, kFrameHeight, {}}, b{kFrameWidth, kFrameHeight, {}};
     {
@@ -380,9 +402,10 @@ LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mo
     const auto reduced = ReduceLivePair(a, b, mount);
     const auto choice = ChooseLiveComposite(source, mount, reduced.a.width, reduced.a.height, maps);
     if (choice.mode != PreviewCMode::fixed_composite) return {};
-    const auto frame = DrawLiveComposite(choice, reduced.a, reduced.b);
-    if (frame.outcome != LiveCompositeOutcome::drawn) return {};
-    return frame.pixels;
+    return DrawLiveComposite(choice, reduced.a, reduced.b);
+}
+LiveFramePixels ReferencePicture(const fs::path& folder, m2::MountOrientation mount, const LiveViewMaps* maps) {
+    return ReferenceFrame(folder, mount, maps).pixels;
 }
 // The picture that the preview's shared drawing function makes of the two frames of the world with a given plan (the plan's table and seam, as
 // the merge loop of the window draws them). Nothing here chooses a plan: the plan is the one that is given.
@@ -525,14 +548,11 @@ std::optional<WpdAgentV2CompositeFramePayload> CompositeFrame(Agent& agent, std:
     return std::nullopt;
 }
 
-// The ticks that PumpUntil has given (a test compares the watchdog's calls with them).
-int ticks_given = 0;
 // The wait is by rounds (a tick and a look, and a short sleep between them), never by one fixed sleep.
 template <class Predicate>
 bool PumpUntil(Agent& agent, Predicate&& predicate, int timeout_ms = 60000) {
     const auto limit = Clock::now() + std::chrono::milliseconds(timeout_ms);
     while (Clock::now() < limit) {
-        ++ticks_given;
         agent.dispatcher.Tick();
         if (predicate()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -596,6 +616,59 @@ std::string Step(Agent& agent, WpdAgentV2Direction direction, std::uint32_t seen
     return Press(agent, WpdAgentV2Press::StepPosition, "CAM-B", direction, size, seen);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// What a press may send to a body: nothing, from any thread.
+// ---------------------------------------------------------------------------------------------------------------------
+// The calls of the fake world that reach a body are Discover of the backend (the starter thread of a StartLive), the making of a camera, and
+// CancelStalled of a camera. The first two are counted in the world; CancelStalled is called by the watchdog of the run on a timer, so it is
+// told apart by the thread (see CancelsByThread): the watchdog's thread is learned while Live runs and nothing is pressed, and a call from any
+// other thread is a send.
+//
+// Made after StartAndDraw and before the presses under test; Verify is called after them.
+class BodyWatch {
+public:
+    explicit BodyWatch(Agent& agent) : discovered_(world.discover_calls), made_(world.cameras_made) {
+        ClearCancelCalls();
+        const bool looked = PumpUntil(agent, [&] { return !CancelsByThread().empty(); }, 10000);
+        Expect(looked, "the watchdog of the run calls CancelStalled while Live runs");
+        const auto seen = CancelsByThread();
+        Expect(seen.size() <= 1, "one thread alone calls CancelStalled before a press: " + std::to_string(seen.size()) + " threads");
+        Expect(seen.find(std::this_thread::get_id()) == seen.end(), "the thread that presses and ticks does not call CancelStalled");
+        if (!seen.empty()) {
+            watchdog_ = seen.begin()->first;
+            calls_ = seen.begin()->second;
+        }
+    }
+    BodyWatch(const BodyWatch&) = delete;
+    BodyWatch& operator=(const BodyWatch&) = delete;
+
+    // The calls of the watchdog's thread so far (0 when it was not learned).
+    int WatchdogCalls() const {
+        if (!watchdog_) return 0;
+        const auto seen = CancelsByThread();
+        const auto found = seen.find(*watchdog_);
+        return found == seen.end() ? 0 : found->second;
+    }
+
+    // After the presses: the watchdog went on looking (so the check is not blind), no other thread called CancelStalled, and no body was looked
+    // for and no camera was made.
+    void Verify(Agent& agent, const std::string& what) {
+        const bool went_on = PumpUntil(agent, [&] { return WatchdogCalls() > calls_; }, 10000);
+        Expect(went_on, what + ": the watchdog went on calling CancelStalled during the presses");
+        for (const auto& [id, count] : CancelsByThread()) {
+            if (watchdog_ && id == *watchdog_) continue;
+            Expect(false, what + ": CancelStalled was called " + std::to_string(count) + " times from a thread other than the watchdog's");
+        }
+        Expect(world.discover_calls == discovered_, what + ": no body was looked for");
+        Expect(world.cameras_made == made_, what + ": no camera was made");
+    }
+
+private:
+    std::optional<std::thread::id> watchdog_;
+    int calls_{0};
+    int discovered_{0}, made_{0};
+};
+
 // ---- Bits of numbers ----
 std::uint64_t BitsOf(double value) {
     std::uint64_t bits{};
@@ -641,5 +714,71 @@ std::string Source(const fs::path& root, const std::string& relative) {
     const auto text = ReadAll(root / relative);
     Expect(!text.empty(), "the source is read: " + relative);
     return StripComments(text);
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// The estimate of the live C (#437) for the scenes that estimate: an entrance of the tests stands in for the estimate (the Agent's main gives
+// the real one; these tests link no estimator, see MapOfThisExecutable of agent_stage2_host_tests.cpp). Its n-th call answers one usable
+// position: the job's base pose moved by n times kScriptedStepMm along x, with a level surface, so that every estimate is told apart from the
+// ones before it. It records why each job ran. While `held`, a call waits inside, as an
+// estimate that takes a while, until it is released or the worker is stopped; a stopped call answers as the estimate does (the reason "stopped").
+using Pose = a0::m2::experimental::content_registration::PoseParameters;
+constexpr double kScriptedStepMm = 0.05;
+struct ScriptedEstimate {
+    std::atomic<int> calls{0};
+    std::atomic<bool> held{false}, hold_expired{false};
+    std::mutex mutex;
+    std::vector<std::optional<LiveFullReason>> reasons;
+    std::optional<LiveFullReason> Reason(int call) {
+        std::lock_guard lock(mutex);
+        if (call < 1 || static_cast<std::size_t>(call) > reasons.size()) return std::nullopt;
+        return reasons[static_cast<std::size_t>(call) - 1];
+    }
+};
+LiveEstimatorEntrance ScriptedEntrance(const std::shared_ptr<ScriptedEstimate>& script) {
+    return [script](const LiveEstimatorInputs& in) {
+        LiveEstimateOutcome outcome;
+        int call = 0;
+        {
+            std::lock_guard lock(script->mutex);
+            script->reasons.push_back(in.job ? in.job->full_reason : std::optional<LiveFullReason>{});
+            call = ++script->calls;
+        }
+        const auto limit = Clock::now() + kCheckHoldLimit;
+        while (script->held) {
+            if (in.stop && in.stop()) {
+                outcome.reasons.emplace_back(kLiveEstimateStoppedReason);
+                return outcome;
+            }
+            if (Clock::now() >= limit) {
+                script->hold_expired = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!in.job) {
+            outcome.reasons.emplace_back("no-job");
+            return outcome;
+        }
+        outcome.usable = true;
+        outcome.pose = in.job->base_pose;
+        outcome.pose.tx_mm += kScriptedStepMm * call;
+        return outcome;
+    };
+}
+// The position that the n-th call answers for a condition of base pose `base`.
+m2::RegisteredMapping ScriptedMapping(const Pose& base, int call) {
+    m2::RegisteredMapping mapping{base, {}, std::nullopt};
+    mapping.pose.tx_mm += kScriptedStepMm * call;
+    return mapping;
+}
+Pose BasePoseOf(const fs::path& folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    Expect(source.loaded_v3.has_value() && source.loaded_v3->condition.registration.live.has_value(), "the condition has registration.live");
+    return source.loaded_v3 ? source.loaded_v3->condition.base_pose : Pose{};
+}
+WpdAgentStage2Boundaries EstimateBoundaries(const fs::path& folder, const std::shared_ptr<ScriptedEstimate>& script) {
+    auto boundaries = Boundaries(folder);
+    boundaries.live_estimate = ScriptedEntrance(script);
+    return boundaries;
 }
 }  // namespace

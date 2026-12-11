@@ -310,16 +310,41 @@ public sealed class OperatorShellViewModel : ObservableObject
         IOperatorReviewStore? operatorReviewStore = null,
         DualLiveStageOptions? dualLiveStageOptions = null,
         WpdLiveStageViewModel? wpdLiveStage = null,
-        WpdCompositeStageViewModel? wpdCompositeStage = null)
+        WpdCompositeStageViewModel? wpdCompositeStage = null,
+        WpdCaptureStageViewModel? wpdCaptureStage = null)
     {
         _transactionService = transactionService ?? throw new ArgumentNullException(nameof(transactionService));
         if (wpdLiveStage is not null && wpdCompositeStage is not null)
         {
             throw new ArgumentException("The WPD route has one stage: the stage 1 one or the joined video one.", nameof(wpdCompositeStage));
         }
+        if (wpdCaptureStage is not null && (wpdLiveStage is not null || wpdCompositeStage is not null))
+            throw new ArgumentException("The WPD route shows only one stage.", nameof(wpdCaptureStage));
 
         WpdLiveStage = wpdLiveStage;
         WpdCompositeStage = wpdCompositeStage;
+        WpdCaptureStage = wpdCaptureStage;
+        if (wpdCaptureStage is not null)
+        {
+            wpdCaptureStage.PropertyChanged += (_, _) =>
+            {
+                OnPropertyChanged(nameof(OverallStateText));
+                OnPropertyChanged(nameof(CaptureAvailabilityText));
+                OnPropertyChanged(nameof(ReadyStatusChipText));
+                OnPropertyChanged(nameof(BlockerText));
+                OnPropertyChanged(nameof(CalibrationChipText));
+                OnPropertyChanged(nameof(HasCalibrationChip));
+                OnPropertyChanged(nameof(IsCalibrationEntranceAvailable));
+                OnPropertyChanged(nameof(IsCalibrationPlaceholderVisible));
+            };
+            // The flow works in the action zone of the dashboard, so the screen goes there when a read says the flow has started.
+            wpdCaptureStage.Calibration.FlowStarted += ShowDashboardWhenCalibrationFlowStarts;
+            // The result's calibration button goes to the page that holds the entrance of the calibration.
+            wpdCaptureStage.ShowCalibrationPage = ShowCalibrationEntrance;
+            wpdCaptureStage.CanShowCalibrationPage = () => CanOpenMaintenance;
+            // A file that the output button wrote goes into the list of saved files, as the other saves do.
+            wpdCaptureStage.FileSaved = RecordSavedFile;
+        }
         if (wpdCompositeStage is not null)
         {
             // What the joined video says is shown in the places of the integration slots, and the one decision for the
@@ -442,7 +467,7 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     /// <summary>True on the WPD route (live display only). The route is chosen once when the window is built and
     /// never changes. Every branch keyed on it only narrows what can be pressed or shown, never widens it.</summary>
-    internal bool IsWpdRoute => WpdLiveStage is not null || WpdCompositeStage is not null;
+    internal bool IsWpdRoute => WpdLiveStage is not null || WpdCompositeStage is not null || WpdCaptureStage is not null;
 
     /// <summary>The camera assignment overlay belongs to the SDK route. The WPD route has no assignment step: the
     /// camera agent checks the registered cameras each time the live view starts. The gate itself
@@ -455,7 +480,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// <summary>The capture record part of the bottom band (transaction id, originals, stitch) belongs to the routes
     /// that capture. The live-only route shows one plain line instead.</summary>
     public bool IsStatusBarCaptureRecordVisible => !IsWpdRoute;
-    public string StatusBarLiveOnlyText => WpdStatusBarText;
+    public string StatusBarLiveOnlyText => IsWpdCaptureStageVisible ? WpdCompositeStageText.PermanentNote : WpdStatusBarText;
 
     public string BlockerLabel => IsWpdRoute ? "止める要因" : "Blocker";
     public string CautionLabel => IsWpdRoute ? "注意" : "Caution";
@@ -465,7 +490,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// <summary>The setup judgement badge is drawn in the accent colours on the routes that judge the setup. The
     /// live-only route does not judge it, so its badge is drawn plainly and cannot be read as a pass.</summary>
     public bool IsSetupStatusEmphasized => !IsWpdRoute;
-    public string CameraSpecFooterText => IsWpdRoute
+    public string CameraSpecFooterText => IsWpdCaptureStageVisible
+        ? "撮影の設定は「設置・校正」で確認できます"
+        : IsWpdRoute
         ? WpdFooterText
         : "CAM-A / CAM-B: Nikon D810 ／ 7360×4912 ／ JPEG Fine L";
 
@@ -483,6 +510,8 @@ public sealed class OperatorShellViewModel : ObservableObject
         : "フォーカスパネル 実機モードでは無効表示 fail-closed 理由";
     public string BannerText => IsCaptureRecoveryOnlyMode
         ? HardwareDualCaptureRecoveryOnlyBanner
+        : IsWpdCaptureStageVisible
+            ? "実機2台 / 撮影・合成確認"
         : IsWpdRoute
             ? WpdLiveOnlyBanner
             : IsHardwareDualEnvironment
@@ -575,6 +604,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// </summary>
     public WpdCompositeStageViewModel? WpdCompositeStage { get; }
 
+    public WpdCaptureStageViewModel? WpdCaptureStage { get; }
+    public bool IsWpdCaptureStageVisible => WpdCaptureStage is not null;
+
     /// <summary>The joined video stage is shown instead of the stage 1 one. The two never show together.</summary>
     public bool IsWpdCompositeStageVisible => WpdCompositeStage is not null;
 
@@ -583,7 +615,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// on the screen: its panel holds the real hand steps, and the camera program of that route has no adjustment to start, so
     /// a button for it would only be one that cannot be pressed. The one place that decides it.
     /// </summary>
-    private bool IsSidePanelOfStageOneRoute => WpdCompositeStage is null;
+    private bool IsSidePanelOfStageOneRoute => WpdCompositeStage is null && WpdCaptureStage is null;
 
     /// <summary>The place for the hand steps in the side panel is shown unless the joined video stage has its own (its panel is the real one).</summary>
     public bool IsPositionStepSlotVisible => IsSidePanelOfStageOneRoute;
@@ -601,7 +633,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 実機の二台構成でだけ、主画面のステージに二台のライブ表示を出す。模擬動作の標準ステージ
     /// （<see cref="IsStandardStageVisible"/>）とは同時に出ない。新しい経路のステージがある時は、そちらが出る。
     /// </summary>
-    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment && WpdLiveStage is null && WpdCompositeStage is null;
+    public bool IsDualLiveStageVisible => IsHardwareDualEnvironment && !IsWpdRoute;
 
     /// <summary>
     /// ライブ表示の操作を止める撮影側の状態。撮影の準備から結果確認までの間は、切り替えも
@@ -799,7 +831,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// （合成結果向けの保存先であり無関係な操作者フォルダを受け付けてはならない）ため、検証済み
     /// 原画像の追加コピー用には別のゲートを持つ。</summary>
     public bool CanChangeCaptureRecoveryOnlyExportDirectory => IsCaptureRecoveryOnlyMode && !IsBusy;
-    public string OperatingModeDescription => IsWpdRoute
+    public string OperatingModeDescription => IsWpdCaptureStageVisible
+        ? "2 台の写真から作った合成画像を確認します。"
+        : IsWpdRoute
         ? WpdOperatingModeText
         : IsCaptureRecoveryOnlyMode
         ? IsCaptureRecoveryOnlyFiveRunMode
@@ -843,7 +877,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         ? "原画像2枚（合成保留）"
         : IsSingleCameraMode ? "単体出力" : "合成";
     public string OverallStateText => IsWpdRoute
-        ? (SafetyAcknowledged ? WpdLiveOnlyStateText : WpdAwaitingConsentStateText)
+        ? (SafetyAcknowledged ? WpdCaptureStage?.OverallStateText ?? WpdLiveOnlyStateText : WpdAwaitingConsentStateText)
         : UiState switch
     {
         OperatorUiState.Ready => "撮影可能",
@@ -898,9 +932,9 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// <see cref="CaptureDisabledReason"/> explaining why (未同意, checking, etc.), which is
     /// exactly this state's shape. ※要確認: Designer should confirm this reading if a future spec
     /// revision wants a distinct fourth "起動中" treatment instead.</summary>
-    public bool IsActionZonePreparing => IsWpdRoute ||
+    public bool IsActionZonePreparing => WpdCaptureStage is null && (IsWpdRoute ||
         UiState is OperatorUiState.AwaitingSafetyAck or OperatorUiState.CheckingReadiness or
-            OperatorUiState.NotReady or OperatorUiState.Ready or OperatorUiState.ReadyWithCorrection;
+            OperatorUiState.NotReady or OperatorUiState.Ready or OperatorUiState.ReadyWithCorrection);
 
     /// <summary>Issue #33 アクションゾーン state 2 (自動進捗ストリップ)。</summary>
     public bool IsActionZoneProcessing => !IsWpdRoute && UiState is OperatorUiState.Capturing or OperatorUiState.Stitching;
@@ -1043,7 +1077,41 @@ public sealed class OperatorShellViewModel : ObservableObject
             }
         }
     }
-    public string SelectedPage { get => _selectedPage; private set { if (SetProperty(ref _selectedPage, value)) OnPropertyChanged(nameof(PageTitle)); } }
+    public string SelectedPage
+    {
+        get => _selectedPage;
+        private set
+        {
+            if (!SetProperty(ref _selectedPage, value))
+                return;
+            OnPropertyChanged(nameof(PageTitle));
+            // The Agent's calibration is read at every state read while the page that holds its entrance is shown.
+            WpdCaptureStage?.Calibration.SetEntranceShown(value == "Setup");
+        }
+    }
+
+    /// <summary>The mark of the calibration in force, in the Agent's own words. Empty when the Agent gave none.</summary>
+    public string CalibrationChipText => WpdCaptureStage?.Calibration.Chip ?? string.Empty;
+    public bool HasCalibrationChip => CalibrationChipText.Length > 0;
+
+    /// <summary>True when the Agent has the calibration: the setup page shows its entrance, not the placeholder of the old slot.</summary>
+    public bool IsCalibrationEntranceAvailable => WpdCaptureStage?.Calibration.IsSupported == true;
+    public bool IsCalibrationPlaceholderVisible => !IsCalibrationEntranceAvailable;
+
+    private void ShowCalibrationEntrance()
+    {
+        if (CanOpenMaintenance)
+            SelectedPage = "Setup";
+    }
+
+    // Only the start of the flow moves the screen, and the start is the Agent's answer changing from idle to a step of the flow (the
+    // calibration view model raises it once). A state that was lost and came back in the middle of a flow is not a start, and a person
+    // who opens another page while the flow is open stays on it.
+    private void ShowDashboardWhenCalibrationFlowStarts()
+    {
+        if (SelectedPage != "Dashboard")
+            SelectedPage = "Dashboard";
+    }
     public string PageTitle => SelectedPage switch { "Setup" => "設置・校正", "CameraSettings" => "カメラ設定（read-only）", "Diagnostics" => "保存・診断", _ => "撮影ダッシュボード" };
     public string LiveViewPlaceholder => IsHardwareDualEnvironment
         ? "実機のライブ表示は、機体照合の後にステージで切り替えます。\n主画面には模擬画像を表示しません。"
@@ -1177,7 +1245,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     }
     public bool IsStageProcessingPlaceholder => UiState is OperatorUiState.Capturing or OperatorUiState.Stitching;
     public bool IsStageReviewMode => UiState == OperatorUiState.Review;
-    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && WpdLiveStage is null && WpdCompositeStage is null;
+    public bool IsStandardStageVisible => !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && !IsWpdRoute;
     /// <summary>GitHub Issue #226: the generic 合成結果/単体原画像 export button
     /// (<see cref="ExportCommand"/>) is meaningless for CaptureRecoveryOnly, which never
     /// stitches. It is hidden there in favor of the dedicated
@@ -1193,7 +1261,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     public string StageReviewBadgeText => IsCaptureRecoveryOnlyMode
         ? "撮影した原画像（合成なし）"
         : IsSingleCameraMode ? "検証済み原本" : "合成結果";
-    public string CaptureAvailabilityText => CanCapture ? "撮影可" : "撮影不可";
+    public string CaptureAvailabilityText => (WpdCaptureStage?.CanCapture ?? CanCapture) ? "撮影可" : "撮影不可";
     public string ReadyStatusChipText => $"{OverallStateText} / {CaptureAvailabilityText}";
 
     public string StageSingleLiveAlias => SelectedStageMode == StageModeCameraBLive ? "CAM-B" : "CAM-A";
@@ -1876,11 +1944,8 @@ public sealed class OperatorShellViewModel : ObservableObject
     public bool IsFocusPanelAvailable =>
         _dualCameraFlow?.ExecutionEnvironment != DualCameraExecutionEnvironment.HardwareDual;
 
-    /// <summary>Inverse of <see cref="IsFocusPanelAvailable"/>, so XAML can bind both branches
-    /// (disabled-reason panel vs. interactive panel) through the one shared
-    /// <c>BoolToVisibilityConverter</c> already used everywhere else in this window, instead of
-    /// introducing a second inverse converter.</summary>
-    public bool IsFocusPanelUnavailable => !IsFocusPanelAvailable;
+    /// <summary>Show the placeholder on hardware routes without the capture-stage focus panel.</summary>
+    public bool IsFocusPanelUnavailable => !IsFocusPanelAvailable && !IsWpdCaptureStageVisible;
 
     public string FocusPanelUnavailableReason => IsWpdRoute
         ? WpdFocusUnavailableText
@@ -2393,6 +2458,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         ? (string.IsNullOrWhiteSpace(_captureRecoveryOnlyTransactionDirectory)
             ? _captureRecoveryOnlyWorkflow!.TransactionRoot
             : _captureRecoveryOnlyTransactionDirectory)
+        : IsWpdCaptureStageVisible ? "合成の採用後に、このPCの内蔵ドライブへ書き出せます"
         : IsWpdRoute
         ? WpdOutputDirectoryText
         : _dualCameraFlow is not null && !IsSingleCameraMode
@@ -2457,7 +2523,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         : IsWpdRoute
         ? WpdPhysicalAdjustmentText
         : _readiness.Setup.PhysicalAdjustments.Count == 0 ? "物理調整なし" : string.Join(" / ", _readiness.Setup.PhysicalAdjustments);
-    public string BlockerText => IsWpdRoute
+    public string BlockerText => WpdCaptureStage is { } captureStage ? captureStage.CaptureReason : IsWpdRoute
         ? WpdBlockerText
         : FormatNotices(OperatorWarningSeverity.Blocker, "撮影を止める要因はありません");
     public string CautionText => IsCaptureRecoveryOnlyMode
@@ -2866,7 +2932,7 @@ public sealed class OperatorShellViewModel : ObservableObject
     // An Accepted record whose save threw may already be durable. Until the
     // operator explicitly confirms that same result again, leaving this screen
     // would hide the only result that can resolve the ambiguous write.
-    public bool CanPrepareNewCapture => _availability.PrepareNewCapture.Allowed &&
+    public bool CanPrepareNewCapture => !IsWpdCaptureStageVisible && _availability.PrepareNewCapture.Allowed &&
         !_initializationFailed && _acceptedReviewCandidate is null;
     /// <summary>人による採用は、今回の成功済み結果を Pending として耐久記録できた後だけ許可する。
     /// 起動時に見つけた未確認記録は、画像を再検証していないためここから採用できない。</summary>
@@ -3007,14 +3073,18 @@ public sealed class OperatorShellViewModel : ObservableObject
     /// 新しい経路でない時は何もしない。
     /// </summary>
     public Task InitializeWpdLiveStageAsync(CancellationToken cancellationToken) =>
-        WpdLiveStage is { } stage
+        WpdCaptureStage is { } captureStage
+            ? captureStage.InitializeAsync(cancellationToken)
+            : WpdLiveStage is { } stage
             ? stage.InitializeAsync(cancellationToken)
             : WpdCompositeStage is { } compositeStage ? compositeStage.InitializeAsync(cancellationToken) : Task.CompletedTask;
 
     private void AcceptSafety()
     {
         SafetyAcknowledged = true;
-        StatusMessage = IsWpdRoute
+        StatusMessage = IsWpdCaptureStageVisible
+            ? "排他使用へ同意しました。"
+            : IsWpdRoute
             ? WpdLiveOnlyConsentedMessage
             : "排他使用へ同意しました。撮影できる状態かを確認しました。";
         RebuildReadiness(preserveOutcomeState: UiState == OperatorUiState.FailedPartial);
@@ -4634,6 +4704,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         // The WPD stage starts the live view only when this decision and the Agent's own both allow it.
         WpdLiveStage?.ApplyAvailability(_availability.LiveView);
         WpdCompositeStage?.ApplyAvailability(_availability);
+        WpdCaptureStage?.SetScreenAllowsActions(SafetyAcknowledged && !IsBusy && !_initializationFailed);
         OnPropertyChanged(nameof(CanCapture));
         OnPropertyChanged(nameof(CaptureButtonText));
         OnPropertyChanged(nameof(CaptureButtonAutomationName));
@@ -4652,6 +4723,7 @@ public sealed class OperatorShellViewModel : ObservableObject
         OnPropertyChanged(nameof(CanOpenHistoricalReview));
         OnPropertyChanged(nameof(CanAcceptReview));
         OnPropertyChanged(nameof(CanOpenMaintenance));
+        WpdCaptureStage?.NotifyCalibrationPageChanged();
         OnPropertyChanged(nameof(CanChangeOperatingMode));
         OnPropertyChanged(nameof(CanSelectCamera));
         NotifyAllCommands();

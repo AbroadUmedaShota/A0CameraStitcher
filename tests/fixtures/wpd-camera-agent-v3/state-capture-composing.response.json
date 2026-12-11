@@ -26,37 +26,99 @@
       {
         "press": "StartLive",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "StopLive",
-        "allowed": true,
-        "reason": ""
+        "allowed": false,
+        "reason": "ライブは動いていません"
       },
       {
         "press": "StepPosition",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "CapturePair",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ReturnToAutomatic",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": false,
+        "reason": "撮影中は押せません"
+      },
+      {
+        "press": "FocusNear",
+        "allowed": false,
+        "reason": "撮影中は押せません"
+      },
+      {
+        "press": "FocusFar",
+        "allowed": false,
+        "reason": "撮影中は押せません"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "撮影中は押せません"
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "撮影中です"
+        },
+        "status": "idle",
+        "text": ""
       }
     ],
     "composite": {
@@ -66,7 +128,7 @@
       "rows": [
         {
           "kind": "unconfirmed",
-          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+          "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません"
         },
         {
           "kind": "status",
@@ -123,7 +185,7 @@
       "allowed": {
         "allowed": false,
         "code": "captureRunning",
-        "reason": "撮影の途中です"
+        "reason": "撮影中は押せません"
       },
       "result": null
     },

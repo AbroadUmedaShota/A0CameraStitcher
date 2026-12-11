@@ -20,6 +20,8 @@ JPEGはCREATE_NEWの所有handleへencodeし、flush、候補identity/size/hash/
 
 両台撮影・Merge保存後の「拡大確認・再Merge」で、保存したJPEGを独立画面に開く。過去の結果は `scripts/Open-StillReview.ps1 -Report '<選択したuncalibrated-review.jsonの絶対パス>'` で明示的に開ける。最新ファイルの自動選択や別pairの原画像補充はしない。カメラ接続・電源は不要で、カメラ制御libraryへlinkしない。この画面でシャッターやフォーカス命令は送らない。
 
+同じ報告を、継ぎ目の上・中・下の 3 枚から始めて開くには `A0CameraStitcher.StillReview --report '<選択したuncalibrated-review.jsonの絶対パス>' --open-seam-crops` とする（#418 の続き）。旗が変えるのは最初の表示だけで、手で合わせる道具は何も有効にしない。継ぎ目の列が報告に無い保存結果では、全体表示で始め、その旨を状態の行に出す。窓の引数は `src/phase0/include/a0/phase0/experimental/still_review_launch.hpp` の 1 か所で読み、試験の形（`--smoke`・`--seam-crops-smoke`・`--resume-smoke`）かどうかは旗で決める。引数の数では決めないので、この旗だけを付けた起動は試験の形にならない。
+
 「全体表示」「100%（等倍）」「200%」で表示倍率を選び、画像内をドラッグして移動する。「継ぎ目へ」で現在の重なり領域の中央を表示する。100%は保存JPEGの1pxを実画面1pxで表示し、Windows側のbitmap拡大を避けるためper-monitor DPI aware v2で起動する。表示計算は保存データを変更しない。200%は1pxを2×2pxに表示する。fit表示は画面に収め、余白は黒にする。
 
 「Bを左/右/上/下へ1px」とX/Y入力は、縮小ライブCではなく原画像のpx単位。XはBの右方向、Yは下方向を正とする。入力変更だけでは表示画像は変わらず、「再Merge・別保存」で反映する。Xは1以上・原画像幅未満、Yの絶対値は原画像高さ未満で、既存rendererのcanvas/pixel予算も満たす必要がある。この数学的な範囲を光学品質の許容範囲とは解釈しない。「調整値を戻す」は表示中の保存結果の値へ戻す。
@@ -726,6 +728,13 @@ StillReview の窓は、写像が固定の報告（v7、v8、v9。画素の位�
 - 位置を渡さない撮影と手で直した位置の撮影のそれぞれ（通常の取付の v9 の 2 件。180° の取付と v8 の形では行わない）で、保存JPEGを 1 バイト変えると、窓が開かず（`review_loaded=1` が出ない）、`--export-seam-crops` も PNG を作らない。断った理由が、報告の検証に落ちた時の理由（`saved uncalibrated review failed validation`）である事を、読み手・書き出し・窓の標準エラーで見る。変えていない写しは開く
 - `--seam-crops-smoke` の出力に、切り出しの段の結果（`crops_stages_passed`）と窓の配置の検査（`layout_failed`）を別々に出す。配置の検査で落ちた時も、切り出しの段は最後まで進める（合否は配置の検査も含めて今までどおり。落ちた時の終了コードは 1 のまま）
 - 窓の配置の検査（ボタンの右端が窓の中に収まる）は、窓の中の幅が 1180 画素以上必要（ボタンの右端が 1180。窓の最小は外枠で 1240×720）。それより狭い画面では v7・v8・v9・`seam-cut` のどの報告でも `button_layout_failure` で落ち、終了コード 1 になる。報告が開けたかどうかは、上の出力で画面の幅に依らず判定する
+- v8・v9 の窓は、手で合わせる道具のボタンと入力欄を隠し、見えるのは「全体表示・100%・200%・継ぎ目へ」「継ぎ目を表示」「継ぎ目の上・中・下」だけにする（隠しても無効のままで、命令が来れば断る）。表示領域は窓の幅いっぱいに取り、右の欄は表示領域の下に置く。外形の幅 960・高さ 720 まで小さくでき、作る時の大きさは画面の作業領域（`SPI_GETWORKAREA`）の幅と高さを超えない。そのため縦長の狭い画面でも、v8・v9 の窓は配置の検査に通る。v7 以前の窓は今のまま。1 つ上の項目の「窓の中の幅 1180 画素以上」「窓の最小は外枠で 1240×720」「v7・v8・v9・`seam-cut` のどの報告でも狭い画面で `button_layout_failure` で落ちる」は v7 以前の窓に当たる値で、v8・v9 の窓には当たらない（v8・v9 の窓が `button_layout_failure` で落ちるのは退行）。`still_review_open_contracts`（`seam_crops_contracts` と同じ実行ファイルに第 3 引数 `open` を渡し、この節だけを流す）は、v8・v9 の窓を外形の幅 960・1000・作る時の大きさにして、配置の検査、窓が作業領域に収まること、欄が窓の中にあり 3 枚の領域と重ならないこと、3 枚の読み戻しが保存JPEGの同じ場所の画素と一致することを見る。`--seam-crops-smoke` の出力は、幅ごとの値を `layout_step`、そのとき描いた 3 枚を `layout_step_crop` に出す
+- `still_review_launch_contracts`（`tests/still_review_launch_tests.cpp`）は、窓の引数の読み（`StillReviewArgsOf`、`SmokeKindOf`）と、窓を起こすコマンドラインの作り（`InspectorCommandLineOf`）を、窓もファイルも使わずに見る。受け付ける 7 つの形、usage の例外になる形、作ったコマンドラインを `CommandLineToArgvW` で読み戻した引数が元のパスと一致する往復（空白・日本語・`&` `^` `%` `(` `)`・260 字を超える長さ・空白を含む実行ファイルの場所）、空・相対・引用符を含む・報告の名前でないパスの拒否
+- `still_review_open_contracts` は、窓を本番の形（`InspectorCommandLineOf` の出力そのまま、試験の旗なし、起動時に窓を隠す指定）で起こし、`window_mode smoke=0 open_seam_crops=1` の行が出て試験の形にならないこと、試験が窓を閉じると終わることを見る。試験の旗を足した形（`--open-seam-crops --seam-crops-smoke`）では、最初に描くのが 3 枚であること（`opened_with_seam_crops=1 first_paint=crops`）、3 枚の全画素・右の欄の文・道具の断りが `--seam-crops-smoke` と同じに通ることを見る。空白と日本語を含むフォルダ、180° の取付、手で直した位置の報告でも見る
+- 窓の smoke は、手で合わせる道具の見え方を窓の部品から読んで `window_tools manual_buttons_shown=… edits_shown=… button_right_edge=… edit_labels_drawn=…` の 1 行に出す（どの報告でも出る）。見えている手の道具のボタンの数、見えている入力欄の数、見えているボタンの右端、最後の描画で描いた入力欄の見出し（X・Y・回転・倍率）の数。v7 以前の窓は 28・4・1180・4、v8・v9 の窓は見出しを描かず 0。
+- 窓が起動時に出す行: `review_loaded=1 …` の次の `window_mode smoke=<0|1> open_seam_crops=<0|1>`（窓が引数から読んだ値）。`--open-seam-crops --seam-crops-smoke` では、最初の描画の後、ほかの命令の前に `opened_with_seam_crops=` と `first_paint=`（`crops` か `whole`）を出す
+- v8・v9 の窓の題は「A0 保存JPEGの確認（継ぎ目・原寸）」に、記録の `pair_id` を付けた形にする。プレビューの撮影結果の見出しと同じく「未校正」と言わず、「合格」と言わず、使えない道具（再Merge・位置/回転/倍率）を案内しない。説明の行と対応点の説明の行も、この窓が保存JPEGの確認用であることと、継ぎ目の線・表示の切り替えだけを言う。v7 以前の窓の題・説明は今のまま
+- 手で直した位置が渡された撮影で、その位置を JPEG が使わなかった報告（同じ条件の手の位置で、条件の位置そのものでなく、`confirmedPositionCheck.used` が偽。段は G4）では、題に「この JPEG は手で直した位置を使っていません」を `pair_id` より前に入れる。右の欄は手で直した量の文を出さず、位置の文（「手で直した位置では…、JPEG は条件の位置で作りました。ライブは手で直した位置のままです」）をちょうど 1 行出す。ライブと JPEG が食い違う状態なので、窓の題と欄の両方がそう言う。smoke の出力 `window_title=`・`help_line=` を試験が固定の文と比べる
 
 ### 行の決め方（※仮定）
 
@@ -906,6 +915,47 @@ B の傾き 0.4°（許容 1°）、回転 0.8°（許容 2°）、高さ +3 mm�
 
 読み方の目安: 時間が足りないと `skipped=` に `fine-and-fit` などが並び、`level=` が G3 か G4 に下がる。`gate=not-run` で `skipped=` に `gate` が出ていれば、ゲートまで時間が届かなかった。`level=G4` で `estimate=undetermined` なら、推定が確かでなかった（理由は `pair_review_registration_pose` の `text=`）。
 
+### 結果の画面での作り直し（撮影用アプリ、#445）
+
+撮影用アプリのカメラ用プログラムは、両台撮影の合成を上と同じ書き手で作り、run のフォルダ（記録の置き場の `pairs\<runId>\`）に置く。撮影そのものの合成（版 1）は今までどおり `review\`（または `review-fallback\`）に 1 回だけ書く。結果の画面で人が位置を手で直して［作り直す］を押した時だけ、保存した 2 枚の原画像から合成を作り直し、版ごとに別のフォルダへ書く。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 17、画面と取り決めは `docs/OPERATOR_UI_SPEC.md` と `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「結果の画面の手直し」。開発用プレビューには、この入口は無い。
+
+run のフォルダの中（作り直しで増える物だけ）:
+
+```
+pairs\<runId>\
+  capture\<alias>\original.jpg       元の写真（読むだけ。書き換えない）
+  review\                            版 1（撮影の合成と報告。書き換えない）
+  review-fallback\                   版 1 の置き場のもう 1 つ（今までどおり）
+  review-r0002\                      版 2 の合成と報告
+    uncalibrated-review.jpg
+    uncalibrated-review.json         報告 v11
+  review-r0003\                      版 3 …（review-r0999 まで）
+  state\revision-0002.json           版 2 の意図の記録
+  state\revision-0003.json           …
+```
+
+- 版のフォルダ: 名前は `review-r` と 4 桁の版の番号（2〜999）。`review\`・`review-fallback\` と同じ所に並ぶ。作るのは記録の置き場の入口 `CreateRevisionReviewExclusive`（`src/phase0/record_store/agent_records.cpp`。番号は `ReviewRevisionNumber`、道は `RevisionReviewPath`）だけで、空のフォルダを排他で作る。もう在れば作らず、その版の作り直しを断る（番号は使った事にして次へ進む）。`RunPart` の列挙は増やしていない
+- 版の番号: 結果ごとに 1 つずつ増え、使い直さない。失敗した版のフォルダと意図の記録も残す。報告の無い合成の扱いは、撮影の合成と同じ決まり（`RemoveReportlessComposite`）に従う
+- 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v1`）
+- 書き手（`WriteUncalibratedStillReview`）に渡す物: 版の位置（`fixed_composite_registration` の `confirmed_position`）と、版 1 の報告の絶対の道とその SHA-256（`StillReviewRequest::prior_stages`）。期限は押した時刻から 180 秒で、過ぎても合成と報告は保存し、警告を出す
+- 書き手が親（版 1 の報告）と照らす物: schema が v11、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
+- 推定はやり直さない: 推定の段 1〜3（粗の段・細の段と当てはめ・層 2・折り目の当て直し）は版 1 の報告から写し（`PrepareCaptureRegistrationFromPrior`）、段 4〜5（段の選び・合成）とゲートを回す。撮影の道と作り直しの道は段 4〜5 を同じ関数（`FinishFromStages`）で回す
+- 報告: 版 2 以上も報告 v11 のまま（書式は変えない）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
+- 消さない・書き換えない物: `review\`、前の版の `review-rNNNN\`、元の写真、条件、profile、止めの記録、校正の印。作り直しが新しく作るのは、版のフォルダと意図の記録だけ
+- ログ: 作り直し 1 回ごとに `pair_review_revision_ms revision=<n> total_ms=<> composite_ms=<> gate_ms=<>` の 1 行。run ID も道も書かない
+
+撮影用アプリの画面が合成を確かめる所（`src/m3/Foundation/Transactions/WpdPairReviewFiles.cs` の `VerifyAsync(runId, revision, …)`）:
+
+| 版 | 見る所 |
+| --- | --- |
+| 1 | 今までどおり `review\uncalibrated-review.jpg` と `review-fallback\uncalibrated-review.jpg`。両方で当たれば、どちらか決められないとして断る |
+| 2〜999 | `review-rNNNN\uncalibrated-review.jpg` だけ。`review\` と `review-fallback\` は見ない（版 2 以上に予備の置き場は無い） |
+| それ以外 | `InvalidDataException` で断る |
+
+元の写真は、どの版でも `capture\<alias>\original.jpg` を見る。画面の確認記録は版ごとに分け、版 1 は今までの形（Version 2）、版 2 以上は Version 3（`TransactionId` は runId、`ResultId` は `<runId>-r<4 桁>`、`Revision` は版の番号）。前の版の記録は確認待ちのまま残し、消さない。
+
+状態: 書き手と速い道（m2）、記録の置き場の入口、画面の確かめは書いた。カメラ用プログラムの作り直しの係は作っている最中で、この節は継ぎ目の取り決めを正として書いた（※未実装の部分あり）。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。
+
 ## カメラの間隔を変えた後の校正のやり直し（開発用の入口、#434）
 
 設計は `docs/design/recalibration-from-pair.md`。CMake の option `A0_BUILD_WPD_RECALIBRATION`（既定 OFF）を ON にしたビルドの StillReview だけが、次の入口を持つ。OFF のビルドにこのコマンドは無い（ソースを入れず、ライブラリも結ばない）。
@@ -927,7 +977,7 @@ A0CameraStitcher.StillReview --recalibrate-from-pair --camera-a <JPEG> --camera-
 | `--unverified` | 確かめられなかった時に、警告を見たうえで人が確定できる（`confirm`）か、確定させない（`refuse`） | `confirm`（所有者の決定） |
 | `--pair-id` `--measured-at` | 改訂に書く組の識別子と撮影の時刻（UTC）。無ければ画像のハッシュと現在の時刻から作る | |
 
-三つの既定は `recalibration_job.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
+三つの既定は `recalibration_job_core.hpp` の定数（`kRecalibrationSeamPlacement`・`kRecalibrationRasterPlacement`・`kRecalibrationUnverifiedPolicy`）1 か所にある。
 
 ### 結果の読み方
 
@@ -947,4 +997,4 @@ staging には `estimate-record.json`・`candidate-profile.json`・`candidate-re
 
 ### 確定と前の校正に戻す道
 
-確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → profile の写し → 改訂 → 読み直し。途中で失敗しても前の改訂が有効なまま残る。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。
+確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → 校正の印（`wpd-recalibration-marks/<profile の SHA-256 の先頭 16 桁>.json`。確かめた校正にも書く。同じ名前に同じバイト列があれば済み、違えば確定しない）→ profile の写し → 改訂 → 読み直し → 確定の記録。印は改訂より先に置くので、改訂だけが入って印が無い状態は作らない（印だけが残る失敗はあり、害は無い）。途中で失敗しても前の改訂が有効なまま残る。画面の題と C の欄の札は、この印を共有の読み手（カメラ用プログラムと同じ）で読んで出す。印が無い・読めない時は `unknown` で、未確認として札が出る。決めた後（この校正を使う・未確認のまま使う・やめる）は、撮影した組を有効な条件で合成して撮影の結果として画面に出す。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。

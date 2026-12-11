@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8501",
+  "success": true,
+  "resultCode": "ResultAdjust",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "available": true,
+    "status": "remaking",
+    "adjustSerial": 5,
+    "entered": "手直し: 左右 右へ 4 px・上下 0 px・回り 0°",
+    "rows": [
+      "つなぎ目が合っていない時だけ、位置を手で直して作り直せます",
+      "保存した 2 枚の写真から作り直しています（カメラは使いません）… 3 秒"
+    ],
+    "allowed": {
+      "step": false,
+      "reset": false,
+      "remake": false
+    }
+  }
+}

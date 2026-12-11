@@ -21,17 +21,16 @@
 // (D810CancelFlag). The read-only gate's "an explicit refusal returns to
 // Idle" rule is not used here, and the read gate's refusal test is not shared.
 //
-// Only targets built with A0_ENABLE_WPD_SETTINGS_WRITE (the CMake option
-// A0_BUILD_WPD_SETTINGS_WRITE, OFF by default, and the contract tests) can
-// include this header. There is no command-line entry to it.
-#if !defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#error "wpd_settings_write.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
-#endif
+// No conditional compilation (the camera agent reads only files without it).
+// The development preview reaches this header only through its entry,
+// src/phase0/experimental/wpd_settings_write_preview_entry.hpp, which refuses
+// to compile without A0_ENABLE_WPD_SETTINGS_WRITE (the CMake option
+// A0_BUILD_WPD_SETTINGS_WRITE, OFF by default). There is no command-line entry
+// to it.
 #include "a0/phase0/experimental/d810_settings_plan_chosen.hpp"
 #include "a0/phase0/experimental/d810_settings_write.hpp"
+#include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_settings_read.hpp"
-#include <ShlObj.h>
-#include <KnownFolders.h>
 #include <atomic>
 #include <chrono>
 #include <ctime>
@@ -643,16 +642,18 @@ private:
 };
 
 // --- Files ------------------------------------------------------------------------------------
-// The record lives in %LOCALAPPDATA%\A0CameraStitcher\settings-write, resolved
-// with SHGetKnownFolderPath. When that fails there is no fallback (no current
-// directory, no temporary folder): the caller refuses to write.
+// The record lives in <WpdAppDataFolder>\settings-write, that is
+// %LOCALAPPDATA%\A0CameraStitcher\settings-write: the folder the camera agent's
+// capture hold reads (ReadKnownSettingsWriteHold), worked out by the one
+// function that asks the known folder (wpd_agent_paths.hpp). When that fails
+// there is no fallback (no current directory, no temporary folder): the caller
+// refuses to write.
 inline std::optional<std::filesystem::path> ProductD810SettingsWriteFolder() {
-    PWSTR raw{};
-    const bool ok = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &raw)) && raw;
-    std::optional<std::filesystem::path> folder;
-    if (ok) folder = std::filesystem::path(raw) / L"A0CameraStitcher" / L"settings-write";
-    CoTaskMemFree(raw);
-    return folder;
+    try {
+        return WpdAppDataFolder() / L"settings-write";
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
 }
 enum class D810FolderState { Absent, Trusted, Untrusted };
 // Every component of an absolute, normalized path must be a directory and not a
@@ -760,12 +761,17 @@ public:
 private:
     std::filesystem::path folder_, path_;
 };
+// The record in `folder`, or nothing when there is no folder (then nothing may
+// be written). The development preview and the camera agent both pass
+// ProductD810SettingsWriteFolder(), so they keep one record.
+inline std::unique_ptr<D810SettingsFileJournal> OpenD810SettingsJournalIn(const std::optional<std::filesystem::path>& folder) {
+    if (!folder) return nullptr;
+    return std::make_unique<D810SettingsFileJournal>(*folder);
+}
 // The product's record, or nothing when the folder cannot be resolved (then
 // nothing may be written).
 inline std::unique_ptr<D810SettingsFileJournal> OpenProductD810SettingsJournal() {
-    const auto folder = ProductD810SettingsWriteFolder();
-    if (!folder) return nullptr;
-    return std::make_unique<D810SettingsFileJournal>(*folder);
+    return OpenD810SettingsJournalIn(ProductD810SettingsWriteFolder());
 }
 inline D810CaptureBlock D810JournalBlock(const D810TextFile& file) {
     if (file.kind == D810TextFile::Kind::Absent) return D810CaptureBlock::None;
@@ -909,17 +915,14 @@ static_assert(D810WriteReadSpecCount() == 10 && !D810WriteReadSetHas(0xd16a) && 
     "the write path reads the table's ten codes and not the two candidate codes");
 static_assert(D810WriteReadSetCovers(kD810ProductWriteTable), "every code the product table confirms is read by the write path");
 
-// Which tables a controller may be built with. Only the contract test target
-// defines A0_SETTINGS_WRITE_TEST_TABLES; there the controller also accepts the
-// tables the tests build (the ADR-0041 code paths included). Everywhere else
-// it is built from kD810ProductWriteTable alone, and that table must also pass
+// Which tables a controller may be built with. Its one public constructor
+// builds it from kD810ProductWriteTable alone, and that table must also pass
 // the product rules (D810ProductTableProblem: CAM-B rows of the accepted items, and CAM-A rows only with
-// the chosen-values switch).
-#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
-inline constexpr bool kD810ControllerTestTables = true;
-#else
-inline constexpr bool kD810ControllerTestTables = false;
-#endif
+// the chosen-values switch). A table of a test's own (the ADR-0041 code paths
+// included) reaches a controller only through D810SettingsWriteTestAccess, the
+// friend that is declared here and defined in the test sources alone
+// (tests/d810_settings_write_test_access.hpp): no product file defines it.
+struct D810SettingsWriteTestAccess;
 inline const char* D810ControllerTableProblem(const D810WriteTable& table, bool test_tables) {
     if (const auto problem = D810WriteTableProblem(table)) return problem;
     return test_tables ? nullptr : D810ProductTableProblem(table);
@@ -937,15 +940,12 @@ inline const char* D810ControllerTableProblem(const D810WriteTable& table, bool 
 // keeps to this; the I/O watchdog never calls the controller.
 class D810SettingsWriteController {
     struct AnyTable {};
+    // The tests' way to a table of their own and to a read made without a camera; nothing else is reached through it.
+    friend struct D810SettingsWriteTestAccess;
 public:
     // The product entry point: the fixed product table, nothing else.
     D810SettingsWriteController(D810SettingsJournal& journal, D810CameraOwnership& owner):
-        D810SettingsWriteController(AnyTable{}, kD810ProductWriteTable, journal, owner) {}
-#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
-    // Contract tests only: a table of their own.
-    D810SettingsWriteController(const D810WriteTable& table, D810SettingsJournal& journal, D810CameraOwnership& owner):
-        D810SettingsWriteController(AnyTable{}, table, journal, owner) {}
-#endif
+        D810SettingsWriteController(AnyTable{}, kD810ProductWriteTable, journal, owner, false) {}
 
     // The table this controller decides every row by (the screen builds its panel from it).
     const D810WriteTable& Table() const { return table_; }
@@ -1022,13 +1022,6 @@ public:
         if (!last_read_ || !last_read_->complete || read.id == 0 || read.id != last_read_->id) return Keep(Refused("read_not_current"));
         return Keep(BuildD810PerCameraPlan(last_read_->snapshots[0], last_read_->snapshots[1], last_read_->verified, choices, table_));
     }
-#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
-    // Contract tests only: a read made without a camera becomes the last read (numbered here), as ReadForPlan would leave it.
-    void AcceptReadForTest(D810PlanRead& read) {
-        read.id = NextReadId();
-        last_read_ = read;
-    }
-#endif
     // The operator confirmed the plan shown. Returns the refusal, or nullptr.
     const char* Confirm(std::uint64_t plan_id) {
         if (!pending_ || pending_->id != plan_id) return "plan_not_pending";
@@ -1092,8 +1085,15 @@ public:
     }
 
 private:
-    D810SettingsWriteController(AnyTable, const D810WriteTable& table, D810SettingsJournal& journal, D810CameraOwnership& owner):
-        table_(table), table_valid_(D810ControllerTableProblem(table_, kD810ControllerTestTables) == nullptr), journal_(journal), owner_(owner) {}
+    // `test_tables`: built by D810SettingsWriteTestAccess with a table of a test's own, which is then not held to the product rules.
+    D810SettingsWriteController(AnyTable, const D810WriteTable& table, D810SettingsJournal& journal, D810CameraOwnership& owner, bool test_tables):
+        table_(table), table_valid_(D810ControllerTableProblem(table_, test_tables) == nullptr), journal_(journal), owner_(owner) {}
+    // The tests only (through D810SettingsWriteTestAccess): a read made without a camera becomes the last read (numbered here), as
+    // ReadForPlan would leave it.
+    void AcceptReadForTest(D810PlanRead& read) {
+        read.id = NextReadId();
+        last_read_ = read;
+    }
     // Read numbers are unique over the process, so a read of another controller is never taken for this one's.
     static std::uint64_t NextReadId() {
         static std::atomic<std::uint64_t> counter{0};
@@ -1351,8 +1351,7 @@ private:
     std::uint64_t counter_{};
 };
 static_assert(std::is_constructible_v<D810SettingsWriteController, D810SettingsJournal&, D810CameraOwnership&>, "the product entry point");
-#if !defined(A0_SETTINGS_WRITE_TEST_TABLES)
+// In every build (the tests' too) the public constructors take no table: a table of a test's own goes through the friend alone.
 static_assert(!std::is_constructible_v<D810SettingsWriteController, const D810WriteTable&, D810SettingsJournal&, D810CameraOwnership&>,
-    "outside the contract tests a controller takes no table");
-#endif
+    "a controller takes no table through a public constructor");
 } // namespace a0::phase0::experimental

@@ -14,8 +14,15 @@
 //    the pipe or the log, and a log line carries no whole SHA-256;
 //  - the press id ledger: a full table of control presses refuses a StartLive and still judges a StopLive;
 //  - where the settings folder and the condition file are named (the expressions, counted per file, in the Agent's lanes and in the window);
-//    the dispatcher judges a press through WpdAgentV2JudgePress only; the Agent's main serves the stage 2 session with the folder and the encoder only;
-//  - the Agent's own encoder on the picture of the lane, and presses that send nothing to a body.
+//    the dispatcher judges a press through WpdAgentV2JudgePress only; the Agent's main serves the stage 2 session with the folder, the encoder, the
+//    entrance of the estimate and the priority of its worker only;
+//  - the Agent's own encoder on the picture of the lane, and presses that send nothing to a body;
+//  - the estimate of the live C (#437), with an entrance of this test standing in for the estimate (this test links none): with no entrance nothing
+//    is estimated, as before; with one, an estimate runs once at the first Live session, once after the condition changed, once per press of
+//    "自動調整" (also over a hand position), never in a second session of the same condition; a press while one runs adds nothing; a pair capture
+//    that begins while one runs is given the position before it and the estimate's result is dropped, the request staying for the next session;
+//    Live that stops while one runs continues it once in the next session; a stale picture is refused; and the button's entrance of the hand header
+//    refuses while a position corrected from the photos waits to be drawn.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 //
 // The host (the fake world, the stand-in encoder, the settings folders, the exchanges) is tests/agent_stage2_harness.hpp, shared with the
@@ -90,6 +97,32 @@ void LanesStopWhenTheStartEnds(const fs::path& folder) {
     CHECK(PumpUntil(agent, [&] { return !agent.session.LanesRunning(); }, 5000));
     CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }, 10000));
     world.discover_ms = 0;
+}
+
+void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    const auto drawn = StartAndDraw(agent);
+    CHECK(drawn.has_value());
+    if (!drawn) return;
+    const auto serial = drawn->placement_serial;
+    CHECK(agent.session.CanFreezeStillView());
+    CHECK(agent.session.CanFreezeStillViewOneCamera());   // a drawn composite on fresh bodies: the one-camera view can be frozen too
+    CHECK(!agent.session.FreezeStillView(serial+1));
+    auto view = agent.session.FreezeStillView(serial);
+    CHECK(view && view->grant && view->grant->serial==serial && view->ids[0]!=view->ids[1]);
+    if (!view) return;
+    CHECK(agent.session.BeginStillClose());
+    auto closed = Session::StillCloseProgress::waiting;
+    for (const auto end = Clock::now()+std::chrono::seconds{3}; closed == Session::StillCloseProgress::waiting && Clock::now()<end;) {
+        agent.dispatcher.Tick();
+        closed = agent.session.PollStillClose();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    CHECK(closed == Session::StillCloseProgress::closed);
+    CHECK(!agent.session.CanFreezeStillView());
+    CHECK(!agent.session.CanFreezeStillViewOneCamera());   // Live is closed: no one-camera view either
+    agent.session.EndStillClose();
+    if (view->runtime) view->runtime->EndCapture();
 }
 
 void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
@@ -447,6 +480,122 @@ void PressesDroppedWhenASessionBegins(const fs::path& folder) {
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
 }
 
+// "自動に戻す" from the pipe (#437). The stage 3 product's boundary hands the press to ReturnToAutomatic of this session, so these are the cases of the
+// button on the real session and the real lanes:
+//  - Live is not running: not allowed, nothing is said or changed;
+//  - the picture the person saw is judged as a hand step's is (older than the last change that no hand step made, or ahead of P): taken, said, nothing changed;
+//  - nothing was entered by hand: taken and said, P is not changed;
+//  - after hand steps: P goes back to the condition's position to the bit, with its source and no hand mark, the picture follows, the frozen view of the
+//    next pair capture is given that position (what the JPEG is made with), and the band says where P went (the placementNote row);
+//  - P is not moved by anything but a press (a hand step, a way back): it stays where a hand put it until the button is pressed.
+void ReturnToAutomaticFromThePipe(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(!agent.session.ReturnToAutomatic(0));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime != nullptr);
+    if (!runtime) return;
+    // None of the presses below, the way back included, sends anything to a body (see BodyWatch).
+    BodyWatch watch(agent);
+    const auto automatic = runtime->Status().placement;
+    CHECK(automatic.source == LivePlacementSource::fixed_condition && automatic.serial == 1 && !automatic.hand_entered);
+    CHECK(Row(State(agent), "placementNote") == nullptr);
+    LiveHandResult zero, accepted;
+    zero.outcome = LiveHandOutcome::refused_zero;
+    accepted.outcome = LiveHandOutcome::accepted;
+    // Nothing was entered by hand: the press is taken, the band says so, P stays.
+    CHECK(agent.session.ReturnToAutomatic(1));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(zero, false, false, false, false) && State(agent).placement.serial == 1);
+    CHECK(LogHas("C ui_live_return_to_automatic result=zero quality_accepted=0"));
+    // A hand step: P is by hand, and the pair capture that begins now would be given that position.
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 1) == "PressAccepted");
+    CHECK(DrawnAt(agent, 2));
+    const auto by_hand = runtime->Status().placement;
+    CHECK(by_hand.source == LivePlacementSource::manual && by_hand.hand_entered && !SameMappingBits(by_hand.mapping, automatic.mapping));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    CHECK(Row(State(agent), "placementNote") == nullptr);   // a settled hand position says nothing more than the position row
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
+    {
+        auto view = agent.session.FreezeStillView(2);
+        CHECK(view && view->grant && view->grant->source == LivePlacementSource::manual && SameMappingBits(view->grant->mapping, by_hand.mapping));
+        if (view && view->runtime) view->runtime->EndCapture();
+    }
+    // Nothing moves P by itself: it is where the hand put it until the button is pressed.
+    CHECK(!PumpUntil(agent, [&] {
+        const auto now = runtime->Status().placement;
+        return now.serial != 2 || now.source != LivePlacementSource::manual || !SameMappingBits(now.mapping, by_hand.mapping);
+    }, 800));
+    // The picture the person saw: older than the last change that no hand step made, or ahead of P: taken, said, nothing changed.
+    CHECK(agent.session.ReturnToAutomatic(0));
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText() && LogHas("C ui_live_return_to_automatic refused=seen-serial-stale seen_serial=0 "));
+    CHECK(runtime->Status().placement.serial == 2 && runtime->Status().placement.source == LivePlacementSource::manual);
+    CHECK(agent.session.ReturnToAutomatic(99));
+    CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText() && LogHas("C ui_live_return_to_automatic refused=seen-serial-ahead seen_serial=99 "));
+    CHECK(runtime->Status().placement.serial == 2 && SameMappingBits(runtime->Status().placement.mapping, by_hand.mapping));
+    // The press that is taken: the way back is said at once, P is the condition's position again to the bit once it is drawn, and so is the picture.
+    CHECK(agent.session.ReturnToAutomatic(2));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(accepted, false, false, false, false));
+    CHECK(LogHas("C ui_live_return_to_automatic result=accepted quality_accepted=0"));
+    CHECK(DrawnAt(agent, 3));
+    const auto back = runtime->Status().placement;
+    CHECK(SameMappingBits(back.mapping, automatic.mapping) && back.source == LivePlacementSource::fixed_condition && !back.hand_entered && back.hand_returned &&
+        back.serial == 3);
+    const auto state = State(agent);
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 3);
+    CHECK(RowText(state, "position") == "位置: 校正の時のまま");
+    const auto picture = CompositeFrame(agent);
+    CHECK(picture && picture->placement_serial == 3 && ShaOfFakeJpeg(picture->jpeg) == ReferenceSha(folder, m2::MountOrientation::normal, nullptr));
+    // The band says where P went, in the development preview's words (the row is the state sentence of the event, and no other sentence).
+    const auto note = RowText(state, "placementNote");
+    const auto status_now = runtime->Status();
+    CHECK(note == LivePlacementEventText(status_now.placement, status_now.bake_failed) && note.find("手で直す前の位置に戻しました") != std::string::npos);
+    CHECK(note.find("自動調整") == std::string::npos);
+    // The next pair capture is given that position, not the hand's (a frozen view is what the capture's JPEG is made with).
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
+    {
+        auto view = agent.session.FreezeStillView(3);
+        CHECK(view && view->grant && view->grant->serial == 3 && view->grant->source == LivePlacementSource::fixed_condition && !view->grant->hand_entered &&
+            SameMappingBits(view->grant->mapping, automatic.mapping) && !SameMappingBits(view->grant->mapping, by_hand.mapping));
+        if (view && view->runtime) view->runtime->EndCapture();
+    }
+    // Pressed again, with nothing entered by hand any more: taken, said, and P stays.
+    CHECK(agent.session.ReturnToAutomatic(3));
+    CHECK(HandNotice(State(agent)) == LiveReturnToAutomaticText(zero, false, false, false, false) && State(agent).placement.serial == 3);
+    watch.Verify(agent, "the way back");
+    // Live stopped: not allowed.
+    StopAndWait(agent);
+    CHECK(!agent.session.ReturnToAutomatic(3));
+}
+
+// While a check of a hand press runs and presses wait, the button is not pressed through: it is taken, says why, and changes nothing; once the presses
+// went in, it takes them off again.
+void ReturnToAutomaticWhileAHandCheckRuns(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime != nullptr);
+    if (!runtime) return;
+    const auto automatic = runtime->Status().placement;
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(agent.session.ReturnToAutomatic(serial));
+    CHECK(HandNotice(State(agent)) == LiveEstimateRefusedByHandText());
+    CHECK(LogHas("C ui_live_return_to_automatic result=hand-busy presses_waiting=2 quality_accepted=0"));
+    CHECK(State(agent).placement.serial == serial && runtime->Status().placement.serial == serial);
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] {
+        const auto picture = CompositeFrame(agent);
+        return !agent.session.HandBusy() && runtime->Status().placement.source == LivePlacementSource::manual && picture &&
+            picture->placement_serial == State(agent).placement.serial && State(agent).placement.serial > serial;
+    }, 30000));
+    const auto settled = State(agent).placement.serial;
+    CHECK(agent.session.ReturnToAutomatic(settled));
+    CHECK(DrawnAt(agent, settled + 1));
+    const auto back = runtime->Status().placement;
+    CHECK(SameMappingBits(back.mapping, automatic.mapping) && back.source == LivePlacementSource::fixed_condition && !back.hand_entered);
+}
+
 // The ending while a check is held and a picture of C is being made: the ending waits for the check; the loop of C and the check end before
 // the workers of the cameras are joined and the cameras go (nothing of the lanes runs after a camera went), and the ending closes.
 void EndingWaitsForTheLanes(const fs::path& folder) {
@@ -598,6 +747,418 @@ void LaneWaitsForItsCheck(const fs::path& folder) {
     bool line = false;
     for (const auto& text : *outside) line = line || text == "C live_hand_step result=error detail=redacted quality_accepted=0";
     CHECK(line);
+}
+
+// ---- The estimate of the live C (#437) ----
+// The scripted entrance of the estimate (ScriptedEstimate, ScriptedEntrance, ScriptedMapping, BasePoseOf, EstimateBoundaries) is in
+// agent_stage2_harness.hpp, which the capture agreement of stage 3 shares.
+// Waits until P came from `source` with `serial`, no estimate is asked for or runs, the hand lane is quiet, and the picture on the pipe was drawn with
+// that P. (The v2 placement of the state says nothing of an estimate's position, so P is read from the machine.)
+bool EstimateSettledAt(Agent& agent, LivePlacementSource source, std::uint64_t serial) {
+    const bool settled = PumpUntil(agent, [&] {
+        const auto view = agent.session.PlacementView();
+        const auto picture = CompositeFrame(agent);
+        return view && view->source == source && view->serial == serial && view->activity == LivePlacementActivity::idle && picture &&
+            picture->placement_serial == serial && !agent.session.HandBusy();
+    }, 30000);
+    if (!settled) {
+        const auto view = agent.session.PlacementView();
+        Expect(false, "P settles: wanted " + std::string(LivePlacementSourceCode(source)) + " " + std::to_string(serial) + ", have " +
+            (view ? std::string(LivePlacementSourceCode(view->source)) + " " + std::to_string(view->serial) + " activity=" +
+                        std::to_string(static_cast<int>(view->activity)) : std::string("none")));
+    }
+    return settled;
+}
+bool CalledTimes(Agent& agent, ScriptedEstimate& script, int calls) {
+    return PumpUntil(agent, [&] { return script.calls.load() >= calls; }, 30000);
+}
+// Nothing more is asked of the entrance for a while.
+bool StaysAt(Agent& agent, ScriptedEstimate& script, int calls) {
+    return script.calls.load() == calls && !PumpUntil(agent, [&] { return script.calls.load() != calls; }, 800);
+}
+bool StartLive(Agent& agent) { return Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted"; }
+
+// A host that gives no entrance (the stage 2 build) estimates nothing, whatever the condition says: no estimate at the start of Live, no button, and
+// the band says no state sentence of an estimate.
+void EstimateNotConnected(const fs::path& live_folder) {
+    ClearLog();
+    Agent agent(Boundaries(live_folder));
+    CHECK(!agent.session.EstimateConnected() && !agent.session.EstimateAvailable() && !agent.session.AskEstimate(0));
+    const auto drawn = StartAndDraw(agent);
+    CHECK(drawn && drawn->placement_serial == 1);
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime && !runtime->Enabled());
+    CHECK(LogHas("C agent_live_estimate live_enabled=0 estimate_asked=0 placement_serial=1 quality_accepted=0"));
+    CHECK(!agent.session.EstimateAvailable() && !agent.session.AskEstimate(1));
+    CHECK(!PumpUntil(agent, [&] {
+        const auto view = agent.session.PlacementView();
+        return !view || view->serial != 1 || view->source != LivePlacementSource::fixed_condition || view->activity != LivePlacementActivity::idle;
+    }, 800));
+    CHECK(Row(State(agent), "placementNote") == nullptr);
+    CHECK(!LogHas("C ui_live_estimate_requested") && !LogHas("C live_registration job="));
+}
+
+// With an entrance and a condition that has registration.live: one estimate at the start of the first Live session, drawn, said in the development
+// preview's words; none in the next session of the same condition; one per press of "自動調整", and a stale picture refused, nothing sent to a body.
+void EstimateAtTheStartAndByTheButton(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(agent.session.EstimateConnected() && !agent.session.EstimateAvailable());
+    CHECK(!agent.session.AskEstimate(0));
+    CHECK(script->calls == 0);
+    // The first Live session: one estimate at its start.
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    CHECK(script->calls == 1 && script->Reason(1) == LiveFullReason::session_start);
+    CHECK(LogHas("C agent_live_estimate live_enabled=1 estimate_asked=1 placement_serial=1 quality_accepted=0"));
+    CHECK(LogHas("C live_registration job=full reason=session-start accept=applied "));
+    CHECK(agent.session.EstimateAvailable());
+    auto view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 1)) && view->outcome == LivePlacementOutcomeKind::placed);
+    // The picture on the pipe is the shared drawing of the plan baked for that P.
+    const auto last = agent.session.LastPicture();
+    CHECK(last && last->plan && last->plan->live && LivePlacementSameMapping(last->plan->live->baked, ScriptedMapping(base, 1)) &&
+        ShaOfFakeJpeg(last->jpeg) == PixelsSha(PictureOfPlan(*last->plan, m2::MountOrientation::normal)));
+    // The band: the development preview's state row as it is, and the position row says where P came from.
+    auto state = State(agent);
+    const auto runtime = agent.session.PositionRuntime();
+    CHECK(runtime != nullptr);
+    if (!runtime) return;
+    const auto status_now = runtime->Status();
+    CHECK(RowText(state, "placementNote") == status_now.state_text && status_now.state_text.find("位置を確定しました（自動・開始時）") != std::string::npos);
+    CHECK(RowText(state, "position") == std::string("位置: ") + LivePlacementSourceText(LivePlacementSource::auto_start));
+    // The v2 placement has no word for an estimate's position: none is said, and it is not logged as unexpected.
+    CHECK(state.placement.source == WpdAgentV2PlacementSource::None && state.placement.serial == 0 && !LogHas("agent_placement_source_unexpected"));
+    // The next session of the same condition asks for nothing: P stays.
+    StopAndWait(agent);
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    CHECK(StaysAt(agent, *script, 1));
+    CHECK(LogHas("C agent_live_estimate live_enabled=1 estimate_asked=0 placement_serial=2 quality_accepted=0"));
+    {
+        BodyWatch watch(agent);
+        // The button: one estimate, drawn, said.
+        CHECK(agent.session.AskEstimate(2));
+        CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+        CHECK(script->calls == 2 && script->Reason(2) == LiveFullReason::button);
+        CHECK(LogHas("C ui_live_estimate_requested=1 result=accepted quality_accepted=0"));
+        view = agent.session.PlacementView();
+        CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 2)));
+        state = State(agent);
+        CHECK(RowText(state, "placementNote").find("位置を確定しました（自動・ボタン）") != std::string::npos);
+        // A picture older than the estimate's P, or a serial that P has not reached: taken, said, nothing asked for.
+        CHECK(agent.session.AskEstimate(2));
+        CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText() && LogHas("C ui_live_estimate_requested=1 refused=seen-serial-stale seen_serial=2 "));
+        CHECK(agent.session.AskEstimate(99));
+        CHECK(LogHas("C ui_live_estimate_requested=1 refused=seen-serial-ahead seen_serial=99 "));
+        CHECK(StaysAt(agent, *script, 2));
+        // A hand step made against the picture before the estimate is refused as stale too: the estimate was no hand step.
+        CHECK(Step(agent, WpdAgentV2Direction::Right, 2) == "PressAccepted");
+        CHECK(HandNotice(State(agent)) == LiveHandSeenSerialStaleText());
+        view = agent.session.PlacementView();
+        CHECK(view && view->serial == 3 && view->source == LivePlacementSource::auto_button);
+        watch.Verify(agent, "the button of the estimate");
+    }
+    StopAndWait(agent);
+    CHECK(!agent.session.AskEstimate(3));
+    CHECK(!script->hold_expired);
+}
+
+// Another condition (with registration.live): the first session of it asks for one estimate (condition changed), and the next session of it none.
+void EstimateWhenTheConditionChanges(const fs::path& live_folder) {
+    ClearLog();
+    const auto root = NewFolder("estimate-condition");
+    CopyFolder(live_folder, root);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(root, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    StopAndWait(agent);
+    const auto other = MakeSettings("estimate-other", false, kOtherRegion, true);
+    RemoveAll(root);
+    CopyFolder(other, root);
+    const auto other_base = BasePoseOf(root);
+    CHECK(StartLive(agent));
+    CHECK(CalledTimes(agent, *script, 2));
+    CHECK(script->Reason(2) == LiveFullReason::condition_reloaded);
+    std::uint64_t serial = 0;
+    CHECK(PumpUntil(agent, [&] {
+        const auto view = agent.session.PlacementView();
+        const auto picture = CompositeFrame(agent);
+        if (!view || view->source != LivePlacementSource::auto_start || view->serial <= 2 || view->activity != LivePlacementActivity::idle || !picture ||
+            picture->placement_serial != view->serial) return false;
+        serial = view->serial;
+        return true;
+    }, 30000));
+    const auto view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(other_base, 2)));
+    CHECK(LogHas("C live_registration job=full reason=condition-reloaded accept=applied "));
+    StopAndWait(agent);
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, serial));
+    CHECK(StaysAt(agent, *script, 2));
+    StopAndWait(agent);
+    RemoveAll(other);
+    RemoveAll(root);
+}
+
+// A press while an estimate runs is taken and adds nothing; the band says "自動合成中です…" meanwhile.
+void EstimatePressedAgainWhileItRuns(const fs::path& live_folder) {
+    ClearLog();
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    script->held = true;
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(CalledTimes(agent, *script, 2));
+    CHECK(PumpUntil(agent, [&] { return RowText(State(agent), "placementNote") == "自動合成中です…"; }, 5000));
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(LogHas("C ui_live_estimate_requested=1 result=busy quality_accepted=0"));
+    CHECK(HandNotice(State(agent)) == "<none>");
+    script->held = false;
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(StaysAt(agent, *script, 2));
+    CHECK(!script->hold_expired);
+}
+
+// While the stage 3 session holds the frames of the estimate (a focus press owns a camera, HoldEstimateFrames), a press of "自動調整" is taken and its
+// estimate waits: the entrance is not called, P stays, C goes on being drawn. Once the frames are given back, the estimate runs once.
+void EstimateWaitsWhileTheFramesAreHeld(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    agent.session.HoldEstimateFrames(true);
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(StaysAt(agent, *script, 1));
+    auto view = agent.session.PlacementView();
+    CHECK(view && view->source == LivePlacementSource::auto_start && view->serial == 2 && view->activity == LivePlacementActivity::requested);
+    const auto before = CompositeFrame(agent);
+    CHECK(before.has_value());
+    CHECK(PumpUntil(agent, [&] {
+        const auto picture = CompositeFrame(agent);
+        return picture && before && picture->frame_number != before->frame_number && picture->placement_serial == 2;
+    }, 5000));
+    agent.session.HoldEstimateFrames(false);
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(script->calls == 2 && script->Reason(2) == LiveFullReason::button);
+    view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 2)));
+    CHECK(StaysAt(agent, *script, 2));
+    StopAndWait(agent);
+    CHECK(!script->hold_expired);
+}
+
+// After a hand step, "自動調整" replaces the hand position with the estimate's (as in the development preview), and the next pair capture is given it.
+void EstimateReplacesAHandPosition(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 2) == "PressAccepted");
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::manual, 3));
+    auto view = agent.session.PlacementView();
+    CHECK(view && view->hand_entered && !SameMappingBits(view->mapping, ScriptedMapping(base, 1)));
+    CHECK(RowText(State(agent), "placementNote").find("「自動調整」を押してください（手で直した位置は置き換わります）") != std::string::npos);
+    CHECK(agent.session.AskEstimate(3));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 4));
+    view = agent.session.PlacementView();
+    CHECK(view && !view->hand_entered && !view->hand_base && SameMappingBits(view->mapping, ScriptedMapping(base, 2)) && script->calls == 2);
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
+    auto still = agent.session.FreezeStillView(4);
+    CHECK(still && still->grant && still->grant->serial == 4 && still->grant->source == LivePlacementSource::auto_button && !still->grant->hand_entered &&
+        SameMappingBits(still->grant->mapping, ScriptedMapping(base, 2)));
+    if (still && still->runtime) still->runtime->EndCapture();
+}
+
+// A pair capture that begins while an estimate runs is given the position before it; the estimate's result is dropped and the request stays, so
+// the next Live session (after the capture) runs it once.
+void EstimateDuringAPairCapture(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    script->held = true;
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(CalledTimes(agent, *script, 2));
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 10000));
+    auto still = agent.session.FreezeStillView(2);
+    CHECK(still && still->grant && still->grant->serial == 2 && still->grant->source == LivePlacementSource::auto_start &&
+        SameMappingBits(still->grant->mapping, ScriptedMapping(base, 1)));
+    CHECK(LogHas(" serial=2 source=auto-start dropped_pending=0 dropped_estimate=1 quality_accepted=0"));
+    script->held = false;
+    CHECK(PumpUntil(agent, [&] { return LogHas("C live_registration job=full reason=button accept=discarded-stale"); }, 10000));
+    auto view = agent.session.PlacementView();
+    CHECK(view && view->serial == 2 && view->source == LivePlacementSource::auto_start && SameMappingBits(view->mapping, ScriptedMapping(base, 1)) &&
+        view->activity == LivePlacementActivity::requested);
+    if (!still) return;
+    // The capture closes Live, as the capture of stage 3 does, and ends with no JPEG that applies.
+    CHECK(agent.session.BeginStillClose());
+    auto closed = Session::StillCloseProgress::waiting;
+    for (const auto end = Clock::now() + std::chrono::seconds{10}; closed == Session::StillCloseProgress::waiting && Clock::now() < end;) {
+        agent.dispatcher.Tick();
+        closed = agent.session.PollStillClose();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    CHECK(closed == Session::StillCloseProgress::closed);
+    agent.session.EndStillClose();
+    if (still->runtime) still->runtime->EndCapture();
+    CHECK(StaysAt(agent, *script, 2));
+    // The next Live session continues the estimate that was asked for, once.
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(script->calls == 3 && script->Reason(3) == LiveFullReason::button);
+    view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 3)));
+    StopAndWait(agent);
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(StaysAt(agent, *script, 3));
+    CHECK(!script->hold_expired);
+}
+
+// Live that stops while an estimate runs: nothing is decided, the request stays, and the next Live session runs it once (and no more).
+void EstimateContinuesAfterAStop(const fs::path& live_folder) {
+    ClearLog();
+    const auto base = BasePoseOf(live_folder);
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    script->held = true;
+    CHECK(agent.session.AskEstimate(2));
+    CHECK(CalledTimes(agent, *script, 2));
+    StopAndWait(agent);
+    CHECK(PumpUntil(agent, [&] {
+        const auto view = agent.session.PlacementView();
+        return view && view->activity == LivePlacementActivity::requested && !agent.session.LanesRunning();
+    }, 10000));
+    script->held = false;
+    auto view = agent.session.PlacementView();
+    CHECK(view && view->serial == 2 && view->source == LivePlacementSource::auto_start && SameMappingBits(view->mapping, ScriptedMapping(base, 1)));
+    CHECK(!LogHas("reason=button accept="));
+    CHECK(StaysAt(agent, *script, 2));
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(script->calls == 3 && script->Reason(3) == LiveFullReason::button);
+    view = agent.session.PlacementView();
+    CHECK(view && SameMappingBits(view->mapping, ScriptedMapping(base, 3)));
+    StopAndWait(agent);
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
+    CHECK(StaysAt(agent, *script, 3));
+    CHECK(!script->hold_expired);
+}
+
+// The button's entrance of the hand header, on a runtime of its own with no worker: the seen serial first (ahead, then stale after a change that no
+// hand step made), then the development preview's button as it is (asked for at the start: busy; a capture holds P: capturing; a position corrected
+// from the photos waits to be drawn: refused with its sentence; then accepted, and busy again); a runtime without an estimate: disabled; none: no
+// session. And which changes of P the lane is told of as made by no hand step.
+void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(live_folder), kHash);
+    CHECK(source.loaded_v3.has_value() && source.loaded_v3->condition.registration.live.has_value());
+    if (!source.loaded_v3) return;
+    const auto& loaded = *source.loaded_v3;
+    LiveCoverGate gate;
+    std::vector<std::string> lines;
+    const auto make = [&](bool connected) {
+        LiveRuntimeSetup setup;
+        setup.hand_check = MakeLiveHandChecker(loaded, gate);
+        setup.mapping_check = MakeLiveMappingChecker(loaded, gate);
+        setup.estimate_connected = connected;
+        auto made = std::make_shared<LiveRegistrationRuntime>(LiveRuntimeConfigFor(loaded, std::move(setup)), loaded.profile.parameters);
+        const auto choice = ChoosePreviewC(source, m2::MountOrientation::normal, kFrameWidth, kFrameHeight);
+        made->PublishBase(choice.plan);
+        return made;
+    };
+    std::shared_ptr<LiveRegistrationRuntime> runtime = make(true);
+    LiveHandHost host;
+    host.runtime = [&runtime] { return runtime; };
+    host.drawn_plan = [&runtime] { return runtime ? runtime->BasePlan() : nullptr; };
+    host.stopping = [] { return false; };
+    host.closing = [] { return false; };
+    host.log = [&lines](const std::string& line) { lines.push_back(line); };
+    LiveHandLane lane(std::move(host));
+    const auto logged = [&](const std::string& part) {
+        return std::ranges::any_of(lines, [&](const std::string& line) { return line.find(part) != std::string::npos; });
+    };
+    const auto drawn = runtime->BasePlan();
+    CHECK(runtime->Enabled() && runtime->Status().placement.activity == LivePlacementActivity::requested);
+    const auto serial = runtime->Status().placement.serial;
+    CHECK(serial >= 1);
+    auto press = AgentHandEstimatePress(lane, serial, serial, drawn);
+    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::busy && lane.notice.empty());
+    CHECK(!AgentHandEstimatePress(lane, serial + 1, serial, drawn) && lane.notice == LiveHandSeenSerialStaleText() &&
+        logged("C ui_live_estimate_requested=1 refused=seen-serial-ahead seen_serial=" + std::to_string(serial + 1) + " "));
+    lane.NoteNonHandPlacementChange(serial);
+    CHECK(!AgentHandEstimatePress(lane, serial - 1, serial, drawn) && logged("C ui_live_estimate_requested=1 refused=seen-serial-stale "));
+    // A pair capture holds P.
+    const auto begin = runtime->BeginCapture(drawn, serial);
+    CHECK(begin.grant.has_value());
+    press = AgentHandEstimatePress(lane, serial, serial, drawn);
+    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::capturing &&
+        lane.notice == LiveEstimateRefusedText(LiveAskResult::capturing));
+    // The capture's JPEG was remade with a position corrected from the photos: while it waits to be drawn, the button is refused and changes nothing.
+    auto corrected = runtime->Status().placement.mapping;
+    corrected.pose.tx_mm += 0.1;
+    CHECK(runtime->ApplyCapture(corrected, std::string(kLiveCapturePhotoCorrectedLevel), loaded.file_sha256, std::nullopt, serial));
+    press = AgentHandEstimatePress(lane, serial, serial, drawn);
+    CHECK(press && press->kind == LiveEstimatePressResult::photo_correction_drawing && lane.notice == LiveEstimateRefusedByPhotoCorrectionText() &&
+        logged("C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0"));
+    CHECK(runtime->Status().placement.photo_corrected_wanted.has_value() && runtime->Status().placement.activity == LivePlacementActivity::idle);
+    // Once it is gone, the button asks for one estimate; pressed again while that is asked for, it adds nothing.
+    runtime->DropWaitingCorrection("test");
+    press = AgentHandEstimatePress(lane, serial, serial, drawn);
+    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::accepted && press->Taken() &&
+        runtime->Status().placement.activity == LivePlacementActivity::requested);
+    press = AgentHandEstimatePress(lane, serial, serial, drawn);
+    CHECK(press && press->answer == LiveAskResult::busy);
+    // No estimate connected: disabled, nothing said. No runtime: no session.
+    runtime = make(false);
+    const auto other_serial = runtime->Status().placement.serial;
+    press = AgentHandEstimatePress(lane, other_serial, other_serial, runtime->BasePlan());
+    CHECK(press && press->kind == LiveEstimatePressResult::disabled && !press->Taken());
+    runtime.reset();
+    press = AgentHandEstimatePress(lane, serial, serial, nullptr);
+    CHECK(press && press->kind == LiveEstimatePressResult::no_session);
+    // The changes of P that the lane is told of: an estimate's (not the way back of a press, not an older serial), never a hand step's or a shot's.
+    LiveHandLane marks{LiveHandHost{}};
+    LivePlacementView placed;
+    placed.source = LivePlacementSource::auto_button;
+    placed.serial = 5;
+    AgentHandNotePlacement(marks, placed);
+    CHECK(marks.last_non_hand_serial == 5);
+    auto returned = placed;
+    returned.serial = 7;
+    returned.hand_returned = true;
+    AgentHandNotePlacement(marks, returned);
+    auto by_hand = placed;
+    by_hand.serial = 8;
+    by_hand.source = LivePlacementSource::manual;
+    AgentHandNotePlacement(marks, by_hand);
+    auto shot = placed;
+    shot.serial = 9;
+    shot.source = LivePlacementSource::after_capture;
+    AgentHandNotePlacement(marks, shot);
+    auto older = placed;
+    older.serial = 4;
+    older.source = LivePlacementSource::auto_start;
+    AgentHandNotePlacement(marks, older);
+    CHECK(marks.last_non_hand_serial == 5);
+    auto start = placed;
+    start.serial = 10;
+    start.source = LivePlacementSource::auto_start;
+    AgentHandNotePlacement(marks, start);
+    CHECK(marks.last_non_hand_serial == 10);
 }
 
 
@@ -849,39 +1410,51 @@ void RealEncoder(const fs::path& folder) {
     CHECK(com_kept.load() > 0 && com_not_kept.load() == 0);
 }
 
-// Pressing on and on sends nothing to a body: no body is looked for and no camera is made, the watchdog is called by the ticks and by
-// nothing else (once per camera per tick of a running session, the presses add no call), Live goes on (C is drawn again from newer frames
-// of the cameras after the last press), and no line of the log, as the Agent writes it, names a cause of a body's control (the causes of
-// codes 18 to 22).
+// Pressing on and on sends nothing to a body, from any thread, and the live view goes on.
+//  - The way to a body is the fake camera's CancelStalled, a look for the bodies and the making of a camera. CancelStalled is called by the
+//    watchdog of the run, on a timer and from a thread of its own, so a count of the calls cannot tell a press from the watchdog: BodyWatch
+//    learns the watchdog's thread before the first press and fails on a call from any other thread (the one that presses and ticks, the lanes', the
+//    check's) and on a look for the bodies or a camera made; it also fails when the watchdog stopped calling (the check would be blind).
+//  - Presses of every kind are made: hand steps, a step of a camera that cannot be moved, a StartLive that is not allowed, and the way back to the
+//    condition's position (taken after hand steps, and taken again with nothing entered by hand).
+//  - Stage 2 draws C from the pixels of the cameras and never reads the JPEG of the stage 1 frame operation, so that the live view goes on is
+//    seen in C: with P unchanged, the number of the picture of C advances (a pair of the same frames is not drawn again).
+// No Agent log names a cause of a body's control (the causes of codes 18 to 22).
 void PressesSendNothingToABody(const fs::path& folder) {
     ClearLog();
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
-    const int cancels_before = world.cancel_calls, ticks_before = ticks_given;
-    const int discovered = world.discover_calls, made = world.cameras_made;
+    BodyWatch watch(agent);
     for (int round = 0; round < 24; ++round) {
         const auto serial = State(agent).placement.serial;
         const auto direction = round % 2 == 0 ? WpdAgentV2Direction::Right : WpdAgentV2Direction::Left;
         CHECK(Step(agent, direction, serial, round % 3 == 0 ? WpdAgentV2StepSize::Fine : WpdAgentV2StepSize::Coarse) == "PressAccepted");
         Expect(SettledNow(agent).has_value(), "the hand lane settles after a press");
     }
-    // A pair that was drawn already is not drawn again with the same plan: a newer picture with P unchanged is drawn from newer frames.
-    const auto last = CompositeFrame(agent);
-    CHECK(last.has_value());
+    CHECK(Press(agent, WpdAgentV2Press::StepPosition, "CAM-A", WpdAgentV2Direction::Right, WpdAgentV2StepSize::Coarse, State(agent).placement.serial) == "CameraNotMovable");
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    const auto by_hand = SettledNow(agent);
+    Expect(by_hand.has_value(), "the hand lane settles after the refused presses");
+    if (by_hand) {
+        CHECK(agent.session.ReturnToAutomatic(*by_hand));
+        const auto back = SettledNow(agent);
+        Expect(back.has_value(), "the hand lane settles after the way back");
+        if (back) CHECK(agent.session.ReturnToAutomatic(*back));
+    }
+    const auto last = SettledNow(agent);
+    Expect(last.has_value(), "the hand lane settles after the last press");
     if (last) {
-        const auto serial = State(agent).placement.serial;
+        const auto picture = CompositeFrame(agent);
+        Expect(picture && picture->placement_serial == *last, "C is drawn with the P that is now");
+        const std::uint32_t number = picture ? picture->frame_number : 0;
         Expect(PumpUntil(agent, [&] {
             const auto next = CompositeFrame(agent);
-            return next && next->frame_number > last->frame_number && next->placement_serial == serial;
-        }, 10000), "C is drawn from newer frames after the presses");
+            return next && next->placement_serial == *last && next->frame_number > number;
+        }, 10000), "after the presses C is drawn again from new frames with P unchanged (the live view goes on)");
+        Expect(State(agent).placement.serial == *last, "P did not change while C was drawn again");
     }
-    CHECK(State(agent).presses[1].allowed);
-    CHECK(world.discover_calls == discovered && world.cameras_made == made);
-    const int ticks = ticks_given - ticks_before;
-    CHECK(ticks > 0);
-    Expect(world.cancel_calls - cancels_before == static_cast<int>(kAgentLiveCameraCount) * ticks,
-        "the watchdog is called once per camera per tick and by nothing else: calls=" + std::to_string(world.cancel_calls - cancels_before) +
-            " ticks=" + std::to_string(ticks));
+    CHECK(State(agent).presses[1].allowed);  // StopLive is still allowed after the presses
+    watch.Verify(agent, "the presses");
     StopAndWait(agent);
     for (const auto& line : LogCopy()) {
         const auto written = AgentLogLine(line);
@@ -941,8 +1514,12 @@ void OneCameraStops(const fs::path& folder) {
     PumpUntil(agent, [] { return false; }, 300);
     CHECK(encoder_calls == encoded);   // nothing is drawn from the old frame of B
     CHECK(!CompositeFrame(agent).has_value());
+    // The same two seconds guard the freeze of a still view, whole or of one camera: a frame of B that is too old refuses both.
+    CHECK(PumpUntil(agent, [&] { return !agent.session.CanFreezeStillViewOneCamera(); }, 10000));
+    CHECK(!agent.session.CanFreezeStillView() && !agent.session.FreezeStillViewOneCamera());
     world.hold_b = false;
     CHECK(PumpUntil(agent, [&] { return CompositeFrame(agent).has_value(); }, 10000));
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillViewOneCamera(); }, 10000));
     state = State(agent);
     CHECK(state.composite.status == WpdAgentV2CompositeStatus::Drawn && Row(state, "status") == nullptr);
     StopAndWait(agent);
@@ -993,19 +1570,66 @@ void Sources(const fs::path& root) {
     CHECK(Count(hand, "lane.Press(") == 1 && Count(hand, "std::uint64_t seen_serial)") == 1 && Count(hand, "std::optional<std::uint64_t> seen_serial") == 0);
     const auto session_source = Source(root, inc + "wpd_camera_agent_v2_session.hpp");
     CHECK(Count(session_source, "AgentHandPress(") == 1 && Count(session_source, "->Press(") == 0 && Count(session_source, ".Press(") == 2);
+    // The hand lane of the Agent is told that the Agent has the button "自動調整" exactly when an entrance of the estimate was given (so that its
+    // refusals name it only then), from the boundary and nowhere else; no fixed value is written.
+    CHECK(Count(session_source, "host.estimate_button=static_cast<bool>(boundaries_.live_estimate);") == 1 &&
+        Count(session_source, "estimate_button=") == 1 && Count(session_source, "estimate_button=true") == 0 && Count(session_source, "estimate_button=false") == 0);
     CHECK(Count(session_source, "AgentHandSessionBegins(") == 1 && Count(session_source, "NoteNonHandPlacementChange") == 0);
+    // The button "自動調整" of the Agent: the session hands it to the hand header's one entrance (the seen serial first, then the development
+    // preview's button), and judges nothing of the button itself; an estimate that replaced P reaches the lane through the hand header too.
+    CHECK(Count(session_source, "AgentHandEstimatePress(") == 1 && Count(session_source, "PressEstimate(") == 0 &&
+        Count(session_source, "RequestEstimate(") == 0);
+    // (The lane is told of a change that no hand step made in two places: a session that began, and an estimate that replaced P.)
+    CHECK(Count(hand, "return lane.PressEstimate(drawn);") == 1 && Count(hand, "PressEstimate(") == 1 && Count(hand, "lane.NoteNonHandPlacementChange(") == 2);
+    CHECK(Count(session_source, "AgentHandNotePlacement(") == 1 && Count(session_source, "NoteEstimatedPlacement();") == 4);
+    CHECK(Count(session_source, "AgentHandReturnPress(*hand_,seen_serial,runtime_->Status().placement.serial,EstimateConnected());") == 1);
+    // The runtime of a session is configured by the shared function (the development preview's), with both checks and the entrance's presence; the
+    // session writes no part of the configuration by hand (no live_enabled of its own).
+    CHECK(Count(session_source, "LiveRuntimeConfigFor(loaded,std::move(setup))") == 1 && Count(session_source, "LiveRegistrationRuntime::Config") == 0 &&
+        Count(session_source, ".live_enabled") == 0);
+    CHECK(Count(session_source, "setup.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1 &&
+        Count(session_source, "setup.mapping_check=MakeLiveMappingChecker(loaded,cover_gate_);") == 1 &&
+        Count(session_source, "setup.estimate_connected=EstimateConnected();") == 1);
+    // The composite lane connects the estimate the way every host does (live_registration_runtime.hpp, live_composite_frame.hpp), and only with an
+    // entrance; the session gives it the entrance only in a session that can ask for one.
+    const auto composite_source = Source(root, lanes[1]);
+    CHECK(Count(composite_source, "MakeRuntimeLiveEstimator(config_.runtime, config_.live_estimate, LiveRegistrationRangesOfSource(config_.source))") == 1 &&
+        Count(composite_source, "SnapshotReducedLivePair(") == 1 && Count(composite_source, "LiveEstimatePairReady(") == 1 &&
+        Count(composite_source, "if (config_.live_estimate) {") == 1);
+    CHECK(Count(session_source, "if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;") == 1 &&
+        Count(session_source, "boundaries_.live_estimate") == 3);
+    // The frames of the estimate are held only where the worker asks whether a pair is ready (ReadFrameTimes); C's frames (ReadFrames) never are.
+    CHECK(Count(session_source, "if(estimate_frames_held_.load())return times;") == 1 && Count(session_source, "estimate_frames_held_") == 3 &&
+        Count(session_source, "void HoldEstimateFrames(bool held) noexcept {estimate_frames_held_.store(held);}") == 1);
     CHECK(Count(session_source, "AgentHandSessionEnds(") == 1 && Count(session_source, ".Drain(") == 0 && Count(session_source, "SetNotice(") == 0);
     // The order of the development preview's session start: the hand lane ends the session before (the check that runs is waited for, what
     // waited is dropped and the sentence is said again) before the machine is copied, and both before the condition is read; the new
-    // session is noted after its runtime is made. The machine is kept apart from the runtime.
-    CHECK(Count(session_source, "placement_carry_=runtime_->PlacementMachine();") == 2 && Count(session_source, "config.placement=placement_carry_;") == 1);
+    // session is noted after its runtime is made. The machine is kept apart from the runtime. It is copied at three places and nowhere else, each
+    // named by the function it stands in: twice in the start of the lanes (before the runtime of the session before goes, and after the new runtime
+    // is made), and once when the lanes cannot start (after a position corrected from the photos that waits is dropped, so the machine goes on to
+    // the next session as the development window does it).
+    const std::string carry_copy = "placement_carry_=runtime_->PlacementMachine();";
+    CHECK(Count(session_source, carry_copy) == 3 && Count(session_source, "setup.placement=placement_carry_;") == 1);
     {
+        const auto lanes_begin = session_source.find("void BeginLanes(){");
+        const auto lanes_throw = session_source.find("void BeginLanesOrThrow(){");
+        CHECK(Count(session_source, "void BeginLanes(){") == 1 && Count(session_source, "void BeginLanesOrThrow(){") == 1);
+        CHECK(lanes_begin != std::string::npos && lanes_throw != std::string::npos && lanes_begin < lanes_throw);
+        // The failure path: one copy, after the waiting correction is dropped and inside the catch that stands before the start itself.
+        const auto catch_at = session_source.find("}catch(...){", lanes_begin);
+        const auto dropped = session_source.find("DropWaitingCorrection(\"worker-start-failed\");", lanes_begin);
+        const auto kept = session_source.find(carry_copy, lanes_begin);
+        CHECK(Count(session_source.substr(lanes_begin, lanes_throw - lanes_begin), carry_copy) == 1);
+        CHECK(catch_at != std::string::npos && catch_at < dropped && dropped < kept && kept < lanes_throw);
+        // The start itself: the two copies, in this order.
+        CHECK(Count(session_source.substr(lanes_throw), carry_copy) == 2);
         const auto ends = session_source.find("AgentHandSessionEnds(");
-        const auto copy = session_source.find("placement_carry_=runtime_->PlacementMachine();");
+        const auto copy = session_source.find(carry_copy, lanes_throw);
         const auto read = session_source.find("ReadAgentCondition(");
         const auto made = session_source.find("std::make_shared<LiveRegistrationRuntime>(");
+        const auto copy_after = session_source.find(carry_copy, made);
         const auto begins = session_source.find("AgentHandSessionBegins(");
-        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < begins && begins != std::string::npos);
+        CHECK(ends != std::string::npos && ends < copy && copy < read && read < made && made < copy_after && copy_after < begins && begins != std::string::npos);
     }
     // An allowed StartLive is answered as taken whatever the lanes do: the beginning of the lanes is called inside one try, once.
     CHECK(Count(session_source, "BeginLanesOrThrow();") == 1 && Count(session_source, "BeginLanes();") == 1);
@@ -1045,10 +1669,15 @@ void Sources(const fs::path& root) {
         CHECK(filters == 1 && shorteners == 1);
         CHECK(Count(session_source, "Log(AgentShortHashes(line));") == 1 && Count(session_source, "AgentLogLine(") == 0);
     }
-    // On: the Agent's main serves the stage 2 session and dispatcher, and gives the session the folder and the encoder only.
+    // On: the Agent's main serves the stage 3 session and dispatcher, over the stage 2 session, and gives the stage 2 session the folder, the
+    // encoder, the entrance of the estimate and the priority of its worker only. The entrance is named once, there.
     const auto agent_main = Source(root, "src/phase0/wpd_camera_agent_main.cpp");
+    CHECK(Count(agent_main, "boundaries.live_estimate = ConnectedLiveEstimatorEntrance();") == 1 && Count(agent_main, "ConnectedLiveEstimatorEntrance") == 1);
+    CHECK(Count(agent_main, "boundaries.live_worker_run = MakeWpdAgentLiveWorkerRun();") == 1 && Count(agent_main, "EstimateLiveRegistration") == 0);
     CHECK(Count(agent_main, "WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>") == 1);
-    CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<ProductSession>") == 1 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
+    CHECK(Count(agent_main, "using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;") == 1);
+    CHECK(Count(agent_main, "WpdCameraAgentV3Dispatcher<ProductSession>") == 1);
+    CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<") == 0 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
     CHECK(Count(agent_main, "boundaries.settings_folder = AgentSettingsFolder();") == 1);
     CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 1);
     for (const char* word : {"check_hold", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
@@ -1111,6 +1740,8 @@ int main(int argc, char* argv[]) {
         LanesStopWhenTheStartEnds(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
+        step("freezes the drawn pair before still");
+        FreezesTheDrawnPairBeforeStill(normal);
         step("log lines");
         LogLines();
         step("placement goes on");
@@ -1127,6 +1758,31 @@ int main(int argc, char* argv[]) {
         PressesDroppedByTheStop(normal);
         step("presses dropped when a session begins");
         PressesDroppedWhenASessionBegins(normal);
+        step("back to automatic from the pipe");
+        ReturnToAutomaticFromThePipe(normal);
+        step("back to automatic while a hand check runs");
+        ReturnToAutomaticWhileAHandCheckRuns(normal);
+        // The estimate of the live C (#437): a condition with registration.live, and an entrance of this test.
+        const auto live = MakeSettings("live", false, kRegion, true);
+        step("no entrance, no estimate");
+        EstimateNotConnected(live);
+        step("estimate at the start and by the button");
+        EstimateAtTheStartAndByTheButton(live);
+        step("estimate when the condition changes");
+        EstimateWhenTheConditionChanges(live);
+        step("estimate pressed again while it runs");
+        EstimatePressedAgainWhileItRuns(live);
+        step("estimate waits while the frames are held");
+        EstimateWaitsWhileTheFramesAreHeld(live);
+        step("estimate replaces a hand position");
+        EstimateReplacesAHandPosition(live);
+        step("estimate during a pair capture");
+        EstimateDuringAPairCapture(live);
+        step("estimate continues after a stop");
+        EstimateContinuesAfterAStop(live);
+        step("the estimate button of the hand header");
+        EstimateButtonOfTheHandHeader(live);
+        RemoveAll(live);
         step("the ending waits for the lanes");
         EndingWaitsForTheLanes(normal);
         step("step ledger");

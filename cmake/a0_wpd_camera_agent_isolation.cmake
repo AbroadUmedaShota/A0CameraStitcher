@@ -20,18 +20,84 @@ include("${CMAKE_CURRENT_LIST_DIR}/a0_link_isolation.cmake")
 # is refused at configure time (a0_wpd_camera_agent_assert_isolated) instead of being left unread. Paths are relative to the
 # repository root. Adding an entry is a decision about what the Agent may contain; do it together with the source checks.
 set(A0_WPD_CAMERA_AGENT_MAIN_SOURCE "src/phase0/wpd_camera_agent_main.cpp")
+if(A0_BUILD_WPD_CAMERA_AGENT_RECORDING_DESTINATION)
+    set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination.cpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE src/phase0/wpd_agent_recording_destination_disabled.cpp)
+endif()
+# The camera settings write (A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE; ADR-0038, ADR-0041). Like the recording destination, exactly one of two
+# translation units is on the allowlist: the standard build has the disabled unit (an empty boundary), the opt-in build the unit that puts the
+# settings screen behind that boundary. The enabled unit in the standard build, and the disabled unit in the opt-in build, are refused as a source
+# that is not on the allowlist. The source checks (tests/wpd_camera_agent_source_tests.cmake) read the unit of the option and nothing else.
+if(A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE)
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write.cpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE src/phase0/wpd_agent_settings_write_disabled.cpp)
+endif()
+# The one-button recalibration (A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION; #351, #439). As for the settings write, exactly one of two translation
+# units is on the allowlist: the standard build has the disabled unit (an empty boundary), the opt-in build the unit that puts the desk of the
+# calibration behind that boundary. The four libraries of the calibration and their sources are on the allowlists of the opt-in build only;
+# the standard build keeps two of them among the libraries it must not reach (step 7).
+if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE src/phase0/wpd_agent_recalibration.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES
+        a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_recalibration_grid_reading a0_phase0_record_store_settings)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES
+        src/m2/fixed_composite_recalibration.cpp
+        src/m2/recalibration_mat.cpp
+        src/m2/recalibration_grid_reading.cpp
+        src/phase0/record_store/settings_root.cpp
+        src/phase0/record_store/settings_publish.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES "")
+else()
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE src/phase0/wpd_agent_recalibration_disabled.cpp)
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES "")
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES "")
+    set(A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading)
+endif()
+# The focus press (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS) and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA). No source and no
+# definition: one of three folders is put on the Agent's include path, and the main reads its two headers (an empty one and the product camera in
+# the standard build; the focus turn, the session's focus entrance and the product camera with its turn in the second; those and the move of the
+# AF frame in the third; and, for #442, the move of both frames from the merged picture in a fourth (on_af_joined) and the second press of a
+# double click on it in a fifth (on_af_joined_focus), each needing the one before). Step 8 below checks that the Agent has exactly the folder of
+# its options.
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED
+        AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS)
+    # The fifth folder: the move of both frames from the merged picture and the second press of a double click on it (#442).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af_joined_focus)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED)
+    # The fourth folder: the move of both frames from the merged picture, without the second press (#442).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af_joined)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
+    # The third folder: the focus press and the move of the AF frame (A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA, which needs the focus press).
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on_af)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp)
+elseif(A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/on)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp)
+else()
+    set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER src/phase0/agent_live_focus/off)
+    set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp)
+endif()
+set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER}")
 set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/wpd_camera_agent_main.cpp
     src/phase0/hardware_process_lease.cpp
-    src/phase0/transport_error.cpp
-    src/phase0/sha256_hex.cpp
-    src/phase0/wpd_identity.cpp)
-# The libraries of the stage 2 lanes: the reader of the condition and the drawing of C with its plan, the check of a hand step and the cover
-# check, and the components of a registration. Not the estimator (a0_m2_content_registration, a0_m2_seam_gate), the capture's decision
-# (a0_m2_capture_registration) or the writers of a condition (a0_m2_fixed_composite_condition_writer): step 7 refuses them.
+    src/phase0/wpd_identity.cpp
+    ${A0_WPD_CAMERA_AGENT_RECORDING_DESTINATION_SOURCE}
+    ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE}
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE})
+# The Live View lanes and the capture-only review, geometry and trusted record store libraries.
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARIES a0_wpd_live_view_transfer a0_wpd_live_view_codec
     a0_m2_fixed_composite_v2 a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose
-    a0_m2_render a0_m2_confirmed_position a0_m2_registration_components)
+    a0_m2_render a0_m2_confirmed_position a0_m2_registration_components
+    a0_phase0_base a0_phase0_record_store a0_phase0_record_store_system_root
+    a0_m2_still_review a0_m2_still_review_folder_existing a0_m2_review_io a0_m2_setup a0_m2_overlap_estimation
+    a0_m2_capture_registration a0_m2_content_registration a0_m2_seam_gate a0_m2_parallax_correction
+    a0_m2_fast_seam_measurer a0_m2_registration_gate a0_m2_grid_sheet_tilt
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARIES})
 set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/phase0/experimental/wpd_live_view_transfer.cpp
     src/phase0/experimental/wpd_live_view_codec.cpp
@@ -49,7 +115,33 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/m2/registration_pose.cpp
     src/m2/rig_profile_v2.cpp
     src/m2/registration_components.cpp
-    src/m2/confirmed_position_check.cpp)
+    src/m2/confirmed_position_check.cpp
+    src/phase0/transport_error.cpp
+    src/phase0/sha256_hex.cpp
+    src/phase0/record_store/agent_records.cpp
+    src/phase0/record_store/jpeg_check.cpp
+    src/phase0/record_store/original_persist.cpp
+    src/phase0/record_store/record_paths.cpp
+    src/phase0/record_store/record_root_known_folder.cpp
+    src/phase0/record_store/record_write.cpp
+    src/phase0/record_store/record_root_system.cpp
+    src/m2/still_review.cpp
+    src/m2/still_review_folder_existing.cpp
+    src/m2/review_io.cpp
+    src/m2/setup_assessment.cpp
+    src/m2/overlap_estimation.cpp
+    src/m2/overlap_similarity.cpp
+    src/m2/capture_registration.cpp
+    src/m2/content_registration.cpp
+    src/m2/seam_gate.cpp
+    src/m2/seam_gate_decision.cpp
+    src/m2/parallax_correction.cpp
+    src/m2/fast_seam_measurer.cpp
+    src/m2/registration_gate.cpp
+    src/m2/grid_sheet_tilt.cpp
+    src/m2/grid_sheet_tilt_lattice.cpp
+    src/m2/grid_sheet_tilt_ridge.cpp
+    ${A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES})
 # The one target without sources that the Agent may link: the measured folder of the Live View map S of its build folder (the generated header
 # of the values given to this build folder, or of the nominal S when none are given). It is let through only in the form
 # cmake/a0_live_view_map.cmake gives it (step 6).
@@ -113,6 +205,13 @@ endfunction()
 
 # Checked at the end of configure. `target` is the Agent target.
 function(a0_wpd_camera_agent_assert_isolated target)
+    # The active protocol stage and these allowances move together.
+    set(a0_stage_header "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp")
+    file(READ "${a0_stage_header}" a0_stage_source)
+    if(NOT a0_stage_source MATCHES "(^|\n)[ \t]*inline[ \t]+constexpr[ \t]+std::uint32_t[ \t]+kWpdAgentV3Stage[ \t]*=[ \t]*3[ \t]*;[ \t]*\r?(\n|$)")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent requires protocol stage 3 for its isolation allowlist.")
+    endif()
+
     # 1. The Nikon SDK and WPD are never mixed in one build (ADR-0050 decision 2).
     if(A0_NIKON_SDK_AVAILABLE)
         message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON requires an SDK-free build: A0_NIKON_SDK_AVAILABLE is ON.")
@@ -125,6 +224,7 @@ function(a0_wpd_camera_agent_assert_isolated target)
             A0_BUILD_WPD_SETTINGS_WRITE
             A0_BUILD_WPD_LIVE_CAPTURE_PROBE
             A0_BUILD_WPD_RECALIBRATION
+            A0_BUILD_WPD_RECORDING_DESTINATION_PROBE
             A0_BUILD_WPD_LIVE_FRAME_RECORD)
         if(${a0_development_option})
             message(FATAL_ERROR "A0_BUILD_WPD_CAMERA_AGENT=ON must not be configured in the same build folder as ${a0_development_option}=ON. "
@@ -153,6 +253,7 @@ function(a0_wpd_camera_agent_assert_isolated target)
 
     # 5. No development definition on the Agent: on the target and on everything it
     #    reaches through link libraries, on the directory, and in the compiler flags.
+    set(a0_system_libraries advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
     set(a0_pending "${target}")
     set(a0_seen "")
     while(NOT "${a0_pending}" STREQUAL "")
@@ -179,13 +280,17 @@ function(a0_wpd_camera_agent_assert_isolated target)
             if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
                 continue()
             endif()
-            if("${a0_entries}" MATCHES "::")
-                message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a link entry with \"::\" (${a0_property} of ${a0_current}). The Agent links targets of this build by their own names only.")
-            endif()
-            string(REGEX REPLACE "[$<>,:()/ \"']" ";" a0_words "${a0_entries}")
-            foreach(a0_word IN LISTS a0_words)
-                if(NOT "${a0_word}" STREQUAL "" AND TARGET "${a0_word}")
-                    list(APPEND a0_pending "${a0_word}")
+            foreach(a0_link IN LISTS a0_entries)
+                if(a0_link MATCHES "^[$]<LINK_ONLY:([A-Za-z0-9_.]+)>$")
+                    set(a0_link "${CMAKE_MATCH_1}")
+                endif()
+                if(a0_link MATCHES "::")
+                    message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a link entry with \"::\" (${a0_property} of ${a0_current}). The Agent links targets of this build by their own names only.")
+                endif()
+                if(TARGET "${a0_link}")
+                    list(APPEND a0_pending "${a0_link}")
+                elseif(NOT a0_link IN_LIST a0_system_libraries)
+                    message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent has an unlisted link entry in ${a0_property} of ${a0_current}.")
                 endif()
             endforeach()
         endforeach()
@@ -286,6 +391,10 @@ function(a0_wpd_camera_agent_assert_isolated target)
             message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches the library target ${a0_reached}, which is not on the allowlist of "
                 "cmake/a0_wpd_camera_agent_isolation.cmake. The source checks do not read its sources.")
         endif()
+        get_target_property(a0_type "${a0_reached}" TYPE)
+        if(NOT a0_type STREQUAL "STATIC_LIBRARY")
+            message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches ${a0_reached}, which must be a static library.")
+        endif()
         a0_wpd_camera_agent_assert_listed_sources("${a0_reached}" "${A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES}" "the library ${a0_reached}")
     endforeach()
 
@@ -319,12 +428,43 @@ function(a0_wpd_camera_agent_assert_isolated target)
         endforeach()
     endforeach()
 
-    # 7. No development library and no development source is linked or compiled in: nor the estimator, the capture's decision or a writer of a
-    #    condition.
+    # 8. The focus press: the Agent's own include directories name exactly one folder of src/phase0/agent_live_focus, the one of its
+    #    option, and nothing it reaches names either folder. The two folders hold headers of the same names, so a second folder or the
+    #    wrong one would change the camera that is compiled without changing a source.
+    set(a0_focus_folders "")
+    foreach(a0_current IN LISTS a0_seen)
+        foreach(a0_property INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
+                continue()
+            endif()
+            foreach(a0_entry IN LISTS a0_entries)
+                file(TO_CMAKE_PATH "${a0_entry}" a0_entry)
+                string(TOLOWER "${a0_entry}" a0_entry)
+                if(a0_entry MATCHES "agent_live_focus")
+                    if(NOT "${a0_current}" STREQUAL "${target}" OR NOT a0_property STREQUAL "INCLUDE_DIRECTORIES")
+                        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the focus press other than through its own include "
+                            "directories (${a0_property} of ${a0_current}).")
+                    endif()
+                    list(APPEND a0_focus_folders "${a0_entry}")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER}" a0_expected_focus_folder)
+    string(TOLOWER "${a0_expected_focus_folder}" a0_expected_focus_folder)
+    if(NOT "${a0_focus_folders}" STREQUAL "${a0_expected_focus_folder}")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must have exactly the focus folder of A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS on its include path.")
+    endif()
+
+    # 7. The product review uses the pinned existing-folder reservation and the system record root.
     a0_assert_no_link_dependency("${target}"
-        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher a0_m2_fixed_composite_recalibration a0_recalibration_grid_reading a0_m2_capture_registration a0_phase0_core
-            a0_m2_content_registration a0_m2_fixed_composite_condition_writer a0_m2_seam_gate
+        FORBIDDEN_LIBRARIES a0_m2_offline_stitcher ${A0_WPD_CAMERA_AGENT_RECALIBRATION_FORBIDDEN_LIBRARIES}
+            a0_phase0_core a0_phase0_record_store_caller a0_phase0_record_store_test_root
+            a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks
+            a0_m2_document_correction
         FORBIDDEN_SOURCES "/experimental/wpd_dual_preview_" "/experimental/wpd_settings_" "/experimental/wpd_recalibration_"
             "/experimental/still_review_main" "/nikon_.*\\.cpp$"
-            "/wpd_transport\\.cpp$" "/phase0\\.cpp$" "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$")
+            "/wpd_transport\\.cpp$" "/phase0\\.cpp$" "/fixed_composite_condition_write[a-z0-9_]*\\.cpp$"
+            "/record_store/caller_paths\\.cpp$" "/record_root_test_seam\\.cpp$" "/wpd_identity_write\\.cpp$")
 endfunction()

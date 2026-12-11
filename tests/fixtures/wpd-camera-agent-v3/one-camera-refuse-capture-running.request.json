@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8411",
+  "operation": "press",
+  "payload": {
+    "press": "CaptureOne",
+    "pressId": "73027302730273027302730273027302",
+    "cameraAlias": "CAM-A",
+    "seenSerial": 3
+  }
+}

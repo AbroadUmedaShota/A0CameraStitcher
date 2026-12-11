@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8501",
+  "success": true,
+  "resultCode": "ResultAdjust",
+  "payload": {
+    "runId": null,
+    "revision": null,
+    "available": false,
+    "status": "idle",
+    "adjustSerial": 0,
+    "entered": "",
+    "rows": [],
+    "allowed": {
+      "step": false,
+      "reset": false,
+      "remake": false
+    }
+  }
+}

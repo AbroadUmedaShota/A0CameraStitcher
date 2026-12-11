@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8601",
+  "success": true,
+  "resultCode": "ResultPreview",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "previewSerial": 5,
+    "status": "shown",
+    "rows": [
+      "下見です。まだ保存していません（出力されるのは版 1 のままです）。［作り直す］を押すと、この位置で合成を作って保存します",
+      "この位置で作り直すと写真からの直しが働くため、下見と少し違う合成になることがあります"
+    ],
+    "crop": null
+  }
+}

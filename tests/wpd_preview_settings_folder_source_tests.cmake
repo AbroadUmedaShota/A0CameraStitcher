@@ -7,8 +7,9 @@
 #     (A0_LAYOUT_SHOT_DIR, in wpd_dual_preview_ui.hpp, once): it is where a test writes pictures, not a place of the settings or the records.
 #     The Agent's own sources and the Phase 0 command line (src/phase0/phase0.cpp, src/phase0/main.cpp, src/phase0/hardware_camera_agent.cpp)
 #     are outside these directories and are not changed by this check.
-#  2. The known folder is asked for by wpd_agent_paths.hpp (once, in WpdAppDataFolder) and by wpd_settings_write.hpp (once, the second
-#     asker that the settings write already had), and by no other file of those directories.
+#  2. The known folder is asked for by wpd_agent_paths.hpp (once, in WpdAppDataFolder) and by no other file of those directories.
+#     The settings write's record (wpd_settings_write.hpp, ProductD810SettingsWriteFolder) is worked out by WpdAppDataFolder as well,
+#     so the development preview and the camera agent keep one record in one folder.
 #     The capture record store (src/phase0/record_store and its headers) is scanned as well: it asks the known folder for nothing and reads
 #     no environment variable. Its one place of the known folder (record_root_system.cpp) calls WpdAppDataFolder and nothing else, so the
 #     places of the holds and the records cannot come apart from the places of the settings.
@@ -100,7 +101,7 @@ foreach(file IN LISTS scanned)
         list(APPEND known_folder_askers "${name}=${ask_count}")
     endif()
 endforeach()
-set(expected_askers "wpd_agent_paths.hpp=1" "wpd_settings_write.hpp=1")
+set(expected_askers "wpd_agent_paths.hpp=1")
 list(SORT known_folder_askers)
 list(SORT expected_askers)
 if(NOT "${known_folder_askers}" STREQUAL "${expected_askers}")
@@ -124,6 +125,16 @@ expect_calls(wpd_dual_preview_main.cpp AgentIdentityMapPath WpdPhase0Folder)
 expect_calls(wpd_dual_preview_ui.hpp WpdPhase0Folder WpdAppDataFolder)
 expect_calls(wpd_recalibration_ui.hpp WpdPhase0Folder WpdAppDataFolder)
 expect_calls(wpd_settings_write_ui.hpp AgentIdentityMapPath)
+# The settings write's record folder: <WpdAppDataFolder>\settings-write, asked of WpdAppDataFolder and of nothing else.
+file(READ "${shared}/wpd_settings_write.hpp" settings_write_text)
+strip_comments("${settings_write_text}" settings_write_code)
+if(NOT settings_write_code MATCHES "WpdAppDataFolder[(][)] / L\"settings-write\"")
+    message(FATAL_ERROR "preview settings folder source check: wpd_settings_write.hpp does not keep its record in WpdAppDataFolder() / settings-write")
+endif()
+string(REGEX MATCHALL "SHGetKnownFolderPath|FOLDERID_" settings_write_other "${settings_write_code}")
+if(settings_write_other)
+    message(FATAL_ERROR "preview settings folder source check: wpd_settings_write.hpp asks for the known folder another way: ${settings_write_other}")
+endif()
 # The one place where the record store asks for the known folder: it calls WpdAppDataFolder and nothing else of the sort.
 file(READ "${SOURCE_ROOT}/src/phase0/record_store/record_root_system.cpp" store_system_text)
 strip_comments("${store_system_text}" store_system_code)
@@ -175,4 +186,4 @@ check_environment("${allowed_environment_file}" "${ui_text}\nvoid injected(){Get
 if(NOT second)
     message(FATAL_ERROR "preview settings folder source check: the check did not see a second GetEnvironmentVariable beside the named one")
 endif()
-message(STATUS "preview settings folder source check: ${scanned_count} WPD sources have no environment read, the known folder is asked for in two files, and the preview calls the functions")
+message(STATUS "preview settings folder source check: ${scanned_count} WPD sources have no environment read, the known folder is asked for in one file, and the preview calls the functions")

@@ -11,16 +11,28 @@ internal static partial class WindowsDurableFilePublisher
     private const uint DeleteAccess = 0x00010000;
     private const uint GenericRead = 0x80000000;
     private const uint GenericWrite = 0x40000000;
+    private const uint FileListDirectory = 0x00000001;
+    private const uint FileReadAttributes = 0x00000080;
     private const uint FileAttributeNormal = 0x00000080;
+    private const uint FileFlagOpenReparsePoint = 0x00200000;
+    private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagSequentialScan = 0x08000000;
     private const uint FileFlagWriteThrough = 0x80000000;
+    private const uint CreateNew = 1;
     private const uint OpenExisting = 3;
     private const int FileRenameInfo = 3;
     private const int FileDispositionInfo = 4;
+    private const int FileAttributeTagInfo = 9;
     private const uint MoveFileReplaceExisting = 0x00000001;
     private const uint MoveFileWriteThrough = 0x00000008;
 
-    public static FileStream OpenLockedForVerifiedPublish(string sourcePath)
+    public static FileStream OpenLockedForVerifiedPublish(string sourcePath) =>
+        OpenLocked(sourcePath, OpenExisting, FileShare.Read | FileShare.Delete, 0);
+
+    public static FileStream CreateLockedForVerifiedPublish(string sourcePath) =>
+        OpenLocked(sourcePath, CreateNew, FileShare.None, FileFlagOpenReparsePoint);
+
+    private static FileStream OpenLocked(string sourcePath, uint disposition, FileShare share, uint extraFlags)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         if (!OperatingSystem.IsWindows())
@@ -31,10 +43,10 @@ internal static partial class WindowsDurableFilePublisher
         var handle = CreateFile(
             sourcePath,
             GenericRead | GenericWrite | DeleteAccess,
-            FileShare.Read | FileShare.Delete,
+            share,
             IntPtr.Zero,
-            OpenExisting,
-            FileAttributeNormal | FileFlagSequentialScan | FileFlagWriteThrough,
+            disposition,
+            FileAttributeNormal | FileFlagSequentialScan | FileFlagWriteThrough | extraFlags,
             IntPtr.Zero);
         if (handle.IsInvalid)
         {
@@ -57,6 +69,67 @@ internal static partial class WindowsDurableFilePublisher
         {
             handle.Dispose();
             throw;
+        }
+    }
+
+    public static IDisposable PinExistingDirectoryChain(string directoryPath)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Verified publication requires Windows.");
+
+        return new DirectoryPins(directoryPath);
+    }
+
+    private sealed class DirectoryPins : IDisposable
+    {
+        private readonly List<SafeFileHandle> _handles = [];
+
+        internal DirectoryPins(string directoryPath)
+        {
+            var directories = new Stack<string>();
+            for (DirectoryInfo? entry = new(directoryPath); entry is not null; entry = entry.Parent)
+                directories.Push(entry.FullName);
+
+            try
+            {
+                foreach (var directory in directories)
+                {
+                    // Listing access makes the handle participate in sharing checks. Only DELETE is
+                    // withheld from other openers: renaming or removing a pinned directory needs it,
+                    // so the pin still blocks a swap. Write sharing stays on because publishing renames
+                    // the staged file inside a pinned directory, and an open on that directory for
+                    // writing (the rename target, or another process that has the root or a parent
+                    // open for writing) must not be refused by this handle.
+                    var handle = CreateFile(directory, FileListDirectory | FileReadAttributes, FileShare.ReadWrite,
+                        IntPtr.Zero, OpenExisting, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+                    if (handle.IsInvalid)
+                    {
+                        var error = Marshal.GetLastPInvokeError();
+                        handle.Dispose();
+                        throw new IOException("The export directory could not be pinned.", new Win32Exception(error));
+                    }
+                    _handles.Add(handle);
+
+                    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out var information, 2 * sizeof(uint)))
+                        throw new IOException("The export directory attributes are unavailable.",
+                            new Win32Exception(Marshal.GetLastPInvokeError()));
+                    var attributes = (FileAttributes)information.Attributes;
+                    if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                        throw new IOException("The export directory must be a regular directory.");
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            for (var index = _handles.Count - 1; index >= 0; --index)
+                _handles[index].Dispose();
+            _handles.Clear();
         }
     }
 
@@ -187,6 +260,18 @@ internal static partial class WindowsDurableFilePublisher
         uint creationDisposition,
         uint flagsAndAttributes,
         IntPtr templateFile);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileAttributeTagInformation
+    {
+        public uint Attributes;
+        public uint ReparseTag;
+    }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+        out FileAttributeTagInformation information, uint bufferSize);
 
     [LibraryImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

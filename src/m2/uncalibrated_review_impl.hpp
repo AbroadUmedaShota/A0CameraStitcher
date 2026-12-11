@@ -1,5 +1,5 @@
-// Development-only implementation, included inside a0::m2 after its private
-// immutable-file/WIC helpers. Product profile validation paths stay unchanged.
+// The still review writer, included by still_review.cpp inside a0::m2 after the shared tools of review_io.hpp. It writes files
+// through those tools only, and hashes with ReviewSha256 (still_review.cpp).
 namespace experimental {
 namespace {
 EncodedJpegIdentity EncodeReview(IWICImagingFactory* factory,Image& image,const std::filesystem::path& path){
@@ -14,7 +14,7 @@ EncodedJpegIdentity EncodeReview(IWICImagingFactory* factory,Image& image,const 
     if(format!=GUID_WICPixelFormat24bppBGR)throw std::runtime_error("review encoder rejected BGR");
     CheckHresult(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(image.bgr.size()),image.bgr.data()),"review pixels");
     CheckHresult(frame->Commit(),"review frame commit");CheckHresult(encoder->Commit(),"review commit");
-    frame.reset();properties.reset();encoder.reset();const auto bytes=stream->Snapshot();return stream->Identity(bytes);
+    frame.reset();properties.reset();encoder.reset();const auto bytes=stream->Snapshot();return stream->Identity(bytes,ReviewSha256);
 }
 std::string ReviewPathJson(const std::filesystem::path& path){
     const auto u8=path.generic_u8string();return a0::common::protocol_json::JsonEscape(std::string(reinterpret_cast<const char*>(u8.data()),u8.size()));
@@ -57,6 +57,121 @@ MappingCoverCheck RegisteredMappingCoverOfCapturedFrames(const render::DocumentR
     return RegisteredMappingCoverOnThreads(parameters,mapping,seam_column,blend,threads);
 }
 #include "still_review_report_impl.hpp"
+namespace {
+// The pieces of the writer that the result screen's preview of a remake shares with it (LoadRemakePreviewSource, DrawRemakePreview), so
+// that both check, decode and ask the capture the same way.
+bool ReviewHashValid(const std::string& hash){return hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos;}
+// The source hashes and the pair identity of every review.
+void CheckReviewIdentity(const StillReviewRequest& r){
+    if(!ReviewHashValid(r.camera_a_sha256) || !ReviewHashValid(r.camera_b_sha256) || r.pair_id.empty() || r.pair_id.size()>80 ||
+        r.pair_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=std::string::npos)
+        throw std::invalid_argument("review needs exact source hashes and pair identity");
+}
+// #445: a remake from the saved photos copies the estimate of the pair's first composite and draws with a position of this condition.
+void CheckRemakeFromSavedPhotos(const StillReviewRequest& r){
+    if(r.prior_stages && (!r.fixed_composite_registration || !r.fixed_composite_registration->confirmed_position || r.manual_revision ||
+        r.fixed_composite_registration->confirmed_position->condition_sha256!=r.fixed_composite_registration->condition_sha256 || !ReviewHashValid(r.prior_stages->report_sha256)))
+        throw std::invalid_argument("a remake from the saved photos needs the registered fixed composite, a confirmed position of its condition and the first composite's report hash");
+}
+// #417: the registered fixed composite (condition v3) owns geometry and seam too. Its profile is the calibration; the capture
+// adds B's pose, the paper surface and layer 2 (capture_registration.hpp). Called only with r.fixed_composite_registration set.
+struct RegisteredComposite {const FixedCompositeConditionV3* condition{};const FixedCompositeProfileBinding* profile{};};
+RegisteredComposite CheckRegisteredComposite(const StillReviewRequest& r){
+    const auto& g=*r.fixed_composite_registration;
+    if(r.fixed_composite || r.fixed_composite_lens || r.manual_revision || r.automatic_alignment || r.blend!=BlendMethod::linear_feather || !g.condition || !g.profile ||
+        !ReviewHashValid(g.condition_sha256))
+        throw std::invalid_argument("registered fixed composite review is exclusive and needs the condition, its profile and the condition hash");
+    if(g.thread_count>kSeamBlendMaxThreads)throw std::invalid_argument("registered fixed composite review: thread count must be 0 (one per hardware thread) or 1..256");
+    const RegisteredComposite out{g.condition,g.profile};
+    // A position the report cannot carry is refused before anything is created.
+    if(g.confirmed_position)ValidateConfirmedPosition(*g.confirmed_position);
+    // The report is v11, which carries no position with a slope across the width (as v10).
+    if(g.confirmed_position){if(const char* fault=ConfirmedPositionV10Fault(*g.confirmed_position);*fault)throw std::invalid_argument(std::string("confirmed position: ")+fault);}
+    // A capture draws with the condition, so a base pose outside the envelope is refused here whatever the revision's kind.
+    try{ValidateFixedCompositeConditionV3(*out.condition);RequireFixedCompositeBasePoseInEnvelopeV3(*out.condition);}
+    catch(const FixedCompositePoseOutsideEnvelope& error){throw FixedCompositeUnavailable(FixedCompositeSkip::pose_outside_envelope,error.what());}
+    catch(const std::invalid_argument& error){throw FixedCompositeUnavailable(FixedCompositeSkip::condition_invalid,error.what());}
+    if(out.profile->profile_file_sha256!=out.condition->source.profile_file_sha256 || out.profile->profile_fingerprint_sha256!=out.condition->source.profile_fingerprint_sha256 ||
+        !SameLensRaster(out.profile->parameters.raster,out.condition->raster))
+        throw FixedCompositeUnavailable(FixedCompositeSkip::profile_differs,"the profile binding is not the one the condition names");
+    return out;
+}
+// #417: the registered composite decodes A and B at the same time, B on its own apartment and factory.
+void DecodeOriginalsTogether(IWICImagingFactory* factory,const LockedReadFile& a_file,const LockedReadFile& b_file,JpegSnapshot& a,JpegSnapshot& b){
+    std::exception_ptr b_error;
+    std::thread decode_b([&]{try{ComApartment b_apartment;auto b_factory=CreateFactory();b=ReadJpegSnapshot(b_factory.get(),b_file,"review CAM-B",true,ReviewSha256);}
+        catch(...){b_error=std::current_exception();}});
+    try{a=ReadJpegSnapshot(factory,a_file,"review CAM-A",true,ReviewSha256);}catch(...){decode_b.join();throw;}
+    decode_b.join();
+    if(b_error)std::rethrow_exception(b_error);
+}
+// The registered composite's frames: the condition's orientation, and the profile's frame size (its mapping is defined on it).
+void CheckRegisteredFrames(const FixedCompositeConditionV3& c,const StillReviewRequest& r,std::uint32_t width,std::uint32_t height){
+    if(c.orientation!=r.geometry.orientation)
+        throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,std::string("condition ")+std::string(MountOrientationName(c.orientation))+", capture "+std::string(MountOrientationName(r.geometry.orientation)));
+    if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
+        throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
+}
+// #445: the pair's first composite, whose estimate a remake from the saved photos copies (stages 1 to 3 are not run again). It must
+// be a report v11 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
+// anything else is refused before anything is created. Its report stays locked (parent_file) through the new report's persistence, as a
+// restitch parent's does.
+CaptureRegistration LoadPriorRegistration(const StillReviewRequest& r,const FixedCompositeConditionV3& c,const FixedCompositeProfileBinding& profile,
+    const std::filesystem::path& a_path,const std::filesystem::path& b_path,V2PathPins& pins,std::unique_ptr<LockedReadFile>& parent_file){
+    const auto& prior=*r.prior_stages;
+    const auto parent=LoadSavedStillReview(prior.report);
+    if(parent.report_sha256!=prior.report_sha256 || parent.pair_id!=r.pair_id ||
+        parent.camera_a_original!=a_path || parent.camera_b_original!=b_path ||
+        parent.camera_a_sha256!=r.camera_a_sha256 || parent.camera_b_sha256!=r.camera_b_sha256 ||
+        !SameReviewGeometry(parent.geometry,r.geometry))throw std::invalid_argument("first composite differs from original pair");
+    const auto& f=parent.fixed_composite_registration;
+    // The v8 to v10 records carry no photo correction and no warning tolerance; a v11 record always carries both.
+    if(!f || !f->registration.photo_correction || !f->registration.warning_tolerance)throw std::invalid_argument("first composite is not a registered composite of report v11");
+    const content_registration::RegistrationGeometry layout{c.seam.column,kSeamBlendDesign.width_pixels,c.registration.geometry.omega_margin_px,c.registration.geometry.guard_px,c.registration.geometry.band_half_width_px};
+    if(f->condition_sha256!=r.fixed_composite_registration->condition_sha256 || f->profile_file_sha256!=profile.profile_file_sha256 ||
+        f->profile_fingerprint_sha256!=profile.profile_fingerprint_sha256 || f->seam_column!=c.seam.column ||
+        !SameLensRaster(f->raster,profile.parameters.raster) || f->layout.seam_column!=layout.seam_column ||
+        f->layout.mixing_width_px!=layout.mixing_width_px || f->layout.omega_margin_px!=layout.omega_margin_px ||
+        f->layout.guard_px!=layout.guard_px || f->layout.band_half_width_px!=layout.band_half_width_px)
+        throw std::invalid_argument("first composite was made with another condition, profile, seam, raster or layout");
+    pins.Pin(parent.report);parent_file=std::make_unique<LockedReadFile>(parent.report,false,true);
+    if(ToLowerHex(ReviewSha256(parent_file->ReadAll(256*1024)))!=prior.report_sha256)
+        throw std::invalid_argument("first composite changed before lock");
+    return f->registration;
+}
+// The capture's request of the registered composite: the condition, the profile, the frames, the threads and the time left. The one place
+// that builds it, for the writer and for the preview.
+CaptureRegistrationRequest RegisteredCaptureRequestOf(const StillReviewRequest& r,const FixedCompositeConditionV3& c,const FixedCompositeProfileBinding& profile,
+    const Image& camera_a,const Image& camera_b,unsigned review_threads,std::function<double()> remaining_ms){
+    CaptureRegistrationRequest q;
+    q.camera_a=&camera_a;q.camera_b=&camera_b;q.parameters=&profile.parameters;
+    q.estimator.geometry={c.seam.column,kSeamBlendDesign.width_pixels,c.registration.geometry.omega_margin_px,c.registration.geometry.guard_px,c.registration.geometry.band_half_width_px};
+    q.estimator.envelope=c.registration.envelope;q.estimator.limits=c.registration.limits;q.estimator.design=content_registration::kRegistrationDesignDraft;
+    q.base_pose=c.base_pose;
+    q.lines.envelope=c.registration.envelope;q.lines.surface_envelope=c.registration.surface_envelope;q.lines.apply_beyond_envelope=c.registration.apply_beyond_envelope;
+    q.lines.surface_scale_warn_percent=c.registration.surface_scale_warn_percent;
+    if(c.registration.parallax)q.lines.max_lift_mm=c.registration.parallax->max_lift_mm;
+    q.lines.seam_limit_px=c.seam_gate.limit_px;q.lines.seam_guard_band_px=c.seam_gate.guard_band_px;
+    q.blend=kSeamBlendDesign;q.design=CaptureRegistrationDesignDraft();
+    // The cheap check of each candidate (addendum 11.23.4) from the condition library: the seam with half the blend inside
+    // both covers on every row and the output's outer edge covered, from the mapping and the D810 frame's size alone (no
+    // pixel is read; the composite takes its band once, inside RenderMappedFixedSeam). It is CheckRegisteredMappingCover on
+    // the review's threads, the check a hand step and an estimate of the live view are given (RegisteredMappingCoverOnThreads).
+    const auto* profile_parameters=&profile.parameters;const auto seam=c.seam.column;
+    q.cover_check=[profile_parameters,seam,review_threads](const RegisteredMapping& m){
+        return RegisteredMappingCoverOnThreads(*profile_parameters,m,seam,kSeamBlendDesign,review_threads);
+    };
+    // The writer's time left; empty for the preview (no deadline: every stage runs, and none of stage 4 depends on it).
+    q.remaining_ms=std::move(remaining_ms);
+    q.thread_count=review_threads;
+    // #437: the window's confirmed position and the condition it is compared with. The estimate does not see them (p_b stays its start).
+    q.confirmed_position=r.fixed_composite_registration->confirmed_position;q.condition_sha256=r.fixed_composite_registration->condition_sha256;
+    // The photo correction's lower limit, when the condition carries it (no value in code: without it the position is never corrected).
+    if(c.registration.photo_correction)q.photo_correction_minimum_difference_px=c.registration.photo_correction->minimum_seam_difference_px;
+    q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
+    return q;
+}
+}
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // The registered fixed composite (condition v3) of a pair capture runs after both originals are saved, and a window that closes
     // meanwhile does not take the composite away (#437): from the first check that finds the deadline passed it drops every stage it
@@ -78,13 +193,12 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     };
     const auto note_deadline=[&]{if(std::chrono::steady_clock::now()>=r.deadline)deadline_passed=true;};
     active();
-    const auto hash_valid=[](const std::string& hash){return hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos;};
-    if(!hash_valid(r.camera_a_sha256) || !hash_valid(r.camera_b_sha256) || r.pair_id.empty() || r.pair_id.size()>80 ||
-        r.pair_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=std::string::npos)
-        throw std::invalid_argument("review needs exact source hashes and pair identity");
+    const auto hash_valid=&ReviewHashValid;
+    CheckReviewIdentity(r);
     if(r.manual_revision && r.automatic_alignment)throw std::invalid_argument("manual revision and automatic alignment are exclusive");
     if(r.blend!=BlendMethod::linear_feather && r.blend!=BlendMethod::seam_cut)throw std::invalid_argument("unknown review blend");
     if(r.automatic_alignment && r.automatic_alignment->policy)ValidateStillMergePolicy(*r.automatic_alignment->policy);
+    CheckRemakeFromSavedPhotos(r);
     // #400: the fixed composite owns geometry and seam, so nothing else may set them.
     const FixedCompositeCondition* fixed_condition{};
     if(r.fixed_composite){
@@ -108,51 +222,31 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
             !SameLensRaster(lens_profile->parameters.raster,lens_condition->raster))
             throw FixedCompositeUnavailable(FixedCompositeSkip::profile_differs,"the profile binding is not the one the condition names");
     }
-    // #417: the registered fixed composite (condition v3) owns geometry and seam too. Its profile is the calibration; the capture
-    // adds B's pose, the paper surface and layer 2 (capture_registration.hpp).
+    // #417: the registered fixed composite (condition v3) owns geometry and seam too (CheckRegisteredComposite).
     const FixedCompositeConditionV3* reg_condition{};const FixedCompositeProfileBinding* reg_profile{};
-    if(r.fixed_composite_registration){
-        const auto& g=*r.fixed_composite_registration;
-        if(r.fixed_composite || r.fixed_composite_lens || r.manual_revision || r.automatic_alignment || r.blend!=BlendMethod::linear_feather || !g.condition || !g.profile ||
-            !hash_valid(g.condition_sha256))
-            throw std::invalid_argument("registered fixed composite review is exclusive and needs the condition, its profile and the condition hash");
-        if(g.thread_count>kSeamBlendMaxThreads)throw std::invalid_argument("registered fixed composite review: thread count must be 0 (one per hardware thread) or 1..256");
-        reg_condition=g.condition;reg_profile=g.profile;
-        // A position the report cannot carry is refused before anything is created.
-        if(g.confirmed_position)ValidateConfirmedPosition(*g.confirmed_position);
-        // The report is v11, which carries no position with a slope across the width (as v10).
-        if(g.confirmed_position){if(const char* fault=ConfirmedPositionV10Fault(*g.confirmed_position);*fault)throw std::invalid_argument(std::string("confirmed position: ")+fault);}
-        // A capture draws with the condition, so a base pose outside the envelope is refused here whatever the revision's kind.
-        try{ValidateFixedCompositeConditionV3(*reg_condition);RequireFixedCompositeBasePoseInEnvelopeV3(*reg_condition);}
-        catch(const FixedCompositePoseOutsideEnvelope& error){throw FixedCompositeUnavailable(FixedCompositeSkip::pose_outside_envelope,error.what());}
-        catch(const std::invalid_argument& error){throw FixedCompositeUnavailable(FixedCompositeSkip::condition_invalid,error.what());}
-        if(reg_profile->profile_file_sha256!=reg_condition->source.profile_file_sha256 || reg_profile->profile_fingerprint_sha256!=reg_condition->source.profile_fingerprint_sha256 ||
-            !SameLensRaster(reg_profile->parameters.raster,reg_condition->raster))
-            throw FixedCompositeUnavailable(FixedCompositeSkip::profile_differs,"the profile binding is not the one the condition names");
-    }
+    if(r.fixed_composite_registration){const auto g=CheckRegisteredComposite(r);reg_condition=g.condition;reg_profile=g.profile;}
     // The threads of the mapped composites (and of the registered composite's estimate, layer 2 and gate): the request's count for
     // the registered composite when it names one, otherwise one per hardware thread. The images and records do not depend on it.
     const unsigned review_threads=r.fixed_composite_registration && r.fixed_composite_registration->thread_count?r.fixed_composite_registration->thread_count:
         std::clamp(std::thread::hardware_concurrency(),1u,kSeamBlendMaxThreads);
     ValidateCanonicalPath(r.camera_a_original,"CAM-A");ValidateCanonicalPath(r.camera_b_original,"CAM-B");
     const auto a_path=NormalizedAbsolute(r.camera_a_original),b_path=NormalizedAbsolute(r.camera_b_original),job=NormalizedAbsolute(r.output_directory);
+    // Every path the writer opens, creates or moves stays below the Windows path limit; refused before anything is read or created.
+    for(const auto& path:{a_path,b_path,job/L"uncalibrated-review.jpg.partial",job/L"uncalibrated-review.jpg",job/L"uncalibrated-review.json.partial",job/L"uncalibrated-review.json"})RequireReviewPathLength(path);
+    if(r.manual_revision)RequireReviewPathLength(NormalizedAbsolute(r.manual_revision->parent_report));
+    if(r.prior_stages)RequireReviewPathLength(NormalizedAbsolute(r.prior_stages->report));
     if(a_path.parent_path().filename()!=L"CAM-A" || b_path.parent_path().filename()!=L"CAM-B")throw std::invalid_argument("review A/B original paths are not alias-bound");
-    if(std::filesystem::exists(job))throw std::invalid_argument("review directory already exists; never overwrite");
-    V2PathPins pins;pins.Pin(a_path);pins.Pin(b_path);pins.Pin(job,true);
+    V2PathPins pins;
+    ValidateReviewDirectoryBeforeRead(job,pins);
+    pins.Pin(a_path);pins.Pin(b_path);pins.Pin(job,true);
     LockedReadFile a_file(a_path,false,true),b_file(b_path,false,true);
     if(a_file.SameFileAs(b_file))throw std::invalid_argument("review originals must be distinct physical files");
     ComApartment apartment;auto factory=CreateFactory();
     JpegSnapshot a,b;
-    if(r.fixed_composite_registration){
-        // #417: the registered composite decodes A and B at the same time, B on its own apartment and factory. The other paths
-        // decode one after the other as before.
-        std::exception_ptr b_error;
-        std::thread decode_b([&]{try{ComApartment b_apartment;auto b_factory=CreateFactory();b=ReadJpegSnapshot(b_factory.get(),b_file,"review CAM-B",true);}
-            catch(...){b_error=std::current_exception();}});
-        try{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true);}catch(...){decode_b.join();throw;}
-        decode_b.join();
-        if(b_error)std::rethrow_exception(b_error);
-    }else{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true);b=ReadJpegSnapshot(factory.get(),b_file,"review CAM-B",true);}
+    // #417: the registered composite decodes A and B at the same time (DecodeOriginalsTogether). The other paths decode one after the
+    // other as before.
+    if(r.fixed_composite_registration)DecodeOriginalsTogether(factory.get(),a_file,b_file,a,b);
+    else{a=ReadJpegSnapshot(factory.get(),a_file,"review CAM-A",true,ReviewSha256);b=ReadJpegSnapshot(factory.get(),b_file,"review CAM-B",true,ReviewSha256);}
     if(ToLowerHex(a.sha256)!=r.camera_a_sha256 || ToLowerHex(b.sha256)!=r.camera_b_sha256)throw std::invalid_argument("review source hash differs from capture transaction");
     if(a.image.width!=b.image.width || a.image.height!=b.image.height)throw std::invalid_argument("review source dimensions differ");
     const auto width=a.image.width,height=a.image.height;
@@ -170,12 +264,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
             throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
     }
-    if(reg_condition){
-        if(reg_condition->orientation!=r.geometry.orientation)
-            throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,std::string("condition ")+std::string(MountOrientationName(reg_condition->orientation))+", capture "+std::string(MountOrientationName(r.geometry.orientation)));
-        if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
-            throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
-    }
+    if(reg_condition)CheckRegisteredFrames(*reg_condition,r,width,height);
     auto parameters=ScalePreviewReviewGeometry(r.geometry,width,height);
     std::unique_ptr<LockedReadFile> parent_file;
     if(r.manual_revision){
@@ -189,11 +278,13 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         // A prior validation followed by an unlocked render would allow a
         // changed parent to make the newly saved lineage unusable.
         pins.Pin(parent.report);parent_file=std::make_unique<LockedReadFile>(parent.report,false,true);
-        Sha256Provider sha;
-        if(ToLowerHex(sha.Compute(parent_file->ReadAll(256*1024)))!=revision.parent_report_sha256)
+        if(ToLowerHex(ReviewSha256(parent_file->ReadAll(256*1024)))!=revision.parent_report_sha256)
             throw std::invalid_argument("restitch parent changed before lock");
         parameters=SimilarityReviewGeometry(revision.x,revision.y,revision.rotation_degrees,revision.scale,width,height);
     }
+    // #445: the pair's first composite, whose estimate a remake from the saved photos copies (LoadPriorRegistration).
+    std::optional<CaptureRegistration> prior_registration;
+    if(r.prior_stages)prior_registration=LoadPriorRegistration(r,*reg_condition,*reg_profile,a_path,b_path,pins,parent_file);
     active();
     // The mapped composite works on the stored pixel order (design 3.7). The cheap check that the seam can be drawn
     // comes first: a seam that cannot be drawn needs no estimate. Nothing but sizes is read from the images here.
@@ -215,36 +306,12 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // composite again with the estimate's mapping and measure the gate on that one. Only the composite it chose is written, once.
     std::optional<CaptureRegistrationRequest> reg_request;std::optional<PreparedCaptureRegistration> reg_prepared;double reg_milliseconds{};
     if(reg_condition){
-        const auto& c=*reg_condition;
-        CaptureRegistrationRequest q;
-        q.camera_a=&a.image;q.camera_b=&b.image;q.parameters=&reg_profile->parameters;
-        q.estimator.geometry={c.seam.column,kSeamBlendDesign.width_pixels,c.registration.geometry.omega_margin_px,c.registration.geometry.guard_px,c.registration.geometry.band_half_width_px};
-        q.estimator.envelope=c.registration.envelope;q.estimator.limits=c.registration.limits;q.estimator.design=content_registration::kRegistrationDesignDraft;
-        q.base_pose=c.base_pose;
-        q.lines.envelope=c.registration.envelope;q.lines.surface_envelope=c.registration.surface_envelope;q.lines.apply_beyond_envelope=c.registration.apply_beyond_envelope;
-        q.lines.surface_scale_warn_percent=c.registration.surface_scale_warn_percent;
-        if(c.registration.parallax)q.lines.max_lift_mm=c.registration.parallax->max_lift_mm;
-        q.lines.seam_limit_px=c.seam_gate.limit_px;q.lines.seam_guard_band_px=c.seam_gate.guard_band_px;
-        q.blend=kSeamBlendDesign;q.design=CaptureRegistrationDesignDraft();
-        // The cheap check of each candidate (addendum 11.23.4) from the condition library: the seam with half the blend inside
-        // both covers on every row and the output's outer edge covered, from the mapping and the D810 frame's size alone (no
-        // pixel is read; the composite takes its band once, inside RenderMappedFixedSeam). It is CheckRegisteredMappingCover on
-        // the review's threads, the check a hand step and an estimate of the live view are given (RegisteredMappingCoverOnThreads).
-        const auto* profile_parameters=&reg_profile->parameters;const auto seam=c.seam.column;
-        q.cover_check=[profile_parameters,seam,review_threads](const RegisteredMapping& m){
-            return RegisteredMappingCoverOnThreads(*profile_parameters,m,seam,kSeamBlendDesign,review_threads);
-        };
         // Once a check has found the deadline passed there is no time left for any stage, whatever the clock says.
-        q.remaining_ms=[&r,&deadline_passed]{return deadline_passed?0.0:std::chrono::duration<double,std::milli>(r.deadline-std::chrono::steady_clock::now()).count();};
-        q.thread_count=review_threads;
-        // #437: the window's confirmed position and the condition it is compared with. The estimate does not see them (p_b stays its start).
-        q.confirmed_position=r.fixed_composite_registration->confirmed_position;q.condition_sha256=r.fixed_composite_registration->condition_sha256;
-        // The photo correction's lower limit, when the condition carries it (no value in code: without it the position is never corrected).
-        if(c.registration.photo_correction)q.photo_correction_minimum_difference_px=c.registration.photo_correction->minimum_seam_difference_px;
-        q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction;
+        auto q=RegisteredCaptureRequestOf(r,*reg_condition,*reg_profile,a.image,b.image,review_threads,
+            [&r,&deadline_passed]{return deadline_passed?0.0:std::chrono::duration<double,std::milli>(r.deadline-std::chrono::steady_clock::now()).count();});
         const auto started=std::chrono::steady_clock::now();
         // Nothing is created before this point, so a refusal here leaves only the originals.
-        try{reg_prepared=PrepareCaptureRegistration(q);}
+        try{reg_prepared=prior_registration?PrepareCaptureRegistrationFromPrior(q,*prior_registration):PrepareCaptureRegistration(q);}
         catch(const GeometryLevelUnavailable& error){throw FixedCompositeUnavailable(error.SeamCovered()?FixedCompositeSkip::size_differs:FixedCompositeSkip::seam_outside_overlap,error.what());}
         reg_request=std::move(q);
         active();
@@ -370,16 +437,16 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     // The registered composite's gate and photo correction have run on the originals: nothing reads their pixels from here on.
     a.image={};b.image={};
     active();
-    std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);
-    if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve new review directory");pins.Pin(job,true);
+    ReserveNewReviewDirectory(job,pins);
     const auto partial=job/L"uncalibrated-review.jpg.partial",final=job/L"uncalibrated-review.jpg";
+    if(const auto raster_hook=before_review_jpeg_raster_hook.load(std::memory_order_acquire))raster_hook(rendered.image);
     const auto encoded=EncodeReview(factory.get(),rendered.image,partial);
     const auto output_width=rendered.image.width,output_height=rendered.image.height;rendered.image={};
     InvokeTestHook(before_partial_flush_hook);active();FlushGeneratedPartial(partial,true,&encoded);active();
     {
         LockedReadFile candidate(partial,true,true);candidate.ValidateIdentity(encoded);
-        const auto bytes=candidate.ReadAll();Sha256Provider sha;
-        if(sha.Compute(bytes)!=encoded.sha256 || bytes.size()!=encoded.size)throw std::runtime_error("review partial changed");
+        const auto bytes=candidate.ReadAll();
+        if(ReviewSha256(bytes)!=encoded.sha256 || bytes.size()!=encoded.size)throw std::runtime_error("review partial changed");
         const auto dimensions=ValidateJpegDimensions(factory.get(),bytes,"review partial",true);
         if(dimensions.width!=output_width || dimensions.height!=output_height)throw std::runtime_error("review partial dimensions changed");
         active();candidate.RenameToWithoutReplace(final);
@@ -387,7 +454,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     StillReviewResult result;result.jpeg=final;result.report=job/L"uncalibrated-review.json";
     result.width=output_width;result.height=output_height;result.sha256=ToLowerHex(encoded.sha256);
     {
-        LockedReadFile saved(final,false,true);auto decoded=ReadJpegSnapshot(factory.get(),saved,"saved review",true);
+        LockedReadFile saved(final,false,true);auto decoded=ReadJpegSnapshot(factory.get(),saved,"saved review",true,ReviewSha256);
         if(decoded.sha256!=encoded.sha256 || decoded.compressed.size()!=encoded.size || decoded.image.width!=output_width || decoded.image.height!=output_height)
             throw std::runtime_error("saved review verification failed");
         const auto divisor=std::max(1u,(std::max(output_width,output_height)+1199)/1200);
@@ -397,7 +464,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
             const auto source=(static_cast<size_t>(y*divisor)*output_width+x*divisor)*3,target=(static_cast<size_t>(y)*result.thumbnail.width+x)*3;
             std::copy_n(decoded.image.bgr.data()+source,3,result.thumbnail.bgr.data()+target);
         }
-        ValidateSnapshotHash(decoded,saved,"saved review");
+        ValidateSnapshotHash(decoded,saved,"saved review",ReviewSha256);
     }
     // The composite JPEG is saved and verified. The deadline does not undo it, for any review: no check after this point stops the
     // writer. A window that closes meanwhile is noted (StillReviewResult::deadline_passed) and the report is still written, so that
@@ -412,8 +479,8 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         id.profile_file_sha256=reg_profile->profile_file_sha256;id.profile_fingerprint_sha256=reg_profile->profile_fingerprint_sha256;
         if(reg_profile->profile_id && !reg_profile->profile_id->empty())id.profile_id=reg_profile->profile_id;
         id.seam_origin=std::string(FixedSeamOriginName(c.seam.origin));
-        reg_record=RecordOfCapture(id,*reg_request,*reg_prepared,[](const std::vector<unsigned char>& v){Sha256Provider s;return ToLowerHex(s.Compute(v));});
-    }    ValidateSnapshotHash(a,a_file,"review CAM-A");ValidateSnapshotHash(b,b_file,"review CAM-B");note_deadline();
+        reg_record=RecordOfCapture(id,*reg_request,*reg_prepared,[](const std::vector<unsigned char>& v){return ToLowerHex(ReviewSha256(v));});
+    }    ValidateSnapshotHash(a,a_file,"review CAM-A",ReviewSha256);ValidateSnapshotHash(b,b_file,"review CAM-B",ReviewSha256);note_deadline();
     std::ostringstream report;
     report.imbue(std::locale::classic());report<<std::setprecision(17);
     const bool similarity=r.manual_revision && (r.manual_revision->rotation_degrees!=0 || r.manual_revision->scale!=1);
@@ -473,6 +540,127 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     result.deadline_passed=deadline_passed;
     return result;
 }
+// ---- The preview of a remake from the saved photos (still_review.hpp) ----
+struct RemakePreviewSource {
+    Image camera_a,camera_b;                        // the originals as stored (the registered composite's order)
+    CaptureRegistration prior;                      // the first composite's registration: stages 1 to 3
+    // What the source was checked against; a drawing's request must name the same.
+    std::filesystem::path camera_a_original,camera_b_original,prior_report;
+    std::string camera_a_sha256,camera_b_sha256,pair_id,prior_report_sha256,condition_sha256,profile_file_sha256,profile_fingerprint_sha256;
+    PreviewReviewGeometry geometry;
+    std::uint32_t width{},height{},seam_column{};   // the condition's raster and seam
+    std::uint32_t load_ms{};
+};
+namespace {
+std::uint32_t PreviewMilliseconds(std::chrono::steady_clock::time_point from,std::chrono::steady_clock::time_point to){
+    const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(to-from).count();
+    return static_cast<std::uint32_t>(std::clamp<long long>(ms,0,std::numeric_limits<std::uint32_t>::max()));
+}
+// Runs one step of the preview: an exception it throws becomes RemakePreviewUnavailable with the step's failure (std::bad_alloc: memory).
+// The detail is the step's own text: no path or value of the request is passed on.
+template<class F> auto PreviewStep(RemakePreviewFailure failure,const char* detail,F&& step)->decltype(step()){
+    try{return step();}
+    catch(const RemakePreviewUnavailable&){throw;}
+    catch(const std::bad_alloc&){throw RemakePreviewUnavailable(RemakePreviewFailure::memory,"remake preview: out of memory");}
+    catch(...){throw RemakePreviewUnavailable(failure,detail);}
+}
+// The request of a preview: a remake from the saved photos that the writer takes (the checks it makes before reading anything).
+RegisteredComposite CheckRemakePreviewRequest(const StillReviewRequest& r){
+    if(!r.prior_stages || !r.fixed_composite_registration)throw std::invalid_argument("the preview is of a remake from the saved photos");
+    CheckReviewIdentity(r);
+    CheckRemakeFromSavedPhotos(r);
+    const auto g=CheckRegisteredComposite(r);
+    // The condition's orientation is the request's (the frames' size is checked once they are read).
+    if(g.condition->orientation!=r.geometry.orientation)throw std::invalid_argument("the condition's orientation is not the request's");
+    return g;
+}
+}
+std::shared_ptr<const RemakePreviewSource> LoadRemakePreviewSource(const StillReviewRequest& r){
+    const auto started=std::chrono::steady_clock::now();
+    struct Request {RegisteredComposite g;std::filesystem::path a_path,b_path,prior_report;};
+    const auto request=PreviewStep(RemakePreviewFailure::internal,"remake preview: the request is not a remake the writer takes",[&]{
+        Request out;out.g=CheckRemakePreviewRequest(r);
+        ValidateCanonicalPath(r.camera_a_original,"CAM-A");ValidateCanonicalPath(r.camera_b_original,"CAM-B");
+        out.a_path=NormalizedAbsolute(r.camera_a_original);out.b_path=NormalizedAbsolute(r.camera_b_original);out.prior_report=NormalizedAbsolute(r.prior_stages->report);
+        for(const auto& path:{out.a_path,out.b_path,out.prior_report})RequireReviewPathLength(path);
+        if(out.a_path.parent_path().filename()!=L"CAM-A" || out.b_path.parent_path().filename()!=L"CAM-B")throw std::invalid_argument("review A/B original paths are not alias-bound");
+        return out;
+    });
+    auto source=PreviewStep(RemakePreviewFailure::internal,"remake preview: the source cannot be made",[]{return std::make_shared<RemakePreviewSource>();});
+    // The originals and the first composite's report, as the writer reads them: pinned and locked while they are read, the originals decoded
+    // together and checked against their SHA-256, the report loaded, matched and checked against its SHA-256. Nothing stays locked after.
+    PreviewStep(RemakePreviewFailure::photos_changed,"remake preview: an original or the first composite's report is not the one the request names",[&]{
+        const auto& g=request.g;
+        V2PathPins pins;
+        pins.Pin(request.a_path);pins.Pin(request.b_path);
+        LockedReadFile a_file(request.a_path,false,true),b_file(request.b_path,false,true);
+        if(a_file.SameFileAs(b_file))throw std::invalid_argument("review originals must be distinct physical files");
+        ComApartment apartment;auto factory=CreateFactory();
+        JpegSnapshot a,b;
+        DecodeOriginalsTogether(factory.get(),a_file,b_file,a,b);
+        if(ToLowerHex(a.sha256)!=r.camera_a_sha256 || ToLowerHex(b.sha256)!=r.camera_b_sha256)throw std::invalid_argument("review source hash differs from capture transaction");
+        if(a.image.width!=b.image.width || a.image.height!=b.image.height)throw std::invalid_argument("review source dimensions differ");
+        CheckRegisteredFrames(*g.condition,r,a.image.width,a.image.height);
+        std::unique_ptr<LockedReadFile> parent_file;
+        source->prior=LoadPriorRegistration(r,*g.condition,*g.profile,request.a_path,request.b_path,pins,parent_file);
+        ValidateSnapshotHash(a,a_file,"review CAM-A",ReviewSha256);ValidateSnapshotHash(b,b_file,"review CAM-B",ReviewSha256);
+        source->camera_a=std::move(a.image);source->camera_b=std::move(b.image);
+    });
+    PreviewStep(RemakePreviewFailure::internal,"remake preview: the source cannot be made",[&]{
+        const auto& g=request.g;const auto& f=*r.fixed_composite_registration;
+        source->camera_a_original=request.a_path;source->camera_b_original=request.b_path;source->prior_report=request.prior_report;
+        source->camera_a_sha256=r.camera_a_sha256;source->camera_b_sha256=r.camera_b_sha256;source->pair_id=r.pair_id;
+        source->prior_report_sha256=r.prior_stages->report_sha256;source->condition_sha256=f.condition_sha256;
+        source->profile_file_sha256=g.profile->profile_file_sha256;source->profile_fingerprint_sha256=g.profile->profile_fingerprint_sha256;
+        source->geometry=r.geometry;
+        source->width=g.condition->raster.width_pixels;source->height=g.condition->raster.height_pixels;source->seam_column=g.condition->seam.column;
+        source->load_ms=PreviewMilliseconds(started,std::chrono::steady_clock::now());
+    });
+    return source;
+}
+RemakePreviewSourceShape DescribeRemakePreviewSource(const RemakePreviewSource& source){
+    return {source.width,source.height,source.seam_column,static_cast<std::uint64_t>(source.camera_a.bgr.size())+source.camera_b.bgr.size()};
+}
+RemakePreviewDrawing DrawRemakePreview(const RemakePreviewSource& s,const StillReviewRequest& r,std::span<const RasterRect> rects,unsigned thread_count){
+    const auto g=PreviewStep(RemakePreviewFailure::internal,"remake preview: the request is not the one the source was loaded for",[&]{
+        const auto checked=CheckRemakePreviewRequest(r);
+        if(thread_count<1 || thread_count>kSeamBlendMaxThreads)throw std::invalid_argument("remake preview: thread count must be 1..256");
+        const auto& f=*r.fixed_composite_registration;
+        if(NormalizedAbsolute(r.camera_a_original)!=s.camera_a_original || NormalizedAbsolute(r.camera_b_original)!=s.camera_b_original ||
+            NormalizedAbsolute(r.prior_stages->report)!=s.prior_report || r.camera_a_sha256!=s.camera_a_sha256 || r.camera_b_sha256!=s.camera_b_sha256 ||
+            r.pair_id!=s.pair_id || r.prior_stages->report_sha256!=s.prior_report_sha256 || f.condition_sha256!=s.condition_sha256 ||
+            checked.profile->profile_file_sha256!=s.profile_file_sha256 || checked.profile->profile_fingerprint_sha256!=s.profile_fingerprint_sha256 ||
+            !SameReviewGeometry(r.geometry,s.geometry) || checked.condition->raster.width_pixels!=s.width || checked.condition->raster.height_pixels!=s.height ||
+            checked.condition->seam.column!=s.seam_column)
+            throw std::invalid_argument("remake preview: the request is not the one the source was loaded for");
+        return checked;
+    });
+    RemakePreviewDrawing drawing;
+    drawing.times.load_ms=s.load_ms;
+    PreviewStep(RemakePreviewFailure::internal,"remake preview: the position or a rectangle cannot be drawn",[&]{
+        // The remake's own request of the capture (no deadline), stage 4 by the remake's own function, then the mixing of stage 5 as
+        // RenderMappedFixedSeam measures it, drawn in the rectangles only. No gate, no photo correction.
+        const auto q=RegisteredCaptureRequestOf(r,*g.condition,*g.profile,s.camera_a,s.camera_b,thread_count,{});
+        const auto t0=std::chrono::steady_clock::now();
+        const auto level=PrepareCaptureLevelFromPrior(q,s.prior);
+        const auto t1=std::chrono::steady_clock::now();
+        const auto plan=PlanMappedFixedSeam(s.camera_a,s.camera_b,level.mapped,q.estimator.geometry.seam_column,q.blend,kColorMatchFeathered,thread_count);
+        const auto t2=std::chrono::steady_clock::now();
+        drawing.regions.reserve(rects.size());
+        for(const auto& rect:rects)drawing.regions.push_back(ComposeMappedFixedSeamRegion(plan,s.camera_a,s.camera_b,level.mapped,rect,thread_count));
+        const auto t3=std::chrono::steady_clock::now();
+        drawing.times.level_ms=PreviewMilliseconds(t0,t1);drawing.times.plan_ms=PreviewMilliseconds(t1,t2);drawing.times.region_ms=PreviewMilliseconds(t2,t3);
+        // The remake may draw again with the estimate's mapping (ApplyPhotoCorrection) only for a position of this condition not set by hand,
+        // with a lower limit the decision takes (PhotoCorrectionLowerLimitOf, the one read of the caller's declaration).
+        const auto& c=level.capture;
+        drawing.level=c.level.level;drawing.mapping=c.level.mapping;
+        const bool given=c.confirmed_position && !q.condition_sha256.empty() && c.confirmed_position->condition_sha256==q.condition_sha256;
+        const auto minimum=PhotoCorrectionLowerLimitOf(q);
+        drawing.photo_correction_may_differ=given && c.confirmed_position->source!=ConfirmedPositionSource::manual && minimum &&
+            photo_correction::IsUsableMinimumDifference(*minimum);
+    });
+    return drawing;
+}
 StillBlendComparison CompareStillReviewBlends(const SavedStillReview& review,const std::filesystem::path& prefix,std::uint32_t crop_width,std::uint32_t crop_height){
     if(!crop_width || !crop_height)throw std::invalid_argument("comparison crop is empty");
     if(review.fixed_composite_lens || review.fixed_composite_registration)throw std::invalid_argument("the blend comparison re-renders a similarity placement; a lens-aware or registered review has none");
@@ -484,6 +672,7 @@ StillBlendComparison CompareStillReviewBlends(const SavedStillReview& review,con
     if(feather.width!=review.width || feather.height!=review.height)throw std::runtime_error("comparison canvas differs from the saved review");
     c.probes=ProbeSeamDisplacement(sources[0],sources[1],parameters,cut.record.seam_x,128,32,std::max(1u,feather.height/24));
     const auto name=[&](const wchar_t* suffix){auto path=prefix;path+=suffix;return path;};
+    for(const auto* suffix:{L"-feather.jpg",L"-seam.jpg",L"-feather-crop.jpg",L"-seam-crop.jpg"})RequireReviewPathLength(NormalizedAbsolute(name(suffix)));
     ComApartment apartment;auto factory=CreateFactory();
     c.feather_matches_saved=ToLowerHex(EncodeReview(factory.get(),feather,name(L"-feather.jpg")).sha256)==review.jpeg_sha256;
     (void)EncodeReview(factory.get(),cut.image,name(L"-seam.jpg"));

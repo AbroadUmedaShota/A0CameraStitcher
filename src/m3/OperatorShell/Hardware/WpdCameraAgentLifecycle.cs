@@ -653,7 +653,7 @@ internal static class WpdAgentLifecycleText
         WpdAgentStartFailure.ExecutableRejected => "カメラ用のプログラムが見つからないか、確認に通りませんでした。アプリを入れ直してから、もう一度起動してください。",
         WpdAgentStartFailure.LaunchFailed => "カメラ用のプログラムを起動できませんでした。アプリを閉じて、もう一度起動してください。",
         WpdAgentStartFailure.ExitedDuringStart => exitCode is { } code
-            ? $"カメラ用のプログラムが起動の途中で終了しました。{ExitReason(code)}"
+            ? $"カメラ用のプログラムが起動の途中で終了しました。{StartExitReason(code)}"
             : "カメラ用のプログラムが起動の途中で終了しました。アプリを閉じて、もう一度起動してください。",
         WpdAgentStartFailure.NoAnswer => "カメラ用のプログラムから応答がありませんでした。しばらく待ってから、もう一度起動してください。",
         WpdAgentStartFailure.PeerNotVerified => "接続先が、起動したカメラ用のプログラムであることを確認できませんでした。安全のため接続していません。アプリを閉じて、もう一度起動してください。",
@@ -665,7 +665,7 @@ internal static class WpdAgentLifecycleText
     };
 
     /// <summary>
-    /// The sentence for an Agent exit code (the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
+    /// The sentence for an Agent exit code of an Agent that was running (0 the end of its fixed running time, and the entry's codes: 2 arguments, 3 parent, 4 the camera maker's SDK
     /// module found loaded inside the Agent itself, 5 COM, 6 lease, 7 serving failed, 8 pipe cut, 9 session
     /// fault, 10 the session was not confirmed closed): the cause, then what to do. Each is a fixed sentence with
     /// the code in it; none carries a path or an identifier, none says the Agent will be started again, because it
@@ -678,9 +678,30 @@ internal static class WpdAgentLifecycleText
         return cause + action;
     }
 
+    // The sentence for an Agent that ended while it was being started. Code 0 there is not the end of its running time, which is
+    // what ExitReason says of code 0, so it gets the plain sentence.
+    private static string StartExitReason(int exitCode)
+    {
+        if (exitCode != LifetimeEndedExitCode)
+            return ExitReason(exitCode);
+        var (cause, action) = PlainExitParts(exitCode);
+        return cause + action;
+    }
+
+    // Code 0 of a running Agent whose app is still open is the end of the Agent's fixed running time (#451). The Agent ends then by itself,
+    // as it was built to. The length of that time is the Agent's and is not written here. The action is the button of the capture screen
+    // that starts the Agent again; nothing starts it by itself.
+    private const int LifetimeEndedExitCode = 0;
+    private const string LifetimeEndedCause = "起動してから決まった時間がたったため、決まりどおり終わりました（終了コード 0）。";
+    private const string LifetimeEndedAction = "続けるには、[カメラ用のプログラムを起動する] を押してください。";
+
+    private static (string Cause, string Action) PlainExitParts(int exitCode) =>
+        ($"終了コード {exitCode}。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。");
+
     // The cause ends with a full stop and names the code; the action is what a person does next.
     private static (string Cause, string Action) ExitParts(int exitCode) => exitCode switch
     {
+        LifetimeEndedExitCode => (LifetimeEndedCause, LifetimeEndedAction),
         2 => ($"起動の指定が合わなかったためです（終了コード {exitCode}）。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
         3 => ($"起動元のアプリを確認できなかったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
         4 => ($"カメラ用のプログラムの中に、読み込んではいけない部品が入っていたためです（終了コード {exitCode}）。", "アプリを入れ直してください。同じなら、この終了コードを添えて連絡してください。"),
@@ -690,7 +711,7 @@ internal static class WpdAgentLifecycleText
         8 => ($"アプリとの通信が切れたためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。"),
         9 => ($"カメラ用のプログラムの動きに異常があったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
         10 => ($"カメラが止まったかを確かめられないまま終わったためです（終了コード {exitCode}）。", "アプリを閉じて、開き直してください。同じなら、この終了コードを添えて連絡してください。"),
-        _ => ($"終了コード {exitCode}。", "もう一度始めても同じなら、この終了コードを添えて連絡してください。"),
+        _ => PlainExitParts(exitCode),
     };
 
     public static string MessageFor(WpdAgentLifecyclePhase phase, int? exitCode) => phase switch

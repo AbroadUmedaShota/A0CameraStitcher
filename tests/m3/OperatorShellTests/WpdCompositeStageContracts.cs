@@ -55,9 +55,9 @@ internal static class WpdCompositeStageContracts
         await AFullPressTableOnStartLiveAsksToReopenTheAppAsync();
         await ANewAgentDropsThePictureTheSerialAndTheOldPressIdsAsync();
         TheScriptedClientHandsOverNoStateOfTheShapesTheCodecRefuses();
-        TheProductWindowBuildsTheJoinedStageOnTheRealV2AgentLife();
+        TheProductWindowBuildsTheCaptureStageOnTheRealV3AgentLife();
         TheProductWpdWindowMakesNoSdkAgentLife();
-        ClosingTheProductWindowEndsTheV2AgentBeforeTheLease();
+        ClosingTheProductWindowEndsTheAgentBeforeTheLease();
         SourcesKeepToTheirPlaces();
     }
 
@@ -1680,9 +1680,8 @@ internal static class WpdCompositeStageContracts
     private static string WindowSource() =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sources", "MainWindow.xaml.cs"));
 
-    // The product's window makes the stage 2 stage and its Agent life in one place, the one public constructor, and it makes the
-    // life that starts the real Agent: nothing there makes the stage 1 life, and no argument, setting or variable picks a stage.
-    private static void TheProductWindowBuildsTheJoinedStageOnTheRealV2AgentLife()
+    // The product's public window creates the real stage 3 lifetime and its capture screen.
+    private static void TheProductWindowBuildsTheCaptureStageOnTheRealV3AgentLife()
     {
         var window = WindowSource();
         var publicAt = window.IndexOf("public MainWindow(", StringComparison.Ordinal);
@@ -1692,12 +1691,14 @@ internal static class WpdCompositeStageContracts
 
         Check.Equal(1, Count(window, "public MainWindow("));
         Check.Equal(1, Count(publicConstructor, ": this("));
-        Check.Equal(1, Count(window, "new WpdCompositeStageViewModel("));
-        Check.Equal(1, Count(window, "new WpdCameraAgentLifecycleV2("));
+        Check.Equal(1, Count(window, "new WpdCaptureStageViewModel("));
+        Check.Equal(1, Count(window, "new WpdCameraAgentLifecycleV3("));
         Check.True(
-            publicConstructor.Contains("new WpdCompositeStageViewModel(new WpdCameraAgentLifecycleV2(AppContext.BaseDirectory, wpdCameraAgentExecutablePath))", StringComparison.Ordinal),
-            "the stage is made on the stage 2 life in the public constructor, with the Agent the app was given");
-        Check.False(Regex.IsMatch(window, @"new\s+WpdCameraAgentLifecycle\s*\("), "the window makes no stage 1 life");
+            publicConstructor.Contains("new WpdCaptureStageViewModel(new WpdCameraAgentLifecycleV3(AppContext.BaseDirectory, wpdCameraAgentExecutablePath))", StringComparison.Ordinal),
+            "the public constructor makes the capture stage and the stage 3 life from the supplied Agent path");
+        Check.False(Regex.IsMatch(window, @"new\s+WpdCameraAgentLifecycle(?:V2)?\s*\("), "the window constructs only the stage 3 life");
+        Check.True(window.Contains("captureStage.StartsRealAgent != (syntheticTestRoot is null)", StringComparison.Ordinal),
+            "the production path requires a real lifecycle and the isolated path requires a fake one");
 
         // Nothing chooses the stage: no argument, no environment value, no setting, no registry.
         foreach (var word in new[] { "GetEnvironmentVariable", "Environment.GetCommandLineArgs", "Registry", "Settings.Default", "ConfigurationManager" })
@@ -1711,14 +1712,14 @@ internal static class WpdCompositeStageContracts
     {
         var window = WindowSource();
         Check.True(
-            Regex.IsMatch(window, @"_wpdAgentHost is null && compositeStage is null &&\s*syntheticTestRoot is null\)"),
-            "the SDK Agent life is made only without a stage 1 host, without the joined stage and without a test root");
+            Regex.IsMatch(window, @"captureStage is null && _wpdAgentHost is null && compositeStage is null &&\s*syntheticTestRoot is null\)"),
+            "the SDK Agent life is made only when there is no WPD stage or test root");
         Check.Equal(1, Count(window, "new DualCameraAgentLifecycle("));
     }
 
     // The window ends the Agent (it is asked to stop and waited for) before the exclusive lease is let go: the lease is the only
     // thing that keeps a second window from opening a camera while the first Agent still runs.
-    private static void ClosingTheProductWindowEndsTheV2AgentBeforeTheLease()
+    private static void ClosingTheProductWindowEndsTheAgentBeforeTheLease()
     {
         var window = WindowSource();
 
@@ -1745,6 +1746,9 @@ internal static class WpdCompositeStageContracts
         Check.True(
             Regex.IsMatch(window, @"await _viewModel\.WpdCompositeStage!\.ShutdownAsync\(\)"),
             "the joined stage's own shutdown, which stops the live view and waits for the Agent, is the one the window waits for");
+        Check.True(
+            Regex.IsMatch(window, @"_viewModel\.WpdCaptureStage is \{ \} captureStage\s*\? await captureStage\.ShutdownAsync\(\)"),
+            "the window waits for capture-aware shutdown before completing its close");
     }
 
     /// <summary>

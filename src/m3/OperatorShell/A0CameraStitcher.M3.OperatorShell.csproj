@@ -61,7 +61,8 @@
        これが無いと、シェルをビルドするたびに cmake の configure とビルドが起動し、
        1回のCI内で同じアダプタを何度も作り直す（GitHub Issue #28）。 -->
   <ItemGroup>
-    <M2AdapterInput Include="$(MSBuildProjectFullPath)" />
+    <!-- WPF also runs targets from a generated temporary project. Use the original project's timestamp in both cases. -->
+    <M2AdapterInput Include="$(MSBuildProjectDirectory)\A0CameraStitcher.M3.OperatorShell.csproj" />
     <M2AdapterInput Include="$(RepositoryRoot)\CMakeLists.txt" />
     <M2AdapterInput Include="$(RepositoryRoot)\src\m2\**\*.cpp" />
     <M2AdapterInput Include="$(RepositoryRoot)\src\m2\**\*.hpp" />

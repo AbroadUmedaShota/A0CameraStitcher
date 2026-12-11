@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8301",
+  "success": true,
+  "resultCode": "OneCameraCapture",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "button": "Placeholder button that shoots CAM-A only",
+        "capture": {
+          "allowed": true,
+          "reason": ""
+        }
+      },
+      {
+        "alias": "CAM-A",
+        "button": "Placeholder button that shoots CAM-A only",
+        "capture": {
+          "allowed": true,
+          "reason": ""
+        }
+      }
+    ]
+  }
+}

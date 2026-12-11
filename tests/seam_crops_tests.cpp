@@ -12,12 +12,16 @@
 #include "a0/phase0/experimental/seam_crops_export.hpp"
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/seam_view.hpp"
+#include "a0/phase0/experimental/still_review_launch.hpp"
 #include "a0/phase0/phase0.hpp"
 #include "registered_review_fixture.hpp"
 #include <Windows.h>
+#include <psapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -25,6 +29,7 @@
 #include <optional>
 #include <set>
 #include <source_location>
+#include <sstream>
 #include <string>
 
 using namespace a0::m2::experimental;
@@ -230,6 +235,44 @@ void WriteJpeg(const fs::path& path,const BgrImage& image){
     Hr(frame->WritePixels(image.height,image.width*3,static_cast<UINT>(image.bgr.size()),const_cast<BYTE*>(image.bgr.data())));Hr(frame->Commit());Hr(encoder->Commit());
 }
 
+// The plan of the crops is where ExtractSeamCrops cuts them, for the same reports; the focus point of the command that goes to the seam; the cell
+// that the export and the seam window share.
+void Plan(){
+    const auto composite=Pattern(200,120);
+    std::vector<std::uint32_t> varying(120);
+    for(size_t row=0;row<varying.size();++row)varying[row]=static_cast<std::uint32_t>(60+row/4);
+    const std::vector<std::pair<SavedStillReview,std::array<std::uint32_t,2>>> cases{
+        {FixedRecord(200,120,100),{41,40}},{FixedRecord(200,120,100),{41,500}},{FixedRecord(200,120,3),{41,30}},{LensRecord(200,120,77),{21,30}},
+        {SearchedRecord(200,120,varying),{41,40}}};
+    for(const auto& [record,cell]:cases){
+        const auto plan=PlanSeamCrops(record,200,120,cell[0],cell[1]);
+        const auto crops=ExtractSeamCrops(record,composite,cell[0],cell[1]);
+        Check(plan.has_value() && crops.has_value());
+        if(!plan || !crops)continue;
+        for(size_t i=0;i<3;++i){
+            const auto& rect=plan->crop[i];const auto& crop=crops->crop[i];
+            Check(rect.left==crop.left && rect.top==crop.top && rect.width==crop.image.width && rect.height==crop.image.height &&
+                rect.seam_column==crop.seam_column && rect.center_index==crop.center_index);
+        }
+    }
+    // What has no plan has no crops.
+    Check(!PlanSeamCrops(FixedRecord(200,120,200),200,120,41,40) && !PlanSeamCrops(SearchedRecord(200,120,{}),200,120,41,40));
+    Check(!PlanSeamCrops(FixedRecord(200,120,100),200,120,0,40) && !PlanSeamCrops(FixedRecord(200,120,100),200,120,41,0) && !PlanSeamCrops(FixedRecord(200,120,100),200,0,41,40));
+    // The cell is the export's: 481 x 640 with a gap of 8.
+    Check(kSeamCropCellWidth==481 && kSeamCropCellHeight==640 && kSeamCropCellGap==8);
+    Check(px::kSeamCropExportWidth==kSeamCropCellWidth && px::kSeamCropExportHeight==kSeamCropCellHeight && px::kSeamCropExportGap==kSeamCropCellGap);
+    // The seam at the middle row of a report that records it, else the middle of the overlap (width of A and the translation of B).
+    auto searched=SearchedRecord(200,120,std::vector<std::uint32_t>(120,10));searched.blend->seam_x[60]=77;searched.source_width=150;searched.translation_x=30;
+    auto focus=SeamFocusPoint(searched);Check(focus.x==77.5 && focus.y==60.0);
+    focus=OverlapCentrePoint(searched);Check(focus.x==90.0 && focus.y==60.0);
+    auto fixed=FixedRecord(200,120,100);fixed.source_width=150;fixed.translation_x=-10;
+    focus=SeamFocusPoint(fixed);Check(focus.x==70.0 && focus.y==60.0);
+    auto empty=SearchedRecord(200,120,{});empty.source_width=150;empty.translation_x=30;
+    focus=SeamFocusPoint(empty);Check(focus.x==90.0 && focus.y==60.0);
+    // The label over a crop.
+    Check(px::seam_view_text::CropLabel(0,0,640,481)=="上 行 0〜639 / 中央の列 481");
+    Check(px::seam_view_text::CropLabel(1,30,40,100)=="中 行 30〜69 / 中央の列 100" && px::seam_view_text::CropLabel(2,5,1,7)=="下 行 5〜5 / 中央の列 7");
+}
 void Png(const fs::path& root){
     const auto composite=Pattern(120,90);
     const auto crops=ExtractSeamCrops(FixedRecord(120,90,60),composite,31,30);
@@ -267,7 +310,7 @@ DWORD RunInspector(const fs::path& executable,const std::wstring& arguments,DWOR
     CloseHandle(process.hThread);CloseHandle(process.hProcess);return code;
 }
 
-struct Captured {DWORD code{};std::string out,err;};
+struct Captured {DWORD code{};std::string out,err;SIZE_T peak_working_set{};};
 // The inspector run with its standard output and error kept (files in `scratch`), so that a run can be judged by what it printed.
 Captured RunCaptured(const fs::path& executable,const std::wstring& arguments,DWORD timeout_ms,const fs::path& scratch){
     static unsigned serial=0;++serial;
@@ -285,6 +328,32 @@ Captured RunCaptured(const fs::path& executable,const std::wstring& arguments,DW
     if(!CreateProcessW(nullptr,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
     const auto waited=WaitForSingleObject(process.hProcess,timeout_ms);Captured result;result.code=1;
     if(waited==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result.code);else{TerminateProcess(process.hProcess,2);result.code=2;}
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
+    const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
+    result.out=text(out.second);result.err=text(err.second);return result;
+}
+// The inspector started from a command line as it is, the way the preview starts it: the application named, no shell. `hidden`: the window is
+// asked to be hidden at start (STARTF_USESHOWWINDOW with SW_HIDE), as the preview asks; the inspector shows its window itself.
+// The standard output and error are kept as in RunCaptured, and the peak of the process's working set.
+Captured RunCommandLine(const fs::path& application,const std::wstring& command_line,bool hidden,DWORD timeout_ms,const fs::path& scratch){
+    static unsigned serial=500;++serial;
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
+    const auto open=[&](const wchar_t* name){
+        const auto path=scratch/(std::wstring(name)+std::to_wstring(serial)+L".txt");
+        const HANDLE h=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(h==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot make the output file");
+        return std::pair<HANDLE,fs::path>{h,path};
+    };
+    const auto out=open(L"command-out-"),err=open(L"command-err-");
+    std::wstring command=command_line;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES|(hidden?STARTF_USESHOWWINDOW:0);startup.wShowWindow=SW_HIDE;
+    startup.hStdOutput=out.first;startup.hStdError=err.first;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(application.c_str(),command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
+    const auto waited=WaitForSingleObject(process.hProcess,timeout_ms);Captured result;result.code=1;
+    if(waited==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result.code);else{TerminateProcess(process.hProcess,2);result.code=2;}
+    PROCESS_MEMORY_COUNTERS counters{};counters.cb=sizeof(counters);
+    if(GetProcessMemoryInfo(process.hProcess,&counters,sizeof(counters)))result.peak_working_set=counters.PeakWorkingSetSize;
     CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
     const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
     result.out=text(out.second);result.err=text(err.second);return result;
@@ -352,8 +421,7 @@ void CheckPicture(const std::string& out,const BgrImage& jpeg){
 }
 // The crops the window drew: where each was cut (inside the JPEG, centred on the seam column, the rows of DecideSeamCropRows) and every pixel
 // read back from the drawing surface, against the same window of the JPEG decoded here.
-void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
-    const auto rows=LinesAfter(out,"seam_crop ");
+void CheckCropRows(const std::vector<std::string>& rows,const BgrImage& jpeg,std::uint32_t seam){
     Check(rows.size()==3);
     if(rows.size()!=3)return;
     std::optional<long long> common;
@@ -376,10 +444,15 @@ void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
         Check(cut.size()==64 && cut==expected);       // and the crop that was handed to the draw
     }
 }
+void CheckCrops(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){CheckCropRows(LinesAfter(out,"seam_crop "),jpeg,seam);}
 // The sentences in the panel, in the panel's order, against the ones made here from the record: the status lines, then (a position set by
 // hand and used) the amounts of the hand, a blank line, then the warnings. The position's sentence and the hand's sentence are there only for
 // a position that was given, and are not there otherwise.
-void CheckPanel(const std::string& out,const SavedStillReview& record,bool by_hand){
+// What the panel says of a position that was given: none (no position), used (the JPEG was made with the hand's position) or unused (the JPEG
+// was made at the condition's own position, the hand's position was not used: the sentence that says so, and no sentence of the hand amounts).
+enum class Position {none,used,unused};
+void CheckPanel(const std::string& out,const SavedStillReview& record,Position position_case){
+    const bool by_hand=position_case==Position::used;
     const auto& registration=*record.fixed_composite_registration;
     StillReviewResult shown;shown.fixed_composite_registration=registration;
     const auto expected=px::DescribeRegistrationReview(shown);
@@ -401,6 +474,15 @@ void CheckPanel(const std::string& out,const SavedStillReview& record,bool by_ha
             Check(hands==1 && at<lines.size() && lines[at]==hand);
         }
         ++at;
+    }else if(position_case==Position::unused){
+        // The sentences are written out here and not made from the record: the hand's amounts are not said, the sentence of a position that the
+        // JPEG used is not said, and the one sentence that says that the JPEG was made at the condition's position is said exactly once.
+        size_t used_sentences=0,not_used_sentences=0;
+        for(const auto& line:lines){
+            if(line.rfind("手で直した位置で JPEG を作りました",0)==0)++used_sentences;
+            if(line.rfind("手で直した位置では",0)==0 && Has(line,"JPEG は条件の位置で作りました") && Has(line,"ライブは手で直した位置のままです"))++not_used_sentences;
+        }
+        Check(hands==0 && used_sentences==0 && not_used_sentences==1 && positions==1);
     }else Check(hands==0 && positions==0);
     Check(at<lines.size() && lines[at].empty());
     ++at;
@@ -408,11 +490,54 @@ void CheckPanel(const std::string& out,const SavedStillReview& record,bool by_ha
     for(const auto& warning:expected.warnings){warnings=warnings && at<lines.size() && lines[at]==warning;++at;}
     Check(warnings);
 }
+// The development window (StillReview) and the seam view that the operator app shows (MakeSeamView, the same record and the same
+// estimate_button as the window's own, true) say the same of one saved report: the title (the window adds the pair it opened, " / 組 <pair id>",
+// and nothing else), the first help line, the numbers panel line by line, and, with the crops, the very rectangles the window cut. The window's
+// cell depends on the window's size, so the shared plan is made again at the cell that the window's own crop implies; it must give the
+// rectangle the window cut, and the seam column of every crop is the view's seam column.
+// Basis: docs/DECISIONS.md ADR-0050 (f) and the design of the seam view (operator-seam-view design, section 4, T1): the operator app and
+// StillReview call the same functions; the one intended difference is the pair id in the window's title.
+void CheckWindowIsTheSeamView(const std::string& out,const SavedStillReview& record,bool with_crops){
+    const auto view=px::MakeSeamView(record,true);
+    Check(view.usable && view.seam_available);
+    if(!view.usable || !view.seam_available)return;
+    const auto titles=LinesAfter(out,"window_title="),helps=LinesAfter(out,"help_line=");
+    Check(titles.size()==1 && titles[0]==view.title+" / 組 "+record.pair_id);
+    Check(helps.size()==1 && !view.help.empty() && helps[0]==view.help[0]);
+    const auto panel=LinesAfter(out,"panel_line=");
+    Check(panel.size()>view.lines.size() && std::equal(view.lines.begin(),view.lines.end(),panel.begin()));
+    // The seam line over the whole picture. The operator app draws one vertical line through the middle of the view's column (the Agent's
+    // `seam.column`; the app never works it out). The inspector's PaintSeam draws the saved blend's seam_x row by row. The two are the same
+    // line exactly when seam_x is that one column in every row, which a fixed seam writes (seam_blend.hpp, RenderPairFixedSeam; the registered
+    // reports the seam view is made for are all of that kind). The crops' line is the same column, read from the crop's own seam_column above.
+    Check(record.blend.has_value());
+    if(record.blend){
+        bool straight=!record.blend->seam_x.empty();
+        for(const auto x:record.blend->seam_x)straight=straight && static_cast<long long>(x)==static_cast<long long>(view.column);
+        Check(straight);
+    }
+    if(!with_crops)return;
+    const auto rows=LinesAfter(out,"seam_crop ");
+    Check(rows.size()==3);
+    if(rows.size()!=3)return;
+    for(size_t i=0;i<3;++i){
+        const auto left=Field(rows[i],"left="),top=Field(rows[i],"top="),width=Field(rows[i],"width="),height=Field(rows[i],"height="),column=Field(rows[i],"seam_column=");
+        Check(left && top && width && height && column);
+        if(!(left && top && width && height && column))continue;
+        const auto plan=PlanSeamCrops(record,record.width,record.height,static_cast<std::uint32_t>(*width),static_cast<std::uint32_t>(*height));
+        Check(plan.has_value());
+        if(!plan)continue;
+        const auto& rect=plan->crop[i];
+        Check(static_cast<long long>(rect.left)==*left && static_cast<long long>(rect.top)==*top && static_cast<long long>(rect.width)==*width &&
+            static_cast<long long>(rect.height)==*height && static_cast<long long>(rect.seam_column)==*column);
+        Check(static_cast<long long>(view.column)==*column && static_cast<long long>(view.crops[i].left+view.crops[i].seam_index)==*column);
+    }
+}
 
 // A registered review (report v8 or v9) in the window and in the export. The window and the export show the saved JPEG alone: what
 // they show is compared with the JPEG decoded here. The window does not decode the originals, and each manual tool is off and
-// refused. A narrow screen (the window's buttons need 1175 pixels) fails the window's layout check and nothing else; the checks of
-// "it opened" and of what the window did are read from the output, so they hold on any screen width.
+// refused. The window can be made as narrow as 960 pixels, so a narrow screen does not fail its layout check (a window before v8 needs
+// 1180 pixels and does fail it there); the checks of "it opened" and of what the window did are read from the output, so they hold on any screen width.
 // `schema`: the report's version. `by_hand`: the JPEG was made with a position set by hand (v9, level confirmed). Every other report
 // has no position, so the sentences of the position and of the hand amounts are not on the window.
 struct Expect {const char* schema;bool by_hand;};
@@ -458,6 +583,22 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     const std::array<std::uint32_t,3> tops{0,(record.height-px::kSeamCropExportHeight)/2,record.height-px::kSeamCropExportHeight};
     Check(Field(exported.out,"top_rows_from=")==tops[0] && Field(exported.out,"middle_rows_from=")==tops[1] && Field(exported.out,"bottom_rows_from=")==tops[2]);
     Check(Field(exported.out,"top_seam_column=")==seam && Field(exported.out,"middle_seam_column=")==seam && Field(exported.out,"bottom_seam_column=")==seam);
+    {
+        // The seam view of the operator app cuts where the export cuts: the same rows, the same seam column, the same 481 x 640 cell
+        // (T2 of the design of the seam view). Basis: ADR-0050 (f), the export and the view share kSeamCropCellWidth/Height/Gap.
+        const auto view=px::MakeSeamView(record,true);
+        Check(view.usable && view.seam_available && view.cell.width==px::kSeamCropExportWidth && view.cell.height==px::kSeamCropExportHeight && view.cell.gap==px::kSeamCropExportGap);
+        if(view.seam_available){
+            const std::array<const char*,3> rows_from{"top_rows_from=","middle_rows_from=","bottom_rows_from="};
+            const std::array<const char*,3> columns{"top_seam_column=","middle_seam_column=","bottom_seam_column="};
+            const std::uint32_t centre=(px::kSeamCropExportWidth-1)/2;
+            for(size_t i=0;i<3;++i){
+                const auto& crop=view.crops[i];
+                Check(Field(exported.out,rows_from[i])==static_cast<long long>(crop.top) && Field(exported.out,columns[i])==static_cast<long long>(crop.left+crop.seam_index));
+                Check(crop.width==px::kSeamCropExportWidth && crop.height==px::kSeamCropExportHeight && crop.seam_index==centre && crop.left==seam-centre);
+            }
+        }
+    }
     if(fs::exists(png)){
         const auto sheet=ReadPng(png);
         const std::uint32_t width=px::kSeamCropExportWidth,centre=(width-1)/2,left=seam-centre,step=width+px::kSeamCropExportGap;
@@ -492,17 +633,19 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
     // three crops with every pixel read back from the drawing surface, and the sentences of the panel.
     CheckPicture(crops.out,jpeg);
     CheckCrops(crops.out,jpeg,seam);
-    CheckPanel(crops.out,record,expect.by_hand);
+    CheckPanel(crops.out,record,expect.by_hand?Position::used:Position::none);
+    CheckWindowIsTheSeamView(crops.out,record,true);
     Check(Entries(review_folder.parent_path())==before);                                                                             // the refusals wrote nothing
-    // The window's whole verdict, as before: the layout check stays. Only a screen too narrow for the buttons may fail it.
-    if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the screen is too narrow for the window's buttons; its layout check fails and the run exits 1 (it did the same for every report)\n";
+    // The window's whole verdict, as before: the layout check stays. A registered window fits a narrow screen, so a failure here is the window's.
+    if(Has(crops.out,"button_layout_failure="))std::cout<<"note: the layout check of the registered window failed; the window is made to fit a narrow screen, so this is a failure of the window\n";
     Check(crops.code==0);
     // The plain --smoke, the one the lens contract uses.
     const auto plain=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" --smoke",240000,root);
     Check(Has(plain.out,"review_loaded=1 ui_window_visible=1") && !Has(plain.err,"invalid review similarity"));
     Check(plain.code==0);
     CheckPicture(plain.out,jpeg);
-    CheckPanel(plain.out,record,expect.by_hand);
+    CheckPanel(plain.out,record,expect.by_hand?Position::used:Position::none);
+    CheckWindowIsTheSeamView(plain.out,record,false);
     Check(Entries(review_folder.parent_path())==before);
     // After the exports and both window runs the report, the JPEG, the originals, the settings and the profile are the same bytes.
     Check(TreeDigest(watched)==digest_before);
@@ -569,6 +712,118 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     return folder/"uncalibrated-review.json";
 }
+// Whether a view says what the shared functions say of the record at the view's own cell: the seam column of the middle row, the point of the
+// go-to-seam command, and for each of the three crops the rectangle, the seam column's place inside it and the label. Written out against the
+// functions the development window calls (SeamColumnAtRow, SeamFocusPoint, PlanSeamCrops, CropLabel), not against the view's own members.
+// Basis: operator-seam-view design section 4 (T1) and 2.5; the view is made once by the same functions as StillReview's.
+bool ViewIsThePlanOf(const px::SeamView& view,const SavedStillReview& record){
+    if(!view.usable || !view.seam_available)return false;
+    const auto column=SeamColumnAtRow(record,record.height/2);
+    const auto plan=PlanSeamCrops(record,record.width,record.height,view.cell.width,view.cell.height);
+    const auto focus=SeamFocusPoint(record);
+    if(!column || !plan || view.column!=*column || view.point.x!=focus.x || view.point.y!=focus.y)return false;
+    for(size_t i=0;i<3;++i){
+        const auto& crop=view.crops[i];const auto& rect=plan->crop[i];
+        if(crop.slot!=static_cast<SeamCropSlot>(i) || crop.left!=rect.left || crop.top!=rect.top || crop.width!=rect.width || crop.height!=rect.height ||
+            crop.seam_index!=rect.center_index || crop.left+crop.seam_index!=*column ||
+            crop.label!=px::seam_view_text::CropLabel(i,rect.top,rect.height,rect.seam_column))return false;
+    }
+    return true;
+}
+// The comparison above is not blind (T5): a view that is one column, one row or one word off is not the plan of the record.
+void ViewThatIsOffIsCaught(const px::SeamView& good,const SavedStillReview& record){
+    Check(ViewIsThePlanOf(good,record));
+    const auto off=[&](const char* what,const std::function<void(px::SeamView&)>& change){
+        auto view=good;change(view);
+        if(ViewIsThePlanOf(view,record)){++failures;std::cerr<<"a view that is off was not caught: "<<what<<'\n';}
+        ++checks;
+    };
+    off("the seam column one to the right",[](px::SeamView& v){++v.column;});
+    off("the point one pixel to the right",[](px::SeamView& v){v.point.x+=1;});
+    off("the point one pixel down",[](px::SeamView& v){v.point.y+=1;});
+    for(size_t i=0;i<3;++i){
+        off("a crop one column to the right",[i](px::SeamView& v){++v.crops[i].left;});
+        off("a crop one row down",[i](px::SeamView& v){++v.crops[i].top;});
+        off("a crop one column narrower",[i](px::SeamView& v){--v.crops[i].width;});
+        off("a crop one row shorter",[i](px::SeamView& v){--v.crops[i].height;});
+        off("the seam index one off",[i](px::SeamView& v){++v.crops[i].seam_index;});
+        off("a label that names another column",[i](px::SeamView& v){v.crops[i].label+="1";});
+    }
+    off("two crops swapped",[](px::SeamView& v){std::swap(v.crops[0],v.crops[2]);});
+}
+// MakeSeamView of a registered report written by the real writer: the plan, the focus point, the sentences and the numbers panel of the
+// window's own functions, and what it says of a report that has no seam column or is not registered.
+// `hand_position_not_used`: the JPEG was made at the condition's own position although a position was set by hand (G4): the title says so.
+void SeamViewOfRegistered(const fs::path& report,bool hand_position_not_used=false){
+    const auto saved=LoadSavedStillReview(report);
+    Check(saved.fixed_composite_registration.has_value() && saved.blend.has_value());
+    if(!saved.fixed_composite_registration || !saved.blend)return;
+    const auto& registration=*saved.fixed_composite_registration;
+    const auto view=px::MakeSeamView(saved,true);
+    Check(view.usable && view.seam_available && view.unavailable_reason.empty());
+    // The seam column that the capture's result says (record.seam_column, the field "seamColumn" of the result) is the column of the middle row
+    // that the seam view says, and the reader gave every row of the blend that column (v8 to v11 record one column).
+    // Basis: still_review_report_impl.hpp ReadFixedSeamBlend (seam_x.assign(height, seam_column)); AddComposite sets result.seam_column from the record.
+    Check(view.column==registration.seam_column && std::all_of(saved.blend->seam_x.begin(),saved.blend->seam_x.end(),[&](std::uint32_t x){return x==registration.seam_column;}));
+    Check(saved.blend->seam_x.size()==saved.height);
+    Check(ViewIsThePlanOf(view,saved));
+    ViewThatIsOffIsCaught(view,saved);
+    // The title: the phrase that says the JPEG did not use the hand's position is there exactly in that case (written out here).
+    Check((view.title.find("この JPEG は手で直した位置を使っていません")!=std::string::npos)==hand_position_not_used);
+    Check(view.title.find(" / 組 ")==std::string::npos && (saved.pair_id.empty() || view.title.find(saved.pair_id)==std::string::npos));
+    // The numbers say what the capture's result says, for the button "自動調整" true and false: the status lines come first, from the same
+    // function with the same flag; what follows them does not depend on the flag. Without the button no status line names it.
+    {
+        const auto with_button=px::RegistrationStatusLines(registration,true);
+        const auto without_button=px::RegistrationStatusLines(registration,false);
+        const auto quiet=px::MakeSeamView(saved,false);
+        Check(!with_button.empty() && !without_button.empty() && view.lines.size()>=with_button.size() && quiet.lines.size()>=without_button.size());
+        Check(std::equal(with_button.begin(),with_button.end(),view.lines.begin()) && std::equal(without_button.begin(),without_button.end(),quiet.lines.begin()));
+        Check(std::none_of(without_button.begin(),without_button.end(),[](const std::string& line){return line.find("自動調整")!=std::string::npos;}));
+        Check(std::equal(view.lines.begin()+static_cast<std::ptrdiff_t>(with_button.size()),view.lines.end(),quiet.lines.begin()+static_cast<std::ptrdiff_t>(without_button.size()),quiet.lines.end()));
+        Check(quiet.usable && quiet.seam_available && ViewIsThePlanOf(quiet,saved));   // the flag changes sentences and nothing else
+    }
+    Check(view.width==saved.width && view.height==saved.height);
+    Check(view.cell.width==px::kSeamCropExportWidth && view.cell.height==px::kSeamCropExportHeight && view.cell.gap==px::kSeamCropExportGap);
+    Check(view.column==registration.seam_column && SeamColumnAtRow(saved,saved.height/2)==view.column);
+    const auto focus=SeamFocusPoint(saved);
+    Check(view.point.x==focus.x && view.point.y==focus.y && focus.x==registration.seam_column+0.5 && focus.y==saved.height/2.0);
+    const auto plan=PlanSeamCrops(saved,saved.width,saved.height,view.cell.width,view.cell.height);
+    Check(plan.has_value());
+    if(plan)for(size_t i=0;i<3;++i){
+        const auto& crop=view.crops[i];const auto& rect=plan->crop[i];
+        Check(crop.slot==static_cast<SeamCropSlot>(i) && crop.left==rect.left && crop.top==rect.top && crop.width==rect.width && crop.height==rect.height && crop.seam_index==rect.center_index);
+        Check(crop.left+crop.seam_index==registration.seam_column && crop.label==px::seam_view_text::CropLabel(i,rect.top,rect.height,rect.seam_column));
+    }
+    // The sentences: the title says what the JPEG did not use, with no pair id; the two lines; the summary; the panel starts with the status lines.
+    Check(view.title==px::seam_view_text::WindowTitle(px::HandPositionNotUsed(registration)) && (saved.pair_id.empty() || view.title.find(saved.pair_id)==std::string::npos));
+    Check(view.help==std::vector<std::string>{std::string(px::seam_view_text::kHelpLine),std::string(px::seam_view_text::kSecondHelpLine)});
+    // The summary: the unconfirmed sentence of the live band and of the capture result first (ADR-0050 (b)), then the inspector's own line.
+    Check(view.summary==std::vector<std::string>{px::capture_stage_text::AgentUnconfirmedRowText(),px::SeamViewSummaryLine(saved)});
+    Check(px::SeamViewSummaryLine(saved).find("未確認")==std::string::npos);   // the line the inspector shows is not changed by it
+    StillReviewResult shown;shown.fixed_composite_registration=registration;
+    const auto described=px::DescribeRegistrationReview(shown);
+    Check(view.lines==px::SeamViewPanelLines(saved,true) && view.lines.size()>described.status.size() && !described.status.empty());
+    Check(std::equal(described.status.begin(),described.status.end(),view.lines.begin()));
+    Check(std::find(view.lines.begin(),view.lines.end(),px::SeamViewBrightnessLine(*saved.blend))!=view.lines.end());
+    for(const auto& warning:described.warnings)Check(std::find(view.lines.begin(),view.lines.end(),warning)!=view.lines.end());
+    // The run of warnings is the warnings and nothing else, so that a caller that must drop lines can drop only those.
+    Check(view.warnings_count==described.warnings.size() && view.warnings_first+view.warnings_count<=view.lines.size() &&
+        std::equal(described.warnings.begin(),described.warnings.end(),view.lines.begin()+static_cast<std::ptrdiff_t>(view.warnings_first)));
+    const auto panel=px::MakeSeamViewPanel(saved,true);
+    Check(panel.lines==view.lines && panel.warnings_first==view.warnings_first && panel.warnings_count==view.warnings_count);
+    Check(view.labels.fit=="全体表示" && view.labels.crops_back=="全体表示に戻る" && view.notices.crops_back=="全体表示に戻しました。");
+    // A report that records no seam column: usable, but no seam and no crops, and the reason is said.
+    auto linear=saved;linear.blend.reset();
+    const auto none=px::MakeSeamView(linear,true);
+    Check(none.usable && !none.seam_available && none.unavailable_reason==px::seam_view_text::kNoticeCropsUnavailable && none.crops[0].width==0 && !none.lines.empty());
+    Check(none.summary==view.summary);   // a view that cannot show the seam says the unconfirmed sentence as well
+    // A report that is not v8 or v9: nothing of the numbers, only the fixed words.
+    auto plain=saved;plain.fixed_composite_registration.reset();
+    const auto bare=px::MakeSeamView(plain,true);
+    Check(!bare.usable && !bare.seam_available && bare.lines.empty() && bare.warnings_count==0 && bare.title.empty() && bare.labels.open==px::seam_view_text::kButtonOpen);
+    Check(bare.summary.empty());   // nothing is shown, so nothing is said
+}
 void Registered(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
     namespace rf=registered_review_fixture;
     fs::create_directories(root);
@@ -585,18 +840,243 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         hand_request.fixed_composite_registration->confirmed_position=rf::HandPosition(settings);
         const auto by_hand=WriteUncalibratedStillReview(hand_request);
         Check(ReadBytes(made.jpeg)!=ReadBytes(by_hand.jpeg));   // the position changed the saved JPEG: the two cases do not show the same picture
+        SeamViewOfRegistered(made.report);SeamViewOfRegistered(by_hand.report);
         const std::vector<fs::path> guarded{settings.folder,fixture};
         OneRegistered(root,inspector,made.report,turned,name,{"v11",false},guarded);
         OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v11",true},guarded);
-        OneRegistered(root,inspector,AsV8(root,made,name),turned,name+"-v8",{"v8",false},guarded);
+        // The report in the form of a capture made before v9: the seam view of it is the plan of its record as well.
+        const auto v8_report=AsV8(root,made,name);
+        SeamViewOfRegistered(v8_report);
+        OneRegistered(root,inspector,v8_report,turned,name+"-v8",{"v8",false},guarded);
         if(!turned){upright=made;upright_hand=by_hand;}
     }
     if(upright)ChangedJpeg(root,inspector,*upright,"v9");
     if(upright_hand)ChangedJpeg(root,inspector,*upright_hand,"v9-hand");
 }
 
-// A real seam-cut review of a small synthetic pair, written and read back.
-void RealReview(const fs::path& root,const fs::path& inspector){
+// ---- The window of a registered report and the window that opens with the crops (the section the third argument "open" runs) ----
+// A window as a person's start gives it: no test flag. It stays open until this test closes it: the output is read until the window says what
+// it is, the window of the process (class A0SavedStillReview) is found and sent WM_CLOSE, and the process must end by itself soon after.
+struct ClosedWindow {bool started{},said_mode{},window_found{},ended{};DWORD code{};std::string out,err;};
+ClosedWindow RunAndClose(const fs::path& application,const std::wstring& command_line,const fs::path& scratch){
+    static unsigned serial=800;++serial;
+    ClosedWindow result;
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
+    const auto open=[&](const wchar_t* name){
+        const auto path=scratch/(std::wstring(name)+std::to_wstring(serial)+L".txt");
+        const HANDLE h=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(h==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot make the output file");
+        return std::pair<HANDLE,fs::path>{h,path};
+    };
+    const auto out=open(L"person-out-"),err=open(L"person-err-");
+    std::wstring command=command_line;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
+    startup.hStdOutput=out.first;startup.hStdError=err.first;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(application.c_str(),command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&startup,&process)){CloseHandle(out.first);CloseHandle(err.first);throw std::runtime_error("cannot start the inspector");}
+    result.started=true;
+    const auto text=[](const fs::path& file){const auto bytes=ReadBytes(file);return std::string(bytes.begin(),bytes.end());};
+    const auto stop=GetTickCount64()+180000;
+    while(GetTickCount64()<stop){
+        const auto seen=text(out.second);
+        const auto at=seen.find("window_mode ");
+        if(at!=std::string::npos && seen.find('\n',at)!=std::string::npos){result.said_mode=true;break;}
+        if(WaitForSingleObject(process.hProcess,200)==WAIT_OBJECT_0)break;
+    }
+    if(result.said_mode){
+        struct Search {DWORD process_id;HWND found;} search{process.dwProcessId,nullptr};
+        for(int attempt=0;attempt<100 && !search.found;++attempt){
+            EnumWindows([](HWND window,LPARAM parameter){
+                auto* s=reinterpret_cast<Search*>(parameter);DWORD id=0;GetWindowThreadProcessId(window,&id);
+                wchar_t name[64]{};GetClassNameW(window,name,static_cast<int>(std::size(name)));
+                if(id==s->process_id && std::wstring(name)==L"A0SavedStillReview"){s->found=window;return FALSE;}
+                return TRUE;
+            },reinterpret_cast<LPARAM>(&search));
+            if(!search.found)Sleep(100);
+        }
+        result.window_found=search.found!=nullptr;
+        if(search.found)PostMessageW(search.found,WM_CLOSE,0,0);
+    }
+    const auto waited=WaitForSingleObject(process.hProcess,30000);
+    if(waited==WAIT_OBJECT_0){result.ended=true;GetExitCodeProcess(process.hProcess,&result.code);}else{TerminateProcess(process.hProcess,2);result.code=2;}
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);CloseHandle(out.first);CloseHandle(err.first);
+    result.out=text(out.second);result.err=text(err.second);return result;
+}
+struct Rect4 {long long left{},top{},right{},bottom{};};
+// "left,top,right,bottom" after `name` on an output row.
+std::optional<Rect4> RectOf(const std::string& row,const std::string& name){
+    const auto text=Token(row,name);if(text.empty())return std::nullopt;
+    Rect4 r;char c1=0,c2=0,c3=0;std::istringstream in(text);in>>r.left>>c1>>r.top>>c2>>r.right>>c3>>r.bottom;
+    if(!in || c1!=',' || c2!=',' || c3!=',')return std::nullopt;
+    return r;
+}
+bool Inside(const Rect4& inner,const Rect4& outer){return inner.left>=outer.left && inner.top>=outer.top && inner.right<=outer.right && inner.bottom<=outer.bottom;}
+bool Overlaps(const Rect4& a,const Rect4& b){return a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom;}
+// What the window did at each width it was set to (smallest width it is made for, 1000, the width it was made with): the controls fit, the
+// window lies in the screen's work area, the panel lies in the window and clear of the area of the three crops, and the crops drawn at that
+// width are the saved JPEG's pixels. The rectangles are judged here from the numbers the window printed, not from its own verdicts alone.
+void CheckLayoutSteps(const std::string& out,const BgrImage& jpeg,std::uint32_t seam){
+    const auto rows=LinesAfter(out,"layout_step ");
+    const auto crop_rows=LinesAfter(out,"layout_step_crop ");
+    Check(rows.size()==3 && crop_rows.size()==9);
+    if(rows.size()!=3 || crop_rows.size()!=9)return;
+    std::vector<long long> widths;
+    for(size_t step=0;step<3;++step){
+        const auto& row=rows[step];
+        const auto outer=Field(row,"outer_width="),client_w=Field(row,"client_width="),client_h=Field(row,"client_height="),cell=Field(row,"crop_width=");
+        const auto window=RectOf(row,"window_rect="),work=RectOf(row,"work_area="),panel=RectOf(row,"panel_rect="),crops=RectOf(row,"crops_area=");
+        Check(outer && client_w && client_h && cell && window && work && panel && crops);
+        if(!(outer && client_w && client_h && cell && window && work && panel && crops))continue;
+        widths.push_back(*outer);
+        Check(Field(row,"ui_controls_fit=")==1 && Field(row,"window_fits_work_area=")==1);
+        Check(window->right-window->left==*outer && Inside(*window,*work));
+        const Rect4 client{0,0,*client_w,*client_h};
+        Check(Inside(*panel,client) && Inside(*crops,client) && !Overlaps(*panel,*crops));
+        Check(*cell>=33 && crops->right-crops->left>=3**cell);
+        const std::vector<std::string> mine(crop_rows.begin()+static_cast<std::ptrdiff_t>(step*3),crop_rows.begin()+static_cast<std::ptrdiff_t>(step*3+3));
+        CheckCropRows(mine,jpeg,seam);
+        // Each crop lies in its cell's place (the cells are a third of the area less the gaps, 8 pixels apart) and inside the area the window reports.
+        for(size_t i=0;i<mine.size();++i){
+            const auto w=Field(mine[i],"width=");
+            Check(w && Field(mine[i],"outer_width=")==*outer && *w<=*cell+1 && 12+static_cast<long long>(i)*(*cell+8)+*w<=crops->right);
+        }
+    }
+    Check(widths.size()==3 && widths[0]==960 && widths[1]==1000 && widths[2]>=960);
+}
+// The captions of the input fields (X, Y, rotation, scale) are not drawn in the window of a registered report: its input fields are hidden, and
+// the three crops use the row where the captions would be. The count is the window's own count of what its last paint drew; the test also
+// asks that a paint happened, so that "none drawn" is not "nothing painted".
+void CheckNoCaptions(const std::string& out){
+    Check(Field(out,"edit_labels_drawn=")==0);
+    Check(Field(out,"crop_paints=")>0 || Field(out,"fit_paints=")>0);
+}
+// What the window of a registered report says of itself (its title and its help line, as the window printed them), against sentences written out
+// here. The title names the capture by its pair id, does not call the report uncalibrated, does not pass the JPEG and does not point to a tool
+// that is off. The phrase that says that the JPEG did not use the hand's position is there exactly when the position was not used, and before the
+// pair id. The help line points to no tool that is off.
+void CheckWords(const std::string& out,const SavedStillReview& record,bool hand_position_not_used){
+    const auto titles=LinesAfter(out,"window_title="),helps=LinesAfter(out,"help_line=");
+    Check(titles.size()==1 && helps.size()==1);
+    if(titles.size()!=1 || helps.size()!=1)return;
+    const auto& title=titles[0];const auto& help=helps[0];
+    const std::string phrase="この JPEG は手で直した位置を使っていません";
+    const auto pair_at=title.find(record.pair_id);
+    Check(!record.pair_id.empty() && pair_at!=std::string::npos);
+    for(const auto* word:{"未校正","再Merge","合格","回転","倍率"})Check(!Has(title,word) && !Has(help,word));
+    Check(Has(title,phrase)==hand_position_not_used);
+    if(hand_position_not_used)Check(title.find(phrase)<pair_at);
+    Check(!help.empty());
+}
+// A registered report in the window with the seam crops smoke, at three widths. The buttons of the manual tools are hidden (only the four
+// views, the seam line and the crops button are shown), and the window leaves the saved files as they were.
+void RegisteredLayout(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::string& label,const std::vector<fs::path>& guarded){
+    std::cout<<"registered layout: "<<label<<'\n';
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    const auto run=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" --seam-crops-smoke",240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Field(run.out,"manual_tools_visible=")==0 && Field(run.out,"buttons_visible=")==6 && Field(run.out,"manual_tools_enabled=")==0);
+    Check(Field(run.out,"ui_controls_fit=")==1 && Field(run.out,"layout_failed=")==0 && Field(run.out,"stage_failed=")==0 && !Has(run.out,"button_layout_failure=") && !Has(run.out,"panel_layout_failure="));
+    CheckNoCaptions(run.out);
+    CheckLayoutSteps(run.out,jpeg,record.fixed_composite_registration->seam_column);
+    CheckWords(run.out,record,false);
+    Check(run.code==0);
+    Check(TreeDigest(watched)==before);
+}
+// A position set by hand that the JPEG did not use (the cheap check refuses it, so the composite is made at the condition's own position, level
+// G4). The live view keeps the hand's position and the JPEG does not have it: the window says so, and does not say the hand's amounts as if the
+// JPEG had them. The report is checked first for what makes it that case; when it is not, the run fails and the window is not judged.
+void UnusedHandPositionWindow(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::vector<fs::path>& guarded){
+    std::cout<<"registered review: a position set by hand that the JPEG did not use\n";
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto& registration=*record.fixed_composite_registration;
+    const auto& capture=registration.registration;
+    const bool case_holds=capture.confirmed_position && capture.confirmed_check &&
+        capture.confirmed_position->condition_sha256==registration.condition_sha256 && capture.confirmed_position->source==ConfirmedPositionSource::manual &&
+        capture.confirmed_position->manual_entered && !IsConditionPosition(*capture.confirmed_position,registration.base_pose) &&
+        !capture.confirmed_check->used && capture.level.level==GeometryLevel::g4;
+    Check(case_holds);
+    if(!case_holds)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    for(const auto* mode:{L"--seam-crops-smoke",L"--smoke"}){
+        const auto run=RunCaptured(inspector,L"--report \""+report.wstring()+L"\" "+mode,240000,root);
+        Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+        Check(Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"hand_sum_expected=")==0 && Field(run.out,"hand_sum_shown=")==0);
+        Check(Field(run.out,"confirmed_position_text_expected=")==1 && Field(run.out,"confirmed_position_text_shown=")==1);
+        CheckNoCaptions(run.out);
+        CheckPicture(run.out,jpeg);
+        CheckPanel(run.out,record,Position::unused);
+        CheckWords(run.out,record,true);
+        CheckWindowIsTheSeamView(run.out,record,std::wstring(mode)==L"--seam-crops-smoke");
+        Check(run.code==0);
+    }
+    Check(TreeDigest(watched)==before);
+}
+// The window as the preview starts it for a person: the command line InspectorCommandLineOf makes (the flag that opens on the crops, no test
+// flag), the window asked to be hidden at start. It is not a test run: it shows itself, none of the smoke's stages run, and a failure to open it
+// would be a message box (which would keep the process from ending). This test closes it.
+void PersonsWindow(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::vector<fs::path>& guarded){
+    std::cout<<"window as a person starts it\n";
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto run=RunAndClose(inspector,px::InspectorCommandLineOf(inspector,report,true),root);
+    Check(run.started && run.said_mode && run.window_found && run.ended);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1"));
+    Check(Field(run.out,"smoke=")==0 && Field(run.out,"open_seam_crops=")==1);
+    Check(!Has(run.out,"fixed_mapping_window=") && !Has(run.out,"opened_with_seam_crops=") && !Has(run.err,"still review failed"));
+    std::cout<<"persons window: exit code "<<run.code<<'\n';
+    Check(TreeDigest(watched)==before);
+}
+// A window opened on the seam crops with the test flag, from the command line the preview makes with the flag added. The crops are the first
+// view; the picture, the three crops and the panel are the saved JPEG's, judged against the JPEG decoded here; every manual tool is refused;
+// nothing is written.
+void OpenedOnCrops(const fs::path& root,const fs::path& inspector,const fs::path& report,const std::string& label,Position position,bool hidden,const std::vector<fs::path>& guarded){
+    std::cout<<"window opened on the seam crops: "<<label<<'\n';
+    std::vector<fs::path> watched=guarded;watched.push_back(report.parent_path().parent_path());
+    const auto before=TreeDigest(watched);
+    const auto folders=Entries(report.parent_path().parent_path());
+    const auto record=LoadSavedStillReview(report);
+    Check(record.fixed_composite_registration.has_value());
+    if(!record.fixed_composite_registration)return;
+    const auto jpeg=ReadJpeg(record.jpeg);
+    const auto seam=record.fixed_composite_registration->seam_column;
+    const auto run=RunCommandLine(inspector,px::InspectorCommandLineOf(inspector,report,true)+L" --seam-crops-smoke",hidden,240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Has(run.out,"window_mode smoke=1 open_seam_crops=1"));
+    // It opened on the crops, and the crops were what was drawn first (not the whole image first).
+    Check(Field(run.out,"opened_with_seam_crops=")==1 && Token(run.out,"first_paint=")=="crops");
+    Check(run.out.find("opened_with_seam_crops=")!=std::string::npos && run.out.find("opened_with_seam_crops=")<run.out.find("fixed_mapping_window="));
+    const auto tools=Field(run.out,"manual_tools=");
+    Check(tools && *tools>0 && Field(run.out,"manual_tools_refused=")==tools && Field(run.out,"manual_tools_enabled=")==0 && Field(run.out,"original_decodes=")==0);
+    Check(Field(run.out,"crops_stages_passed=")==1 && Field(run.out,"crop_pixel_failures=")==0 && Field(run.out,"crop_stage=")==4 && Field(run.out,"stage_failed=")==0 && Field(run.out,"layout_failed=")==0);
+    CheckNoCaptions(run.out);
+    CheckPicture(run.out,jpeg);
+    CheckCrops(run.out,jpeg,seam);
+    CheckPanel(run.out,record,position);
+    CheckWords(run.out,record,false);
+    CheckWindowIsTheSeamView(run.out,record,true);
+    Check(run.code==0);
+    Check(Entries(report.parent_path().parent_path())==folders && TreeDigest(watched)==before);
+    std::cout<<"child_peak_working_set_bytes="<<run.peak_working_set<<'\n';
+}
+// A saved review copied into a folder of its own (a name with spaces and non-ASCII letters), as the file pair a window opens.
+fs::path CopyReview(const fs::path& folder,const StillReviewResult& made){
+    const auto review=folder/L"review";fs::create_directories(review);
+    fs::copy_file(made.report,review/L"uncalibrated-review.json",fs::copy_options::overwrite_existing);
+    fs::copy_file(made.jpeg,review/L"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+    return review/L"uncalibrated-review.json";
+}
+// A real seam-cut review of a small synthetic pair, written under `root` (the originals in CAM-A and CAM-B, the review in run/review).
+// It is the review of a version before v8: a placement by hand, no registration.
+StillReviewResult MakeSeamCutReview(const fs::path& root){
     const auto gradient=[](std::uint32_t seed){
         BgrImage image{64,48,std::vector<std::uint8_t>(64*48*3)};
         for(std::uint32_t y=0;y<48;++y)for(std::uint32_t x=0;x<64;++x){
@@ -613,7 +1093,62 @@ void RealReview(const fs::path& root,const fs::path& inspector){
         std::chrono::steady_clock::now()+std::chrono::seconds(60)};
     request.blend=BlendMethod::seam_cut;
     fs::create_directories(root/"run");
-    const auto made=WriteUncalibratedStillReview(request);
+    return WriteUncalibratedStillReview(request);
+}
+// The window of a report before v8 does not change: its manual tools are shown, its layout is the wide one, and it draws the captions of its
+// four input fields. The numbers are written out here, from the window's controls: the 34 buttons less the four views, the seam line button and
+// the crops button are the 28 manual buttons; the four input fields; the widest layout puts its last button's right edge at 1180 (a registered
+// window ends at 845); the four captions (X, Y, rotation, scale). The window is read from its own output, so these hold on a narrow screen too,
+// where the window's layout check fails and the run exits 1 (that exit code is not judged here).
+void V7Window(const fs::path& root,const fs::path& inspector){
+    std::cout<<"window of a report before v8\n";
+    const auto made=MakeSeamCutReview(root);
+    const auto run=RunCaptured(inspector,L"--report \""+made.report.wstring()+L"\" --seam-crops-smoke",240000,root);
+    Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && !Has(run.err,"still review failed"));
+    Check(Field(run.out,"fixed_mapping=")==0);
+    Check(Field(run.out,"manual_buttons_shown=")==28 && Field(run.out,"edits_shown=")==4);
+    Check(Field(run.out,"button_right_edge=")==1180);
+    Check(Field(run.out,"edit_labels_drawn=")==4);
+    Check(Field(run.out,"fit_paints=")>0);
+}
+void OpenSection(const fs::path& root,const fs::path& inspector,const fs::path& fixture){
+    namespace rf=registered_review_fixture;
+    fs::create_directories(root);
+    {RECT work{};Check(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)!=FALSE);std::cout<<"work_area_width="<<work.right-work.left<<" work_area_height="<<work.bottom-work.top<<'\n';}
+    const auto base_profile=rf::ReadText(fixture/"calibrated-draft.json");
+    const rf::World world(17);
+    const auto settings=rf::MakeSettings(root/"settings-upright",rf::ProfileText(base_profile,false),MountOrientation::normal,rf::TallRaster());
+    const auto frames=rf::TexturedFrames(root,"frames-upright",settings,false,world);
+    const auto made=WriteUncalibratedStillReview(rf::RequestFor(frames,"review",settings,4));
+    auto hand_request=rf::RequestFor(frames,"review-hand",settings,4);
+    hand_request.fixed_composite_registration->confirmed_position=rf::HandPosition(settings);
+    const auto by_hand=WriteUncalibratedStillReview(hand_request);
+    const std::vector<fs::path> guarded{settings.folder,fixture};
+    RegisteredLayout(root,inspector,made.report,"v9",guarded);
+    RegisteredLayout(root,inspector,AsV8(root,made,"open"),"v8",guarded);
+    // A hand position that the JPEG did not use.
+    auto unused_request=rf::RequestFor(frames,"review-unused",settings,4);
+    unused_request.fixed_composite_registration->confirmed_position=rf::UnusedHandPosition(settings);
+    const auto unused=WriteUncalibratedStillReview(unused_request);
+    SeamViewOfRegistered(unused.report,true);
+    UnusedHandPositionWindow(root,inspector,unused.report,guarded);
+    // The window as a person starts it, and the window opened on the crops with the test flag.
+    PersonsWindow(root,inspector,by_hand.report,guarded);
+    OpenedOnCrops(root,inspector,by_hand.report,"upright, a position set by hand",Position::used,true,guarded);
+    OpenedOnCrops(root,inspector,CopyReview(root/L"\u539f\u5bf8 \u78ba\u8a8d \u30d5\u30a9\u30eb\u30c0",by_hand),"a folder with spaces and non-ASCII letters",Position::used,false,guarded);
+    {
+        const auto settings_turned=rf::MakeSettings(root/"settings-turned",rf::ProfileText(base_profile,true),MountOrientation::rotated_180,rf::TallRaster());
+        const auto frames_turned=rf::TexturedFrames(root,"frames-turned",settings_turned,true,world);
+        const auto made_turned=WriteUncalibratedStillReview(rf::RequestFor(frames_turned,"review",settings_turned,4));
+        OpenedOnCrops(root,inspector,made_turned.report,"mounted a half turn, no position",Position::none,false,{settings_turned.folder,fixture});
+    }
+    V7Window(root/"v7",inspector);
+}
+
+// A real seam-cut review of a small synthetic pair, written and read back.
+void RealReview(const fs::path& root,const fs::path& inspector){
+    const auto made=MakeSeamCutReview(root);
+    const auto bytes_a=ReadBytes(root/"CAM-A/original.jpg"),bytes_b=ReadBytes(root/"CAM-B/original.jpg");
     const auto record=LoadSavedStillReview(made.report);
     const auto composite=LoadStillReviewImage(record);
     Check(record.blend && !record.blend->seam_x.empty() && record.width==96 && record.height==44);
@@ -656,6 +1191,10 @@ void RealReview(const fs::path& root,const fs::path& inspector){
         const auto run=RunCaptured(inspector,L"--report \""+made.report.wstring()+L"\" --seam-crops-smoke",240000,root);
         Check(run.code==0);
         Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && Field(run.out,"fixed_mapping=")==0 && Field(run.out,"original_decodes=")==2);
+        // The window of a report whose position is placed by hand keeps the title and the help line it always had.
+        {const auto titles=LinesAfter(run.out,"window_title="),helps=LinesAfter(run.out,"help_line=");
+            Check(titles.size()==1 && titles[0]=="A0 保存画像の比較・位置/回転/倍率・再Merge（未校正）");
+            Check(helps.size()==1 && helps[0]=="未校正・操作検証用 / 回転・倍率で周辺を切り取ります。差分は重なり部分のみ。比較不可の範囲は格子表示。");}
     }
 }
 }
@@ -665,7 +1204,12 @@ int main(int argc,char** argv){
         Hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
         const auto root=fs::current_path()/("seam-crops-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
         fs::create_directories(root);
-        Rows();Columns();Pixels();
+        if(argc>3 && std::string(argv[3])=="open"){
+            // The section of the window that opens with the crops and of the registered window's layout (ctest still_review_open_contracts).
+            Check(argc==4);
+            OpenSection(root/"open",fs::path(argv[1]),fs::path(argv[2]));
+        }else{
+        Rows();Columns();Pixels();Plan();
         Png(root);
         RealReview(root/"real",argc>1?fs::path(argv[1]):fs::path());
         if(argc>2)Registered(root/"registered",fs::path(argv[1]),fs::path(argv[2]));
@@ -673,6 +1217,7 @@ int main(int argc,char** argv){
             // The registered reviews are the contract of #418: running without them is a failure, never a pass.
             std::cerr<<"the registered reviews were not run: pass the StillReview executable and the rig profile v2 fixture folder\n";
             Check(false);
+        }
         }
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& error){std::cerr<<"exception: "<<error.what()<<'\n';++failures;}

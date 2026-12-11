@@ -9,14 +9,16 @@
 // parallel to it does not take the drawing as a true rectangle. It is not a tilt against gravity, and the body's own level
 // values play no part in it.
 //
-// Pure: no window, no clock, no file and no camera. The caller gives the time of a measurement (hours and minutes of its own
-// local clock) and the pictures. The texts are UTF-8.
+// Pure: no window, no file and no camera, and no clock of its own. The caller gives the moment a picture was taken and the moment
+// the words are made (both of one steady clock) and the pictures. The words say how long ago a picture was taken and never a time
+// of day. The texts are UTF-8.
 //
 // Nothing here feeds a composite, a registration, a confirmed position, a capture, a setting or a calibration, and none of
 // them may read MatTiltLines: the two lines decide what the screen says, not what is allowed.
 
 #include "a0/m2/experimental/grid_sheet_tilt.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -132,6 +134,9 @@ struct MatTiltResult {
 struct MatTiltMeasurement {
     std::optional<gst::GridSheetTiltOutcome> outcome;   // empty when the component was not run or threw
     MatTiltResult result;
+    // The component's code of its refusal (gst::RefusalCode), set where the component ran. For the log line, which a host that does not
+    // link the component's library can make as well; empty where the component was not run.
+    std::string refusal_code;
 };
 // The one entrance the preview measures through: one original picture in stored pixel order and the profile of its camera.
 // No profile: nothing is measured. A profile the component refuses as an argument (its principal point, its size) is a
@@ -147,19 +152,21 @@ struct MatTiltMeasurement {
         m.result = MatTiltRefused(MatTiltReason::picture_settings_mismatch);
         return m;
     }
+    m.refusal_code = std::string(gst::RefusalCode(m.outcome->refusal));
     m.result = MatTiltResultOf(*m.outcome, lines);
     return m;
 }
 
 // ---- the record of one camera ------------------------------------------------------------------------------------------
-struct MatTiltClockTime {int hour{}, minute{};};
-struct MatTiltShown {MatTiltResult result; MatTiltClockTime at;};
+using MatTiltClock = std::chrono::steady_clock;
+struct MatTiltShown {MatTiltResult result; MatTiltClock::time_point taken;};   // `taken`: when the picture of the value was taken
 struct MatTiltRecord {
     std::optional<MatTiltShown> last;        // the newest measurement that gave a value
     bool stale{};                            // the body was seen near horizontal after `last` was taken
     std::optional<MatTiltReason> refused;    // the newest measurement gave no value (kept beside `last`, never instead of it)
     bool measuring{};
     std::uint64_t moves{};                   // how often the body was seen near horizontal
+    std::uint64_t captures_since{};          // pair captures queued after `last` was taken; 0 when a value settles
 };
 // A measurement starts. The token says whether the body moved while it ran.
 [[nodiscard]] inline std::uint64_t BeginMatTilt(MatTiltRecord& record) {
@@ -168,16 +175,19 @@ struct MatTiltRecord {
 }
 // A measurement ends. A value replaces the last one and clears the stale mark, unless the body was seen near horizontal while it
 // ran; no value leaves the last one and its mark as they are.
-inline void SettleMatTilt(MatTiltRecord& record, const MatTiltResult& result, MatTiltClockTime at, std::uint64_t token) {
+inline void SettleMatTilt(MatTiltRecord& record, const MatTiltResult& result, MatTiltClock::time_point taken, std::uint64_t token) {
     record.measuring = false;
     if (result.state == MatTiltState::not_measured) {
         record.refused = result.reason;
         return;
     }
-    record.last = MatTiltShown{result, at};
+    record.last = MatTiltShown{result, taken};
     record.refused.reset();
     record.stale = record.moves != token;
+    record.captures_since = 0;
 }
+// A pair capture was queued for this camera after its last value (said as "（その後 <M> 回撮影しました）"). Makes no number.
+inline void NoteMatTiltCapture(MatTiltRecord& record) { ++record.captures_since; }
 // The body said near horizontal (the camera was taken off the rig or turned a lot). Only marks; makes no number.
 inline void MarkMatTiltMoved(MatTiltRecord& record) {
     ++record.moves;
@@ -238,9 +248,19 @@ inline void MarkMatTiltMoved(MatTiltRecord& record) {
     const long long magnitude = tenths < 0 ? -tenths : tenths;
     return std::string(tenths < 0 ? "-" : "") + std::to_string(magnitude / 10) + "." + std::to_string(magnitude % 10);
 }
-[[nodiscard]] inline std::string MatTiltClockText(MatTiltClockTime at) {
-    const auto two = [](int v) { return (v < 10 ? std::string("0") : std::string()) + std::to_string(v); };
-    return two(at.hour) + ":" + two(at.minute);
+// How long ago a picture was taken, in the words of the pipe agreement (HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md, level[].photoTilt):
+// "1 分以内の写真", "<N> 分前の写真" (N from 1 to 59) and "1 時間より前の写真". No time of day. A picture that is said to be taken after
+// `now` counts as just taken.
+[[nodiscard]] inline std::string MatTiltAgeText(MatTiltClock::time_point taken, MatTiltClock::time_point now) {
+    const auto elapsed = now - taken;
+    const long long minutes = elapsed < MatTiltClock::duration::zero() ? 0 : std::chrono::duration_cast<std::chrono::minutes>(elapsed).count();
+    if (minutes < 1) return "1 分以内の写真";
+    if (minutes < 60) return std::to_string(minutes) + " 分前の写真";
+    return "1 時間より前の写真";
+}
+// What follows the age of a value when pair captures were queued after it; empty for none.
+[[nodiscard]] inline std::string MatTiltSinceText(const MatTiltRecord& record) {
+    return record.captures_since == 0 ? std::string() : "（その後 " + std::to_string(record.captures_since) + " 回撮影しました）";
 }
 [[nodiscard]] inline std::string MatTiltReasonText(MatTiltReason r) {
     switch (r) {
@@ -258,8 +278,8 @@ inline void MarkMatTiltMoved(MatTiltRecord& record) {
 // warning: a value beyond the range, shown as it is, in the warning colour.
 struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{}, warning{};};
 
-// The first line of a value: what it says. The time of the picture is on the second line, so that the first line stays short enough
-// to stand beside the rings in a narrow window. A value that may no longer hold says so in the head.
+// The first line of a value: what it says. How long ago the picture was taken is on the second line, so that the first line stays
+// short enough to stand beside the rings in a narrow window. A value that may no longer hold says so in the head.
 [[nodiscard]] inline std::string MatTiltValueLine(const MatTiltShown& shown, bool stale, const MatTiltLines& lines = kMatTiltLines) {
     const std::string head = std::string("傾き") + (stale ? "（古い）" : "") + ": ";
     const auto& r = shown.result;
@@ -267,8 +287,6 @@ struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{},
     const std::string word = r.direction ? std::string(MatTiltDirectionWord(*r.direction)) : std::string();
     return head + "映像の" + word + "の方へ 約 " + MatTiltTenths(r.tilt_deg) + "°";
 }
-// The picture a value was measured from, by the time it was taken.
-[[nodiscard]] inline std::string MatTiltPhotoTime(const MatTiltShown& shown) { return MatTiltClockText(shown.at) + " の写真"; }
 // The state is decided by the measured tilt against the two lines; the number is that tilt rounded to one decimal. When the
 // rounded number is the same as the line the tilt has passed, the words would contradict each other ("about 0.5" beside "more
 // than 0.5"), so this says it has passed the line by a little. Empty otherwise. The lines themselves are never compared by the
@@ -280,11 +298,11 @@ struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{},
         return "（" + MatTiltTenths(lines.range_deg) + "° を少し超えています）";
     return {};
 }
-[[nodiscard]] inline MatTiltText MatTiltTextOf(const MatTiltRecord& record, const MatTiltLines& lines = kMatTiltLines) {
+[[nodiscard]] inline MatTiltText MatTiltTextOf(const MatTiltRecord& record, MatTiltClock::time_point now, const MatTiltLines& lines = kMatTiltLines) {
     MatTiltText t;
     if (record.measuring) {
         t.first = "傾き: 写真から測っています…";
-        if (record.last) t.second = MatTiltValueLine(*record.last, record.stale, lines) + "（" + MatTiltPhotoTime(*record.last) + "）";
+        if (record.last) t.second = MatTiltValueLine(*record.last, record.stale, lines) + "（" + MatTiltAgeText(record.last->taken, now) + "）";
         t.second_grey = true;
         return t;
     }
@@ -303,23 +321,25 @@ struct MatTiltText {std::string first, second; bool first_grey{}, second_grey{},
     const auto& shown = *record.last;
     t.first = MatTiltValueLine(shown, record.stale, lines);
     if (record.stale) {
-        t.second = MatTiltClockText(shown.at) + " の後にカメラが動いたかもしれません。マットだけを撮り直すと更新します。";
+        t.second = MatTiltAgeText(shown.taken, now) + "を撮った後に、カメラが動いたかもしれません。マットだけを撮り直すと更新します。";
         t.first_grey = t.second_grey = true;
         return t;
     }
     t.warning = shown.result.state == MatTiltState::beyond_range;
     if (record.refused) {
         t.second = std::string(*record.refused == MatTiltReason::mat_too_small ? "最後の写真はマットが隠れていたので、" : "最後の写真では測れなかったので、") +
-            "前の値（" + MatTiltClockText(shown.at) + "）のままです。";
+            "前の値（" + MatTiltAgeText(shown.taken, now) + "）のままです" + MatTiltSinceText(record) + "。";
         return t;
     }
     switch (shown.result.state) {
-    case MatTiltState::parallel: t.second = MatTiltPhotoTime(shown) + "で測りました。"; break;
+    case MatTiltState::parallel: t.second = MatTiltAgeText(shown.taken, now) + "で測りました" + MatTiltSinceText(record); break;
     case MatTiltState::tilted:
-        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる範囲（" + MatTiltTenths(lines.range_deg) + "°）の内です。" + MatTiltPhotoTime(shown) + "。";
+        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる範囲（" + MatTiltTenths(lines.range_deg) + "°）の内です。" +
+            MatTiltAgeText(shown.taken, now) + "で測りました" + MatTiltSinceText(record);
         break;
     case MatTiltState::beyond_range:
-        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる " + MatTiltTenths(lines.range_deg) + "° を超えています。" + MatTiltPhotoTime(shown) + "。";
+        t.second = MatTiltBoundaryNote(shown.result, lines) + "補正できる " + MatTiltTenths(lines.range_deg) + "° を超えています。" +
+            MatTiltAgeText(shown.taken, now) + "で測りました" + MatTiltSinceText(record);
         break;
     case MatTiltState::not_measured: break;
     }

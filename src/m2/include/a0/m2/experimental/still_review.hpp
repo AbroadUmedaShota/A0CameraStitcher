@@ -2,6 +2,9 @@
 #include "a0/m2/render.hpp"
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <span>
 #include <string>
 #include <cmath>
 #include <stdexcept>
@@ -325,6 +328,14 @@ struct FixedCompositeConditionV2; // fixed_composite_condition_v2.hpp
 struct FixedCompositeProfileBinding; // fixed_composite_profile_common.hpp
 struct FixedCompositeConditionV3; // fixed_composite_condition_v3.hpp
 
+// The estimate stages (1 to 3) of the first composite of the same pair, copied instead of run again (#445). `report` is the
+// absolute path of that composite's report (<run>/review/uncalibrated-review.json); `report_sha256` is the SHA-256 of its bytes
+// (64 lower-case hex digits).
+struct PriorCaptureStages {
+    std::filesystem::path report;
+    std::string report_sha256;
+};
+
 struct StillReviewRequest {
     std::filesystem::path camera_a_original,camera_b_original,output_directory;
     std::string camera_a_sha256,camera_b_sha256,pair_id;
@@ -391,6 +402,9 @@ struct StillReviewRequest {
         bool live_takes_photo_correction{false};
     };
     std::optional<FixedCompositeRegistration> fixed_composite_registration;
+    // #445: set only for a remake from the saved photos. The writer then needs fixed_composite_registration with a
+    // confirmed_position, and refuses (std::invalid_argument) without them.
+    std::optional<PriorCaptureStages> prior_stages;
 };
 // Why a fixed composite could not be made for a capture. The writer throws it
 // before any output exists, so the caller knows that only the originals remain.
@@ -448,6 +462,55 @@ struct StillReviewResult {
 // Exists only in the explicitly enabled development preview build. A separate
 // uncalibrated review report, never a successful product StitchJob manifest.
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& request);
+
+// ---- The preview of a remake from the saved photos (the result screen) ----
+// What a remake (a request with prior_stages) would draw, in a few rectangles of its raster, without writing anything: no file or folder is
+// created, changed or kept locked, no record is written, and no camera is used. The preview is never an output and never evidence of quality.
+// The originals, decoded once (stored pixel order), with the first composite's registration (stages 1 to 3), the identity they were checked
+// against, and the raster and seam the condition fixes. Opaque; shared by the caller between drawings and released with its last reference.
+struct RemakePreviewSource;
+enum class RemakePreviewFailure {
+    photos_changed,   // an original or the first composite's report is missing, cannot be read, or is not the one the request names
+    memory,           // std::bad_alloc
+    internal          // the request is not one the remake writer takes, or is not the request the source was loaded for
+};
+class RemakePreviewUnavailable : public std::runtime_error {
+public:
+    RemakePreviewUnavailable(RemakePreviewFailure failure,const std::string& detail):std::runtime_error(detail),failure_(failure){}
+    RemakePreviewFailure Failure() const noexcept {return failure_;}
+private:
+    RemakePreviewFailure failure_;
+};
+// Milliseconds, for the log only: the load (read, check and decode), stage 4, the plan of the mixing, and the rectangles together.
+struct RemakePreviewTimes {std::uint32_t load_ms{0},level_ms{0},plan_ms{0},region_ms{0};};
+struct RemakePreviewDrawing {
+    std::vector<render::BgrImage> regions;          // in the order of the rectangles asked for; each exactly width x height
+    // True when the remake of this request may draw another position than the preview: the position given is not set by hand and the
+    // photo correction has a lower limit to work with, so the remake may decide to draw again with the estimate's mapping (the preview
+    // never runs the gate or the photo correction). Otherwise the preview's pixels are the remake's.
+    bool photo_correction_may_differ{false};
+    RemakePreviewTimes times;
+    // The level stage 4 chose and its mapping: the remake of the same request records the same (before its photo correction).
+    GeometryLevel level{GeometryLevel::g4};
+    RegisteredMapping mapping;
+};
+// The checks and the decoding of WriteUncalibratedStillReview for a remake from the saved photos (`request` with prior_stages and the
+// registered fixed composite): the request's own checks, the originals read under a lock and checked against their SHA-256, the first
+// composite's report loaded, matched against the request and checked against its SHA-256. The output folder is not looked at. Throws
+// RemakePreviewUnavailable (never another exception).
+[[nodiscard]] std::shared_ptr<const RemakePreviewSource> LoadRemakePreviewSource(const StillReviewRequest& request);
+// The output raster and the seam column of a source, and the bytes its decoded originals hold.
+struct RemakePreviewSourceShape {std::uint32_t width{},height{},seam_column{};std::uint64_t held_bytes{};};
+[[nodiscard]] RemakePreviewSourceShape DescribeRemakePreviewSource(const RemakePreviewSource& source);
+// Draws `rects` of the remake of `request` from `source`: stage 4 from the copied stages 1 to 3 (the function the remake calls), the
+// mixing measured on the whole raster, then each rectangle. The request is the remake's request for the position to preview; its originals,
+// hashes, pair, first composite and condition must be the source's (else internal). No seam gate, no photo correction, no file, no record.
+// thread_count 1..256 (else internal); the pixels do not depend on it. With a position set by hand (and whenever photo_correction_may_differ
+// is false) each rectangle has the bytes of the same rectangle of the composite the remake of `request` writes, before its JPEG encoding.
+// Throws RemakePreviewUnavailable (never another exception): internal also for a rectangle outside the raster and for a position the level
+// cannot draw.
+[[nodiscard]] RemakePreviewDrawing DrawRemakePreview(const RemakePreviewSource& source,const StillReviewRequest& request,
+    std::span<const RasterRect> rects,unsigned thread_count);
 // The cheap check of a candidate mapping that the capture's registration makes (design 11.23.4): the seam with
 // half the blend width inside the overlap on every row, and the outer edge of the output covered. Exported for the tests, which hold it against
 // CheckRegisteredMappingCover (fixed_composite_creation_v3.hpp) for the same mapping: it calls it, on `threads` threads. The frames are not read.
@@ -515,6 +578,11 @@ std::string DescribeSavedReviewEvaluationInputs(const std::filesystem::path& rep
 render::BgrImage LoadStillReviewImage(const SavedStillReview& review);
 // Decoded A/B render inputs, turned in memory by the report's orientation.
 std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& review);
+// One verified original read again as it is stored (not turned by the mount): the file must have `bytes` bytes and the SHA-256 `sha256`
+// by the caller's `hash`. Throws std::runtime_error when it cannot be read or differs. For the tilt against the mat only, which is
+// measured on the stored pixel order of the picture (the profile of its camera is in that order).
+render::BgrImage LoadVerifiedOriginalAsStored(const std::filesystem::path& file,std::uint64_t bytes,std::string_view sha256,
+    const std::function<std::string(const std::vector<std::uint8_t>&)>& hash);
 // Development comparison (#368): renders the report's pair with the linear
 // feather and with the seam cut into new files <prefix>-feather.jpg,
 // <prefix>-seam.jpg and native-size crops around the seam middle
@@ -527,4 +595,8 @@ struct StillBlendComparison {
     std::uint32_t crop_left{},crop_top{},crop_width{},crop_height{};
 };
 StillBlendComparison CompareStillReviewBlends(const SavedStillReview& review,const std::filesystem::path& prefix,std::uint32_t crop_width,std::uint32_t crop_height);
+// Removes the composite JPEG of a review folder that has no report (the window calls it through RemoveReportlessComposite of
+// pair_review_registration.hpp). What it removes and when is said where it is defined (review_io.cpp).
+enum class ReportlessCompositeRemoval {no_composite, removed, complete_kept, not_removed};
+[[nodiscard]] ReportlessCompositeRemoval RemoveReportlessReviewComposite(const std::filesystem::path& review_directory);
 }

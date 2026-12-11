@@ -1785,7 +1785,9 @@ pc::ParallaxRows RowsOfOmega(const rg::RegistrationGateLayout& layout,const sg::
 }
 }
 
-PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistrationRequest& r){
+namespace {
+// The inputs both entries refuse before anything runs.
+void CheckCaptureRequest(const CaptureRegistrationRequest& r){
     if(!r.camera_a || !r.camera_b || !r.parameters || !r.cover_check || !r.lines.apply_beyond_envelope || r.thread_count<1 || r.thread_count>256)
         throw std::invalid_argument("capture registration needs both images, the parameters, the cheap check, applyBeyondEnvelope and 1..256 threads");
     if(r.estimator.geometry.mixing_width_px!=r.blend.width_pixels)throw std::invalid_argument("the mixing width is not the blend's");
@@ -1809,10 +1811,14 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
         fast_seam_measurer::ValidateDesign(r.design.fast_measurer);
         if(r.design.parallax.point_patch_px%4!=0 || r.design.band.point_spacing_px<1)throw std::invalid_argument("the fast measurer needs a point patch that is a multiple of 4 and a lattice spacing");
     }
-    // The estimator takes the condition's surface range and base pose (S2): the range is applied to p-hat - p_b.
-    auto settings=r.estimator;settings.surface_envelope=r.lines.surface_envelope;settings.base_pose=r.base_pose;
-    PreparedCaptureRegistration out;
-    StagePlan plan(r.remaining_ms,r.design.costs);
+}
+// The capture as it stands after stage 3 (the fold refit), and the time plan that stages 4 and 5 go on with.
+struct CaptureStages {
+    PreparedCaptureRegistration prepared;
+    StagePlan plan;
+};
+// What both entries set before stage 1: the first plan of the stage photo-correction, the baseline and the seam line's lambda.
+void StartCapture(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& out){
     auto& c=out.capture;
     // #437: the first plan of the stage photo-correction, dropped before any of the seven (it takes no time from them).
     if(r.remaining_ms){
@@ -1833,6 +1839,17 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
         if(!std::isfinite(lambda))throw std::invalid_argument("capture registration: the seam line's lambda of the calibration is not finite");
         c.seam_line_lambda=lambda;
     }
+}
+// Stages 1 to 3 on the originals: the estimate, layer 2 on the band measured with M0, and the fold refit.
+CaptureStages RunEstimateStages(const CaptureRegistrationRequest& r){
+    CheckCaptureRequest(r);
+    // The estimator takes the condition's surface range and base pose (S2): the range is applied to p-hat - p_b.
+    auto settings=r.estimator;settings.surface_envelope=r.lines.surface_envelope;settings.base_pose=r.base_pose;
+    CaptureStages stages{PreparedCaptureRegistration{},StagePlan(r.remaining_ms,r.design.costs)};
+    auto& out=stages.prepared;
+    auto& plan=stages.plan;
+    auto& c=out.capture;
+    StartCapture(r,out);
     // 1 The pose and the paper plane. The estimator runs the coarse and the fine stages in one call, so both must be allowed; it
     // stops (time-budget, the coarse result kept) when the time left would not hold the stages after it.
     const bool fine=plan.Begin(ReviewStage::fine_and_fit);
@@ -1905,6 +1922,46 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
         c.parallax=pc::UnestimatedParallax(pc::ParallaxState::not_applied,std::string(kLayerTwoFailed));
     }
     if(plan.Begin(ReviewStage::fold_refit))out.milliseconds.stage[static_cast<std::size_t>(ReviewStage::fold_refit)]=plan.End(ReviewStage::fold_refit);
+    return stages;
+}
+// #445: the capture as it stands after stage 3, from the record of an earlier capture of the same pair (its report's registration).
+// The estimate, the plane, layer 2, layer 2's point source and the G3 candidate are that capture's, and the time plan keeps that
+// capture's choices of the stages 1 to 3 (coarse, fine-and-fit, parallax, fold-refit: a stage it ran stays planned, a stage it dropped
+// stays skipped with its reason). Nothing is estimated or measured: the band, the mapping M0 and its layout stay empty, so the gate
+// measures its own band (no level a given position allows keeps the band before layer 2), and the wide search, the band and the gate
+// are planned again with the time left. The estimate's fields a report does not carry (the diagnostics' coarse shift and global
+// contradictions) are read only by stage 1 and by the gate at G1 and G2, which a position of this condition never draws; a position of
+// another condition (recorded and not used) would let the level fall to G1 or G2, so it is refused here.
+CaptureStages StagesOfRecord(const CaptureRegistrationRequest& r,const CaptureRegistration& prior){
+    CheckCaptureRequest(r);
+    if(!r.confirmed_position)throw std::invalid_argument("a capture from an earlier capture's estimate needs a confirmed position");
+    if(r.condition_sha256.empty() || r.confirmed_position->condition_sha256!=r.condition_sha256)
+        throw std::invalid_argument("a capture from an earlier capture's estimate needs a confirmed position of this condition");
+    TimeBudgetRecord copied;copied.cost_model=r.design.costs;
+    for(const auto stage:{ReviewStage::parallax,ReviewStage::fold_refit,ReviewStage::fine_and_fit,ReviewStage::coarse}){
+        const auto& t=prior.time_budget;
+        const auto skipped=std::find_if(t.skipped.begin(),t.skipped.end(),[stage](const SkippedStage& s){return s.stage==stage;});
+        if(skipped!=t.skipped.end())copied.skipped.push_back(*skipped);
+        else if(std::find(t.planned.begin(),t.planned.end(),stage)!=t.planned.end())copied.planned.push_back(stage);
+        else throw std::invalid_argument("the earlier capture's time plan does not name every stage");
+    }
+    CaptureStages stages{PreparedCaptureRegistration{},StagePlan(r.remaining_ms,r.design.costs,&copied)};
+    auto& out=stages.prepared;
+    auto& c=out.capture;
+    StartCapture(r,out);
+    if(prior.seam_line_lambda && !(*prior.seam_line_lambda==*c.seam_line_lambda))
+        throw std::invalid_argument("the earlier capture's seam line lambda is not this calibration's");
+    c.registration=prior.registration;
+    c.surface=prior.surface;c.surface.applied=false;
+    c.parallax=prior.parallax;
+    c.point_source=prior.point_source;
+    c.coarse_shift=prior.coarse_shift;
+    return stages;
+}
+// Stage 4: the level and its mapping with the cheap check, the position's record and its check, and the band kept for the gate only at a
+// level that placed B by the estimate. The one decision of stage 4, for a capture, a remake and the result screen's preview alike.
+void DecideStageFour(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& out){
+    auto& c=out.capture;
     // 4 The level and its mapping, with the cheap check.
     GeometryLevelInput level;
     level.registration=&c.registration;level.surface=&c.surface;level.parallax=c.parallax.Applied()?&c.parallax:nullptr;level.coarse_shift=c.coarse_shift;
@@ -1932,6 +1989,14 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
     }
     // The band measured with M0 is the band of the chosen mapping only when the level placed B by the estimate (GateSettingsOfLevel).
     if(!GateSettingsOfLevel(c.level.level).keep_band_before_layer_two){out.band.reset();out.layout_before_layer_two.reset();}
+}
+// Stages 4 and 5: the level and its mapping with the cheap check, then the composite. One function for a capture whose stages 1 to 3
+// ran (RunEstimateStages) and for one whose stages 1 to 3 were copied (StagesOfRecord).
+PreparedCaptureRegistration FinishFromStages(const CaptureRegistrationRequest& r,CaptureStages stages){
+    auto& out=stages.prepared;
+    auto& plan=stages.plan;
+    auto& c=out.capture;
+    DecideStageFour(r,out);
     // 5 The composite, with the pair the gate will measure.
     const auto before=plan.Now();
     out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);
@@ -1940,7 +2005,24 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
     if(before)out.milliseconds.composite=*before-*plan.Now();
     c.gate=rg::RegistrationGateResult{};
     c.time_budget=plan.Record();
-    return out;
+    return std::move(out);
+}
+}
+
+PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistrationRequest& r){
+    return FinishFromStages(r,RunEstimateStages(r));
+}
+
+PreparedCaptureRegistration PrepareCaptureRegistrationFromPrior(const CaptureRegistrationRequest& r,const CaptureRegistration& prior){
+    return FinishFromStages(r,StagesOfRecord(r,prior));
+}
+
+PreparedCaptureRegistration PrepareCaptureLevelFromPrior(const CaptureRegistrationRequest& r,const CaptureRegistration& prior){
+    auto stages=StagesOfRecord(r,prior);
+    auto& out=stages.prepared;
+    DecideStageFour(r,out);
+    out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,out.capture.level.mapping,r.estimator.geometry.seam_column);
+    return std::move(out);
 }
 
 std::uint32_t AlignGateOmegaToRows(rg::RegistrationGateLayout& layout,std::uint32_t first_row,std::uint32_t row_step,std::uint32_t row_count,std::uint32_t spacing){

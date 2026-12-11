@@ -13,7 +13,7 @@ using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 // Issue #236: the shutdown-blocked guidance (four paragraphs plus the technical line) is shown in a
-// 760-wide card on the 1920x1080 canvas. This renders the real MainWindow with that card showing and
+// 760-wide card on the canvas (1920x1080 in a 16:9 window; the canvas grows with other shapes). This renders the real MainWindow with that card showing and
 // measures it, for each wording and for the longest technical line the sanitizer allows, so a card
 // that outgrows the canvas or a guidance text that is cut off is caught without a person looking at
 // it. It measures layout only; how a screen reader reads the regions is a separate check.

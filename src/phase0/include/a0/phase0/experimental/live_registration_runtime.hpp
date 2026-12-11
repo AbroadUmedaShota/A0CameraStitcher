@@ -265,6 +265,7 @@ public:
         LiveTrackerDesign design{kLiveTrackerDesignDraft};   // the estimator's connection reads it; the lines of the follow-up and of holding are not used
         a0::m2::experimental::content_registration::PoseParameters base_pose;   // p_b of the condition
         bool live_enabled{false};                                               // the condition has registration.live
+        bool photo_correction_offered{false};                                   // the condition has registration.photo_correction (said by the sentence of an undecided position)
         a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
         std::string condition_sha256;                                           // the file that this session was read from (not empty)
         std::optional<LivePlacementMachine> placement;                          // the machine of the sessions before: P is carried across them
@@ -414,11 +415,13 @@ public:
     }
     // The request of a pair capture: P is frozen (nothing changes it, and no estimate begins) until ApplyCapture or EndCapture. What it is given
     // is P as it is drawn. Refused (nothing changes) unless the screen was drawn with P.
-    LiveCaptureBegin BeginCapture(const std::shared_ptr<const FixedPreviewPlan>& drawn){
+    LiveCaptureBegin BeginCapture(const std::shared_ptr<const FixedPreviewPlan>& drawn,
+        std::optional<std::uint64_t> expected_serial=std::nullopt){
         LiveCaptureBegin begin;
         {
             std::lock_guard lock(mutex_);
-            begin=machine_.BeginCapture(DrawnWithPlacementLocked(drawn));
+            begin=machine_.BeginCapture((!expected_serial || machine_.Serial()==*expected_serial) &&
+                DrawnWithPlacementLocked(drawn));
             PublishStatusLocked();
         }
         std::ostringstream line;line.imbue(std::locale::classic());
@@ -526,6 +529,7 @@ public:
                 // not decided (P stays), as a position that the JPEG could not be made with would show on the screen what the JPEG cannot have.
                 if(!interrupted && outcome.usable && config_.mapping_check)CheckEstimatedPosition(outcome);
                 std::optional<std::string> line;
+                std::optional<std::string> refused;
                 {
                     std::lock_guard lock(mutex_);
                     if(interrupted){machine_.Release(*job);result.accept=LiveAcceptKind::discarded_stale;}
@@ -534,9 +538,12 @@ public:
                         result.accept=accepted==LivePlacementMachine::AcceptKind::pending_draw?LiveAcceptKind::applied:
                             accepted==LivePlacementMachine::AcceptKind::not_decided?LiveAcceptKind::kept_previous:LiveAcceptKind::discarded_stale;
                         line=JobLineLocked(*job,result.accept,outcome);
+                        // #445 (design 7, S1): an estimate the machine did not take says its codes and the source of the position that stays.
+                        if(accepted==LivePlacementMachine::AcceptKind::not_decided)refused=LiveEstimateRefusedLine(outcome.reasons,machine_.Source());
                     }
                 }
                 if(line)Log(*line);   // with no lock held: a log that blocks must not stop Status() or CurrentPlan()
+                if(refused)Log(*refused);
             }
         }
         if(!(stop && stop()))Rebake(result,stop);
@@ -766,7 +773,7 @@ private:
             }
         }else{orientation_b_.reset();orientation_serial_.reset();}
         next.bake_failed=bake_failed_;
-        next.state_text=LivePlacementStateText(view,bake_failed_);
+        next.state_text=LivePlacementStateText(view,bake_failed_,config_.photo_correction_offered);
         next.orientation=LiveOrientationTextsOf(orientation_a_,orientation_b_);
         next.orientation_line=LiveOrientationRowText(next.orientation);
         next.rebakes=rebakes_;next.rebake_failures=rebake_failures_;next.rebakes_dropped=rebakes_dropped_;
@@ -789,4 +796,29 @@ private:
     unsigned hand_checks_running_{};   // hand presses between PrepareHandStep and CommitHandStep
     std::atomic<int> workers_running_{0};
 };
+
+// ---- How a host connects the worker of a session (the same for every host) -------------------------------------------------------------
+// The estimator that the worker of `runtime` runs its jobs with: the plan that it estimates on is the runtime's base plan (the fixed mapping of the
+// frame size, which the host publishes; never the plan baked for P), `entrance` is the estimate itself (given by the host: this header holds no
+// estimate) and `ranges` are what the condition says about the registration (LiveRegistrationRangesOf; without them the estimate answers "not
+// connected"). Throws std::invalid_argument without a runtime or an entrance; a host makes it before its worker exists, so that what it throws is
+// logged and C stays on the fixed mapping.
+[[nodiscard]] inline LiveEstimator MakeRuntimeLiveEstimator(const std::shared_ptr<LiveRegistrationRuntime>& runtime,LiveEstimatorEntrance entrance,
+    std::optional<LiveRegistrationRanges> ranges=std::nullopt){
+    if(!runtime)throw std::invalid_argument("live estimator: no runtime");
+    return MakeLiveEstimator([runtime]{return runtime->BasePlan();},runtime->Design(),std::move(entrance),std::move(ranges));
+}
+// The ranges of the registration of the condition that was read: the condition v3's, or none (a source without a condition v3).
+[[nodiscard]] inline std::optional<LiveRegistrationRanges> LiveRegistrationRangesOfSource(const FixedPreviewSource& source){
+    if(!source.loaded_v3)return std::nullopt;
+    return LiveRegistrationRangesOf(source.loaded_v3->condition.registration);
+}
+
+// The priority that the worker of the live registration (Work: the estimate and the bake) runs at, beside the two camera threads and the loop of C.
+// The one place that every host reads; the host sets it on the worker's thread itself (this header holds no thread priority of the system).
+// as_started: the priority of the thread that started the worker, as the development preview has always run it. below_normal: one step lower, an
+// assumption of the operator app's design for a four-core machine, where the estimate meets the transfers of two cameras; it is decided only after it is
+// seen on the rig.
+enum class LiveWorkerPriority {as_started,below_normal};
+inline constexpr LiveWorkerPriority kLiveRegistrationWorkerPriority=LiveWorkerPriority::as_started;
 }

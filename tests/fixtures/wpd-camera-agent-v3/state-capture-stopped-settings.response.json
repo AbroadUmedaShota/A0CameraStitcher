@@ -31,12 +31,12 @@
       {
         "press": "StopLive",
         "allowed": false,
-        "reason": "ライブは動いていません"
+        "reason": "ライブは止まっています"
       },
       {
         "press": "StepPosition",
         "allowed": false,
-        "reason": "映像を止めている間は動かせません"
+        "reason": "ライブが動いている時だけ、位置を動かせます"
       },
       {
         "press": "CapturePair",
@@ -46,17 +46,79 @@
       {
         "press": "ReturnToAutomatic",
         "allowed": false,
-        "reason": "手で直した位置はありません"
+        "reason": "ライブは動いていません"
       },
       {
         "press": "ReleaseCameraHold",
         "allowed": false,
-        "reason": "止めはありません"
+        "reason": "解く止めがありません"
       },
       {
         "press": "ApproveCaptureSettings",
         "allowed": true,
         "reason": ""
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusNear",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusFar",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
       }
     ],
     "composite": {
@@ -66,7 +128,7 @@
       "rows": [
         {
           "kind": "unconfirmed",
-          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+          "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません"
         },
         {
           "kind": "status",

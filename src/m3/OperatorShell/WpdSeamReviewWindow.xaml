@@ -1,0 +1,137 @@
+<Window x:Class="A0CameraStitcher.M3.OperatorShell.WpdSeamReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:A0CameraStitcher.M3.OperatorShell.Controls"
+        Title="{Binding Title}" Width="1280" Height="820" MinWidth="640" MinHeight="420"
+        WindowStartupLocation="CenterOwner" Background="#202426" Foreground="#F4F4F4"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        AutomationProperties.Name="{Binding Title}">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- The cells of the three crops, shared with the result screen (#446). -->
+                <ResourceDictionary Source="Themes/SeamCrops.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+            <!-- The button of the scale in use is bold. The sentences on the buttons are the Agent's, bound below. -->
+            <Style x:Key="ModeButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="Padding" Value="16,6" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                        <Setter Property="FontWeight" Value="Bold" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock x:Name="SeamReview_Title" Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" />
+            <ItemsControl ItemsSource="{Binding Help}" Margin="0,4,0,0">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+
+        <WrapPanel Grid.Row="1" Margin="0,0,0,2">
+            <Button x:Name="SeamReview_Fit" Content="{Binding Labels.Fit}" Command="{Binding FitCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsFit}"
+                    AutomationProperties.AutomationId="SeamReviewFit" />
+            <Button x:Name="SeamReview_Actual" Content="{Binding Labels.Actual}" Command="{Binding ActualCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsActual}"
+                    AutomationProperties.AutomationId="SeamReviewActual" />
+            <Button x:Name="SeamReview_Twice" Content="{Binding Labels.Twice}" Command="{Binding TwiceCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsTwice}"
+                    AutomationProperties.AutomationId="SeamReviewTwice" />
+            <Button x:Name="SeamReview_ToSeam" Content="{Binding Labels.ToSeam}" Command="{Binding ToSeamCommand}"
+                    Style="{StaticResource ModeButton}"
+                    AutomationProperties.AutomationId="SeamReviewToSeam" />
+            <Button x:Name="SeamReview_SeamLine" Content="{Binding SeamLineLabel}" Command="{Binding ToggleSeamLineCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsSeamLineVisible}"
+                    AutomationProperties.AutomationId="SeamReviewSeamLine" />
+            <Button x:Name="SeamReview_Crops" Content="{Binding CropsLabel}" Command="{Binding ToggleCropsCommand}"
+                    Style="{StaticResource ModeButton}" Tag="{Binding IsCropsShown}"
+                    AutomationProperties.AutomationId="SeamReviewCrops" />
+        </WrapPanel>
+
+        <TextBlock x:Name="SeamReview_Reason" Grid.Row="2" Text="{Binding Reason}" TextWrapping="Wrap" Margin="0,0,0,6"
+                   Foreground="#FFD27F"
+                   Visibility="{Binding HasReason, Converter={StaticResource BoolToVisibility}}" />
+
+        <ItemsControl Grid.Row="3" ItemsSource="{Binding Summary}" Margin="0,0,0,6">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- The picture is drawn once. 100% and 200% are a scale of that one picture; nothing is resampled into a second one. -->
+            <ScrollViewer x:Name="ImageScroll" Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Auto" CanContentScroll="False" Background="#111416"
+                          Focusable="True" SizeChanged="OnViewportChanged"
+                          PreviewMouseLeftButtonDown="OnDragStart" PreviewMouseMove="OnDragMove"
+                          PreviewMouseLeftButtonUp="OnDragEnd" LostMouseCapture="OnDragLost"
+                          AutomationProperties.Name="{Binding Title}">
+                <Grid>
+                    <!-- The scale is on the layer, so the seam line over the picture scales with it and cannot drift from a pixel. -->
+                    <Grid x:Name="SeamReview_PictureLayer" Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Visibility="{Binding IsPictureShown, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.LayoutTransform>
+                            <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
+                        </Grid.LayoutTransform>
+                        <Image x:Name="SeamReview_Picture" Source="{Binding Image}" Stretch="Fill"
+                               UseLayoutRounding="True" SnapsToDevicePixels="True"
+                               RenderOptions.BitmapScalingMode="{Binding ScalingMode}"
+                               AutomationProperties.Name="{Binding Title}" />
+                        <!-- Drawn over the screen only: the picture, the saved file and the export never carry it. -->
+                        <Line x:Name="SeamReview_Line" X1="{Binding SeamLineX}" X2="{Binding SeamLineX}"
+                              Y1="0" Y2="{Binding ImageHeight}" Stroke="#FF00FF" StrokeThickness="{Binding SeamLineThickness}"
+                              HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                              SnapsToDevicePixels="True" UseLayoutRounding="False"
+                              Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
+                    <!-- The cells are the shared ones (Themes/SeamCrops.xaml), as the result screen shows them. -->
+                    <ItemsControl x:Name="SeamReview_Crops_Sheet" ItemsSource="{Binding Crops}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8"
+                                  ItemsPanel="{StaticResource SeamCropRowPanel}" ItemTemplate="{StaticResource SeamCropCellTemplate}"
+                                  Visibility="{Binding IsCropsShown, Converter={StaticResource BoolToVisibility}}" />
+                </Grid>
+            </ScrollViewer>
+
+            <ScrollViewer Grid.Column="1" Width="380" Margin="12,0,0,0" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding HasLines, Converter={StaticResource BoolToVisibility}}">
+                <ItemsControl x:Name="SeamReview_Lines" ItemsSource="{Binding Lines}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" TextWrapping="Wrap" MinHeight="16" Margin="0,0,0,2" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Grid>
+
+        <TextBlock x:Name="SeamReview_Notice" Grid.Row="5" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,10,0,0"
+                   AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+    </Grid>
+</Window>

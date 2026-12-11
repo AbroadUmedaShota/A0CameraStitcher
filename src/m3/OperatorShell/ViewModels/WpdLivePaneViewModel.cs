@@ -52,6 +52,22 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     private int _lastFrameNumber;
     private string _failureText = string.Empty;
 
+    // The AF area move (#351, #426): the Agent's entry for this camera, and the size of the JPEG on screen. Both are dropped together with
+    // the picture. The sentences, the rectangles and whether a click may be sent are the Agent's, as they came; nothing here makes one.
+    private WpdV3AfAreaCamera? _afArea;
+
+    // The focus mark of the body's own report for this camera (the optional answer afAreaMarks), kept only as it came, and the camera's place in
+    // the answer of afArea (hello order; 0 is the camera drawn at the left). Both are dropped with the picture. Nothing here judges the mark.
+    private WpdV3AfAreaMarksCamera? _afMark;
+    private int _afCameraIndex;
+    private int _pictureWidth;
+    private int _pictureHeight;
+
+    // The capture of one camera (#351): the sentence of this camera's button in the Agent's answer, as it came. Empty when the Agent has no
+    // button for this camera. It is not part of the picture, so dropping the picture does not drop it.
+    private string _oneCameraButton = string.Empty;
+    private string _oneCameraReason = string.Empty;
+
     public WpdLivePaneViewModel(string alias, Func<DateTimeOffset> utcNow)
     {
         ArgumentException.ThrowIfNullOrEmpty(alias);
@@ -120,6 +136,155 @@ public sealed class WpdLivePaneViewModel : ObservableObject
 
     public bool IsFooterTextVisible => FooterText.Length > 0;
 
+    // ---- the AF area move (#351, #426) ----
+    // For an Agent without it none of this is set, and the pane is what it was: the plain picture and no line.
+
+    /// <summary>
+    /// True while the Agent has an AF area entry for this camera and a picture of a known size is on screen. The picture is then laid out
+    /// in the pixels of its own JPEG (a grid of that size inside a viewbox), which is what the rectangles and a click are placed in.
+    /// </summary>
+    public bool IsAfPictureActive => _afArea is not null && _image is not null && _pictureWidth > 0 && _pictureHeight > 0;
+
+    /// <summary>The plain picture of the pane, shown whenever the AF picture is not.</summary>
+    public bool IsPlainPictureVisible => !IsAfPictureActive;
+
+    /// <summary>The width of the JPEG on screen, in its own pixels. 0 without a picture.</summary>
+    public int PictureWidth => _pictureWidth;
+
+    /// <summary>The height of the JPEG on screen, in its own pixels. 0 without a picture.</summary>
+    public int PictureHeight => _pictureHeight;
+
+    // The rectangles are in pixels of the Agent's frame; they belong to the picture on screen only when it has the same size. A click is
+    // not held to that: it is sent with the size of the picture that was clicked, and the Agent decides whether it still applies.
+    private bool AfEntryMatchesPicture => IsAfPictureActive && _afArea!.FrameNumber > 0 &&
+        _afArea.FrameWidth == _pictureWidth && _afArea.FrameHeight == _pictureHeight;
+
+    /// <summary>The frame the camera reported, in pixels of the picture, coloured by <see cref="AfReportedStroke"/>. Meaningful only when <see cref="IsAfReportedVisible"/>.</summary>
+    public WpdAfRectView AfReported => AfRectOf(AfEntryMatchesPicture ? _afArea!.Reported : null);
+
+    public bool IsAfReportedVisible => AfEntryMatchesPicture && _afArea!.Reported is not null;
+
+    /// <summary>The place that was asked for (a white dotted frame), in pixels of the picture. Meaningful only when <see cref="IsAfRequestedVisible"/>.</summary>
+    public WpdAfRectView AfRequested => AfRectOf(AfEntryMatchesPicture ? _afArea!.Requested : null);
+
+    public bool IsAfRequestedVisible => AfEntryMatchesPicture && _afArea!.Requested is not null;
+
+    // The mark of the frame on screen: the mark of afAreaMarks, only when it was read from the same frame as the rectangle of afArea (the
+    // frame numbers are the same). A mark of another frame, no mark, or a rectangle that is not drawn gives none, which is the grey.
+    // The three values are copied; nothing here decides whether the camera is in focus.
+    private bool? AfReportedMark =>
+        AfEntryMatchesPicture && _afMark is { } mark && mark.FrameNumber == _afArea!.FrameNumber ? mark.FocusMark : null;
+
+    /// <summary>The colour of the reported frame, from the focus mark of the body's own report: green, red or grey. See <see cref="WpdJoinedAfFrameLook"/>.</summary>
+    public string AfReportedStroke => WpdJoinedAfFrameLook.StrokeOf(AfReportedMark);
+
+    /// <summary>The name of the reported frame for a screen reader, with the focus mark in words and the side of the camera. Empty when no frame is drawn.</summary>
+    public string AfReportedName => IsAfReportedVisible ? WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark) : string.Empty;
+
+    /// <summary>What the colour of the reported frame means, in words. Empty when no frame is drawn.</summary>
+    public string AfReportedHelpText => IsAfReportedVisible ? WpdJoinedAfFrameLook.HelpOf(AfReportedMark) : string.Empty;
+
+    /// <summary>The Agent's sentence of the focus line while the area moves. Empty when it has none.</summary>
+    public string AfLineText => _afArea?.Line ?? string.Empty;
+
+    public bool IsAfLineVisible => AfLineText.Length > 0;
+
+    /// <summary>The Agent's sentence of the state of the AF area. Empty when it has none.</summary>
+    public string AfStatusText => _afArea?.Status ?? string.Empty;
+
+    public bool IsAfStatusVisible => AfStatusText.Length > 0;
+
+    /// <summary>The Agent's reason why a click is not taken now. Empty exactly when the Agent allows a click.</summary>
+    public string AfClickReasonText => _afArea?.ClickReason ?? string.Empty;
+
+    public bool IsAfClickReasonVisible => AfClickReasonText.Length > 0;
+
+    /// <summary>
+    /// True when the Agent allows a click on this camera's picture and a picture is on screen. The picture need not be the size the Agent
+    /// measured: a click on a picture of another size is sent as it is, and the Agent refuses to send it to the body with its own sentence.
+    /// </summary>
+    internal bool HasClickableAfEntry => IsAfPictureActive && _afArea!.FrameNumber > 0 && _afArea.ClickAllowed;
+
+    /// <summary>
+    /// The press of a click at a position of the picture (in JPEG pixels), or null when the Agent does not take a click on this picture or the
+    /// position is outside it. The press is made from the entry that is on the screen, as the Agent's own rule says, with the size of the
+    /// picture on the screen.
+    /// </summary>
+    internal WpdV3AfAreaPress? TryMakeAfPress(double x, double y)
+    {
+        if (!HasClickableAfEntry || WpdAfClickPixel.FromJpegPosition(x, y, _pictureWidth, _pictureHeight) is not { } pixel)
+        {
+            return null;
+        }
+
+        try
+        {
+            return WpdAfAreaPresses.Click(_afArea!, _pictureWidth, _pictureHeight, pixel.X, pixel.Y);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // The checks above are those of the press; this is only the way the press says it again.
+            return null;
+        }
+    }
+
+    /// <summary>True when the press is for the picture that is on screen now and the Agent still takes a click on it.</summary>
+    internal bool CanSendAfPress(WpdV3AfAreaPress press) =>
+        HasClickableAfEntry && press.CameraAlias == Alias && press.FrameWidth == _pictureWidth && press.FrameHeight == _pictureHeight;
+
+    private static WpdAfRectView AfRectOf(WpdV3AfRect? rect) =>
+        rect is null ? default : new WpdAfRectView(rect.X, rect.Y, rect.Width, rect.Height);
+
+    /// <summary>
+    /// Takes the Agent's entry for this camera. It is kept only with a picture on screen; the rectangles are drawn only when the picture is
+    /// the size the Agent measured; a click is taken whatever the size and the Agent judges it.
+    /// </summary>
+    internal void ApplyAfArea(WpdV3AfAreaCamera? entry, int cameraIndex = 0)
+    {
+        _afArea = _image is null ? null : entry;
+        _afCameraIndex = cameraIndex;
+        OnAfAreaChanged();
+    }
+
+    /// <summary>
+    /// Takes the Agent's focus mark for this camera (the entry of <c>afAreaMarks</c>), or none for an Agent without it or an answer that
+    /// has no entry for this camera. It is kept only with a picture on screen, as the entry of <c>afArea</c> is, and it colours the frame
+    /// only while its frame number is the one of that entry.
+    /// </summary>
+    internal void ApplyAfAreaMark(WpdV3AfAreaMarksCamera? mark)
+    {
+        _afMark = _image is null ? null : mark;
+        OnAfAreaChanged();
+    }
+
+    // ---- the capture of one camera (#351) ----
+
+    /// <summary>The Agent's sentence for the button that shoots this camera alone. Empty when there is none.</summary>
+    public string OneCameraButtonText => _oneCameraButton;
+
+    public bool IsOneCameraButtonVisible => _oneCameraButton.Length > 0;
+
+    internal bool HasOneCameraButton => _oneCameraButton.Length > 0;
+
+    /// <summary>Why this camera's button cannot be pressed now, as the stage decided it. Empty when it can be, or when there is no button.</summary>
+    public string OneCameraReason => _oneCameraReason;
+
+    internal void ApplyOneCameraReason(string reason)
+    {
+        if (_oneCameraReason == reason)
+            return;
+        _oneCameraReason = reason;
+        OnPropertyChanged(nameof(OneCameraReason));
+    }
+
+    /// <summary>Takes this camera's button sentence from the Agent's answer; null when the answer has none for this camera.</summary>
+    internal void ApplyOneCameraButton(string? sentence)
+    {
+        _oneCameraButton = sentence ?? string.Empty;
+        OnPropertyChanged(nameof(OneCameraButtonText));
+        OnPropertyChanged(nameof(IsOneCameraButtonVisible));
+    }
+
     /// <summary>What a screen reader says for this pane. Follows the state, so colour and line style are never the only carriers.</summary>
     public string AccessibleName => _state switch
     {
@@ -153,12 +318,17 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         Recompute();
     }
 
-    /// <summary>Stores a frame that passed every check. The state is recomputed from it.</summary>
-    internal void ApplyFrame(ImageSource image, int frameNumber)
+    /// <summary>
+    /// Stores a frame that passed every check. The state is recomputed from it. The size is that of the frame's JPEG, which the check has
+    /// already compared with the JPEG itself; it is 0 where the caller does not use the AF area move.
+    /// </summary>
+    internal void ApplyFrame(ImageSource image, int frameNumber, int width = 0, int height = 0)
     {
         ArgumentNullException.ThrowIfNull(image);
         _image = image;
         _lastFrameNumber = frameNumber;
+        _pictureWidth = width;
+        _pictureHeight = height;
         _lastFrameAtUtc = _utcNow();
         Recompute();
     }
@@ -197,6 +367,10 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         _image = null;
         _lastFrameAtUtc = null;
         _lastFrameNumber = 0;
+        _pictureWidth = 0;
+        _pictureHeight = 0;
+        _afArea = null;
+        _afMark = null;
     }
 
     private void Recompute()
@@ -231,5 +405,27 @@ public sealed class WpdLivePaneViewModel : ObservableObject
         OnPropertyChanged(nameof(IsImageVisible));
         OnPropertyChanged(nameof(IsPlaceholderVisible));
         OnPropertyChanged(nameof(LastFrameAtUtc));
+        OnAfAreaChanged();
+    }
+
+    private void OnAfAreaChanged()
+    {
+        OnPropertyChanged(nameof(IsAfPictureActive));
+        OnPropertyChanged(nameof(IsPlainPictureVisible));
+        OnPropertyChanged(nameof(PictureWidth));
+        OnPropertyChanged(nameof(PictureHeight));
+        OnPropertyChanged(nameof(AfReported));
+        OnPropertyChanged(nameof(IsAfReportedVisible));
+        OnPropertyChanged(nameof(AfReportedStroke));
+        OnPropertyChanged(nameof(AfReportedName));
+        OnPropertyChanged(nameof(AfReportedHelpText));
+        OnPropertyChanged(nameof(AfRequested));
+        OnPropertyChanged(nameof(IsAfRequestedVisible));
+        OnPropertyChanged(nameof(AfLineText));
+        OnPropertyChanged(nameof(IsAfLineVisible));
+        OnPropertyChanged(nameof(AfStatusText));
+        OnPropertyChanged(nameof(IsAfStatusVisible));
+        OnPropertyChanged(nameof(AfClickReasonText));
+        OnPropertyChanged(nameof(IsAfClickReasonVisible));
     }
 }

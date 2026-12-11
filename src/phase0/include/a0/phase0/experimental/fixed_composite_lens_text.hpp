@@ -1,11 +1,23 @@
 #pragma once
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/phase0/experimental/fixed_composite_text.hpp"
+#include "a0/phase0/experimental/seam_view_text.hpp"
 #include <string>
 
 namespace a0::phase0::experimental {
 // The note of a report whose mapping is the profile's (v7, and v8 and v9 which the inspector shows the same way): the manual tools are off.
 inline constexpr const wchar_t* kFixedMappingNoManualTools=L"再Merge・位置/回転/倍率の調整は、この報告では使えません（校正の写像で描いています）";
+// The window of a registered report (v8, v9): a saved JPEG that is looked at, drawn in the profile's own mapping. Its title does not call the
+// report uncalibrated (the preview's heading for a registered capture does not either), does not pass the JPEG, and points to no tool that is
+// off. It names the capture by its pair id. When a position that a person set by hand was given for this condition and the JPEG was made at
+// the condition's own position all the same, the title says that the JPEG did not use it, before the pair id, so that a narrow window shows it.
+// The words are those of seam_view_text.hpp (UTF-8, shared with the operator app), widened here.
+inline std::wstring RegisteredWindowTitle(const std::string& pair_id,bool hand_position_not_used){
+    return WidenUtf8(seam_view_text::WindowTitle(hand_position_not_used))+L" / 組 "+WidenUtf8(pair_id);
+}
+// The two lines under the title of that window: what the window is for, and how to see more of it. Neither names a tool that is off.
+inline std::wstring RegisteredHelpLine(){return WidenUtf8(seam_view_text::kHelpLine);}
+inline std::wstring RegisteredSecondHelpLine(){return WidenUtf8(seam_view_text::kSecondHelpLine);}
 // Display text for the lens-aware fixed composite (#405 W4, report v7). Rounded for reading; the
 // report keeps the full values. Never states a quality pass. The condition is shown as unapproved,
 // and the profile as a calibrated draft, as they are.

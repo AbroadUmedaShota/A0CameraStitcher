@@ -4,6 +4,10 @@
 #include "a0/phase0/experimental/wpd_settings_write.hpp"
 #include "a0/phase0/experimental/d810_settings_write_screen.hpp"
 #include "d810_product_stage.hpp"
+#include "d810_settings_write_test_access.hpp"
+#include "settings_write_window_reference.hpp"
+#include "settings_write_fake_bodies.hpp"
+#include "a0/phase0/experimental/wpd_settings_write_camera_access.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -25,6 +29,7 @@
 
 using namespace a0::phase0::experimental;
 namespace fs = std::filesystem;
+using namespace a0::phase0::experimental::test_fakes; // the bodies, the access and the records (tests/settings_write_fake_bodies.hpp)
 namespace {
 int failures = 0, checks = 0;
 void check(bool value, const char* what = "") {
@@ -37,24 +42,6 @@ void check(bool value, const char* what = "") {
 // A refusal token as text; "(none)" when there is no refusal, so that a missing refusal fails a check instead of
 // reading a null pointer.
 std::string Refusal(const char* token) { return token ? std::string(token) : std::string("(none)"); }
-using Bytes = std::vector<unsigned char>;
-void Put(Bytes& out, std::int64_t value, std::size_t size) {
-    for (std::size_t i = 0; i < size; ++i) out.push_back(static_cast<unsigned char>((static_cast<std::uint64_t>(value) >> (8 * i)) & 0xff));
-}
-std::size_t SizeOfType(unsigned type) { return type == 1 || type == 2 ? 1 : type == 3 || type == 4 ? 2 : 4; }
-Bytes Desc(unsigned code, unsigned type, unsigned get_set, std::int64_t current, unsigned form, const std::vector<std::int64_t>& values) {
-    Bytes out;
-    const auto size = SizeOfType(type);
-    Put(out, code, 2);
-    Put(out, type, 2);
-    Put(out, get_set, 1);
-    Put(out, current, size);
-    Put(out, current, size);
-    Put(out, form, 1);
-    if (form == 2) Put(out, static_cast<std::int64_t>(values.size()), 2);
-    for (const auto value : values) Put(out, value, size);
-    return out;
-}
 bool HasIdentifierShape(const std::string& text) {
     std::string lower = text;
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -63,180 +50,7 @@ bool HasIdentifierShape(const std::string& text) {
         lower.find('{') != std::string::npos || std::regex_search(lower, guid) || lower.find("ctx-") != std::string::npos;
 }
 
-// --- WPD helpers ------------------------------------------------------------------
-WpdValues Reply(bool final_reply = false, DWORD mtp = 0x2001) {
-    WpdValues result;
-    CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&result));
-    result->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, S_OK);
-    if (final_reply) result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE, mtp);
-    return result;
-}
-WpdLiveViewExchange FinalReply(DWORD mtp = 0x2001) { return {S_OK, Reply(true, mtp)}; }
-WpdLiveViewExchange ReadBeginReply(const std::wstring& context, std::size_t total) {
-    auto result = Reply();
-    result->SetStringValue(WPD_PROPERTY_MTP_EXT_TRANSFER_CONTEXT, context.c_str());
-    result->SetUnsignedLargeIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_TOTAL_DATA_SIZE, total);
-    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64);
-    return {S_OK, result};
-}
-WpdLiveViewExchange ChunkReply(const Bytes& bytes) {
-    static unsigned char none = 0;
-    auto result = Reply();
-    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_READ, static_cast<DWORD>(bytes.size()));
-    result->SetBufferValue(WPD_PROPERTY_MTP_EXT_TRANSFER_DATA, bytes.empty() ? &none : const_cast<unsigned char*>(bytes.data()), static_cast<DWORD>(bytes.size()));
-    return {S_OK, result};
-}
-WpdLiveViewExchange WriteBeginReply(const std::wstring& context) {
-    auto result = Reply();
-    result->SetStringValue(WPD_PROPERTY_MTP_EXT_TRANSFER_CONTEXT, context.c_str());
-    return {S_OK, result};
-}
-WpdLiveViewExchange WrittenReply(DWORD count) {
-    auto result = Reply();
-    result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_WRITTEN, count);
-    return {S_OK, result};
-}
-WpdLiveViewExchange CommandFailedReply() {
-    auto result = Reply();
-    result->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, E_FAIL);
-    return {S_OK, result};
-}
 
-// --- A synthetic body that keeps its settings and applies writes -----------------------
-struct Prop {
-    unsigned type{};
-    unsigned get_set{1};
-    std::int64_t current{};
-    unsigned form{2};
-    std::vector<std::int64_t> values;
-};
-struct FakeWriteBody {
-    std::map<std::uint16_t, Prop> props;
-    unsigned live = 0;
-    std::set<std::uint16_t> begin_throw, begin_reject, begin_command_failed, data_throw, data_fail, data_short, end_throw, ignore_write;
-    std::map<std::uint16_t, DWORD> end_reject;
-    std::map<std::uint16_t, std::int64_t> apply_as;
-    std::set<std::uint16_t> unreadable_after_write;
-    std::map<std::uint16_t, int> begins_by_code;
-    // The n-th description read of a code (1-based, every read of the body
-    // counted) answers as a real body did in stage A: the begin succeeds, the
-    // data is 0 bytes, and the END is refused with 0x200A.
-    std::map<std::uint16_t, int> zero_at;
-    std::map<std::uint16_t, int> reads_of;
-    int write_begins = 0, write_datas = 0, write_ends = 0, read_begins = 0, forbidden = 0;
-    std::vector<std::string> trace;
-    std::function<void(const std::string&)> after;
-
-    Bytes DescBytes(std::uint16_t code) const {
-        const auto& p = props.at(code);
-        return Desc(code, p.type, p.get_set, p.current, p.form, p.values);
-    }
-    WpdLiveViewExchange operator()(IPortableDeviceValues* request) {
-        const auto shape = InspectSettingsRequest(request);
-        char text[48];
-        const auto note = [&](const std::string& entry) { trace.push_back(entry); if (after) after(entry); };
-        if (!shape) { ++forbidden; throw std::runtime_error("unreadable request reached the body"); }
-        switch (shape->kind) {
-        case SettingsCommandKind::ExecuteWithoutData:
-            if (shape->opcode != 0x90c8) { ++forbidden; throw std::runtime_error("forbidden operation"); }
-            note("90c8");
-            return FinalReply();
-        case SettingsCommandKind::ExecuteWithDataToRead: {
-            if ((shape->opcode != 0x1014 && shape->opcode != 0x1015) || shape->arguments.size() != 1) { ++forbidden; throw std::runtime_error("forbidden read"); }
-            ++read_begins;
-            const auto code = static_cast<std::uint16_t>(shape->arguments[0]);
-            std::snprintf(text, sizeof text, "%04x(%04x)", static_cast<unsigned>(shape->opcode), static_cast<unsigned>(code));
-            note(text);
-            if (shape->opcode == 0x1015) data_ = Bytes{static_cast<unsigned char>(live)};
-            else {
-                if (!props.count(code) || (unreadable_after_write.count(code) && begins_by_code[code] > 0)) return FinalReply(0x200a);
-                data_ = DescBytes(code);
-                if (zero_at.count(code) && ++reads_of[code] == zero_at[code]) {
-                    data_.clear();
-                    zero_ = true;
-                }
-            }
-            offset_ = 0;
-            writing_ = false;
-            return ReadBeginReply(L"ctx-r" + std::to_wstring(read_begins), data_.size());
-        }
-        case SettingsCommandKind::ExecuteWithDataToWrite: {
-            if (shape->opcode != 0x1016 || shape->arguments.size() != 1) { ++forbidden; throw std::runtime_error("forbidden write operation"); }
-            const auto code = static_cast<std::uint16_t>(shape->arguments[0]);
-            ++write_begins;
-            ++begins_by_code[code];
-            std::snprintf(text, sizeof text, "1016(%04x)", static_cast<unsigned>(code));
-            note(text);
-            current_ = code;
-            pending_.clear();
-            writing_ = true;
-            if (begin_throw.count(code)) throw std::runtime_error("transport failure at write begin");
-            if (begin_reject.count(code)) return FinalReply(0x2002);
-            if (begin_command_failed.count(code)) return CommandFailedReply();
-            return WriteBeginReply(L"ctx-w" + std::to_wstring(write_begins));
-        }
-        case SettingsCommandKind::ReadData: {
-            note("read");
-            DWORD requested{};
-            request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_TRANSFER_NUM_BYTES_TO_READ, &requested);
-            const auto count = std::min<std::size_t>(requested, data_.size() - offset_);
-            Bytes chunk(data_.begin() + static_cast<std::ptrdiff_t>(offset_), data_.begin() + static_cast<std::ptrdiff_t>(offset_ + count));
-            offset_ += count;
-            return ChunkReply(chunk);
-        }
-        case SettingsCommandKind::WriteData: {
-            ++write_datas;
-            note("write_data");
-            const auto data = InspectSettingsWriteData(request);
-            if (data_throw.count(current_)) throw std::runtime_error("transport failure at write data");
-            if (data_fail.count(current_)) return CommandFailedReply();
-            pending_ = data ? data->bytes : Bytes{};
-            return WrittenReply(data_short.count(current_) ? 0 : static_cast<DWORD>(pending_.size()));
-        }
-        case SettingsCommandKind::EndDataTransfer: {
-            note(writing_ ? "write_end" : "end");
-            if (!writing_ && zero_) { zero_ = false; return FinalReply(0x200a); }
-            if (!writing_) return FinalReply();
-            ++write_ends;
-            writing_ = false;
-            if (end_throw.count(current_)) throw std::runtime_error("transport failure at write end");
-            if (end_reject.count(current_)) return FinalReply(end_reject[current_]);
-            auto& prop = props.at(current_);
-            if (!ignore_write.count(current_) && pending_.size() == D810ValueBytes(static_cast<D810ValueType>(prop.type))) {
-                const auto type = static_cast<D810ValueType>(prop.type);
-                prop.current = apply_as.count(current_) ? apply_as[current_] : D810DecodeValue(type, pending_, 0);
-            }
-            return FinalReply();
-        }
-        default: ++forbidden; throw std::runtime_error("other command reached the body");
-        }
-    }
-    std::size_t Count(const std::string& entry) const { return static_cast<std::size_t>(std::count(trace.begin(), trace.end(), entry)); }
-private:
-    Bytes data_, pending_;
-    std::size_t offset_ = 0;
-    std::uint16_t current_ = 0;
-    bool writing_ = false, zero_ = false;
-};
-const std::vector<std::int64_t> kShutters{125, 166, 250, 333, 500, 1000, 1667, 2500, 3333, 5000, 10000, 20000, 0xfffffffdLL, 0xffffffffLL};
-FakeWriteBody Body(std::int64_t shutter, std::int64_t aperture, std::int64_t iso) {
-    FakeWriteBody body;
-    body.props[0x500e] = {4, 1, 1, 2, {1, 2, 3, 4}};
-    body.props[0x500d] = {6, 1, shutter, 2, kShutters};
-    body.props[0x5007] = {4, 1, aperture, 2, {400, 560, 800, 1100, 1600}};
-    body.props[0x500f] = {4, 1, iso, 2, {64, 100, 200, 400}};
-    body.props[0xd054] = {2, 1, 0, 2, {0, 1}};
-    body.props[0x5005] = {4, 1, 2, 2, {2, 4, 5, 6, 7, 0x8010}};
-    body.props[0x500b] = {4, 1, 3, 2, {1, 2, 3, 4}};
-    body.props[0x5010] = {3, 1, 0, 1, {-3000, 3000, 500}};
-    body.props[0xd200] = {2, 1, 1, 2, {1, 2}};
-    body.props[0xd14e] = {2, 1, 0, 2, {0, 1}};
-    return body;
-}
-D810SettingsSnapshot Snapshot(FakeWriteBody& body, const char* alias) {
-    WpdSettingsReadSession session([&](IPortableDeviceValues* request) { return body(request); }, [] { return true; }, [] { return true; });
-    return session.ReadAll(alias, nullptr).readings;
-}
 // The same read as the write path makes (the table's codes only, as ReadCamera does).
 D810SettingsSnapshot WritePathSnapshot(FakeWriteBody& body, const char* alias) {
     WpdSettingsReadSession session([&](IPortableDeviceValues* request) { return body(request); }, [] { return true; }, [] { return true; });
@@ -355,63 +169,6 @@ fs::path NewFolder() {
     return folder;
 }
 
-// The record in memory, for the runs whose subject is not the file (each file
-// append is flushed to the disk, which is slow on a busy machine). The tests
-// about the file use D810SettingsFileJournal.
-class MemoryJournal final: public D810SettingsJournal {
-public:
-    bool Append(const std::string& line) override { text_ += line + "\n"; return true; }
-    D810TextFile Read() const override {
-        D810TextFile file;
-        file.kind = text_.empty() ? D810TextFile::Kind::Absent : D810TextFile::Kind::Read;
-        file.text = text_;
-        return file;
-    }
-private:
-    std::string text_;
-};
-// A journal whose appends start failing after `ok` successful ones.
-class FailingJournal final: public D810SettingsJournal {
-public:
-    FailingJournal(D810SettingsJournal& inner, int ok): inner_(inner), ok_(ok) {}
-    bool Append(const std::string& line) override { return ok_-- > 0 && inner_.Append(line); }
-    D810TextFile Read() const override { return inner_.Read(); }
-private:
-    D810SettingsJournal& inner_;
-    int ok_;
-};
-
-struct FakeAccess final: D810SettingsCameraAccess {
-    FakeWriteBody* bodies[2]{};
-    int open = -1;
-    bool overlap = false;
-    int opens[2]{}, closes[2]{};
-    bool close_ok[2]{true, true};
-    bool open_fail[2]{};
-    std::string model[2]{"D810", "D810"}, firmware[2]{"1.00", "1.00"};
-    // The flag a watchdog of camera i would raise (shared by all its opens here).
-    std::shared_ptr<std::atomic<bool>> cancel[2];
-    // Requests that reached a body after its flag was raised.
-    int after_cancel[2]{};
-    D810OpenedCamera Open(D810Camera camera) override {
-        const auto i = static_cast<int>(camera);
-        if (open != -1) overlap = true;
-        if (open_fail[i]) return {};
-        open = i;
-        ++opens[i];
-        return {[this, i](IPortableDeviceValues* request) {
-                    if (cancel[i] && cancel[i]->load()) ++after_cancel[i];
-                    return (*bodies[i])(request);
-                },
-            model[i], firmware[i], cancel[i]};
-    }
-    bool Close(D810Camera camera) override {
-        const auto i = static_cast<int>(camera);
-        ++closes[i];
-        open = -1;
-        return close_ok[i];
-    }
-};
 
 // A folder with a file journal, two bodies and a controller over a table.
 // Bench(kProduct) builds the controller through the product entry point.
@@ -438,7 +195,7 @@ struct Bench {
         journal = on_disk ? static_cast<D810SettingsJournal*>(&file) : &memory;
         if (journal_ok >= 0) failing = std::make_unique<FailingJournal>(*journal, journal_ok);
         auto& used = failing ? static_cast<D810SettingsJournal&>(*failing) : *journal;
-        controller = product ? std::make_unique<D810SettingsWriteController>(used, owner) : std::make_unique<D810SettingsWriteController>(table, used, owner);
+        controller = product ? std::make_unique<D810SettingsWriteController>(used, owner) : D810SettingsWriteTestAccess::MakeController(table, used, owner);
         access.bodies[0] = &a;
         access.bodies[1] = &b;
         options.may_continue = [this] { return go; };
@@ -449,7 +206,7 @@ struct Bench {
     }
     // A fresh controller over the same folder: what a restart sees.
     D810SettingsWriteController Restarted() {
-        return product ? D810SettingsWriteController(*journal, owner) : D810SettingsWriteController(table, *journal, owner);
+        return product ? D810SettingsWriteController(*journal, owner) : D810SettingsWriteTestAccess::Controller(table, *journal, owner);
     }
     D810PlanResult Copy(const std::optional<std::vector<D810WriteItem>>& only = std::nullopt) {
         return controller->PlanCopy(Snapshot(a, "CAM-A"), Snapshot(b, "CAM-B"), only);
@@ -761,11 +518,12 @@ void ProductTable() {
     bad.rows[3] = bad.rows[2];
     check(D810WriteTableProblem(bad) != nullptr, "duplicate or missing row");
 }
-// The controller's table. Built outside this target (no A0_SETTINGS_WRITE_TEST_TABLES)
-// it has no constructor that takes a table (static_assert in the header) and checks its
-// table against the product rules; that check is D810ControllerTableProblem(table, false).
+// The controller's table. No build has a public constructor that takes a table (static_assert in the
+// header, which holds here too): a table of a test's own goes through D810SettingsWriteTestAccess, and the
+// product entry point checks its table against the product rules; that check is D810ControllerTableProblem(table, false).
 void ControllerTables() {
-    static_assert(kD810ControllerTestTables, "the contract tests build the test-table constructor");
+    static_assert(!std::is_constructible_v<D810SettingsWriteController, const D810WriteTable&, D810SettingsJournal&, D810CameraOwnership&>,
+        "even the contract tests reach a table-taking controller only through the test access");
     check(D810ControllerTableProblem(kD810ProductWriteTable, false) == nullptr && D810ControllerTableProblem(kAdr38Table, false) == nullptr, "product rules: product-shaped tables pass");
     check(std::string(D810ProductTableProblem(kAdr41Table, kD810Adr38RevisionAccepted, false)) == "chosen_values_before_adr0041", "product rules: chosen values refused without the ADR-0041 flag");
     check(std::string(D810ControllerTableProblem(kAdr41Table, false)) == "cam_a_row_not_choosable", "product rules: a table with every row on is refused (CAM-A exposure mode)");
@@ -799,7 +557,7 @@ void ControllerTables() {
         // The table is held by value: a temporary does not dangle.
         MemoryJournal journal;
         D810CameraOwnership owner;
-        D810SettingsWriteController controller(Adr38Table(), journal, owner);
+        auto controller = D810SettingsWriteTestAccess::Controller(Adr38Table(), journal, owner);
         auto overwrite = Adr41Table();
         check(controller.Status().enabled_rows == 5 && D810EnabledRowCount(overwrite) == 16, "the temporary table was copied");
     }
@@ -4589,6 +4347,46 @@ void ScreenPanelPicks() {
     check(screen.PanelCancelAll() == 2 && screen.PanelDirty() == 0 && screen.PanelEntryCount() == 0 && screen.PanelShownValue(D810Camera::B, D810ChoiceItem::Iso) == 100, "panel: cancel drops every pick");
     check(s.bench.Writes() == 0 && s.bench.access.opens[0] == 1 && s.bench.access.opens[1] == 1, "panel: picks and cancels sent nothing and opened nothing");
 }
+// The status line in its two parts: what the line says first and the stop sentence after it (the camera agent carries them in fields of
+// its own, both every time, whatever their length: nothing is chosen between them, cut or reworded).
+std::size_t Utf8Size(const std::wstring& text) {
+    if (text.empty()) return 0;
+    return static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr));
+}
+void ScreenStatusLineParts() {
+    {
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.Status().capture_allowed, "line parts: the panel is open and nothing holds capture");
+        check(!screen.StatusLine().empty() && screen.StatusLineStop().empty() && screen.StatusLineWithoutStop() == screen.StatusLine(), "line parts: no stop sentence, one part");
+        // What a close that gives Live back said: the status line, without the space the window puts before it.
+        D810SettingsPanelLiveHold live;
+        live.stopped_live = true;
+        D810SettingsHostConditions host;
+        host.ready = host.shown = host.live_stopped_and_closed = true;
+        const auto said = live.PressClose(screen, host);
+        check(said.action == D810SettingsPanelLiveHold::CloseAction::RestartLive && !said.said.empty() && said.said == screen.StatusLine() &&
+                said.text == L" " + said.said,
+            "line parts: a restart says what the close said, apart from the space the window adds");
+    }
+    {
+        ScreenBench s(kAdr38Table, true);
+        auto& screen = *s.screen;
+        s.bench.b.apply_as[0x5007] = 1100;
+        check(s.Copy() && s.Confirm() && !screen.Status().capture_allowed, "line parts: a mismatch holds capture");
+        check(screen.StatusLineStop().empty() && screen.StatusLineWithoutStop() == screen.StatusLine(), "line parts: a result line has no stop part");
+        check(OpenPanel(s), "line parts: the panel opens while capture is held");
+        const auto stop = screen.StatusLineStop();
+        check(!stop.empty() && stop == screen.CaptureRefusalText(), "line parts: the stop part is the sentence the capture refusal says");
+        const auto first = screen.StatusLineWithoutStop();
+        check(!first.empty() && first.find(stop) == std::wstring::npos && screen.StatusLine() == first + L" " + stop, "line parts: the line is its two parts with a space between");
+        // The two parts together are the whole line byte for byte (and the space between them): the second is never cut, the first never
+        // left alone, whatever the length of the line.
+        check(Utf8Size(first) + 1U + Utf8Size(stop) == Utf8Size(screen.StatusLine()), "line parts: the two parts leave out nothing of the line");
+        // A line of another event drops the stop part.
+        check(screen.RequestPanelReread(true) && s.WaitIdle() && screen.StatusLineStop().empty(), "line parts: a later line has no stop part");
+    }
+}
 void ScreenPanelDiscards() {
     {
         // A reread with picks up: the count is said, the picks are gone, the model is the new read.
@@ -4679,6 +4477,68 @@ std::size_t LineIndex(const D810WriteScreenView* view, const std::wstring& part)
     return static_cast<std::size_t>(-1);
 }
 // A confirmation of picked values says what the white balance line does not carry over (the line count stays within the window).
+// A camera that cannot be closed after a read ends that read incomplete and holds the screen: Live does not start again and no capture can be
+// taken, whichever read it was. Every result then ends in the same line (the close failure, Live, capture, what to check) and never says that
+// capture is free; the line that the panel read gives about Live when the cameras are fine is not said then. A read that fails for another
+// reason keeps its own lines.
+void ScreenCloseFailsInTheReads() {
+    using Item = D810ChoiceItem;
+    const auto B = D810Camera::B;
+    const std::wstring whole = L"カメラとの接続を閉じられなかったため、ライブは再開できません。撮影もできません。この画面を閉じて、本体・USB接続を確認してください。";
+    const std::wstring live_line = L"ライブは止まっています。「ライブ再開」で再開できます。";
+    const auto says_the_close = [&](const D810SettingsWriteScreen& screen, const std::string& where) {
+        const auto* view = screen.View();
+        check(screen.CloseFailed() && screen.Step() == D810WriteScreenStep::Idle && view && !view->confirmation && !view->lines.empty() &&
+                view->lines.back() == whole && !Shows(view, L"撮影の止めはありません。") && !Shows(view, live_line),
+            (where + ": the result ends in the line of the close failure, and says neither that capture is free nor that Live can be restarted").c_str());
+        check(view && view->lines.size() <= D810WriteViewMaxLines() && screen.StatusLine() == view->title,
+            (where + ": within the window's line limit, the status line is the title").c_str());
+    };
+    {
+        // The read made for "N 件を書き込む…".
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "close fails in the read of the picks: a pick");
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestChosen(true) && s.WaitIdle() && s.bench.Writes() == 0 && !screen.ConfirmationShown() && screen.Status().capture_allowed,
+            "close fails in the read of the picks: no confirmation, nothing written, the record holds no capture stop");
+        check(screen.View() && screen.View()->title.find(L"書く前の読み取りを最後まで終えられませんでした") == 0, "close fails in the read of the picks: the title");
+        says_the_close(screen, "close fails in the read of the picks");
+    }
+    {
+        // The read that opens the panel: the panel does not open. With the cameras fine, the line about Live is said (a read that failed to open
+        // CAM-B is no close failure) and so is the line that capture is free.
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestPanelOpen(true) && s.WaitIdle() && !screen.PanelOpen() && screen.Status().capture_allowed, "close fails in the read of the panel: the panel does not open");
+        check(screen.View() && screen.View()->title.find(L"設定の画面は開きません") != std::wstring::npos, "close fails in the read of the panel: the title");
+        says_the_close(screen, "close fails in the read of the panel");
+        ScreenBench t(kChosenTable);
+        t.bench.access.open_fail[1] = true;
+        check(t.screen->RequestPanelOpen(true) && t.WaitIdle() && !t.screen->PanelOpen() && !t.screen->CloseFailed(), "open fails in the read of the panel: no close failure");
+        check(Shows(t.screen->View(), live_line) && Shows(t.screen->View(), L"撮影の止めはありません。") && !Shows(t.screen->View(), whole),
+            "open fails in the read of the panel: the line about Live and the line that capture is free are said, not the close failure");
+    }
+    {
+        // The read of a copy.
+        ScreenBench s;
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(screen.RequestCopy(true) && s.WaitIdle() && s.bench.Writes() == 0 && screen.Status().capture_allowed, "close fails in the read of a copy: nothing written");
+        check(screen.View() && screen.View()->title.find(L"両台の設定を読めませんでした。何も書いていません。") == 0, "close fails in the read of a copy: the title");
+        says_the_close(screen, "close fails in the read of a copy");
+    }
+    {
+        // The reread.
+        ScreenBench s;
+        auto& screen = *s.screen;
+        s.bench.access.close_ok[1] = false;
+        check(s.Reread() && screen.Status().capture_allowed, "close fails in the reread: the record holds no capture stop");
+        check(screen.View() && screen.View()->title.find(L"読み直しを最後まで終えられませんでした") == 0, "close fails in the reread: the title");
+        says_the_close(screen, "close fails in the reread");
+    }
+}
 void ScreenChosenWhiteBalanceNote() {
     using Item = D810ChoiceItem;
     const auto B = D810Camera::B;
@@ -4705,10 +4565,45 @@ void ScreenChosenFlow() {
         ScreenBench s(kChosenTable);
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200), "chosen: a pick");
+        {
+            // The operator app's offer line: it is led by the way out (the reason of the control that returns to the preparation), with either name
+            // of the close control, exactly when the control that closes the panel is pressable (the control the host reads, shown and enabled);
+            // otherwise it is the plain offer.
+            const std::wstring label = kD810PanelCloseLabel, restart_label = kD810PanelCloseRestartLabel;
+            check(screen.PanelCloseOffered() && D810LeaveHoldText(label) == L"撮影の準備に戻るには、先に「設定の画面を閉じる」を押してください。" &&
+                    D810LeaveHoldText(restart_label) == L"撮影の準備に戻るには、先に「閉じてライブに戻る」を押してください。",
+                "leave hold: the sentence names the close control");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), true, label) == D810LeaveHoldText(label) + L" " + screen.OfferText(true) &&
+                    D810OfferWithLeaveHold(screen.OfferText(false), true, restart_label) == D810LeaveHoldText(restart_label) + L" " + screen.OfferText(false),
+                "leave hold: the offer is led by the way out when the control that closes the panel is pressable");
+            check(D810OfferWithLeaveHold(screen.OfferText(true), false, label) == screen.OfferText(true),
+                "leave hold: the offer stays plain when the control is not pressable, whatever the screen itself would do");
+            // The control as the host reads it: shown and enabled with the host showing the controls; not shown when it does not (the host cannot
+            // read the state of Live), so that no sentence names a control that is not there.
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto shown_controls = D810SettingsControls(screen, hold, host, true);
+            check(shown_controls.panel_close.Pressable() && shown_controls.panel_close_label == label,
+                "leave hold: the close control stands and can be pressed while the panel stands idle and the host shows the controls");
+            host.shown = false;
+            const auto hidden_controls = D810SettingsControls(screen, hold, host, true);
+            check(screen.PanelCloseOffered() && !hidden_controls.panel_close.shown && !hidden_controls.panel_close.Pressable(),
+                "leave hold: with the host not showing the controls the panel could be closed by the screen, but the control is not pressable");
+        }
         check(!screen.ChosenOffered(false) && screen.ChosenOffered(true) && screen.ChosenOfferText(true).find(L"1 件を書き込む…") != std::wstring::npos, "chosen: offered when ready, and the text says what it does");
         const int opens_a = s.bench.access.opens[0];
         check(screen.RequestChosen(true) && screen.Busy() && !screen.ChosenOffered(true) && !screen.PanelEditable(), "chosen: the read runs");
         check(screen.OfferText(true).find(L"もう一度読んでいます") != std::wstring::npos, "chosen: the offer says it reads again");
+        {
+            D810SettingsPanelLiveHold hold;
+            D810SettingsHostConditions host;
+            host.ready = host.shown = host.live_stopped_and_closed = true;
+            const auto running = D810SettingsControls(screen, hold, host, true);
+            check(!screen.PanelCloseOffered() && !running.panel_close.Pressable() &&
+                    D810OfferWithLeaveHold(screen.OfferText(true), running.panel_close.Pressable(), running.panel_close_label) == screen.OfferText(true),
+                "leave hold: a running read keeps the plain offer");
+        }
         check(s.WaitIdle() && screen.Step() == D810WriteScreenStep::Confirming && screen.ConfirmationShown(), "chosen: the confirmation is up");
         check(s.bench.access.opens[0] == opens_a + 1 && s.bench.Writes() == 0 && !s.bench.access.overlap && screen.Status().plan_pending && !screen.Status().plan_confirmed, "chosen: a new read, nothing written, not confirmed");
         const auto* view = screen.View();
@@ -4728,6 +4623,25 @@ void ScreenChosenFlow() {
         const bool logged = std::any_of(s.log.begin(), s.log.end(), [](const auto& line) { return line.find("settings_write_ui_chosen_requested=1 changes=1") != std::string::npos; });
         check(logged && std::none_of(s.log.begin(), s.log.end(), [](const auto& line) { return HasIdentifierShape(line); }), "chosen: logged without identifiers");
         check(screen.RequestPanelReread(true) && s.WaitIdle() && !screen.PanelStale() && screen.Panel()->At(B, Item::Iso).current == 200, "chosen: a reread shows the written value");
+    }
+    {
+        // CAM-B cannot be closed after the read that the run makes before it sends: nothing is sent, and the result names the close failure and
+        // what follows (Live and capture do not come back; look at the body and the USB connection), as stage A does.
+        ScreenBench s(kChosenTable);
+        auto& screen = *s.screen;
+        check(OpenPanel(s) && screen.PanelPick(B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && screen.ConfirmationShown(), "close fails before the write: the confirmation is up");
+        s.bench.access.close_ok[1] = false;
+        check(s.Confirm() && screen.Step() == D810WriteScreenStep::Idle && s.bench.Writes() == 0 && screen.CloseFailed() && screen.Status().capture_allowed,
+            "close fails before the write: nothing was written, the screen holds, the record holds no capture stop");
+        const auto* view = screen.View();
+        const std::wstring closed_text = L"カメラとの接続を閉じられなかったため、ライブは再開できません";
+        check(view && !view->confirmation && view->title.find(L"何も書いていません") == 0 && view->title.find(closed_text) != std::wstring::npos,
+            "close fails before the write: the title says nothing was written, the close failure and that Live does not come back");
+        check(view && screen.StatusLine() == view->title, "close fails before the write: the status line (the Agent's notice) is the title");
+        check(Shows(view, L"止めた理由: ") && Shows(view, L"再送も、前の値への書き戻しもしていません。") &&
+                Shows(view, L"撮影もできません。この画面を閉じて、本体・USB接続を確認してください。") && !Shows(view, L"撮影の止めはありません。"),
+            "close fails before the write: the lines say the reason, no resend, that capture does not come back and what to check, and not that capture is free");
+        check(view && view->lines.size() <= D810WriteViewMaxLines(), "close fails before the write: within the window's line limit");
     }
     {
         // Both cameras: the rows follow the steps (CAM-B's shutter speed first, then CAM-A's ISO), the writes go B then A.
@@ -5196,6 +5110,13 @@ void ScreenCancelAndStop() {
         }
         check(s.screen->Busy() && !s.screen->AdmitCapture() && !s.screen->CopyOffered(true) && !s.screen->RereadOffered(true), "screen: busy: nothing else");
         check(!s.screen->CaptureRefusalText().empty(), "screen: busy: the capture refusal says why");
+        {
+            // The press rows that are not a capture say a sentence of their own: the capture refusal speaks of capture only.
+            const auto others = s.screen->BusyPressRefusalText();
+            check(!others.empty() && others != s.screen->CaptureRefusalText() && others.find(L"ほかの操作はできません") != std::wstring::npos &&
+                    others.find(L"撮影") == std::wstring::npos && others.find(L"CAM-") == std::wstring::npos,
+                "screen: busy: the other presses say that nothing else can be done, without naming capture or a camera");
+        }
         s.screen->Stop();
         {
             std::lock_guard lock(mutex);
@@ -5437,6 +5358,633 @@ void OwnershipIsCompareAndSwap() {
     check(owner.Release(D810CameraUse::Settings) && owner.Current() == D810CameraUse::None, "released");
     check(!owner.TryAcquire(D810CameraUse::None), "None is not an owner");
 }
+// --- The decisions that moved out of the preview window (#416, S1) ---------------------------------------------------
+// Each shared function is put beside the window's code as it stood before the move (settings_write_window_reference.hpp)
+// and must give the same answer and the same words, over every combination of the window's booleans and over screens in
+// each step the panel can be in.
+namespace ref = settings_write_window_reference;
+// An access whose Open waits until released (at most 20 s): a screen whose worker has not ended. Opens nothing.
+struct HeldAccess final: D810SettingsCameraAccess {
+    explicit HeldAccess(std::shared_ptr<std::atomic<bool>> release): release_(std::move(release)) {}
+    D810OpenedCamera Open(D810Camera) override {
+        for (int i = 0; i < 4000 && !release_->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return {};
+    }
+    bool Close(D810Camera) override { return true; }
+private:
+    std::shared_ptr<std::atomic<bool>> release_;
+};
+// The screens the sweeps are run over, each in one step of the panel (named for the failure message).
+struct ScreenState {
+    const char* name;
+    std::function<void(ScreenBench&)> make;
+    D810WriteTable table = kChosenTable;
+    bool on_disk = false;
+};
+std::vector<ScreenState> WindowScreenStates() {
+    using Item = D810ChoiceItem;
+    std::vector<ScreenState> states;
+    states.push_back({"idle, no panel", [](ScreenBench&) {}});
+    states.push_back({"panel open, no pick", [](ScreenBench& s) { check(OpenPanel(s), "moved: open"); }});
+    states.push_back({"panel open, picks", [](ScreenBench& s) {
+        check(OpenPanel(s) && s.screen->PanelPick(D810Camera::B, Item::Iso, 200) && s.screen->PanelPickSameAsA(Item::Aperture), "moved: picks");
+    }});
+    states.push_back({"panel open, old values after a run", [](ScreenBench& s) {
+        check(OpenPanel(s) && s.screen->PanelPick(D810Camera::B, Item::Iso, 200) && s.screen->RequestChosen(true) && s.WaitIdle() && s.Confirm() && s.screen->PanelStale(), "moved: stale");
+    }});
+    states.push_back({"panel open, a reread that did not finish", [](ScreenBench& s) {
+        check(OpenPanel(s), "moved: open before the failed reread");
+        s.bench.access.open_fail[0] = true;
+        check(s.screen->RequestPanelReread(true) && s.WaitIdle() && s.screen->PanelOpen() && !s.screen->PanelCamerasWereFine(), "moved: cameras not as read");
+        s.bench.access.open_fail[0] = false;
+    }});
+    states.push_back({"confirming a copy", [](ScreenBench& s) { check(s.Copy() && s.screen->ConfirmationShown(), "moved: copy confirmation"); }, kAdr38Table});
+    states.push_back({"confirming picks", [](ScreenBench& s) {
+        check(OpenPanel(s) && s.screen->PanelPick(D810Camera::B, Item::Iso, 200) && s.screen->RequestChosen(true) && s.WaitIdle() && s.screen->ConfirmationShown(), "moved: chosen confirmation");
+    }});
+    states.push_back({"capture held, panel open", [](ScreenBench& s) {
+        s.bench.b.apply_as[0x5007] = 1100;
+        check(s.Copy() && s.Confirm() && !s.screen->Status().capture_allowed, "moved: mismatch");
+        check(OpenPanel(s), "moved: open while capture is held");
+    }, kAdr38Table, true});
+    return states;
+}
+void Compare(const D810SettingsControlStates& shared, const D810SettingsControlStates& before, const std::string& what) {
+    check(shared == before, ("moved controls: " + what).c_str());
+}
+// The 23 controls, Live stop/restart decisions, the open press and the pending tick over every window state.
+void WindowDecisionsSweep(D810SettingsWriteScreen& screen, const std::string& name) {
+    std::size_t differences = 0, swept = 0;
+    const auto now = std::chrono::steady_clock::now();
+    for (unsigned bits = 0; bits < (1U << ref::kWindowStateBits); ++bits) {
+        const auto window = ref::WindowState(bits);
+        const auto host = ref::HostOf(window);
+        D810SettingsPanelLiveHold hold;
+        hold.open_pending = window.settings_panel_open_pending;
+        hold.stopped_live = window.settings_panel_stopped_live;
+        for (const bool drawn : {false, true}) {
+            ++swept;
+            if (D810SettingsControls(screen, hold, host, drawn) != ref::ButtonStates(window, screen, drawn)) ++differences;
+        }
+        std::array<std::array<bool, kD810ChoiceItemCount>, 2> broken{};
+        broken[bits % 2][bits % kD810ChoiceItemCount] = true;
+        if (D810SettingsControls(screen, hold, host, true, broken) != ref::ButtonStates(window, screen, true, broken)) ++differences;
+        if (hold.MayStopLive(screen, host) != ref::SettingsPanelMayStopLive(window, screen)) ++differences;
+        if (hold.WillRestartLive(screen, host) != ref::SettingsPanelWillRestartLive(window, screen)) ++differences;
+        // The open press, with the stop taken or not.
+        for (const bool taken : {false, true}) {
+            auto before = window;
+            auto shared_hold = hold;
+            const auto old = ref::PressOpen(before, screen, taken, now);
+            const auto press = shared_hold.PressOpen(screen, host);
+            std::wstring added;
+            std::vector<std::string> log;
+            if (press.action == D810SettingsPanelLiveHold::OpenAction::StopLive && taken) {
+                shared_hold.LiveStopTaken(now);
+                added = D810SettingsPanelLiveHold::kLiveStopNotice;
+                log.push_back(D810SettingsPanelLiveHold::kLiveStopLog);
+            }
+            const bool same_kind = (old.kind == ref::OpenOutcome::ReadNow) == (press.action == D810SettingsPanelLiveHold::OpenAction::ReadNow) &&
+                (old.kind == ref::OpenOutcome::StopLive) == (press.action == D810SettingsPanelLiveHold::OpenAction::StopLive);
+            const bool same_text = press.action == D810SettingsPanelLiveHold::OpenAction::Refused ? press.text == old.status : press.text.empty() && old.status.empty();
+            if (!same_kind || !same_text || added != old.status_added || log != old.log || shared_hold.open_pending != before.settings_panel_open_pending ||
+                shared_hold.stopped_live != before.settings_panel_stopped_live || shared_hold.auto_stops != before.settings_panel_auto_stops ||
+                (taken && shared_hold.pending_since != before.settings_panel_pending_since))
+                ++differences;
+        }
+        // The pending tick within the limit and past it, then the line after it.
+        for (const auto waited : {std::chrono::seconds(1), std::chrono::seconds(30), std::chrono::seconds(31)}) {
+            auto before = window;
+            before.settings_panel_pending_since = now - waited;
+            auto shared_hold = hold;
+            shared_hold.pending_since = now - waited;
+            const auto old = ref::PendingTick(before, screen, now);
+            const auto tick = shared_hold.PendingTick(screen, host, now);
+            const bool same_kind = static_cast<int>(old.kind) == static_cast<int>(tick.step);
+            const std::vector<std::string> log = tick.log.empty() ? std::vector<std::string>{} : std::vector<std::string>{tick.log};
+            ref::SettleAfterTick(before, screen);
+            shared_hold.Settle(screen);
+            if (!same_kind || tick.text != old.status || log != old.log || shared_hold.open_pending != before.settings_panel_open_pending ||
+                shared_hold.stopped_live != before.settings_panel_stopped_live)
+                ++differences;
+        }
+    }
+    check(swept == 2U * (1U << ref::kWindowStateBits), "moved: every window state was swept");
+    check(differences == 0, ("moved: the shared decisions answer as the window did (" + name + ", " + std::to_string(differences) + " differences)").c_str());
+}
+void WindowDecisionsMoved() {
+    for (const auto& state : WindowScreenStates()) {
+        ScreenBench s(state.table, state.on_disk);
+        state.make(s);
+        WindowDecisionsSweep(*s.screen, state.name);
+    }
+    {
+        // A screen whose worker has not ended: every control that needs the screen idle is held.
+        ScreenBench s(kChosenTable);
+        auto release = std::make_shared<std::atomic<bool>>(false);
+        D810SettingsWriteScreen::Options options;
+        options.now = [] { return std::string("2000-01-01T00:00:00Z"); };
+        s.screen = std::make_unique<D810SettingsWriteScreen>(*s.bench.controller, [release] { return std::make_unique<HeldAccess>(release); }, options);
+        check(s.screen->RequestPanelOpen(true) && s.screen->Busy(), "moved: a read that has not ended");
+        WindowDecisionsSweep(*s.screen, "busy");
+        release->store(true);
+        check(s.WaitIdle(), "moved: the held read ended");
+    }
+    check(D810SettingsControlStates::kCount == 23, "moved: 23 controls");
+}
+// The close press changes the screen (the panel closes), so each window state gets a screen of its own. The booleans the close
+// reads: closing, capture_restart_blocked, settings_close_failed, the stage A read, LiveStoppedAndClosed and whether the panel
+// stopped Live (64 states), over panels whose last camera operation ended or not and with capture held or not.
+void PanelCloseMoved() {
+    const unsigned close_bits[] = {1, 4, 5, 8, 9, 12};
+    std::size_t differences = 0, closed = 0, restarts = 0;
+    for (const char* which : {"panel open, picks", "panel open, a reread that did not finish", "capture held, panel open", "panel open, no pick"}) {
+        ScreenState state;
+        for (const auto& candidate : WindowScreenStates())
+            if (std::string(candidate.name) == which) state = candidate;
+        for (unsigned combo = 0; combo < 64; ++combo) {
+            unsigned bits = 1U << 0; // the preview is joined (the panel stands where Live was)
+            for (unsigned k = 0; k < 6; ++k)
+                if ((combo >> k) & 1U) bits |= 1U << close_bits[k];
+            const auto window = ref::WindowState(bits);
+            ScreenBench old_bench(state.table, state.on_disk), shared_bench(state.table, state.on_disk);
+            state.make(old_bench);
+            state.make(shared_bench);
+            auto before = window;
+            D810SettingsPanelLiveHold hold;
+            hold.open_pending = window.settings_panel_open_pending;
+            hold.stopped_live = window.settings_panel_stopped_live;
+            const auto old = ref::PressClose(before, *old_bench.screen);
+            const auto press = hold.PressClose(*shared_bench.screen, ref::HostOf(window));
+            const bool offered = press.action != D810SettingsPanelLiveHold::CloseAction::NotOffered;
+            const bool restart = press.action == D810SettingsPanelLiveHold::CloseAction::RestartLive;
+            const std::vector<std::string> log = press.log.empty() ? std::vector<std::string>{} : std::vector<std::string>{press.log};
+            const bool same = offered == old.offered && restart == old.restart && log == old.log &&
+                (restart ? press.text == old.status_added && old.status.empty() : (offered ? press.text == old.status : press.text.empty())) &&
+                hold.open_pending == before.settings_panel_open_pending && hold.stopped_live == before.settings_panel_stopped_live &&
+                hold.auto_restarts == before.settings_panel_auto_restarts && shared_bench.screen->PanelOpen() == old_bench.screen->PanelOpen() &&
+                shared_bench.screen->StatusLine() == old_bench.screen->StatusLine();
+            differences += !same;
+            closed += offered;
+            restarts += restart;
+        }
+    }
+    check(differences == 0, ("moved close: the shared close answers as the window did (" + std::to_string(differences) + " differences)").c_str());
+    check(closed == 4 * 64 && restarts > 0 && restarts < closed, "moved close: every panel closed, some restarted Live and some did not");
+}
+// The entries of a drop-down and the entry it shows, against RebuildSettingsPanelCombos and SyncSettingsPanelSelection.
+void DropDownEntriesMoved() {
+    using Item = D810ChoiceItem;
+    std::size_t cells = 0, differences = 0;
+    const auto compare_cell = [&](const D810PanelCell& cell) {
+        const auto entries = D810PanelCellEntries(cell);
+        const auto old = ref::ComboEntries(cell);
+        bool same = entries.size() == old.size();
+        for (std::size_t k = 0; same && k < entries.size(); ++k)
+            same = entries[k].label == old[k].first && entries[k].value == old[k].second && D810PanelEntryValue(entries, k) == old[k].second;
+        same = same && !D810PanelEntryValue(entries, entries.size()) && !D810PanelEntryValue(entries, ~std::size_t{});
+        differences += !same;
+        ++cells;
+    };
+    {
+        // Cells the reads make: one camera with a white balance it cannot set back (Preset), and the picks on top.
+        ScreenBench s(kChosenTable);
+        s.bench.b.props[0x5005].current = 0x8013;
+        check(OpenPanel(s) && s.screen->PanelPick(D810Camera::A, Item::Iso, 200) && s.screen->PanelPickSameAsA(Item::Iso), "entries: open and picks");
+        bool preset_seen = false;
+        for (const auto camera : {D810Camera::A, D810Camera::B})
+            for (const auto item : kD810ChoiceItems) {
+                const auto& cell = s.screen->Panel()->At(camera, item);
+                compare_cell(cell);
+                preset_seen = preset_seen || (cell.readable && !cell.current_choosable);
+                const auto entries = D810PanelEntriesOf(*s.screen, camera, item);
+                const auto shown = s.screen->PanelShownValue(camera, item);
+                if (D810PanelShownEntryOf(*s.screen, camera, item) != ref::SelectedEntry(D810PanelEntryValues(entries), shown)) ++differences;
+            }
+        check(preset_seen, "entries: a cell whose value now cannot be picked was compared");
+        // A pick by entry is the pick of the value behind it; an entry that only stands for a value is refused.
+        const auto entries = D810PanelEntriesOf(*s.screen, D810Camera::B, Item::Aperture);
+        std::size_t pickable = 0;
+        for (std::size_t k = 0; k < entries.size(); ++k) {
+            const auto dirty_before = s.screen->PanelDirty();
+            const bool picked = D810PanelPickEntry(*s.screen, D810Camera::B, Item::Aperture, k);
+            check(picked == entries[k].value.has_value(), "entries: a pick by entry is taken exactly for an entry with a value");
+            if (picked) {
+                ++pickable;
+                check(s.screen->PanelShownValue(D810Camera::B, Item::Aperture) == entries[k].value, "entries: the pick by entry shows the value behind it");
+            } else
+                check(s.screen->PanelDirty() == dirty_before, "entries: a refused pick changes nothing");
+        }
+        check(pickable > 1 && !D810PanelPickEntry(*s.screen, D810Camera::B, Item::Aperture, entries.size()), "entries: an index outside the list is refused");
+        check(D810PanelEntriesOf(*s.screen, D810Camera::B, Item::WhiteBalance).front().label.find(L"このアプリでは選べません") != std::wstring::npos, "entries: the Preset stands first, without a value");
+        s.screen->ClosePanel();
+        check(D810PanelEntriesOf(*s.screen, D810Camera::B, Item::Iso).empty() && D810PanelShownEntryOf(*s.screen, D810Camera::B, Item::Iso) == -1 &&
+                !D810PanelPickEntry(*s.screen, D810Camera::B, Item::Iso, 0),
+            "entries: no panel, no entries");
+    }
+    {
+        // Cells made by hand: unreadable, and a value now that cannot be picked with no option at all.
+        D810PanelCell unreadable;
+        compare_cell(unreadable);
+        check(D810PanelCellEntries(unreadable) == std::vector<D810PanelEntry>{{L"読めません", std::nullopt}}, "entries: an unreadable cell");
+        D810PanelCell lone;
+        lone.readable = true;
+        lone.current_text = "プリセット（このアプリでは選べません）";
+        compare_cell(lone);
+    }
+    // The entry shown, over every list of up to four entries of {no value, 1, 2} and every shown value.
+    std::size_t lists = 0;
+    const std::optional<std::int64_t> parts[] = {std::nullopt, 1, 2};
+    for (std::size_t length = 0; length <= 4; ++length) {
+        std::size_t combos = 1;
+        for (std::size_t k = 0; k < length; ++k) combos *= 3;
+        for (std::size_t code = 0; code < combos; ++code) {
+            std::vector<std::optional<std::int64_t>> values;
+            for (std::size_t k = 0, rest = code; k < length; ++k, rest /= 3) values.push_back(parts[rest % 3]);
+            for (const std::optional<std::int64_t> shown : {std::optional<std::int64_t>{}, std::optional<std::int64_t>{1}, std::optional<std::int64_t>{2}, std::optional<std::int64_t>{3}}) {
+                ++lists;
+                if (D810PanelShownEntry(values, shown) != ref::SelectedEntry(values, shown)) ++differences;
+            }
+        }
+    }
+    check(cells > 10 && lists == 4 * (1 + 3 + 9 + 27 + 81), "entries: the cells and the lists were compared");
+    check(differences == 0, ("entries: the shared entries answer as the window did (" + std::to_string(differences) + " differences)").c_str());
+}
+// The lines after a press, the log lines of a pick, the names and the words of the panel.
+void PressLinesMoved() {
+    using Item = D810ChoiceItem;
+    {
+        ScreenBench s(kChosenTable);
+        check(OpenPanel(s), "lines: open");
+        check(D810PanelCancelText(0, *s.screen) == ref::CancelLine(0, *s.screen), "lines: nothing cancelled");
+        for (std::size_t dropped = 1; dropped <= 10; ++dropped) check(D810PanelCancelText(dropped, *s.screen) == ref::CancelLine(dropped, *s.screen), "lines: cancelled");
+        check(D810PanelCancelText(2, *s.screen) == L"変更予定 2 件を取り消しました。何も書いていません。", "lines: the cancel line");
+        for (const bool ready : {false, true}) check(D810StatusOrOfferText(*s.screen, ready) == ref::StatusOrOffer(*s.screen, ready), "lines: status or offer (panel)");
+        check(s.screen->PanelPick(D810Camera::B, Item::Iso, 200) && s.screen->RequestChosen(true) && s.WaitIdle() && s.screen->ConfirmationShown(), "lines: chosen confirmation");
+        check(s.screen->ConfirmShownPlan(true), "lines: chosen run started");
+        for (const bool ready : {false, true}) check(D810ConfirmStartedText(*s.screen, ready) == ref::ConfirmStartedLine(*s.screen, ready), "lines: a chosen run");
+        check(s.WaitIdle(), "lines: chosen run ended");
+    }
+    {
+        ScreenBench s(kAdr38Table);
+        for (const bool ready : {false, true}) check(D810StatusOrOfferText(*s.screen, ready) == ref::StatusOrOffer(*s.screen, ready), "lines: status or offer (no event)");
+        check(s.Copy() && s.screen->ConfirmShownPlan(true), "lines: copy run started");
+        for (const bool ready : {false, true}) check(D810ConfirmStartedText(*s.screen, ready) == ref::ConfirmStartedLine(*s.screen, ready), "lines: a copy run");
+        check(D810ConfirmStartedText(*s.screen, true) == L"CAM-B に書いています（項目ごとに1回だけ）…", "lines: the copy run line");
+        check(s.WaitIdle(), "lines: copy run ended");
+        for (const bool ready : {false, true}) check(D810StatusOrOfferText(*s.screen, ready) == ref::StatusOrOffer(*s.screen, ready), "lines: status or offer (after a run)");
+    }
+    for (int camera = 0; camera < 2; ++camera)
+        for (int item = 0; item < static_cast<int>(kD810ChoiceItemCount); ++item)
+            for (const bool accepted : {false, true}) {
+                check(D810PanelPickLog(camera == 0 ? D810Camera::A : D810Camera::B, static_cast<Item>(item), accepted) == ref::PickLog(camera, item, accepted), "lines: the pick log");
+                if (camera == 0) check(D810PanelSameAsALog(static_cast<Item>(item), accepted) == ref::SameAsALog(static_cast<Item>(item), accepted), "lines: the same-as-A log");
+            }
+    // The names the window gave its controls and the words it drew, character for character.
+    check(std::wstring(kD810CopyButtonLabel) == L"A の設定を B に写す" && std::wstring(kD810ConfirmButtonLabel) == L"書き込む（1回だけ）" &&
+            std::wstring(kD810DiscardButtonLabel) == L"やめる" && std::wstring(kD810RereadButtonLabel) == L"設定を読み直す",
+        "lines: the copy row's names");
+    check(std::wstring(kD810PanelOpenLabel) == L"カメラの設定" && std::wstring(kD810PanelCloseLabel) == L"設定の画面を閉じる" &&
+            std::wstring(kD810PanelCloseRestartLabel) == L"閉じてライブに戻る" && std::wstring(kD810PanelCancelLabel) == L"変更を取り消す" &&
+            std::wstring(kD810PanelSameAsALabel) == L"A と同じにする" && D810PanelWriteLabel(0) == L"0 件を書き込む…" && D810PanelWriteLabel(12) == L"12 件を書き込む…",
+        "lines: the panel's names");
+    check(std::wstring(kD810PanelTitle) == L"カメラの設定（ライブは止めています。値を選んだだけでは、カメラには何も送りません）" &&
+            std::wstring(kD810PanelHeaders[0]) == L"項目" && std::wstring(kD810PanelHeaders[1]) == L"CAM-A（左・基準）" && std::wstring(kD810PanelHeaders[2]) == L"差" &&
+            std::wstring(kD810PanelHeaders[3]) == L"CAM-B（右）" && std::wstring(kD810PanelHeaders[4]) == L"B を A に揃える" && std::wstring(kD810PanelReadOnlySuffix) == L"（読むだけ）",
+        "lines: the panel's title, heads and read-only mark");
+}
+// The words of a closing window that waits for a write, over runs of ticks with the worker busy or not.
+void CloseWaitMoved() {
+    std::size_t differences = 0, stuck = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (const auto limit : {std::chrono::milliseconds(1), std::chrono::milliseconds(150000), std::chrono::milliseconds(2500)}) {
+        for (unsigned pattern = 0; pattern < 64; ++pattern) {
+            ref::WaitBefore before;
+            before.stuck_limit = limit;
+            D810SettingsCloseWait shared;
+            shared.stuck_limit = limit;
+            for (unsigned tick = 0; tick < 12; ++tick) {
+                const bool busy = ((pattern >> (tick % 6)) & 1U) != 0;
+                const auto now = start + std::chrono::milliseconds(1000) * tick;
+                const auto old = ref::HoldsWindow(before, busy, now);
+                const auto step = shared.Hold(busy, now);
+                const std::vector<std::string> log = step.log.empty() ? std::vector<std::string>{} : std::vector<std::string>{step.log};
+                const bool said = step.notice != D810SettingsCloseWait::Notice::None;
+                if (step.holds != old.holds || step.status != old.status || step.title != old.title || log != old.log || said != !old.status.empty() ||
+                    shared.wait_shown != before.wait_shown || shared.stuck_shown != before.stuck_shown || shared.stuck_notices != before.stuck_notices ||
+                    shared.wait_since != before.wait_since)
+                    ++differences;
+                stuck += step.notice == D810SettingsCloseWait::Notice::Stuck;
+            }
+        }
+    }
+    check(D810SettingsCloseWait{}.stuck_limit == std::chrono::milliseconds(150000) && D810SettingsCloseWait{}.stuck_limit > kD810LongPlanDeadline + std::chrono::seconds(12),
+        "close wait: the limit is the window's, longer than the longest write and the watchdog");
+    check(stuck > 0, "close wait: the stuck notice was reached");
+    check(differences == 0, ("close wait: the shared wait answers as the window did (" + std::to_string(differences) + " differences)").c_str());
+}
+// The Live hold and the close wait of the settings screen, one decision at a time, with a clock the test moves by hand (no wait is real).
+// The expectations come from the rules the design gives and the words the window said before they moved (design 5(a); the shared
+// parts keep the window's words character for character), not from a run of the code. The limits are the window's: Live gets 30 s to
+// stop for the panel and the close wait says "no answer" at 150 s.
+using LiveHold = D810SettingsPanelLiveHold;
+using Millis = std::chrono::milliseconds;
+// An origin away from the clock's zero, so that a time before it is still a valid time.
+LiveHold::Clock::time_point TestOrigin() { return LiveHold::Clock::time_point{} + std::chrono::hours(1); }
+const wchar_t* const kGaveUpTooLongText =
+    L"設定の画面は開きませんでした。ライブの停止が終わらなかったためです。ライブが止まったら「両台の設定を読む」か「カメラの設定」を、動いていれば「ライブ停止」を押してください。";
+const wchar_t* const kGaveUpBlockedText =
+    L"設定の画面は開きませんでした。撮影の止めが掛かっているか、撮影の失敗・窓を閉じる途中・切断の失敗のためです。ライブは「ライブ停止」「ライブ再開」で操作できます。";
+const wchar_t* const kHeldRefusalText = L"撮影を止めている間は、設定の画面を開くために、ライブを自動では止めません。先に「ライブ停止」を押してください。";
+const char* const kGaveUpLog = "settings_write_ui_panel_open_given_up=1 setting_writes=0";
+// A screen whose write ended with a read-back that differs: the capture is held (the stop that follows a write).
+void HoldCapture(ScreenBench& s) {
+    s.bench.b.apply_as[0x5007] = 1100;
+    check(s.Copy() && s.Confirm() && !s.screen->Status().capture_allowed, "live hold: the screen holds the capture after a read-back that differs");
+}
+
+// Live was stopped for the panel and the cameras are not closed yet: the hold waits up to 30 s, 30 s itself included, and says nothing.
+void LiveHoldWaitsUpToTheLimit() {
+    ScreenBench s(kAdr38Table);
+    const D810SettingsHostConditions waiting; // nothing else goes on, and the cameras are not closed yet
+    const auto origin = TestOrigin();
+    LiveHold hold;
+    check(LiveHold::kPendingLimit == std::chrono::seconds(30), "live hold: the limit is 30 s");
+    hold.LiveStopTaken(origin);
+    check(hold.open_pending && hold.stopped_live && hold.pending_since == origin && hold.auto_stops == 1, "live hold: a stop that was taken starts the wait");
+    for (const auto waited : {Millis(0), Millis(1000), Millis(29900), Millis(30000)}) {
+        const auto tick = hold.PendingTick(*s.screen, waiting, origin + waited);
+        check(tick.step == LiveHold::PendingStep::None && tick.text.empty() && tick.log.empty(),
+            ("live hold: still waiting after " + std::to_string(waited.count()) + " ms").c_str());
+        check(hold.open_pending && hold.stopped_live && hold.pending_since == origin && hold.auto_stops == 1,
+            ("live hold: the state is kept after " + std::to_string(waited.count()) + " ms").c_str());
+    }
+}
+
+// Past 30 s: the panel is given up once, with the sentence about the long stop, the log line, and no Live left to give back.
+void LiveHoldGivesUpPastTheLimit() {
+    ScreenBench s(kAdr38Table);
+    const D810SettingsHostConditions waiting;
+    const auto origin = TestOrigin();
+    for (const auto waited : {Millis(30001), Millis(31000), Millis(600000)}) {
+        const std::string what = " (" + std::to_string(waited.count()) + " ms)";
+        LiveHold hold;
+        hold.LiveStopTaken(origin);
+        const auto tick = hold.PendingTick(*s.screen, waiting, origin + waited);
+        check(tick.step == LiveHold::PendingStep::GaveUp, ("live hold: given up past the limit" + what).c_str());
+        check(tick.text == kGaveUpTooLongText, ("live hold: the sentence about the long stop" + what).c_str());
+        check(tick.log == kGaveUpLog, ("live hold: the log line" + what).c_str());
+        check(!hold.open_pending && !hold.stopped_live && hold.auto_stops == 1, ("live hold: nothing is left pending, the stop stays counted" + what).c_str());
+        // The give-up is said once; the next ticks say nothing.
+        const auto next = hold.PendingTick(*s.screen, waiting, origin + waited + Millis(1000));
+        check(next.step == LiveHold::PendingStep::None && next.text.empty() && next.log.empty(), ("live hold: given up once" + what).c_str());
+        // Live was not given back by the panel: closing it does not restart Live.
+        D810SettingsHostConditions closed = waiting;
+        closed.live_stopped_and_closed = true;
+        check(!hold.WillRestartLive(*s.screen, closed), ("live hold: a given-up panel does not restart Live" + what).c_str());
+    }
+}
+
+// The cameras closed in time: the read goes on. Closed after the limit: the limit wins (the window checked it first).
+void LiveHoldReadsWhenLiveClosedInTime() {
+    ScreenBench s(kAdr38Table);
+    D810SettingsHostConditions ready;
+    ready.ready = true;
+    const auto origin = TestOrigin();
+    {
+        LiveHold hold;
+        hold.LiveStopTaken(origin);
+        const auto tick = hold.PendingTick(*s.screen, ready, origin + Millis(29900));
+        check(tick.step == LiveHold::PendingStep::ReadNow && tick.text.empty() && tick.log.empty(), "live hold: read when the cameras closed within the limit");
+        check(!hold.open_pending && hold.stopped_live, "live hold: the wait ends and the panel still owns the stop (closing gives Live back)");
+    }
+    {
+        LiveHold hold;
+        hold.LiveStopTaken(origin);
+        const auto tick = hold.PendingTick(*s.screen, ready, origin + Millis(30001));
+        check(tick.step == LiveHold::PendingStep::GaveUp && tick.text == kGaveUpTooLongText, "live hold: ready only after the limit is given up");
+    }
+}
+
+// Anything else that gets in the way gives the panel up at once, with the other sentence; and nothing is said when no stop is pending.
+void LiveHoldGivesUpOnWhatGetsInTheWay() {
+    ScreenBench unheld(kAdr38Table);
+    ScreenBench held(kAdr38Table, true);
+    HoldCapture(held);
+    const auto origin = TestOrigin();
+    struct Cause {
+        const char* name;
+        D810SettingsWriteScreen* screen;
+        D810SettingsHostConditions host;
+    };
+    std::vector<Cause> causes;
+    causes.push_back({"closing", unheld.screen.get(), {}});
+    causes.back().host.closing = true;
+    causes.push_back({"capture running", unheld.screen.get(), {}});
+    causes.back().host.capture_running = true;
+    causes.push_back({"capture failed", unheld.screen.get(), {}});
+    causes.back().host.capture_failed = true;
+    causes.push_back({"camera not closed", unheld.screen.get(), {}});
+    causes.back().host.close_failed = true;
+    causes.push_back({"capture held by the screen", held.screen.get(), {}});
+    for (const auto& cause : causes) {
+        const std::string what = std::string(" (") + cause.name + ")";
+        LiveHold hold;
+        hold.LiveStopTaken(origin);
+        const auto tick = hold.PendingTick(*cause.screen, cause.host, origin + Millis(1000));
+        check(tick.step == LiveHold::PendingStep::GaveUp && tick.text == kGaveUpBlockedText && tick.log == kGaveUpLog, ("live hold: given up at once" + what).c_str());
+        check(!hold.open_pending && !hold.stopped_live, ("live hold: nothing is left pending" + what).c_str());
+        // The same host with no stop pending: nothing to give up, however long it goes on.
+        LiveHold idle;
+        const auto quiet = idle.PendingTick(*cause.screen, cause.host, origin + std::chrono::hours(1));
+        check(quiet.step == LiveHold::PendingStep::None && quiet.text.empty() && quiet.log.empty(), ("live hold: nothing pending, nothing said" + what).c_str());
+    }
+}
+
+// The clock only moves forward in real life; the hold must not misfire or lose its start if a tick shows an earlier time.
+void LiveHoldKeepsItsStartWhenTheClockIsBehind() {
+    ScreenBench s(kAdr38Table);
+    const D810SettingsHostConditions waiting;
+    const auto origin = TestOrigin();
+    LiveHold hold;
+    hold.LiveStopTaken(origin);
+    for (const auto at : {origin + Millis(10000), origin - Millis(1000), origin - std::chrono::minutes(30), origin + Millis(30000)}) {
+        const auto tick = hold.PendingTick(*s.screen, waiting, at);
+        check(tick.step == LiveHold::PendingStep::None && tick.text.empty() && hold.open_pending && hold.pending_since == origin,
+            "live hold: a tick at an earlier time neither gives up nor moves the start");
+    }
+    const auto late = hold.PendingTick(*s.screen, waiting, origin + Millis(30001));
+    check(late.step == LiveHold::PendingStep::GaveUp, "live hold: the limit still counts from the first start");
+}
+
+// A held capture (the stop after a write) leaves Live to the operator: the panel does not stop it, says why, and starts nothing.
+void LiveHoldDoesNotStopLiveWhileCaptureIsHeld() {
+    D810SettingsHostConditions running; // Live runs and answers; the panel was not opened yet
+    running.shown = true;
+    running.live_stoppable = true;
+    {
+        // The control: with nothing held, the same host lets the panel stop Live.
+        ScreenBench unheld(kAdr38Table);
+        LiveHold hold;
+        check(hold.MayStopLive(*unheld.screen, running), "live hold: control: Live may be stopped when nothing holds the capture");
+        const auto press = hold.PressOpen(*unheld.screen, running);
+        check(press.action == LiveHold::OpenAction::StopLive && press.text.empty(), "live hold: control: the open press asks for the stop");
+        check(D810SettingsControls(*unheld.screen, hold, running, true).panel_open.Pressable(), "live hold: control: the open control can be pressed");
+    }
+    ScreenBench held(kAdr38Table, true);
+    HoldCapture(held);
+    LiveHold hold;
+    check(!hold.MayStopLive(*held.screen, running), "live hold: Live is not stopped by the panel while the capture is held");
+    const auto press = hold.PressOpen(*held.screen, running);
+    check(press.action == LiveHold::OpenAction::Refused && press.text == kHeldRefusalText, "live hold: the open press is refused and says to stop Live by hand");
+    check(!hold.open_pending && !hold.stopped_live && hold.auto_stops == 0 && hold.auto_restarts == 0, "live hold: the refused press starts no wait and takes no Live");
+    const auto controls = D810SettingsControls(*held.screen, hold, running, true);
+    check(controls.panel_open.shown && !controls.panel_open.enabled, "live hold: the open control stands but cannot be pressed");
+    // A Live that was stopped by hand is read as before, held or not: the block does not take the panel away.
+    D810SettingsHostConditions stopped;
+    stopped.shown = true;
+    stopped.ready = true;
+    const auto by_hand = hold.PressOpen(*held.screen, stopped);
+    check(by_hand.action == LiveHold::OpenAction::ReadNow && by_hand.text.empty(), "live hold: a Live stopped by hand is read while the capture is held");
+}
+
+// The same hold on the way back: a panel that closes with the capture held does not start Live by itself.
+void LiveHoldDoesNotRestartLiveWhileCaptureIsHeld() {
+    D810SettingsHostConditions closed; // both sessions closed, nothing else going on
+    closed.shown = true;
+    closed.live_stopped_and_closed = true;
+    {
+        ScreenBench unheld(kChosenTable);
+        check(OpenPanel(unheld), "live hold: control: the panel opens");
+        LiveHold hold;
+        hold.stopped_live = true;
+        check(hold.WillRestartLive(*unheld.screen, closed), "live hold: control: a panel that stopped Live gives it back when nothing is held");
+    }
+    ScreenBench held(kAdr38Table, true);
+    HoldCapture(held);
+    check(OpenPanel(held), "live hold: the panel opens over a held capture");
+    LiveHold hold;
+    hold.stopped_live = true;
+    check(!hold.WillRestartLive(*held.screen, closed), "live hold: Live is not given back while the capture is held");
+    const auto press = hold.PressClose(*held.screen, closed);
+    check(press.action == LiveHold::CloseAction::LiveStays && press.log.empty() && hold.auto_restarts == 0, "live hold: closing leaves Live stopped");
+    check(press.text.find(L"撮影を止めているため、ライブは自動では再開しません。「ライブ再開」で再開できます。") != std::wstring::npos,
+        "live hold: the line says why Live stays stopped and how to start it");
+    check(!hold.stopped_live && !hold.open_pending, "live hold: nothing is left to give back");
+}
+
+// The close wait: the notice once, the "no answer" once at 150 s, and the same words as the window.
+void CloseWaitLimitAndBoundaries() {
+    using Wait = D810SettingsCloseWait;
+    const wchar_t* const waiting_status = L"設定の書き込み・読み直しの終わりを待っています。終わるまで USB を抜かず、本体の電源を切らないでください。";
+    const wchar_t* const waiting_title = L"A0 - 設定の書き込みの終わりを待っています（USB を抜かないでください）";
+    const wchar_t* const stuck_status = L"応答がありません。タスクマネージャーでこのプログラムを終わらせてから、本体の電源を入れ直してください。"
+                                        L"次の起動では撮影が止まったまま始まる事があります。読み直して一致を確かめるまでは撮らないでください。";
+    const wchar_t* const stuck_title = L"A0 - 応答がありません（設定の書き込み・読み直しが終わりません）";
+    const auto origin = TestOrigin();
+    // The limit: 150 s, longer than the longest write (120 s) and the watchdog (12 s) together.
+    check(Wait{}.stuck_limit == Millis(150000), "close wait: the limit is 150 s");
+    check(Wait{}.stuck_limit > kD810LongPlanDeadline + std::chrono::seconds(12), "close wait: the limit is longer than the longest write and the watchdog");
+    Wait wait;
+    // No write or reread: the host does not stay and says nothing, whatever the time.
+    {
+        const auto idle = wait.Hold(false, origin + std::chrono::hours(1));
+        check(!idle.holds && idle.notice == Wait::Notice::None && idle.status.empty() && idle.title.empty() && idle.log.empty() && !wait.wait_shown,
+            "close wait: nothing runs, nothing is held");
+    }
+    // The first busy tick says that it waits, once, and starts the count.
+    const auto first = wait.Hold(true, origin);
+    check(first.holds && first.notice == Wait::Notice::Waiting && first.status == waiting_status && first.title == waiting_title && first.log.empty(),
+        "close wait: the first busy tick says that it waits");
+    check(wait.wait_shown && !wait.stuck_shown && wait.wait_since == origin && wait.stuck_notices == 0, "close wait: the count starts at the first busy tick");
+    for (const auto waited : {Millis(1000), Millis(60000), Millis(149999)}) {
+        const auto tick = wait.Hold(true, origin + waited);
+        check(tick.holds && tick.notice == Wait::Notice::None && tick.status.empty() && tick.title.empty() && tick.log.empty(),
+            ("close wait: holds and says nothing at " + std::to_string(waited.count()) + " ms").c_str());
+    }
+    check(!wait.stuck_shown && wait.stuck_notices == 0, "close wait: not stuck before 150 s");
+    // 150 s itself is "no answer" (the window's rule was ">= the limit").
+    const auto stuck = wait.Hold(true, origin + Millis(150000));
+    check(stuck.holds && stuck.notice == Wait::Notice::Stuck && stuck.status == stuck_status && stuck.title == stuck_title,
+        "close wait: no answer at 150 s");
+    check(stuck.log == "settings_write_window_stuck=1 waited_seconds=150 forced_close=0", "close wait: the log line says how long it waited and that nothing was forced");
+    check(wait.stuck_shown && wait.stuck_notices == 1, "close wait: the no-answer notice is counted once");
+    for (const auto waited : {Millis(150001), Millis(151000), Millis(3600000)}) {
+        const auto tick = wait.Hold(true, origin + waited);
+        check(tick.holds && tick.notice == Wait::Notice::None && tick.status.empty() && tick.log.empty() && wait.stuck_notices == 1,
+            ("close wait: still held, said once, at " + std::to_string(waited.count()) + " ms").c_str());
+    }
+    // The worker ended: the host may close, whatever was said.
+    const auto ended = wait.Hold(false, origin + Millis(200000));
+    check(!ended.holds && ended.notice == Wait::Notice::None, "close wait: the host closes when the worker has ended");
+}
+
+// A single late tick (the host was busy elsewhere): the wait is said first, "no answer" on the next tick; and a clock that is behind
+// neither says "no answer" nor loses the start of the count.
+void CloseWaitLateAndBehindClock() {
+    using Wait = D810SettingsCloseWait;
+    const auto origin = TestOrigin();
+    {
+        Wait wait;
+        const auto first = wait.Hold(true, origin);
+        const auto late = wait.Hold(true, origin + std::chrono::hours(1));
+        check(first.notice == Wait::Notice::Waiting && late.notice == Wait::Notice::Stuck && late.holds, "close wait: a late tick is told no answer after the wait was told");
+        check(late.log == "settings_write_window_stuck=1 waited_seconds=3600 forced_close=0", "close wait: the log line has the time that passed");
+    }
+    {
+        Wait wait;
+        wait.Hold(true, origin);
+        for (const auto at : {origin - Millis(1000), origin - std::chrono::minutes(30)}) {
+            const auto tick = wait.Hold(true, at);
+            check(tick.holds && tick.notice == Wait::Notice::None && tick.log.empty() && !wait.stuck_shown && wait.wait_since == origin,
+                "close wait: an earlier time neither says no answer nor moves the start");
+        }
+        const auto stuck = wait.Hold(true, origin + Millis(150000));
+        check(stuck.notice == Wait::Notice::Stuck && stuck.log == "settings_write_window_stuck=1 waited_seconds=150 forced_close=0",
+            "close wait: the 150 s still count from the first busy tick");
+    }
+}
+// The camera opening that moved out of the window: without what the host must give, nothing is opened; a failed open is said.
+void CameraAccessWithoutDevice() {
+    std::vector<std::string> log;
+    const auto logger = [&log](const std::string& line) { log.push_back(line); };
+    int opens = 0;
+    const auto refusing = [&opens](const std::wstring&) -> Microsoft::WRL::ComPtr<IPortableDevice> { ++opens; throw std::runtime_error("open"); };
+    const auto empty = [&opens](const std::wstring&) { ++opens; return Microsoft::WRL::ComPtr<IPortableDevice>{}; };
+    const auto never = [](IPortableDevice*, D810Camera) { return true; };
+    const std::array<std::wstring, 2> ids{L"id-a", L"id-b"};
+    {
+        WpdSettingsWriteCameraAccess access(ids, WpdSettingsWriteCameraHost{refusing, never, {}});
+        check(!access.Open(D810Camera::A).transport && opens == 0 && log.empty(), "access: without a log nothing is opened");
+        WpdSettingsWriteCameraAccess no_match(ids, WpdSettingsWriteCameraHost{refusing, {}, logger});
+        check(!no_match.Open(D810Camera::A).transport && opens == 0, "access: without an identity match nothing is opened");
+        WpdSettingsWriteCameraAccess no_ids({}, WpdSettingsWriteCameraHost{refusing, never, logger});
+        check(!no_ids.Open(D810Camera::B).transport && opens == 0 && log.empty(), "access: a camera without a registered id is not opened");
+    }
+    {
+        WpdSettingsWriteCameraAccess access(ids, WpdSettingsWriteCameraHost{refusing, never, logger});
+        const auto opened = access.Open(D810Camera::B);
+        check(!opened.transport && opened.model.empty() && !opened.cancelled && opens == 1, "access: an open that throws hands out nothing");
+        check(log == std::vector<std::string>{"CAM-B settings_write_open_failed=1 setting_writes=0"}, "access: and says so, by the alias only");
+        check(!access.Close(D810Camera::B), "access: nothing to close");
+    }
+    {
+        log.clear();
+        WpdSettingsWriteCameraAccess access(ids, WpdSettingsWriteCameraHost{empty, never, logger});
+        check(!access.Open(D810Camera::A).transport && log == std::vector<std::string>{"CAM-A settings_write_open_failed=1 setting_writes=0"}, "access: an open that gives no device hands out nothing");
+    }
+    check(WpdSettingsWriteCameraAccess::kWatchdogLimit == std::chrono::milliseconds(12000), "access: the watchdog's limit is the window's 12 s");
+}
+// The record's folder is <WpdAppDataFolder>\settings-write, the one the camera agent's capture hold reads.
+void RecordFolderShared() {
+    const auto folder = ProductD810SettingsWriteFolder();
+    check(folder && *folder == WpdAppDataFolder() / L"settings-write", "folder: the settings write record sits in the application data folder");
+    check(!OpenD810SettingsJournalIn(std::nullopt), "folder: no folder, no record");
+    const auto journal = OpenD810SettingsJournalIn(g_root / L"shared-folder");
+    check(journal && journal->Path() == g_root / L"shared-folder" / L"journal.txt", "folder: the record in the folder it is given");
+    const auto product = OpenProductD810SettingsJournal();
+    check(product && product->Path() == *folder / L"journal.txt", "folder: the product record (resolved, not created here)");
+}
 } // namespace
 
 int main() {
@@ -5509,8 +6057,10 @@ int main() {
     run("ScreenPanelProductTable", ScreenPanelProductTable);
     run("ScreenPanelPicks", ScreenPanelPicks);
     run("ScreenPanelDiscards", ScreenPanelDiscards);
+    run("ScreenStatusLineParts", ScreenStatusLineParts);
     run("ScreenPanelLocksAndFailures", ScreenPanelLocksAndFailures);
     run("ScreenChosenFlow", ScreenChosenFlow);
+    run("ScreenCloseFailsInTheReads", ScreenCloseFailsInTheReads);
     run("ScreenChosenWhiteBalanceNote", ScreenChosenWhiteBalanceNote);
     run("ScreenChosenRefusals", ScreenChosenRefusals);
     run("ScreenChosenWorkerFailure", ScreenChosenWorkerFailure);
@@ -5530,6 +6080,22 @@ int main() {
     run("ScreenCancelAtSevenPoints", ScreenCancelAtSevenPoints);
     run("RecordWithByteOrderMark", RecordWithByteOrderMark);
     run("OwnershipIsCompareAndSwap", OwnershipIsCompareAndSwap);
+    run("WindowDecisionsMoved", WindowDecisionsMoved);
+    run("PanelCloseMoved", PanelCloseMoved);
+    run("DropDownEntriesMoved", DropDownEntriesMoved);
+    run("PressLinesMoved", PressLinesMoved);
+    run("CloseWaitMoved", CloseWaitMoved);
+    run("LiveHoldWaitsUpToTheLimit", LiveHoldWaitsUpToTheLimit);
+    run("LiveHoldGivesUpPastTheLimit", LiveHoldGivesUpPastTheLimit);
+    run("LiveHoldReadsWhenLiveClosedInTime", LiveHoldReadsWhenLiveClosedInTime);
+    run("LiveHoldGivesUpOnWhatGetsInTheWay", LiveHoldGivesUpOnWhatGetsInTheWay);
+    run("LiveHoldKeepsItsStartWhenTheClockIsBehind", LiveHoldKeepsItsStartWhenTheClockIsBehind);
+    run("LiveHoldDoesNotStopLiveWhileCaptureIsHeld", LiveHoldDoesNotStopLiveWhileCaptureIsHeld);
+    run("LiveHoldDoesNotRestartLiveWhileCaptureIsHeld", LiveHoldDoesNotRestartLiveWhileCaptureIsHeld);
+    run("CloseWaitLimitAndBoundaries", CloseWaitLimitAndBoundaries);
+    run("CloseWaitLateAndBehindClock", CloseWaitLateAndBehindClock);
+    run("CameraAccessWithoutDevice", CameraAccessWithoutDevice);
+    run("RecordFolderShared", RecordFolderShared);
     std::cout << checks << " checks, " << failures << " failures, "
               << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() << " ms\n";
     std::error_code ignored;

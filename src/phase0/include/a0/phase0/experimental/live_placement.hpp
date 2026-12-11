@@ -56,6 +56,19 @@ enum class LivePlacementSource {fixed_condition,auto_start,auto_button,after_cap
     }
     return {};
 }
+// The log line of an estimate that the machine did not take (#445, design 7 S1): the codes it was refused for and the source of P then.
+// No value of a position and no path. An empty list of codes is said as "none". The machine itself writes no log: its caller writes this.
+[[nodiscard]] inline std::string LiveEstimateRefusedLine(const std::vector<std::string>& reasons,LivePlacementSource source){
+    std::string line="live_estimate_refused reasons=";
+    if(reasons.empty())line+="none";
+    for(std::size_t i=0;i<reasons.size();++i){
+        if(i!=0)line+=',';
+        line+=reasons[i];
+    }
+    line+=" source=";
+    line+=LivePlacementSourceCode(source);
+    return line;
+}
 
 // Why an estimate is asked for.
 enum class LiveEstimateAsk {start,condition_changed,button};
@@ -194,6 +207,7 @@ struct LivePlacementGrant {
     LivePlacementSource source{LivePlacementSource::fixed_condition};
     std::optional<LivePlacementSource> base_source;                      // manual only
     std::optional<a0::m2::experimental::HandCounts> hand_entered;        // manual only
+    std::optional<a0::m2::experimental::RegisteredMapping> hand_base;    // manual only
     std::string condition_sha256;
 };
 enum class LiveCaptureAdmission {accepted,not_configured,already_capturing,not_drawn};
@@ -665,7 +679,7 @@ public:
         capturing_=true;++counters_.captures_begun;
         LivePlacementGrant grant;
         grant.mapping=placement_;grant.serial=serial_;grant.source=source_;grant.condition_sha256=sha_;
-        if(source_==LivePlacementSource::manual){grant.base_source=base_source_;grant.hand_entered=hand_total_;}
+        if(source_==LivePlacementSource::manual){grant.base_source=base_source_;grant.hand_entered=hand_total_;grant.hand_base=hand_base_;}
         begin.grant=std::move(grant);
         return begin;
     }

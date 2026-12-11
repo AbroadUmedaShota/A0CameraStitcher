@@ -1,22 +1,24 @@
-# The caller's declaration that its live view takes a position corrected from the photos (#437, live_takes_photo_correction) is true in one
-# place of the product only: the pair capture of the development preview's window (a constant of its code, given to ComposePairWithSelection by
-# its last argument). Every other caller leaves it false. A caller may set it only in the change that makes its live view take a corrected
-# position (its live position machine accepts a capture at the level photo-corrected, draws it, and admits no pair capture until it is drawn)
-# and adds the live/JPEG agreement test of that caller's path; that change adds its lines to `allowed` below. Reads the sources (the C++ files
-# under src) and runs nothing.
+# The caller's declaration that its live view takes a position corrected from the photos (#437, live_takes_photo_correction) is true in two
+# places of the product only: the pair capture of the development preview's window and the pair capture of the operator app (the Camera
+# Agent's capture), each a constant of its code given to ComposePairWithSelection by its last argument. Every other caller leaves it false. A
+# caller may set it only in the change that makes its live view take a corrected position (its live position machine accepts a capture at the
+# level photo-corrected, draws it, and admits no pair capture until it is drawn) and adds the live/JPEG agreement test of that caller's path;
+# that change adds its lines to `allowed` and its file to `wide_callers` below. Reads the sources (the C++ files under src) and runs nothing.
 #   1. Every line of src that names the declaration, its // comment removed and its spaces taken out, is one of the allowed lines below (the
 #      two declarations with their false default, the copy from the still review's request to the capture's request, the one read that hands
-#      the lower limit to the decision, the argument of ComposePairWithSelection with its false default and the line that sets it by name, and
-#      the window's constant and its one call), and each allowed line is there exactly once.
+#      the lower limit to the decision, the argument of ComposePairWithSelection with its false default and the line that sets it by name, the
+#      window's constant and its one call, and the Agent's constant and its one call), and each allowed line is there exactly once.
 #   2. No aggregate initialisation of the still review's FixedCompositeRegistration gives the declaration by its place (it is the seventh and
 #      last member): every brace or parenthesis list after the type's name, after `fixed_composite_registration={` and in
 #      `fixed_composite_registration.emplace(` has six elements at most; and at least one such list is read.
-#   3. No call of ComposePairWithSelection gives the declaration by its place (its sixth argument), but the window's one call.
+#   3. No call of ComposePairWithSelection gives the declaration by its place (its sixth argument), but the one call of each of the two
+#      callers (the window's and the Agent's), exactly once each.
 #   4. No other name is made for FixedCompositeRegistration (using, typedef), and none is made by std::make_optional or with std::in_place: the
 #      members would be given by their place in a list that the second check does not read.
 #   5. The checks are not blind: on copies of the files concerned, they fail with a named setting added, with a setting by its place added,
-#      with a call that gives the declaration by its place, with another name for the type, with make_optional and in_place, and with an
-#      allowed line taken out, and pass on the copies left as they are.
+#      with a call that gives the declaration by its place, with a second such call of the window or of the Agent, with the window's or the
+#      Agent's call without the declaration, with another name for the type, with make_optional and in_place, and with an allowed line taken
+#      out, and pass on the copies left as they are.
 # -DSOURCE_ROOT=<the repository>
 if(NOT DEFINED SOURCE_ROOT OR NOT IS_DIRECTORY "${SOURCE_ROOT}/src")
     message(FATAL_ERROR "photo correction caller source check: SOURCE_ROOT is not given")
@@ -29,13 +31,18 @@ set(allowed
     "src/m2/include/a0/m2/experimental/capture_registration.hpp|boollive_takes_photo_correction{false}@SC@"
     "src/m2/uncalibrated_review_impl.hpp|q.live_takes_photo_correction=r.fixed_composite_registration->live_takes_photo_correction@SC@"
     "src/m2/capture_registration.cpp|if(!r.live_takes_photo_correction)returnstd::nullopt@SC@"
-    "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|boollive_takes_photo_correction=false){"
+    "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|boollive_takes_photo_correction=false,a0::m2::experimental::StillReviewRequest*assembled_only=nullptr){"
     "src/phase0/include/a0/phase0/experimental/pair_review_registration.hpp|request.fixed_composite_registration->live_takes_photo_correction=live_takes_photo_correction@SC@"
     "src/phase0/experimental/wpd_dual_preview_ui.hpp|inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
-    "src/phase0/experimental/wpd_dual_preview_ui.hpp|autocomposed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction)@SC@")
+    "src/phase0/experimental/wpd_dual_preview_ui.hpp|autocomposed=ComposePairWithSelection(selection,request,merge_policy,std::move(confirmed_position),composite_survives_deadline,window_live_takes_photo_correction)@SC@"
+    "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp|inlineconstexprboolagent_live_takes_photo_correction=true@SC@"
+    "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp|request.setup.position,true,agent_live_takes_photo_correction,assembled_only)@SC@")
 set(max_elements 6)
-# ComposePairWithSelection takes the declaration as its sixth argument: only the window's pair capture gives it.
+# ComposePairWithSelection takes the declaration as its sixth argument: only the window's pair capture and the Agent's pair capture give it,
+# each exactly once.
 set(window_main "src/phase0/experimental/wpd_dual_preview_ui.hpp")
+set(agent_capture "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp")
+set(wide_callers "${window_main}" "${agent_capture}")
 set(max_compose_arguments 5)
 
 # The lines of a text, each without its // comment and without spaces. Semicolons, square brackets and backslashes are written as @SC@, @LB@,
@@ -102,8 +109,8 @@ function(a0_check_tree prefix result inits_out)
     set(faults "")
     set(found "")
     set(inits 0)
-    set(window_seen FALSE)
-    set(window_wide 0)
+    set(wide_seen "")
+    set(wide_found "")
     list(LENGTH rels n)
     math(EXPR last "${n}-1")
     foreach(i RANGE ${last})
@@ -116,8 +123,9 @@ function(a0_check_tree prefix result inits_out)
         if(has_flag EQUAL -1 AND has_type EQUAL -1 AND has_member EQUAL -1 AND has_compose EQUAL -1)
             continue()
         endif()
-        if("${rel}" STREQUAL "${window_main}")
-            set(window_seen TRUE)
+        list(FIND wide_callers "${rel}" caller_index)
+        if(NOT caller_index EQUAL -1)
+            list(APPEND wide_seen "${rel}")
         endif()
         a0_code_lines("${text}" lines)
         # 1. The lines that name the declaration.
@@ -201,8 +209,8 @@ function(a0_check_tree prefix result inits_out)
                 if(arguments LESS 0)
                     list(APPEND faults "${rel} calls ComposePairWithSelection with a list that cannot be read")
                 elseif(arguments GREATER max_compose_arguments)
-                    if("${rel}" STREQUAL "${window_main}")
-                        math(EXPR window_wide "${window_wide}+1")
+                    if(NOT caller_index EQUAL -1)
+                        list(APPEND wide_found "${rel}")
                     else()
                         list(APPEND faults "${rel} gives ComposePairWithSelection the declaration by its place (${arguments} arguments)")
                     endif()
@@ -211,9 +219,17 @@ function(a0_check_tree prefix result inits_out)
             string(SUBSTRING "${rest}" ${after} -1 rest)
         endwhile()
     endforeach()
-    if(window_seen AND NOT window_wide EQUAL 1)
-        list(APPEND faults "${window_main} gives ComposePairWithSelection the declaration by its place ${window_wide} times, not once")
-    endif()
+    foreach(caller IN LISTS wide_seen)
+        set(wide 0)
+        foreach(f IN LISTS wide_found)
+            if("${f}" STREQUAL "${caller}")
+                math(EXPR wide "${wide}+1")
+            endif()
+        endforeach()
+        if(NOT wide EQUAL 1)
+            list(APPEND faults "${caller} gives ComposePairWithSelection the declaration by its place ${wide} times, not once")
+        endif()
+    endforeach()
     foreach(entry IN LISTS allowed)
         set(count 0)
         foreach(f IN LISTS found)
@@ -299,8 +315,10 @@ a0_expect_fault("an allowed line taken out" "src/m2/capture_registration.cpp" "i
 a0_expect_fault("another call that gives the declaration by its place" "${window_file}" "" "\nauto injected_call=ComposePairWithSelection(s,r,p,c,d,true);\n")
 a0_expect_fault("a second call of the window that gives it by its place" "${window_main}" "" "\nvoid Injected(){(void)ComposePairWithSelection(a,b,c,d,e,true);}\n")
 a0_expect_fault("the window's call without the declaration" "${window_main}" ",window_live_takes_photo_correction);" ");")
+a0_expect_fault("a second call of the Agent that gives it by its place" "${agent_capture}" "" "\nvoid Injected(){(void)ComposePairWithSelection(a,b,c,d,e,true);}\n")
+a0_expect_fault("the Agent's call without the declaration" "${agent_capture}" ", true, agent_live_takes_photo_correction, assembled_only);" ", true);")
 a0_expect_fault("another name made with using" "${window_file}" "" "\nusing InjectedRegistration=a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration;\n")
 a0_expect_fault("another name made with typedef" "${window_file}" "" "\ntypedef a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration InjectedRegistration;\n")
 a0_expect_fault("one made with make_optional" "${window_file}" "" "\nauto injected=std::make_optional<a0::m2::experimental::StillReviewRequest::FixedCompositeRegistration>(a,b,c,d,e,f,true);\n")
 a0_expect_fault("one made with in_place" "${window_file}" "" "\nvoid Injected(Request& request){request.fixed_composite_registration=std::optional<Registration>{std::in_place,a,b,c,d,e,f,true};}\n")
-message(STATUS "photo correction caller source check: ${file_count} C++ files read, ${inits} initialisation(s) of FixedCompositeRegistration in the copies, only the window's pair capture sets ${flag}")
+message(STATUS "photo correction caller source check: ${file_count} C++ files read, ${inits} initialisation(s) of FixedCompositeRegistration in the copies, only the window's and the Agent's pair captures set ${flag}")

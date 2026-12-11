@@ -54,10 +54,12 @@ struct PairCompositeOutcome {
 // The last argument is the caller's declaration that its live view takes a position corrected from the photos (#437; StillReviewRequest's
 // FixedCompositeRegistration::live_takes_photo_correction, set here by name). False (the default) for every caller but the pair capture of the
 // development preview's window; tests/photo_correction_caller_source_tests.cmake holds that.
+// `assembled_only` (#446): when given, the request that the writer would be given is moved there and nothing is written or composed (the
+// outcome is empty); the preview of a remake is drawn from that request, so that it is assembled by the same lines as the remake's.
 [[nodiscard]] inline PairCompositeOutcome ComposePairWithSelection(const a0::m2::experimental::FixedCompositeSelection& selection,
     a0::m2::experimental::StillReviewRequest request,const std::optional<a0::m2::experimental::StillMergePolicy>& merge_policy,
     std::optional<a0::m2::experimental::ConfirmedPosition> confirmed_position=std::nullopt,bool survives_deadline=false,
-    bool live_takes_photo_correction=false){
+    bool live_takes_photo_correction=false,a0::m2::experimental::StillReviewRequest* assembled_only=nullptr){
     namespace m2e=a0::m2::experimental;
     PairCompositeOutcome outcome;
     const m2e::LoadedFixedCompositeCondition* condition=selection.loaded?std::get_if<m2e::LoadedFixedCompositeCondition>(&*selection.loaded):nullptr;
@@ -82,9 +84,44 @@ struct PairCompositeOutcome {
         outcome.skip=selection.reason;
         return outcome;
     }
+    if(assembled_only){*assembled_only=std::move(request);return outcome;}
     try{outcome.review=m2e::WriteUncalibratedStillReview(request);}
     catch(const m2e::FixedCompositeUnavailable& unavailable){outcome.skip=unavailable.Skip();outcome.detail=unavailable.what();}
     return outcome;
+}
+
+// ---- The position of the pair of a calibration's drawing, composed after a decision (#351, #439; ADR-0050 (d)) ----
+// The pair of the drawing is composed with the condition in force when the composing starts, whichever way the person decided (use, quit, a
+// confirmation that wrote nothing, a drawing shot that only a deadline stopped) and whatever another tool wrote while the result was on the
+// screen. The camera agent's desk (DecidedComposeSetup) and the development window (RecalibrationDecidedPosition) both give it the position by
+// this one function; the tests hold the two to it (tests/agent_stage4_recalibration_tests.cpp, agent_stage4_live_agreement_calibrated_tests.cpp).
+//  - `shot_condition_sha256`: the condition (its file's SHA-256) that C was drawn with when the drawing's shot was asked for; empty when it is not
+//    known, then the condition that `position_at_shot` belongs to stands for it;
+//  - `position_at_shot`: the position that the live view was drawn with at that moment (none when no position was drawn);
+//  - `in_force`: the condition v3 read when the composing starts (null: none could be read).
+// The condition is the same one that the shot was taken under: the position at the shot is given while it is the one it belongs to (nothing is
+// given when none was drawn). The condition was replaced (a calibration that was used, or a revision that another tool wrote meanwhile): the
+// position at the shot, a hand position with it, belonged to the condition that is no longer in force, and the pair is made with the new
+// condition's own position, as an ordinary capture made right after the condition changed is (the live view returns to the condition's position
+// when the condition changes, ADR-0046 decision 6). No condition in force: none.
+[[nodiscard]] inline a0::m2::experimental::ConfirmedPosition ConditionOwnConfirmedPosition(
+    const a0::m2::experimental::LoadedFixedCompositeConditionV3& condition){
+    a0::m2::experimental::ConfirmedPosition position;
+    position.mapping=a0::m2::experimental::RegisteredMapping{condition.condition.base_pose,a0::m2::experimental::SurfacePlane{},std::nullopt};
+    position.source=a0::m2::experimental::ConfirmedPositionSource::fixed_condition;
+    position.serial=0;
+    position.condition_sha256=condition.file_sha256;
+    return position;
+}
+[[nodiscard]] inline std::optional<a0::m2::experimental::ConfirmedPosition> DecidedPairPosition(std::string_view shot_condition_sha256,
+    const std::optional<a0::m2::experimental::ConfirmedPosition>& position_at_shot,
+    const a0::m2::experimental::LoadedFixedCompositeConditionV3* in_force){
+    if(!in_force)return std::nullopt;
+    const std::string_view at_shot=!shot_condition_sha256.empty()?shot_condition_sha256:
+        (position_at_shot?std::string_view(position_at_shot->condition_sha256):std::string_view{});
+    if(!at_shot.empty() && at_shot!=in_force->file_sha256)return ConditionOwnConfirmedPosition(*in_force);
+    if(position_at_shot && position_at_shot->condition_sha256==in_force->file_sha256)return position_at_shot;
+    return std::nullopt;
 }
 
 // ---- A composite that threw after both originals were saved ----
@@ -141,23 +178,14 @@ enum class ReportlessCleanup {no_composite, removed, complete_kept, not_removed}
 // symbolic link or junction is never followed), and only when `uncalibrated-review.json` is absent. The originals are not in this
 // folder and are never touched; a `.partial` file is left as it is. A complete pair (JPEG and report) is kept.
 [[nodiscard]] inline ReportlessCleanup RemoveReportlessComposite(const std::filesystem::path& review_directory){
-    namespace fs=std::filesystem;
-    std::error_code ec;
-    // Absent is not an error; any other error means the state is unknown, and then nothing is removed.
-    const auto missing=[](const fs::file_status& status,const std::error_code& error){return status.type()==fs::file_type::not_found || error==std::errc::no_such_file_or_directory;};
-    const auto folder=fs::symlink_status(review_directory,ec);
-    if(missing(folder,ec))return ReportlessCleanup::no_composite;
-    if(ec || !fs::is_directory(folder))return ReportlessCleanup::not_removed;   // a link, a junction or a file: not followed, not touched
-    const auto jpeg_path=review_directory/L"uncalibrated-review.jpg",report_path=review_directory/L"uncalibrated-review.json";
-    ec.clear();
-    const auto jpeg=fs::symlink_status(jpeg_path,ec);
-    if(missing(jpeg,ec))return ReportlessCleanup::no_composite;
-    if(ec)return ReportlessCleanup::not_removed;
-    const auto report=fs::symlink_status(report_path,ec);
-    if(!missing(report,ec))return ec?ReportlessCleanup::not_removed:ReportlessCleanup::complete_kept;
-    if(!fs::is_regular_file(jpeg))return ReportlessCleanup::not_removed;
-    ec.clear();
-    return fs::remove(jpeg_path,ec) && !ec?ReportlessCleanup::removed:ReportlessCleanup::not_removed;
+    // The removal itself is one function of the review file tools (a0::m2::experimental::RemoveReportlessReviewComposite, review_io.cpp).
+    switch(a0::m2::experimental::RemoveReportlessReviewComposite(review_directory)){
+    case a0::m2::experimental::ReportlessCompositeRemoval::no_composite: return ReportlessCleanup::no_composite;
+    case a0::m2::experimental::ReportlessCompositeRemoval::removed: return ReportlessCleanup::removed;
+    case a0::m2::experimental::ReportlessCompositeRemoval::complete_kept: return ReportlessCleanup::complete_kept;
+    case a0::m2::experimental::ReportlessCompositeRemoval::not_removed: return ReportlessCleanup::not_removed;
+    }
+    return ReportlessCleanup::not_removed;
 }
 
 // ---- What is said after the shot (v8 only) ----
@@ -226,27 +254,24 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     return line.str();
 }
 
-// `review` must hold a v8 or v9 record (fixed_composite_registration); an empty result otherwise. The context points into `review`.
-[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review){
+// The sentences of the status row of a v8 or v9 record, one per line: the level and why; the position given and what the photos did to
+// it; the pose of B and the surface; the gate and its largest displacement; the warnings and the assessment; the stages the time budget
+// dropped. The window's status row and the pair capture's result of the operator app say these lines and no others.
+// `estimate_button`: see ConfirmedPositionText (a camera agent with no estimate connected passes false).
+[[nodiscard]] inline std::vector<std::string> RegistrationStatusLines(const a0::m2::experimental::SavedFixedCompositeRegistration& record,bool estimate_button=true){
     using namespace pair_review_detail;
-    RegistrationReviewLines lines;
-    if(!review.fixed_composite_registration)return lines;
-    const auto& record=*review.fixed_composite_registration;
+    std::vector<std::string> status;
     const auto& capture=record.registration;
     const auto context=ContextOf(record);
-
-    // The status row: the level and why; the pose of B and the surface; the gate and its largest displacement; the warnings and the
-    // assessment; the stages the time budget dropped.
-    lines.status.push_back(GeometryLevelText(capture.level,context.level_situation));
-    if(auto position=ConfirmedPositionText(record);!position.empty())lines.status.push_back(std::move(position));
-    if(auto photo=PhotoCorrectionText(record);!photo.empty())lines.status.push_back(std::move(photo));   // what the photos did to the position (#437)
-    lines.status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
-    lines.status.push_back(RegistrationGateStateText(capture.gate));
+    status.push_back(GeometryLevelText(capture.level,context.level_situation));
+    if(auto position=ConfirmedPositionText(record,estimate_button);!position.empty())status.push_back(std::move(position));
+    if(auto photo=PhotoCorrectionText(record);!photo.empty())status.push_back(std::move(photo));   // what the photos did to the position (#437)
+    status.push_back(RegistrationPoseSummaryText(capture.registration,context)+"。"+SurfaceText(capture.surface));
+    status.push_back(RegistrationGateStateText(capture.gate));
     unsigned exceeded=0,unverified=0,notices=0;
     for(const auto& warning:record.warnings){
         const auto effective=EffectiveWarningClass(warning);
         if(effective==ex::WarningClass::exceeded)++exceeded;else if(effective==ex::WarningClass::unverified)++unverified;else ++notices;
-        lines.warnings.push_back(RegistrationWarningLine(warning,context));
     }
     {
         std::string text=RegistrationAssessmentText(record.assessment.state);
@@ -257,11 +282,31 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
         if(!shown && !record.warnings.empty())shown=&record.warnings.front();
         if(shown)text+="。"+RegistrationWarningLine(*shown,context);
         if(record.warnings.size()>1)text+="（全件は記録とログにあります）";
-        lines.status.push_back(std::move(text));
+        status.push_back(std::move(text));
     }
     // Stages dropped for the time; a stage that threw is in the warnings of the level and the gate.
     if(std::any_of(capture.time_budget.skipped.begin(),capture.time_budget.skipped.end(),[](const ex::SkippedStage& s){return s.reason=="time-budget";}))
-        lines.status.push_back(TimeBudgetText(capture.time_budget));
+        status.push_back(TimeBudgetText(capture.time_budget));
+    return status;
+}
+
+// `review` must hold a v8 or v9 record (fixed_composite_registration); an empty result otherwise. The context points into `review`.
+[[nodiscard]] inline RegistrationReviewLines DescribeRegistrationReview(const a0::m2::experimental::StillReviewResult& review){
+    using namespace pair_review_detail;
+    RegistrationReviewLines lines;
+    if(!review.fixed_composite_registration)return lines;
+    const auto& record=*review.fixed_composite_registration;
+    const auto& capture=record.registration;
+    const auto context=ContextOf(record);
+
+    // The status row (RegistrationStatusLines), and every warning of the report.
+    lines.status=RegistrationStatusLines(record);
+    unsigned exceeded=0,unverified=0,notices=0;
+    for(const auto& warning:record.warnings){
+        const auto effective=EffectiveWarningClass(warning);
+        if(effective==ex::WarningClass::exceeded)++exceeded;else if(effective==ex::WarningClass::unverified)++unverified;else ++notices;
+        lines.warnings.push_back(RegistrationWarningLine(warning,context));
+    }
 
     // The log.
     std::ostringstream head;head.imbue(std::locale::classic());

@@ -1,4 +1,4 @@
-// Included after the saved-review reader, inside a0::m2, only in dev builds.
+// Included by still_review.cpp after the saved-review reader, inside a0::m2.
 namespace experimental {
 namespace {
 struct SessionReviewLock {
@@ -55,12 +55,13 @@ SavedReviewSession LoadReviewSession(const std::filesystem::path& path){
     state.next_point_role=ReadSessionRole(ReviewAt(root,"nextPointRole"));
     const auto& points=ReviewAt(root,"points");if(points.kind!=ReviewJson::JsonKind::array || points.array.size()>32)ReviewReject();
     for(const auto& point:points.array){ReviewFields(point,{"a","b","role"});state.points.push_back({ReadSessionPoint(ReviewAt(point,"a")),ReadSessionPoint(ReviewAt(point,"b")),ReadSessionRole(ReviewAt(point,"role"))});}
-    ValidateSessionState(state,review);Sha256Provider sha;return {full,ToLowerHex(sha.Compute(bytes)),review,std::move(state)};
+    ValidateSessionState(state,review);return {full,ToLowerHex(ReviewSha256(bytes)),review,std::move(state)};
 }
 SavedReviewSession WriteReviewSession(const ReviewSessionState& state,const std::filesystem::path& directory,std::chrono::steady_clock::time_point deadline){
     const auto active=[&]{if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("review session deadline; files retained");};active();
     SessionReviewLock locked(state.review_report,state.review_report_sha256);const auto& review=locked.review;ValidateSessionState(state,review);active();
     const auto job=NormalizedAbsolute(directory);if(std::filesystem::exists(job))throw std::invalid_argument("session directory exists; never overwrite");
+    for(const auto& path:{job/L"review-session.json.partial",job/L"review-session.json"})RequireReviewPathLength(path);
     V2PathPins pins;pins.Pin(job,true);
     std::ostringstream document;document.imbue(std::locale::classic());document<<std::setprecision(17);
     document<<"{\"schema\":\"a0.still-review-session.v1\",\"productQualityAccepted\":false,\"physicalScaleVerified\":false,\"liveToStillFieldOfViewVerified\":false,"
@@ -75,8 +76,8 @@ SavedReviewSession WriteReviewSession(const ReviewSessionState& state,const std:
     }
     document<<"]}";const auto text=document.str();if(text.size()>256*1024)throw std::invalid_argument("session exceeds byte limit");
     const std::vector<std::uint8_t> bytes(text.begin(),text.end());active();
-    std::filesystem::create_directories(job.parent_path());pins.Pin(job.parent_path(),true);active();
-    if(!std::filesystem::create_directory(job))throw std::runtime_error("cannot reserve session directory");pins.Pin(job,true);
+    ReserveSessionParentDirectories(job,pins);active();
+    ReserveNewSessionDirectory(job,pins);
     const auto partial=job/L"review-session.json.partial",final=job/L"review-session.json";
     active();WriteBytesToNewFile(partial,bytes);InvokeTestHook(before_partial_flush_hook);active();
     {LockedReadFile saved(partial,true,true);if(saved.ReadAll(256*1024)!=bytes)throw std::runtime_error("session partial changed");active();saved.RenameToWithoutReplace(final);}

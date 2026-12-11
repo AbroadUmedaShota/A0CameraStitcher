@@ -12,7 +12,8 @@ if(NOT DEFINED CORE OR NOT EXISTS "${CORE}" OR NOT DEFINED CAMERA OR NOT EXISTS 
     message(FATAL_ERROR "live camera core source check: missing CORE or CAMERA")
 endif()
 
-set(hooks Send IdentityMapPath RunCleanupOnly BetweenFrames OnTransferFailed OnFrame OnFirstFrameLocked OnFrameStored OnLoopEnd OnWorkerEnd)
+set(hooks Send IdentityMapPath RunCleanupOnly BetweenFrames OnTransferFailed OnTransferEnded OnFrame OnFirstFrameLocked OnFrameStored OnLoopEnd
+    OnWorkerEnd)
 set(forbidden_words
     "SendCommand"
     "AllowedD810PreviewRequest|AdmitD810PreviewDispatch|DispatchAfPoint|ApplyAfPoint|PreviewFocusMailbox|BuildPreviewFocus|AdmitPreviewAfPoint|PreviewAf"
@@ -120,4 +121,4 @@ check_core("${changed_dispatch}" changed_violations)
 if(NOT changed_violations)
     message(FATAL_ERROR "live camera core source check: the check did not see a changed Dispatch body")
 endif()
-message(STATUS "live camera core source check: the core has no send port, Dispatch hands over to Send, ten hooks are called on the derived type only")
+message(STATUS "live camera core source check: the core has no send port, Dispatch hands over to Send, eleven hooks are called on the derived type only")

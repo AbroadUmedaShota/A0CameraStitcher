@@ -1,0 +1,513 @@
+#pragma once
+
+#include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace a0::phase0::experimental::capture_stage_text {
+
+struct Row {
+    std::string_view kind;
+    std::string text;
+};
+
+struct Confirmation {
+    std::string text;
+    std::string_view accept;
+    std::string_view cancel;
+};
+
+enum class HoldKind { PowerCycle, CardCheck, RecordsMissing, RegistrationChanged, UnknownRecord };
+enum class HoldCause {
+    InFlight, ImportIncomplete, ShutterUncertain, ObjectAfterFailure, ObjectAtPreflight, CardImage, RecordUnreadable
+};
+enum class HoldRecovery { Standard, PowerCycleAndCardCheck };
+
+struct HoldText {
+    std::array<Row, 2> rows;
+    std::array<Row, 2> result_rows;
+    std::string action;
+    Confirmation confirm;
+};
+
+namespace detail {
+
+[[nodiscard]] inline HoldText Hold(std::string reason, std::string preparation, std::string result,
+    std::string action, Confirmation confirmation) {
+    return {{{{"holdReason", reason}, {"holdAction", std::move(preparation)}}},
+        {{{"holdReason", std::move(reason)}, {"holdAction", std::move(result)}}},
+        std::move(action), std::move(confirmation)};
+}
+
+[[nodiscard]] inline HoldText HoldWithCombinedRecovery(
+    std::string reason, std::string_view alias, std::string_view confirmation_effect) {
+    const bool group = alias.empty();
+    const auto power = group ? std::string("対象のカメラすべての電源") : std::string(alias) + " の電源";
+    const auto card = group ? std::string("各カメラ本体でカードの中") : std::string(alias) + " の本体でカードの中";
+    const auto action = power + "を入れ直し、カードの中を確かめました";
+    const auto steps = (group ? "前の登録で保留が残ったカメラも含め、" : "") + power +
+        "を切って入れ直し、" + card + "を確かめ";
+    constexpr auto still_held = "両方を済ませるまで撮影できません。";
+    return Hold(std::move(reason),
+        steps + "てから、下のボタンを押してください。" + still_held,
+        steps + "てから、準備の画面の『" + action + "』を押してください。" + still_held,
+        action,
+        {steps + "ましたか。" + std::string(confirmation_effect) + "このアプリはカードの写真を消しません。",
+            "両方済ませた", "まだ"});
+}
+
+[[nodiscard]] constexpr std::string_view PowerCycleReason(HoldCause cause) {
+    switch (cause) {
+    case HoldCause::InFlight: return "前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。";
+    case HoldCause::ImportIncomplete: return "前の撮影で写真を取り込みきれませんでした。カメラの中に写真が残っているかもしれません。";
+    case HoldCause::ShutterUncertain: return "シャッターを送った後、結果が分かりませんでした。カメラの中に写真が残っているかもしれません。";
+    case HoldCause::ObjectAfterFailure: return "撮影の後に写真が残っている知らせがありました。カメラの中に写真が残っているかもしれません。";
+    case HoldCause::ObjectAtPreflight: return "カメラに前の写真の知らせが残っていました。カメラの中に写真が残っているかもしれません。";
+    case HoldCause::RecordUnreadable: return "撮影を止める記録の中身が読めません。止まっている物として扱います。";
+    case HoldCause::CardImage: return {};
+    }
+    return {};
+}
+
+} // namespace detail
+
+// Camera holds carry a registered alias and a cause. Group holds carry neither.
+// The current hold record supplies the recovery required by the release check.
+[[nodiscard]] inline std::optional<HoldText> DescribeHold(
+    HoldKind kind, std::optional<HoldCause> cause = std::nullopt, std::string_view alias = {},
+    HoldRecovery recovery = HoldRecovery::Standard) {
+    if (kind == HoldKind::PowerCycle || kind == HoldKind::CardCheck) {
+        if (!cause || !IsWpdAgentCameraAlias(alias)) return std::nullopt;
+        const std::string camera(alias);
+        if (kind == HoldKind::PowerCycle) {
+            const auto reason = detail::PowerCycleReason(*cause);
+            if (reason.empty()) return std::nullopt;
+            if (recovery == HoldRecovery::PowerCycleAndCardCheck) {
+                return detail::HoldWithCombinedRecovery(camera + ": " + std::string(reason), alias,
+                    "押すと、このカメラの止めを解きます。");
+            }
+            const auto action = camera + " の電源を入れ直しました";
+            const auto instruction = camera + " の電源を切って入れ直してから、";
+            return detail::Hold(camera + ": " + std::string(reason),
+                instruction + "下のボタンを押してください。押すまで撮影はできません。",
+                instruction + "準備の画面の『" + action + "』を押してください。押すまで撮影はできません。",
+                action,
+                {camera + " の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。",
+                    "入れ直した", "まだ"});
+        }
+        if (*cause != HoldCause::CardImage && *cause != HoldCause::RecordUnreadable) return std::nullopt;
+        const auto action = camera + " のカードを確かめました";
+        const auto reason = *cause == HoldCause::CardImage
+            ? "カードに記録したと知らせてきました。カードに写真が残っています。"
+            : detail::PowerCycleReason(*cause);
+        if (recovery == HoldRecovery::PowerCycleAndCardCheck) {
+            return detail::HoldWithCombinedRecovery(camera + ": " + std::string(reason), alias,
+                "押すと、このカメラの止めを解きます。");
+        }
+        return detail::Hold(camera + ": " + std::string(reason),
+            "本体で記録先の設定とカードの中を確かめてから、下のボタンを押してください。このアプリはカードの写真を消しません。",
+            "本体で記録先の設定とカードの中を確かめてから、準備の画面の『" + action +
+                "』を押してください。このアプリはカードの写真を消しません。",
+            action,
+            {"本体で記録先の設定とカードの中を確かめましたか。このアプリはカードの写真を消しません。",
+                "確かめた", "まだ"});
+    }
+
+    if (cause || !alias.empty()) return std::nullopt;
+    constexpr auto action = "両方の電源を入れ直しました";
+    constexpr auto suggested_action = "両方のカメラの電源を入れ直してから、下のボタンを押してください。";
+    constexpr auto result_action = "両方のカメラの電源を入れ直してから、準備の画面の『両方の電源を入れ直しました』を押してください。";
+    const auto describe_group = [&](std::string reason, std::string preparation, std::string result,
+                                    std::string_view confirmation_effect) {
+        if (recovery == HoldRecovery::PowerCycleAndCardCheck) {
+            return detail::HoldWithCombinedRecovery(std::move(reason), {}, confirmation_effect);
+        }
+        return detail::Hold(std::move(reason), std::move(preparation), std::move(result), action,
+            {"両方のカメラの電源を切って入れ直しましたか。" + std::string(confirmation_effect), "入れ直した", "まだ"});
+    };
+    switch (kind) {
+    case HoldKind::RecordsMissing:
+        return describe_group("撮影を止める記録の置き場が見つかりません。", suggested_action, result_action,
+            "押すと、撮影を止める記録を作り直します。");
+    case HoldKind::RegistrationChanged:
+        return describe_group("カメラを登録し直した後に、前の撮影の止めが残っています。",
+            std::string(suggested_action) + "押すまで撮影はできません。", result_action,
+            "押すと、止めを解いて今の登録で新しく作ります。");
+    case HoldKind::UnknownRecord:
+        return describe_group("撮影を止める記録の置き場に、このアプリが知らない物があります。",
+            std::string(suggested_action) + "押すと、知らない物を脇へ移します（消しません）。",
+            std::string(result_action) + "押すと、知らない物を脇へ移します（消しません）。",
+            "押すと、知らない記録を脇へ移します。消しません。");
+    default: return std::nullopt;
+    }
+}
+
+enum class SettingsStatus { Unread, NotApproved, Approved, Mismatch };
+enum class SettingDifference { ExposureMode, IsoAuto, Iso, ShutterSpeed, Aperture, WhiteBalance, Metering };
+
+struct SettingsSummary {
+    std::uint32_t iso{};
+    std::uint32_t shutter_seconds_numerator{};
+    std::uint32_t shutter_seconds_denominator{};
+    std::uint32_t aperture_hundredths{};
+    std::string white_balance{};
+    std::string metering{};
+
+    [[nodiscard]] bool Valid() const noexcept {
+        return iso != 0 && shutter_seconds_numerator != 0 && shutter_seconds_denominator != 0 && aperture_hundredths != 0;
+    }
+};
+
+struct SettingsPairSummary {
+    SettingsSummary left;
+    SettingsSummary right;
+    std::vector<SettingDifference> differences;
+};
+
+struct SettingsText {
+    std::vector<Row> rows;
+    std::string_view action;
+    Confirmation confirm;
+};
+
+namespace detail {
+
+[[nodiscard]] constexpr std::string_view DifferenceName(SettingDifference difference) {
+    switch (difference) {
+    case SettingDifference::ExposureMode: return "露出のモード";
+    case SettingDifference::IsoAuto: return "ISO の自動設定";
+    case SettingDifference::Iso: return "ISO";
+    case SettingDifference::ShutterSpeed: return "シャッター";
+    case SettingDifference::Aperture: return "絞り";
+    case SettingDifference::WhiteBalance: return "ホワイトバランス";
+    case SettingDifference::Metering: return "測光";
+    }
+    return {};
+}
+
+[[nodiscard]] inline std::string ApertureText(std::uint32_t hundredths) {
+    auto text = std::to_string(hundredths / 100);
+    const auto decimal = hundredths % 100;
+    if (decimal == 0) return text;
+    text += '.';
+    text += static_cast<char>('0' + decimal / 10);
+    if (decimal % 10 != 0) text += static_cast<char>('0' + decimal % 10);
+    return text;
+}
+
+[[nodiscard]] inline std::string ExposureSummaryText(const SettingsSummary& summary) {
+    auto shutter = std::to_string(summary.shutter_seconds_numerator);
+    if (summary.shutter_seconds_denominator != 1) {
+        shutter += '/';
+        shutter += std::to_string(summary.shutter_seconds_denominator);
+    }
+    return "ISO " + std::to_string(summary.iso) + "・シャッター " + shutter +
+        "・絞り f/" + ApertureText(summary.aperture_hundredths);
+}
+
+[[nodiscard]] inline std::string CameraSettingsText(std::string_view side, const SettingsSummary& summary) {
+    return std::string(side) + "（" + ExposureSummaryText(summary) + "・ホワイトバランス " +
+        summary.white_balance + "・測光 " + summary.metering + "）";
+}
+
+} // namespace detail
+
+[[nodiscard]] inline std::optional<Row> DescribeSettingsWarning(const SettingsPairSummary& pair) {
+    std::string names;
+    for (const auto item : pair.differences) {
+        const auto name = detail::DifferenceName(item);
+        if (name.empty()) return std::nullopt;
+        if (!names.empty()) names += "・";
+        names += name;
+    }
+    if (names.empty()) return std::nullopt;
+    return Row{"settingsWarning", "警告　左右で " + names + " が違います。色や明るさが異なる場合があります。"};
+}
+
+[[nodiscard]] inline std::optional<SettingsText> DescribeSettings(SettingsStatus status,
+    std::optional<SettingsSummary> summary = std::nullopt,
+    std::optional<SettingDifference> difference = std::nullopt,
+    const SettingsPairSummary* pair = nullptr) {
+    SettingsText result{{}, "この設定で承認",
+        {"読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+            "承認する", "やめる"}};
+    switch (status) {
+    case SettingsStatus::Unread:
+        result.rows.push_back({"settingsUnread", "撮影の設定は、撮影を押した時に読みます"});
+        return result;
+    case SettingsStatus::Mismatch:
+        if (difference) {
+            const auto name = detail::DifferenceName(*difference);
+            if (name.empty()) return std::nullopt;
+            result.rows.push_back({"settingsRead", "撮影の設定: 2 台で違います（" + std::string(name) + " が違います）"});
+        } else {
+            result.rows.push_back({"settingsRead", "撮影の設定: 2 台で違います"});
+        }
+        result.rows.push_back({"settingsNotice", "2 台を同じ設定にしてから、もう一度撮影してください。"});
+        return result;
+    case SettingsStatus::NotApproved:
+    case SettingsStatus::Approved: break;
+    default: return std::nullopt;
+    }
+    if (pair) {
+        if (!pair->left.Valid() || !pair->right.Valid() ||
+            pair->left.white_balance.empty() || pair->left.metering.empty() ||
+            pair->right.white_balance.empty() || pair->right.metering.empty()) return std::nullopt;
+        auto warning = DescribeSettingsWarning(*pair);
+        if (!warning) return std::nullopt;
+        const auto left = detail::CameraSettingsText("左", pair->left);
+        const auto right = detail::CameraSettingsText("右", pair->right);
+        result.rows.push_back({"settingsRead", left});
+        result.rows.push_back({"settingsRead", right});
+        result.rows.push_back(std::move(*warning));
+        result.confirm.text = left + "　" + right + "。左右の設定が違います。この組み合わせを承認しますか。";
+    } else {
+        if (!summary || !summary->Valid()) return std::nullopt;
+        result.rows.push_back({"settingsRead", "撮影の設定: 両方のカメラで同じです（" + detail::ExposureSummaryText(*summary) + "）"});
+    }
+    result.rows.push_back({"settingsNotice", status == SettingsStatus::Approved ? "この設定で承認済みです。" :
+        "この設定での撮影はまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください。"});
+    return result;
+}
+
+struct Refusal {
+    std::string_view code;
+    std::string_view text;
+};
+
+// The sentence of autoAdjustUnavailable is the development preview's sentence for an estimate button that its condition turns off
+// (LiveEstimateRefusedText(LiveAskResult::disabled) of live_registration_display.hpp), byte for byte; the test of this table compares
+// the two.
+inline constexpr std::array<Refusal, 17> kPressRefusals{{
+    {"liveNotRunning", "ライブは動いていません"},
+    {"liveRunning", "ライブを止めてから押してください"},
+    {"captureRunning", "撮影中は押せません"},
+    {"seenSerialChanged", "画面の絵が今の位置より古くなりました。画面を見直してから撮影してください"},
+    {"compositeNotReady", "つないだ映像がまだ今の位置で描けていません。描けてから撮影してください"},
+    {"cameraHold", "撮影を止めているカメラがあります"},
+    {"holdRecordUnreadable", "撮影を止める記録が読めません"},
+    {"settingsWriteHold", "設定の書き込みの確かめが済んでいません。済むまで撮影できません"},
+    {"settingsMismatch", "2 台の撮影の設定が違います。同じ設定にしてから撮影してください"},
+    {"settingsSerialChanged", "撮影の設定が読み直されました。画面を見直してから承認してください"},
+    {"noSettingsToApprove", "承認する撮影の設定はありません"},
+    {"holdChanged", "止めの記録が変わりました。もう一度画面を見てから押してください"},
+    {"holdNotFound", "解く止めがありません"},
+    {"holdMoveFailed", "記録を動かせませんでした。止めたままにします"},
+    {"noManualPosition", "手で直した位置はありません"},
+    {"focusUnavailable", "今はピントを合わせられません。フォーカス欄の理由を確認してください"},
+    {"autoAdjustUnavailable", "この固定の合成条件では、映像からの自動調整は無効です"},
+}};
+
+enum class StateReason {
+    LiveRequiredForCapture, LiveRunning, LiveStopped, CaptureRunning, CameraHeld, HoldRecordUnreadable,
+    HoldNotFound, SettingsMismatch, SettingsApproved, SettingsUnread, LiveRequiredForStep, NoManualPosition
+};
+
+[[nodiscard]] constexpr std::string_view DescribeStateReason(StateReason reason) {
+    switch (reason) {
+    case StateReason::LiveRequiredForCapture: return "ライブを始めてから撮影できます";
+    case StateReason::LiveRunning: return "ライブは動いています";
+    case StateReason::LiveStopped: return "ライブは動いていません";
+    case StateReason::CaptureRunning: return "撮影の途中です";
+    case StateReason::CameraHeld: return "撮影を止めているカメラがあります";
+    case StateReason::HoldRecordUnreadable: return "撮影を止める記録が読めません";
+    case StateReason::HoldNotFound: return "止めはありません";
+    case StateReason::SettingsMismatch: return "2 台の撮影の設定が違います";
+    case StateReason::SettingsApproved: return "撮影の設定は承認済みです";
+    case StateReason::SettingsUnread: return "撮影の設定をまだ読んでいません";
+    case StateReason::LiveRequiredForStep: return "映像を止めている間は動かせません";
+    case StateReason::NoManualPosition: return "手で直した位置はありません";
+    }
+    return {};
+}
+
+// The reason of the three actions of a camera's focus row when the stage 3 session refuses them before the focus entrance is asked
+// (WpdCameraAgentV3Session::FocusRow), in the order the session asks: a capture runs, the pair is not live, a settings write is not
+// confirmed, the camera's newest frame is old, the Agent was built without the focus entrance, an estimate of the position from the Live
+// View is asked for or runs (#437). The last says the sentence of a camera whose own focus press runs (kProductLiveFocusBusy of the focus
+// entrance, the same bytes): the development preview has no sentence of its own for it.
+enum class FocusReason { CaptureRunning, LiveStopped, SettingsWriteUnconfirmed, WaitingForFrame, NotInThisBuild, EstimateRunning };
+
+[[nodiscard]] constexpr std::string_view DescribeFocusReason(FocusReason reason) {
+    switch (reason) {
+    case FocusReason::CaptureRunning: return "撮影中です";
+    case FocusReason::LiveStopped: return "ライブが停止しています";
+    case FocusReason::SettingsWriteUnconfirmed: return "設定の書き込みの確認を待っています";
+    case FocusReason::WaitingForFrame: return "映像を待っています";
+    case FocusReason::NotInThisBuild: return "この版ではピント合わせを使えません";
+    case FocusReason::EstimateRunning: return "前の操作が終わるまで待ってください";
+    }
+    return {};
+}
+
+// The reason of every refused control while the recording destination is prepared, and after the close of its connection was not
+// confirmed: the rows of the press table other than CapturePair, and the three actions of every focus row.
+enum class PreparationBlock { Running, CloseUnconfirmed };
+
+[[nodiscard]] constexpr std::string_view DescribePreparationBlock(PreparationBlock block) {
+    switch (block) {
+    case PreparationBlock::Running: return "2台の記録先を準備しています。";
+    case PreparationBlock::CloseUnconfirmed: return "カメラとの接続が閉じたことを確認できませんでした。";
+    }
+    return {};
+}
+
+// CapturingOne is the progress row of a capture of one camera (the one-camera capture of a registered pair): it follows StoppingLive and
+// never Composing, because nothing is composed.
+enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, CapturingOne };
+
+[[nodiscard]] inline Row DescribeProgress(Progress progress) {
+    switch (progress) {
+    case Progress::StoppingLive: return {"progress", "ライブを止めています"};
+    case Progress::Capturing: return {"progress", "2 台に撮影を送っています"};
+    case Progress::Composing: return {"progress", "つないだ画像を作っています"};
+    case Progress::HoldRecordUnreadable: return {"holdUnreadable", "撮影を止める記録が読めません。このアプリでは止めを解けません"};
+    case Progress::CapturingOne: return {"progress", "1 台に撮影を送っています"};
+    }
+    return {};
+}
+
+enum class ResultReason {
+    NoPhotograph, SaveUnavailable, CoverageShort, NoCondition, StoppedBeforeCapture, SettingsMismatch,
+    SettingsNotApproved, RecordingDestination, CaptureUncertain, Composite, CorrectedComposite, HoldNotice, Deadline
+};
+
+inline constexpr Refusal kDeadlineWarning{"capture-deadline",
+    "撮影の時間の枠を過ぎました。カメラの後片付けが間に合いませんでした"};
+
+// The row of the kind "unconfirmed" that a composite is shown with: the live composite band says it first (the stage 2 Agent), and the
+// result of a capture that holds a composite says it too (the stage 3 Agent). The composite is drawn from the conditions of the calibration,
+// which no approved rig profile has confirmed.
+[[nodiscard]] inline std::string AgentUnconfirmedRowText() {
+    return "未確認　正式の校正がまだ無いため、品質の保証には使えません";
+}
+
+// The row of the kind "revision" of a composite remade from the saved photos (#445): right after the row "unconfirmed". It says the version
+// only; the position of the version is said by the row of the registration.
+[[nodiscard]] inline std::string AgentRevisionRowText(std::uint32_t revision) {
+    return "保存した 2 枚の写真から作り直した合成です（版 " + std::to_string(revision) + "）";
+}
+
+[[nodiscard]] inline std::vector<Row> DescribeResult(ResultReason reason) {
+    switch (reason) {
+    case ResultReason::NoPhotograph:
+        return {{"result", "撮影できませんでした。もう一度撮影してください"}};
+    case ResultReason::SaveUnavailable:
+        return {{"result", "保存先に書けなかったため、つないだ画像を作れませんでした"}};
+    case ResultReason::CoverageShort:
+        return {{"result", "原画像は保存しました。つないだ画像は作れませんでした"},
+            {"reason", "写っている範囲が継ぎ目に届いていません。撮り直してください"}};
+    case ResultReason::NoCondition:
+        return {{"result", "原画像は保存しました。合成の条件が読めなかったので、つないだ画像は作れませんでした"},
+            {"calibrate", "校正は、開発用の画面で行ってください"}};
+    case ResultReason::StoppedBeforeCapture:
+        return {{"result", "撮影が始まる前に止まりました。シャッターは送っていません"}};
+    case ResultReason::SettingsMismatch:
+        return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
+            {"settings", "2 台の撮影の設定が違います。同じ設定にしてから、もう一度撮影してください"}};
+    case ResultReason::SettingsNotApproved:
+        return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
+            {"settings", "撮影の設定がまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください"}};
+    case ResultReason::RecordingDestination:
+        return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
+            {"settings", "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。"}};
+    case ResultReason::CaptureUncertain:
+        return {{"result", "撮影が終わったか確かめられませんでした"}};
+    case ResultReason::Composite:
+        return {{"result", "両方のカメラの写真を撮り、つないだ画像を作りました"}};
+    case ResultReason::CorrectedComposite:
+        return {{"result", "両方のカメラの写真を撮り、写真から位置を直して、つないだ画像を作りました"}};
+    case ResultReason::HoldNotice:
+        return {{"holdNotice", "撮影の後、カメラの知らせを最後まで読めませんでした。次の撮影の前に、準備の画面で止めを解いてください"}};
+    case ResultReason::Deadline:
+        return {{"result", std::string(kDeadlineWarning.text)}};
+    }
+    return {};
+}
+
+// The result of a capture of one camera: the shutter goes to the one camera a person chose, and nothing is composed. The reasons that a
+// pair capture and a one-camera capture share are not here; the capture says them with DescribeResult: Deadline,
+// SettingsMismatch, SettingsNotApproved, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
+// the two photographs or the composite are missing or made, so each reads the same for one camera.
+enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain };
+
+// The row of the kind "noComposite" says that the result has no composite, in the form of the "unconfirmed" row (a label, one full-width
+// space, the sentence). A result of one camera has it exactly when it holds the saved photograph.
+inline constexpr std::string_view kNoCompositeRowKind = "noComposite";
+
+// The row of the kind "liveHeld" (#449): the camera agent keeps Live View stopped while a result is on the screen, and says so in the state
+// as the last row of that result for as long as the one start of Live View that it owes is kept. The screen shows the row as it is and
+// draws no sentence of its own for it.
+inline constexpr std::string_view kLiveHeldRowKind = "liveHeld";
+inline constexpr std::string_view kLiveHeldRowText = "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。";
+
+// `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
+// WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
+// that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed
+// sentence of the pipe (IsWpdAgentV3DisplayText: no alias, path, time with one digit before the colon, date or run id, and at most
+// 512 bytes), so a word that is fine alone but makes a row the pipe would refuse gives nothing as well. The alias is in the structured
+// field of the result only.
+[[nodiscard]] inline std::optional<std::vector<Row>> DescribeOneCameraResult(
+    OneCameraResult reason, std::string_view camera_word) {
+    if (!IsWpdAgentV2NonEmptyText(camera_word)) return std::nullopt;
+    const std::string camera(camera_word);
+    std::vector<Row> rows;
+    switch (reason) {
+    case OneCameraResult::Saved:
+        rows = std::vector<Row>{{"result", camera + "だけを撮影して、原画像を保存しました"},
+            {kNoCompositeRowKind,
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません"}};
+        break;
+    case OneCameraResult::NoPhotograph:
+        rows = std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};
+        break;
+    case OneCameraResult::CaptureUncertain:
+        rows = std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした"}};
+        break;
+    }
+    if (rows.empty()) return std::nullopt;
+    for (const Row& row : rows) {
+        if (!IsWpdAgentV3DisplayText(row.text)) return std::nullopt;
+    }
+    return rows;
+}
+
+// The text of the button of the one-camera capture of a registered camera. It names the alias (the button is the one place where a person
+// picks the camera), so it is a sentence that may name an alias (IsWpdAgentV3Text), never a display sentence. An alias that is not a
+// camera alias gives an empty text.
+[[nodiscard]] inline std::string DescribeOneCameraButton(std::string_view alias) {
+    if (!IsWpdAgentCameraAlias(alias)) return {};
+    return std::string(alias) + " だけ撮影・保存";
+}
+
+enum class LocalNotice { RecordingDestination, ImportIncomplete, ObjectAtPreflight, CameraHeld };
+
+// Local preview notices may name a camera. Pipe rows come from DescribeResult and DescribeHold.
+[[nodiscard]] inline std::string DescribeLocalNotice(LocalNotice notice, std::string_view alias) {
+    if (!IsWpdAgentCameraAlias(alias)) return {};
+    const std::string camera(alias);
+    if (notice == LocalNotice::RecordingDestination) {
+        return camera + " の本体の設定を確かめてください。このアプリはカメラの設定を変えません。";
+    }
+    const auto release = "撮影用アプリの準備の画面で『" + camera + " の電源を入れ直しました』を押すまで";
+    switch (notice) {
+    case LocalNotice::ImportIncomplete:
+        return camera + ": 写真を取り込みきれませんでした。カメラの中に写真が残っているかもしれません。" +
+            camera + " の電源を切って入れ直し、" + release + "、この画面でも撮影できません。";
+    case LocalNotice::ObjectAtPreflight:
+        return camera + ": カメラに前の写真の知らせが残っていました。写真が残っているかもしれないので、" +
+            camera + " の電源を切って入れ直し、" + release + "撮影できません。";
+    case LocalNotice::CameraHeld:
+        return camera + " は前の撮影の確かめ待ちです。" + release + "、この画面では撮影できません。";
+    default: return {};
+    }
+}
+
+} // namespace a0::phase0::experimental::capture_stage_text

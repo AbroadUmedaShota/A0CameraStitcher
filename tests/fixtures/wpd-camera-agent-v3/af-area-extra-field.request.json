@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8102",
+  "operation": "afArea",
+  "payload": {
+    "cameraAlias": "CAM-B"
+  }
+}

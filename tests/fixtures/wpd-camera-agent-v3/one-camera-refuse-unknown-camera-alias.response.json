@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8427",
+  "success": false,
+  "resultCode": "UnknownCameraAlias",
+  "payload": {
+    "detail": "the camera alias is not a registered alias"
+  }
+}

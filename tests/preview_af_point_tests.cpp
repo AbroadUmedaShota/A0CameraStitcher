@@ -1,6 +1,12 @@
 // AF frame of the development preview (#426). Synthetic bytes and a fake body only: no camera, no device.
 #include "a0/phase0/experimental/preview_af_point.hpp"
+#include <climits>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
+#include <sstream>
+#include <string>
 #include <vector>
 using namespace a0::phase0::experimental;
 namespace {
@@ -277,6 +283,7 @@ void Conversion(){
 struct FakeBody {
     DWORD mode{0};DWORD response{0x2001};bool transport_failure{},command_failure{};
     bool ready_fails{};bool stop{};
+    bool completion_fails{}; // only the DeviceReady that is read for the completion after the send fails
     std::optional<PreviewAfBounds> bounds{PreviewAfBounds{1280,852,kT0}};
     Clock::time_point now{kT0+std::chrono::milliseconds(100)};
     Clock::time_point gate_now{kT0+std::chrono::milliseconds(100)};
@@ -284,7 +291,7 @@ struct FakeBody {
     std::vector<DWORD> sent;std::vector<DWORD> arguments;
     PreviewAfPointHooks Hooks(){
         PreviewAfPointHooks hooks;
-        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails;};
+        hooks.wait_ready=[this](DWORD* completion){++ready_calls;if(completion)*completion=0x2001;return !ready_fails && !(completion_fails && completion);};
         hooks.read_focus_mode=[this]{++mode_reads;return mode;};
         hooks.bounds=[this]{return bounds;};
         hooks.now=[this]{return now;};
@@ -326,6 +333,14 @@ void Flow(){
     {
         FakeBody body;body.command_failure=true;const auto result=RunPreviewAfPoint(point,body.Hooks());
         CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && body.sent.size()==1 && body.ready_calls==1);
+    }
+    // A completion that cannot be established after the send leaves the result unknown, whether the body
+    // accepted or refused: nothing is sent again, and the caller stops the pair (as for the AF button).
+    for(DWORD code:{0x2001u,0xa00bu}){
+        FakeBody body;body.completion_fails=true;body.response=code;const auto result=RunPreviewAfPoint(point,body.Hooks());
+        CHECK(result.outcome==PreviewAfPointOutcome::Uncertain && result.dispatches==1 && !result.ready_confirmed);
+        CHECK(body.sent.size()==1 && body.sent[0]==0x9205 && body.ready_calls==2 && result.command.mtp_response==code);
+        CHECK(LiveAfResultText(result)==L"AF枠の移動の結果が不明です。再送しません");
     }
     // The focus mode: AF-S and AF-F send; manual focus and the rest do not, and say why.
     for(DWORD mode:{0u,2u}){FakeBody body;body.mode=mode;CHECK(RunPreviewAfPoint(point,body.Hooks()).outcome==PreviewAfPointOutcome::Placed && body.sent.size()==1);}
@@ -371,11 +386,345 @@ void Flow(){
         bool only_af_point=true;for(auto opcode:body.sent)only_af_point=only_af_point && opcode==0x9205;CHECK(only_af_point);
     }
 }
+// The parts shared with the camera agent: the JPEG-pixel path of the operator screen and the sentences.
+void Shared(){
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    // A display pixel -> the JPEG pixel that holds its middle; the picture drawn at the JPEG's own size is the identity.
+    {
+        const LiveAfRect same{12,174,640,426};
+        const auto first=LiveAfJpegPixelFromDisplay(same,12,174,640,426),last=LiveAfJpegPixelFromDisplay(same,651,599,640,426);
+        CHECK(first && first->x==0 && first->y==0 && last && last->x==639 && last->y==425);
+        CHECK(!LiveAfJpegPixelFromDisplay(same,11,300,640,426) && !LiveAfJpegPixelFromDisplay(same,652,300,640,426));
+        CHECK(!LiveAfJpegPixelFromDisplay(same,300,173,640,426) && !LiveAfJpegPixelFromDisplay(same,300,600,640,426));
+        CHECK(!LiveAfJpegPixelFromDisplay(LiveAfRect{0,0,0,10},0,0,640,426) && !LiveAfJpegPixelFromDisplay(same,300,300,0,426));
+        // Shown at twice the size and at half the size: every display pixel lies in the JPEG.
+        const LiveAfRect twice{0,0,1280,852},half{0,0,320,213};
+        bool inside=true;
+        for(int x=0;x<1280;x+=7)for(int y=0;y<852;y+=5){const auto p=LiveAfJpegPixelFromDisplay(twice,x,y,640,426);
+            if(!p || p->x!=x/2 || p->y!=y/2)inside=false;}
+        for(int x=0;x<320;++x)for(int y=0;y<213;++y){const auto p=LiveAfJpegPixelFromDisplay(half,x,y,640,426);
+            if(!p || p->x<0 || p->x>=640 || p->y<0 || p->y>=426)inside=false;}
+        CHECK(inside);
+    }
+    // A JPEG pixel -> the header's space is the click conversion on a picture of the JPEG's size.
+    for(const auto& [x,y]:{std::pair{0,0},std::pair{320,213},std::pair{639,425},std::pair{10,400}}){
+        const auto a=LiveAfPointFromJpegPixel(640,426,x,y,h);
+        const auto b=LiveAfPointFromClick(LiveAfRect{0,0,640,426},x,y,h);
+        CHECK(a && b && *a==*b && a->width==1280 && a->height==852);
+    }
+    CHECK(!LiveAfPointFromJpegPixel(640,426,640,10,h) && !LiveAfPointFromJpegPixel(640,426,10,-1,h) && !LiveAfPointFromJpegPixel(0,426,0,0,h));
+    // The development preview takes the two steps as well (PreviewAfPointFromDisplay), so its point is the operator screen's point, equal in
+    // every field. A single step on the display pixel would differ by at most one JPEG pixel (two units of the header's space here).
+    {
+        const LiveAfRect shown{100,200,1280,852};
+        const auto step=LiveAfJpegPixelFromDisplay(shown,100+501,200+301,640,426);
+        const auto two=step?LiveAfPointFromJpegPixel(640,426,step->x,step->y,h):std::nullopt;
+        const auto one=LiveAfPointFromClick(shown,100+501,200+301,h);
+        const auto window=PreviewAfPointFromDisplay(shown,100+501,200+301,640,426,h);
+        CHECK(step && step->x==250 && step->y==150);
+        CHECK(two && window && *window==*two && window->x==501 && window->y==301 && window->width==1280 && window->height==852);
+        CHECK(two && one && std::abs(static_cast<int>(two->x)-static_cast<int>(one->x))<=2 && std::abs(static_cast<int>(two->y)-static_cast<int>(one->y))<=2);
+    }
+    // The frame in the JPEG is the frame in a picture of the JPEG's size.
+    {
+        const auto in_jpeg=LiveAfFrameInJpeg(h,640,426);
+        const auto in_rect=LiveAfFrameInRect(h,LiveAfRect{0,0,640,426});
+        CHECK(in_jpeg && in_rect && in_jpeg->left==in_rect->left && in_jpeg->top==in_rect->top && in_jpeg->width==in_rect->width && in_jpeg->height==in_rect->height);
+        CHECK(in_jpeg->left==280 && in_jpeg->top==183 && in_jpeg->width==80 && in_jpeg->height==60);
+        CHECK(!LiveAfFrameInJpeg(h,0,426) && !LiveAfFrameInJpeg(h,640,0));
+    }
+    // The line under the picture: not read, unknown with its reason, the body's report, and the request while it is shown.
+    {
+        const auto t=kT0;
+        LiveAfState state;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠: 未取得");
+        state.frame_at=t;state.reject=D810AfReject::AspectMismatch;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠: 不明（縦横比がJPEGと合わないが使えません）");
+        state.frame=h;
+        CHECK(LiveAfStatusText(state,t)==L"AF枠（本体の報告）: 中心 640,426 / 枠 160x120 / 合焦の印: あり（本体の報告）");
+        auto words=h;words.focus_mark=1;state.frame=words;
+        CHECK(LiveAfStatusText(state,t).find(L"合焦の印: なし")!=std::wstring::npos);
+        state.request=LiveAfMark{300,200,1280,852,t};
+        CHECK(LiveAfRequestVisible(state,t+std::chrono::seconds(9)) && !LiveAfRequestVisible(state,t+std::chrono::seconds(10)));
+        CHECK(LiveAfStatusText(state,t+std::chrono::seconds(1)).find(L" / 要求 300,200")!=std::wstring::npos);
+        CHECK(LiveAfStatusText(state,t+std::chrono::seconds(10)).find(L"要求")==std::wstring::npos);
+        state.request=LiveAfMark{300,200,1024,852,t}; // made in another space
+        CHECK(!LiveAfRequestVisible(state,t) && LiveAfStatusText(state,t).find(L"要求")==std::wstring::npos);
+    }
+    // The sentences of the results.
+    {
+        LiveAfResult result;
+        result.outcome=LiveAfOutcome::Placed;CHECK(LiveAfResultText(result)==L"AF枠の移動コマンド完了（緑の枠で位置を確認。AFは押していません）");
+        result.outcome=LiveAfOutcome::RefusedByBody;result.command.mtp_response=0xa00b;
+        CHECK(LiveAfResultText(result)==L"カメラが枠の移動を拒否: 0xA00B（本体のAFエリア設定を確認）");
+        result.outcome=LiveAfOutcome::Blocked;result.admission=LiveFocusAdmission::NeedsAfSwitch;
+        CHECK(LiveAfResultText(result)==L"本体・レンズのAF/MスイッチをAF側にしてください（MFのため枠は送りません）");
+        result.admission=LiveFocusAdmission::UnsupportedMode;CHECK(LiveAfResultText(result)==L"未対応のフォーカス設定です（枠は送りません）");
+        result.outcome=LiveAfOutcome::NotSent;result.not_sent=LiveAfNotSent::BoundsUnusable;
+        CHECK(LiveAfResultText(result)==L"AF枠の位置情報が古いため、枠は送りませんでした");
+        result.not_sent=LiveAfNotSent::BoundsChanged;CHECK(!LiveAfResultText(result).empty());
+        result.not_sent=LiveAfNotSent::Interrupted;CHECK(LiveAfResultText(result).empty());
+        CHECK(LiveAfRunningText()==L"AF枠を移動しています…" && LiveAfAcceptedText()==L"AF枠の移動を受け付けました…" &&
+            LiveAfHeaderUnknownText()==L"AF枠の位置が不明なため、枠は動かしません");
+    }
+    // The shared flow without a request builder is refused before anything is read or sent.
+    {
+        LiveAfHooks hooks;bool called=false;hooks.wait_ready=[&](DWORD*){called=true;return true;};
+        bool thrown=false;try{RunLiveAfArea(LiveAfPoint{10,10,100,100},hooks);}catch(const std::invalid_argument&){thrown=true;}
+        CHECK(thrown && !called);
+    }
+}
+// The click of the development preview: the display pixel -> the JPEG pixel -> the header's space (PreviewAfPointFromDisplay). On a picture drawn
+// at the size of the JPEG it is the one-step click conversion; at any other size it is the operator screen's point, and it lies within one
+// JPEG pixel of the one-step point.
+void DisplayConversion(){
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    const LiveAfRect same{12,174,640,426};
+    bool identity=true;
+    for(int x=0;x<640;x+=11)for(int y=0;y<426;y+=7){
+        const auto a=PreviewAfPointFromDisplay(same,12+x,174+y,640,426,h);
+        const auto b=LiveAfPointFromClick(same,12+x,174+y,h);
+        if(!a || !b || !(*a==*b))identity=false;
+    }
+    CHECK(identity);
+    // Worked out by hand: twice the size, display pixel (500,300) of the picture -> JPEG pixel (250,150) -> (501,301); half the size,
+    // display pixel (159,106) -> JPEG pixel (319,213) -> (639,427); the first pixel is moved inside by half the frame.
+    const auto twice=PreviewAfPointFromDisplay(LiveAfRect{100,200,1280,852},600,500,640,426,h);
+    CHECK(twice && twice->x==501 && twice->y==301 && twice->width==1280 && twice->height==852);
+    const auto half=PreviewAfPointFromDisplay(LiveAfRect{12,174,320,213},171,280,640,426,h);
+    CHECK(half && half->x==639 && half->y==427);
+    const auto first=PreviewAfPointFromDisplay(LiveAfRect{100,200,1280,852},100,200,640,426,h);
+    CHECK(first && first->x==80 && first->y==60);
+    // Not a point: outside the picture, a picture or a JPEG without a size, a header that cannot be a space.
+    const LiveAfRect shown{100,200,1280,852};
+    CHECK(!PreviewAfPointFromDisplay(shown,99,300,640,426,h) && !PreviewAfPointFromDisplay(shown,1380,300,640,426,h));
+    CHECK(!PreviewAfPointFromDisplay(shown,300,199,640,426,h) && !PreviewAfPointFromDisplay(shown,300,1052,640,426,h));
+    CHECK(!PreviewAfPointFromDisplay(shown,300,300,0,426,h) && !PreviewAfPointFromDisplay(shown,300,300,640,0,h));
+    CHECK(!PreviewAfPointFromDisplay(LiveAfRect{100,200,0,852},300,300,640,426,h));
+    {auto bad=h;bad.image_width=0;CHECK(!PreviewAfPointFromDisplay(shown,300,300,640,426,bad));}
+    {auto bad=h;bad.frame_width=1281;CHECK(!PreviewAfPointFromDisplay(shown,300,300,640,426,bad));}
+    // Every pixel of several pictures: a valid point, and within one JPEG pixel (the header's units per JPEG pixel, rounded up) of the one-step point.
+    const int per_pixel_x=(h.image_width+639)/640,per_pixel_y=(h.image_height+425)/426;
+    for(const LiveAfRect& p:{LiveAfRect{100,200,1280,852},LiveAfRect{12,174,447,298},LiveAfRect{0,0,320,213},LiveAfRect{7,9,1000,700},LiveAfRect{-30,-20,640,426}}){
+        bool valid=true,near_one_step=true;
+        for(int dx=0;dx<p.width;dx+=3)for(int dy=0;dy<p.height;dy+=5){
+            const auto two=PreviewAfPointFromDisplay(p,p.left+dx,p.top+dy,640,426,h);
+            const auto one=LiveAfPointFromClick(p,p.left+dx,p.top+dy,h);
+            if(!two || !one || !two->Plausible()){valid=false;continue;}
+            if(std::abs(static_cast<int>(two->x)-static_cast<int>(one->x))>per_pixel_x || std::abs(static_cast<int>(two->y)-static_cast<int>(one->y))>per_pixel_y)near_one_step=false;
+        }
+        CHECK(valid);CHECK(near_one_step);
+    }
+}
+// The shared table of the click-to-JPEG-pixel conversion (tests/fixtures/live-af-area/jpeg-pixel-from-display.json). The reader is limited to
+// what the table holds (objects, arrays, strings, integers and null) and rejects anything else, so that a row it cannot read is counted.
+struct Json {
+    enum class Kind {Null,Number,String,Array,Object};
+    Kind kind{Kind::Null};
+    long long number{};
+    std::string text;
+    std::vector<std::string> keys; // Object: keys[i] names items[i]
+    std::vector<Json> items;       // the elements of an Array, or the values of an Object
+    const Json* Find(const std::string& key) const{
+        if(kind!=Kind::Object)return nullptr;
+        for(size_t i=0;i<keys.size();++i)if(keys[i]==key)return &items[i];
+        return nullptr;
+    }
+};
+class JsonReader {
+public:
+    explicit JsonReader(const std::string& text):text_(text){}
+    // The whole text is one value, or nothing.
+    std::optional<Json> ReadAll(){
+        auto value=Value();SkipSpace();
+        if(!value || pos_!=text_.size())return {};
+        return value;
+    }
+private:
+    void SkipSpace(){while(pos_<text_.size() && (text_[pos_]==' ' || text_[pos_]=='\n' || text_[pos_]=='\r' || text_[pos_]=='\t'))++pos_;}
+    bool Take(char expected){SkipSpace();if(pos_<text_.size() && text_[pos_]==expected){++pos_;return true;}return false;}
+    bool TakeWord(const std::string& word){if(text_.compare(pos_,word.size(),word)==0){pos_+=word.size();return true;}return false;}
+    std::optional<std::string> String(){
+        if(!Take('"'))return {};
+        std::string out;
+        while(pos_<text_.size()){
+            const char c=text_[pos_++];
+            if(c=='"')return out;
+            if(c!='\\'){out.push_back(c);continue;}
+            if(pos_>=text_.size())return {};
+            const char escaped=text_[pos_++];
+            if(escaped!='"' && escaped!='\\' && escaped!='/')return {};
+            out.push_back(escaped);
+        }
+        return {};
+    }
+    std::optional<Json> Number(){
+        const size_t start=pos_;
+        if(pos_<text_.size() && text_[pos_]=='-')++pos_;
+        const size_t digits=pos_;
+        while(pos_<text_.size() && text_[pos_]>='0' && text_[pos_]<='9')++pos_;
+        if(pos_==digits || pos_-digits>12)return {};
+        if(pos_<text_.size() && (text_[pos_]=='.' || text_[pos_]=='e' || text_[pos_]=='E'))return {}; // integers only
+        Json value;value.kind=Json::Kind::Number;value.number=std::stoll(text_.substr(start,pos_-start));
+        return value;
+    }
+    std::optional<Json> Value(){
+        SkipSpace();
+        if(pos_>=text_.size())return {};
+        Json value;
+        const char c=text_[pos_];
+        if(c=='{'){
+            ++pos_;value.kind=Json::Kind::Object;
+            if(Take('}'))return value;
+            do{
+                const auto key=String();
+                if(!key || !Take(':'))return {};
+                auto member=Value();
+                if(!member)return {};
+                value.keys.push_back(*key);value.items.push_back(std::move(*member));
+            }while(Take(','));
+            if(!Take('}'))return {};
+            return value;
+        }
+        if(c=='['){
+            ++pos_;value.kind=Json::Kind::Array;
+            if(Take(']'))return value;
+            do{
+                auto element=Value();
+                if(!element)return {};
+                value.items.push_back(std::move(*element));
+            }while(Take(','));
+            if(!Take(']'))return {};
+            return value;
+        }
+        if(c=='"'){
+            auto text=String();
+            if(!text)return {};
+            value.kind=Json::Kind::String;value.text=std::move(*text);return value;
+        }
+        if(TakeWord("null"))return value;
+        return Number();
+    }
+    const std::string& text_;
+    size_t pos_{};
+};
+// One row of the table: where the picture is shown, the JPEG it shows, the click, and the pixel the table expects (none: outside).
+struct TableRow {
+    std::string name;
+    LiveAfRect picture;
+    int click_x{},click_y{};
+    unsigned jpeg_width{},jpeg_height{};
+    std::optional<LiveAfPixel> pixel;
+};
+std::optional<int> IntegerAt(const Json* parent,const char* key){
+    const Json* value=parent?parent->Find(key):nullptr;
+    if(!value || value->kind!=Json::Kind::Number || value->number<INT_MIN || value->number>INT_MAX)return {};
+    return static_cast<int>(value->number);
+}
+// Nothing when the row does not have the form of the table (a missing key, a text where a number stands, a negative JPEG size).
+std::optional<TableRow> ReadRow(const Json& item){
+    const Json* name=item.Find("name");
+    if(!name || name->kind!=Json::Kind::String)return {};
+    const Json* picture=item.Find("picture");const Json* click=item.Find("click");const Json* jpeg=item.Find("jpeg");const Json* pixel=item.Find("pixel");
+    const auto left=IntegerAt(picture,"left"),top=IntegerAt(picture,"top"),width=IntegerAt(picture,"width"),height=IntegerAt(picture,"height");
+    const auto click_x=IntegerAt(click,"x"),click_y=IntegerAt(click,"y"),jpeg_width=IntegerAt(jpeg,"width"),jpeg_height=IntegerAt(jpeg,"height");
+    if(!left || !top || !width || !height || !click_x || !click_y || !jpeg_width || !jpeg_height || *jpeg_width<0 || *jpeg_height<0 || !pixel)return {};
+    TableRow row;
+    row.name=name->text;row.picture=LiveAfRect{*left,*top,*width,*height};row.click_x=*click_x;row.click_y=*click_y;
+    row.jpeg_width=static_cast<unsigned>(*jpeg_width);row.jpeg_height=static_cast<unsigned>(*jpeg_height);
+    if(pixel->kind!=Json::Kind::Null){
+        const auto x=IntegerAt(pixel,"x"),y=IntegerAt(pixel,"y");
+        if(!x || !y)return {};
+        row.pixel=LiveAfPixel{*x,*y};
+    }
+    return row;
+}
+std::string Describe(const std::optional<LiveAfPixel>& pixel){return pixel?"("+std::to_string(pixel->x)+","+std::to_string(pixel->y)+")":"outside";}
+// Every row of the shared table through LiveAfJpegPixelFromDisplay. A row that disagrees is printed with both values; neither side is changed
+// to make it agree.
+void SharedTable(){
+    const auto path=std::filesystem::path(__FILE__).parent_path()/"fixtures"/"live-af-area"/"jpeg-pixel-from-display.json";
+    std::ifstream file(path,std::ios::binary);
+    CHECK(file.is_open());
+    std::ostringstream content;content<<file.rdbuf();
+    const std::string text=content.str();
+    const auto table=JsonReader(text).ReadAll();
+    CHECK(table.has_value());
+    const Json* cases=table?table->Find("cases"):nullptr;
+    CHECK(cases && cases->kind==Json::Kind::Array);
+    if(!cases || cases->kind!=Json::Kind::Array)return;
+    size_t unreadable=0,agreeing=0,outside=0;
+    for(const Json& item:cases->items){
+        const auto row=ReadRow(item);
+        if(!row){++unreadable;continue;}
+        const auto got=LiveAfJpegPixelFromDisplay(row->picture,row->click_x,row->click_y,row->jpeg_width,row->jpeg_height);
+        const bool same=got.has_value()==row->pixel.has_value() && (!got || (got->x==row->pixel->x && got->y==row->pixel->y));
+        if(same)++agreeing;
+        else std::cout<<"table row \""<<row->name<<"\": the table says "<<Describe(row->pixel)<<", LiveAfJpegPixelFromDisplay gives "<<Describe(got)<<"\n";
+        if(!row->pixel)++outside;
+    }
+    CHECK(cases->items.size()==32);
+    CHECK(unreadable==0);
+    CHECK(agreeing==cases->items.size());
+    CHECK(outside>0 && outside<cases->items.size()); // the table holds rows inside and rows outside the picture
+}
+// The far edge of a picture is summed in 64 bit: a picture at the largest coordinates is still a picture, and nothing is undefined.
+void FarEdge(){
+    const LiveAfRect edge{INT_MAX-50,INT_MAX-50,100,100};
+    const auto inside=LiveAfJpegPixelFromDisplay(edge,INT_MAX-1,INT_MAX-1,640,426);
+    CHECK(inside && inside->x==316 && inside->y==210);
+    const auto last=LiveAfJpegPixelFromDisplay(edge,INT_MAX,INT_MAX,640,426);
+    CHECK(last && last->x==323 && last->y==215);
+    CHECK(!LiveAfJpegPixelFromDisplay(edge,INT_MAX-51,INT_MAX-1,640,426) && !LiveAfJpegPixelFromDisplay(edge,INT_MAX-1,INT_MAX-51,640,426));
+    D810AfHeader h;h.image_width=1280;h.image_height=852;h.frame_width=160;h.frame_height=120;h.center_x=640;h.center_y=426;
+    const auto point=LiveAfPointFromClick(edge,INT_MAX-1,INT_MAX-1,h);
+    CHECK(point && point->x==633 && point->y==421 && point->width==1280 && point->height==852);
+    CHECK(!LiveAfPointFromClick(edge,INT_MAX-51,INT_MAX-1,h) && !LiveAfPointFromClick(edge,INT_MAX-1,INT_MAX-51,h));
+}
+// The optional `arm` step of the shared flow (the camera agent readies its reservation there; the development window sets none): it is
+// called once, after every check and right before the request is built, and a refusal sends nothing.
+void ArmStep(){
+    const PreviewAfPointRequest point{600,400,1280,852};
+    const auto flow=[&](FakeBody& body,bool arm_answer,std::vector<std::string>& order,unsigned& arms){
+        auto hooks=body.Hooks();
+        hooks.arm=[&]{++arms;order.push_back("arm");return arm_answer;};
+        hooks.build_request=[&](DWORD x,DWORD y){order.push_back("build");return BuildPreviewAfPointRequest(x,y);};
+        return RunPreviewAfPoint(point,hooks);
+    };
+    {
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        const auto result=flow(body,true,order,arms);
+        CHECK(result.outcome==PreviewAfPointOutcome::Placed && result.dispatches==1 && arms==1);
+        CHECK(order==std::vector<std::string>{"arm","build"} && body.sent==std::vector<DWORD>{0x9205} && body.mode_reads==1);
+    }
+    {
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        const auto result=flow(body,false,order,arms);
+        CHECK(result.outcome==PreviewAfPointOutcome::NotSent && result.not_sent==PreviewAfPointNotSent::Interrupted && result.dispatches==0);
+        CHECK(arms==1 && order==std::vector<std::string>{"arm"} && body.sent.empty() && LiveAfResultText(result).empty());
+    }
+    // Nothing that stops the flow earlier reaches the step.
+    for(int variant=0;variant<5;++variant){
+        FakeBody body;std::vector<std::string> order;unsigned arms=0;
+        if(variant==0)body.mode=3;
+        if(variant==1)body.mode=99;
+        if(variant==2)body.bounds.reset();
+        if(variant==3)body.stop=true;
+        if(variant==4)body.ready_fails=true;
+        const auto result=flow(body,true,order,arms);
+        CHECK(result.dispatches==0 && arms==0 && order.empty() && body.sent.empty());
+    }
+    // Without the step the flow is the one of the development window.
+    {
+        FakeBody body;const auto result=RunPreviewAfPoint(point,body.Hooks());
+        CHECK(result.outcome==PreviewAfPointOutcome::Placed && result.dispatches==1 && body.sent==std::vector<DWORD>{0x9205});
+    }
+}
 }
 int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     // An exception inside a section is a failed check, not a crash.
-    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow}){
+    for(void (*section)():{HeaderWords,Validation,Display,LogThrottle,Gate,Conversion,Flow,Shared,DisplayConversion,SharedTable,FarEdge,ArmStep}){
         try{section();}catch(const std::exception& error){check(false,error.what());}
     }
     CoUninitialize();

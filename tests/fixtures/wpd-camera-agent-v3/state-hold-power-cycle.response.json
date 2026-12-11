@@ -31,12 +31,12 @@
       {
         "press": "StopLive",
         "allowed": false,
-        "reason": "ライブは動いていません"
+        "reason": "ライブは止まっています"
       },
       {
         "press": "StepPosition",
         "allowed": false,
-        "reason": "映像を止めている間は動かせません"
+        "reason": "ライブが動いている時だけ、位置を動かせます"
       },
       {
         "press": "CapturePair",
@@ -46,7 +46,7 @@
       {
         "press": "ReturnToAutomatic",
         "allowed": false,
-        "reason": "手で直した位置はありません"
+        "reason": "ライブは動いていません"
       },
       {
         "press": "ReleaseCameraHold",
@@ -56,7 +56,69 @@
       {
         "press": "ApproveCaptureSettings",
         "allowed": false,
-        "reason": "撮影の設定は承認済みです"
+        "reason": "承認する撮影の設定はありません"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusNear",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusFar",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
       }
     ],
     "composite": {
@@ -66,7 +128,7 @@
       "rows": [
         {
           "kind": "unconfirmed",
-          "text": "未確認　この合成はまだ確かめていません（校正が正式ではありません）"
+          "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません"
         },
         {
           "kind": "status",
@@ -160,7 +222,7 @@
           },
           {
             "kind": "holdAction",
-            "text": "CAM-B の電源を切って入れ直してから、下のボタンを押してください。押すまで撮影はできません。"
+            "text": "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめてから、下のボタンを押してください。両方を済ませるまで撮影できません。"
           }
         ],
         "resultRows": [
@@ -170,13 +232,13 @@
           },
           {
             "kind": "holdAction",
-            "text": "CAM-B の電源を切って入れ直してから、準備の画面の『CAM-B の電源を入れ直しました』を押してください。押すまで撮影はできません。"
+            "text": "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめてから、準備の画面の『CAM-B の電源を入れ直し、カードの中を確かめました』を押してください。両方を済ませるまで撮影できません。"
           }
         ],
-        "action": "CAM-B の電源を入れ直しました",
+        "action": "CAM-B の電源を入れ直し、カードの中を確かめました",
         "confirm": {
-          "text": "CAM-B の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。",
-          "accept": "入れ直した",
+          "text": "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめましたか。押すと、このカメラの止めを解きます。このアプリはカードの写真を消しません。",
+          "accept": "両方済ませた",
           "cancel": "まだ"
         }
       }

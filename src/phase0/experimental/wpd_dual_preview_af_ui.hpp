@@ -5,16 +5,8 @@
 // that the mark is the body's report, not an optical focus decision.
 inline constexpr COLORREF kAfReportedColor=RGB(0,230,0);
 inline constexpr COLORREF kAfRequestColor=RGB(255,60,60);
-// Red: the position of the last accepted click, drawn for this long so that the move can be compared with
-// the green frame the body reports afterwards.
-inline constexpr auto kAfRequestShown=std::chrono::seconds(10);
-// The request is shown only while the header it was made in is still the current one.
-bool AfRequestVisible(const Camera& c,Clock::time_point now){
-    if(!c.af.frame || !c.af.request)return false;
-    const auto& mark=*c.af.request;
-    return now>=mark.at && now-mark.at<kAfRequestShown && mark.width==static_cast<unsigned>(c.af.frame->image_width) &&
-        mark.height==static_cast<unsigned>(c.af.frame->image_height);
-}
+// Red: the position of the last accepted click (shown for LiveAfRequestShown, while its header is still the
+// current one), so that the move can be compared with the green frame the body reports afterwards.
 // The bottom rows of a picture carry the status text. They look like a part of the display, not of the
 // scene, so a click on them selects nothing.
 inline constexpr int kAfStripHeight=22;
@@ -24,30 +16,10 @@ PixelRect PanePictureRect(const RECT& client,int index,const Pixels& pixels){
     const int pane=client.right/2,left=index*pane+12,top=174+PreviewTopShift(client.right);
     return FitPixels(pixels,left,top,pane-24,client.bottom/2-top-8);
 }
-const wchar_t* AfRejectText(D810AfReject reason){
-    switch(reason){
-    case D810AfReject::ImageSize:return L"画像サイズ";
-    case D810AfReject::AspectMismatch:return L"縦横比がJPEGと合わない";
-    case D810AfReject::FrameSize:return L"枠の大きさ";
-    case D810AfReject::Center:return L"枠の位置";
-    case D810AfReject::None:break;
-    }
-    return L"";
-}
-// The line under the picture. The caller holds c.mutex.
-std::wstring AfStatusText(const Camera& c){
-    if(!c.af.frame){
-        if(c.af.frame_at==Clock::time_point{})return L"AF枠: 未取得";
-        return std::wstring(L"AF枠: 不明（")+AfRejectText(c.af.reject)+L"が使えません）";
-    }
-    const auto& f=*c.af.frame;
-    return L"AF枠（本体の報告）: 中心 "+std::to_wstring(f.center_x)+L","+std::to_wstring(f.center_y)+
-        L" / 枠 "+std::to_wstring(f.frame_width)+L"x"+std::to_wstring(f.frame_height)+
-        L" / 合焦の印: "+(f.FocusReported()?L"あり":L"なし")+L"（本体の報告）"+
-        (AfRequestVisible(c,Clock::now())?L" / 要求 "+std::to_wstring(c.af.request->x)+L","+std::to_wstring(c.af.request->y):L"");
-}
+// The line under the picture (the shared sentence). The caller holds c.mutex.
+std::wstring AfStatusText(const Camera& c){return LiveAfStatusText(c.af,Clock::now());}
 // A two pixel outline, clipped to the picture so that it never spills into the next pane.
-bool DrawAfRect(HDC dc,const PreviewAfRect& rect,const PixelRect& picture,COLORREF color){
+bool DrawAfRect(HDC dc,const LiveAfRect& rect,const PixelRect& picture,COLORREF color){
     const auto saved=SaveDC(dc);if(!saved)return false;
     IntersectClipRect(dc,picture.left,picture.top,picture.left+picture.width,picture.top+picture.height);
     SelectObject(dc,GetStockObject(DC_PEN));SelectObject(dc,GetStockObject(NULL_BRUSH));SetDCPenColor(dc,color);
@@ -60,14 +32,14 @@ bool DrawAfRect(HDC dc,const PreviewAfRect& rect,const PixelRect& picture,COLORR
 bool DrawAfOverlay(HDC dc,const Camera& c,const RECT& client,int index){
     const auto picture=PanePictureRect(client,index,c.pixels);
     if(picture.width<=0 || picture.height<=0)return false;
-    const PreviewAfRect area{picture.left,picture.top,picture.width,picture.height};
+    const LiveAfRect area{picture.left,picture.top,picture.width,picture.height};
     bool drawn=false;
-    if(AfRequestVisible(c,Clock::now())){
+    if(LiveAfRequestVisible(c.af,Clock::now())){
         D810AfHeader asked=*c.af.frame;asked.center_x=static_cast<int>(c.af.request->x);asked.center_y=static_cast<int>(c.af.request->y);
-        if(const auto rect=PreviewAfFrameOnDisplay(asked,area))DrawAfRect(dc,*rect,picture,kAfRequestColor);
+        if(const auto rect=LiveAfFrameInRect(asked,area))DrawAfRect(dc,*rect,picture,kAfRequestColor);
     }
     if(c.af.frame){
-        const auto rect=PreviewAfFrameOnDisplay(*c.af.frame,area);
+        const auto rect=LiveAfFrameInRect(*c.af.frame,area);
         drawn=rect && DrawAfRect(dc,*rect,picture,kAfReportedColor);
     }
     const auto text=AfStatusText(c);
@@ -129,19 +101,20 @@ void HandleAfPointClick(HWND hwnd,int x,int y){
     if(index<0)return;
     auto& c=*cameras[index];
     if(!CanFocus(c))return;
-    PixelRect picture;std::optional<D810AfHeader> frame;
-    {std::lock_guard lock(c.mutex);picture=PanePictureRect(client,index,c.pixels);frame=c.af.frame;}
+    PixelRect picture;std::optional<D810AfHeader> frame;unsigned jpeg_width=0,jpeg_height=0;
+    {std::lock_guard lock(c.mutex);picture=PanePictureRect(client,index,c.pixels);frame=c.af.frame;jpeg_width=c.pixels.width;jpeg_height=c.pixels.height;}
     if(!frame){
-        c.FocusStatus(L"AF枠の位置が不明なため、枠は動かしません");
+        c.FocusStatus(LiveAfHeaderUnknownText());
         Log(c.alias+" ui_af_point queued=0 reason=header_unknown");return;
     }
-    const auto point=PreviewAfPointFromClick(PreviewAfRect{picture.left,picture.top,picture.width,picture.height},x,y,*frame);
+    // Two steps, as the operator screen takes them: the display pixel -> the JPEG pixel -> the header's space.
+    const auto point=PreviewAfPointFromDisplay(LiveAfRect{picture.left,picture.top,picture.width,picture.height},x,y,jpeg_width,jpeg_height,*frame);
     if(!point){Log(c.alias+" ui_af_point queued=0 reason=no_point");return;}
     // The red mark is set before the request is queued: once queued, the worker may finish and clear it.
-    std::optional<PreviewAfMark> previous;
-    {std::lock_guard lock(c.mutex);previous=c.af.request;c.af.request=PreviewAfMark{point->x,point->y,point->width,point->height,Clock::now()};}
+    std::optional<LiveAfMark> previous;
+    {std::lock_guard lock(c.mutex);previous=c.af.request;c.af.request=LiveAfMark{point->x,point->y,point->width,point->height,Clock::now()};}
     const bool queued=c.focus_mailbox.TryQueueAfPoint(*point,true);
     if(!queued){std::lock_guard lock(c.mutex);c.af.request=previous;}
     Log(c.alias+" ui_af_point queued="+std::to_string(queued));
-    if(queued)c.FocusStatus(L"AF枠の移動を受け付けました…");
+    if(queued)c.FocusStatus(LiveAfAcceptedText());
 }

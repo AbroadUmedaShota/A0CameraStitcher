@@ -1,0 +1,3729 @@
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "record_root_test_seam.hpp"
+#include "wpd_still_fake.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <initializer_list>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace records = a0::phase0::record_store;
+namespace m2 = a0::m2::experimental;
+namespace synthetic = a0::phase0::experimental::pair_synthetic;
+using namespace a0::phase0::experimental;
+
+struct FactoryStage {
+    enum class StillCloseProgress { waiting, closed, failed };
+    struct View {
+        std::array<std::wstring, 2> ids;
+        AgentCondition condition;
+        std::shared_ptr<const FixedPreviewPlan> drawn;
+        std::optional<LivePlacementGrant> grant;
+        std::shared_ptr<LiveRegistrationRuntime> runtime;
+        unsigned unentered_presses{};
+    };
+    bool CanFreezeStillView() { return false; }
+    bool BeginStillClose() { return false; }
+    StillCloseProgress PollStillClose() { return StillCloseProgress::failed; }
+    std::optional<View> FreezeStillView(std::uint32_t) { return std::nullopt; }
+    bool ReturnToAutomatic(std::uint32_t) { return false; }
+    bool EstimateConnected() const { return false; }
+    bool EstimateAvailable() const { return false; }
+    bool AskEstimate(std::uint32_t) { return false; }
+    void EndStillClose() {}
+};
+
+// Exercise the native factory's compile contract without taking a real lease,
+// opening a native device, or requiring any body in this test process.
+[[maybe_unused]] WpdAgentStage3Boundaries<FactoryStage> CompileNativeFactory(
+    const records::TrustedRecordRoot& root, const a0::phase0::HardwareProcessLease& lease) {
+    struct Registration {
+        std::string map_sha256;
+        std::array<std::string, 2> identities;
+    };
+    WpdAgentProductStillHost host{lease, WpdAgentStillClock::now(), [] { return false; },
+        [](IPortableDevice*) { return std::string{}; }, [](std::string_view) {}};
+    return MakeWpdAgentProductStillBoundaries<FactoryStage>(root, std::move(host),
+        [] { return std::optional<Registration>{}; });
+}
+
+void Check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+class CaptureSandbox {
+public:
+    CaptureSandbox() : parent_(fs::temp_directory_path().lexically_normal()) {
+        if (parent_.filename().empty()) parent_ = parent_.parent_path();
+        const auto now = WpdAgentStillClock::now().time_since_epoch().count();
+        path_ = parent_ / ("a0-v3-capture-" + std::to_string(now));
+        Check(fs::create_directory(path_), "capture test folder is exclusive");
+        records::test_seam::SetKnownFolderBase(path_ / "A0CameraStitcher");
+        records::test_seam::SetDriveType(DRIVE_FIXED);
+    }
+    ~CaptureSandbox() {
+        if (path_.parent_path() == parent_ && path_.filename().native().starts_with(L"a0-v3-capture-")) {
+            std::error_code ignored;
+            fs::remove_all(path_, ignored);
+        }
+    }
+    [[nodiscard]] const fs::path& Path() const { return path_; }
+private:
+    fs::path parent_, path_;
+};
+
+// A stage 2 for the restart after a capture: Live runs, stops when asked, and starts again when asked. No camera.
+struct RestartCounts {
+    WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
+    bool start_allowed{true};
+    unsigned starts{}, stops{}, restart_logs{};
+};
+class RestartStage final {
+public:
+    explicit RestartStage(RestartCounts& counts) : counts_(counts) {}
+    std::vector<std::string> RegisteredAliases() { return {"CAM-A", "CAM-B"}; }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}}; }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        WpdAgentV2StatePayload state;
+        for (const auto* alias : {"CAM-A", "CAM-B"}) {
+            WpdAgentCameraStatus camera;
+            camera.alias = alias;
+            camera.state = counts_.camera;
+            state.cameras.push_back(camera);
+            state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
+        }
+        const bool running = counts_.camera == WpdAgentCameraState::Live;
+        state.presses = {{WpdAgentV2Press::StartLive, counts_.start_allowed, counts_.start_allowed ? "" : "ライブを開始できません"},
+            {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
+            {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
+        state.composite.rows = {{"unconfirmed", "未確認"}};
+        state.step_cameras = {{"CAM-B", "右の映像"}};
+        return state;
+    }
+    bool Press(const WpdAgentV2Request& request) {
+        if (request.press == WpdAgentV2Press::StopLive && counts_.camera == WpdAgentCameraState::Live) {
+            ++counts_.stops;
+            counts_.camera = WpdAgentCameraState::Stopping;
+            counts_.start_allowed = false;
+            return true;
+        }
+        if (request.press == WpdAgentV2Press::StartLive && counts_.start_allowed) {
+            ++counts_.starts;
+            counts_.camera = WpdAgentCameraState::Live;
+            counts_.start_allowed = false;
+            return true;
+        }
+        return false;
+    }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string&) { return WpdAgentV2Rejection::LiveViewFrameUnavailable; }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() {
+        return WpdAgentV2Rejection::CompositeFrameUnavailable;
+    }
+    void Tick() {
+        if (counts_.camera == WpdAgentCameraState::Stopping) {
+            counts_.camera = WpdAgentCameraState::Stopped;
+            counts_.start_allowed = true;
+        }
+    }
+    void RequestStop() {}
+    void StopAndClose() {}
+
+private:
+    RestartCounts& counts_;
+};
+
+// A capture whose verified record is at the level photo-corrected: the record's position is handed to the live view of the frozen session
+// by the product's ApplyVerifiedReview (it waits to be drawn in the session after the capture), the capture's finish does not throw, and
+// the stage 3 session starts Live again once. A position set by hand is not moved by such a record, and Live starts again as well.
+void PhotoCorrectedCaptureRestartsLive() {
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto& loaded = *condition.source.loaded_v3;
+    const auto make_runtime = [&](std::optional<LivePlacementMachine> carry) {
+        LiveRegistrationRuntime::Config config;
+        config.base_pose = loaded.condition.base_pose;
+        config.condition_sha256 = condition.sha256;
+        config.placement = std::move(carry);
+        return std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    };
+    // The record of a capture that was given P (serial `given`) and remade its JPEG with a position corrected from the photos.
+    const auto corrected_record = [&](std::uint64_t given) {
+        m2::SavedFixedCompositeRegistration record;
+        record.condition_sha256 = condition.sha256;
+        auto pose = loaded.condition.base_pose;
+        pose.tx_mm += 0.5;
+        record.registration.level.level = m2::GeometryLevel::photo_corrected;
+        record.registration.level.mapping = m2::RegisteredMapping{pose, m2::SurfacePlane{}, std::nullopt};
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{loaded.condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        position.serial = given;
+        position.condition_sha256 = condition.sha256;
+        record.registration.confirmed_position = position;
+        record.registration.confirmed_check = m2::ConfirmedPositionCheck{false, 2.0};
+        return record;
+    };
+    // A machine of this condition whose P was set by hand.
+    const auto by_hand = [&] {
+        LivePlacementMachine machine;
+        machine.BeginSession(condition.sha256, loaded.condition.base_pose, false);
+        auto pose = loaded.condition.base_pose;
+        pose.ty_mm += 0.25;
+        const m2::RegisteredMapping stepped{pose, m2::SurfacePlane{}, std::nullopt};
+        const auto step = machine.HandStep(m2::HandCounts{0, 3, 0}, LiveHandContext{true, true},
+            [&](const m2::RegisteredMapping&, const m2::HandCounts&) {
+                LiveHandCheck check;
+                check.status = LiveHandCheck::Status::accepted;
+                check.mapping = stepped;
+                return check;
+            });
+        Check(step.outcome == LiveHandOutcome::accepted, "the synthetic hand step was taken");
+        machine.Committed();
+        return machine;
+    };
+
+    for (const bool hand : {false, true}) {
+        const auto runtime = make_runtime(hand ? std::optional{by_hand()} : std::nullopt);
+        const auto before = runtime->Status().placement;
+        Check(before.source == (hand ? LivePlacementSource::manual : LivePlacementSource::fixed_condition), "P is as the case says");
+        const auto record = corrected_record(before.serial);
+
+        RestartCounts counts;
+        const CaptureSandbox records_sandbox;   // a new record root for each case: its first hold is acknowledged below
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        const std::string digest(64, 'a');
+        WpdAgentStage3Boundaries<RestartStage> boundaries{root, [digest] { return digest; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](RestartStage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.before_capture_restart = [&counts] { ++counts.restart_logs; };
+        bool finished = false;
+        boundaries.freeze_capture = [&](RestartStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                WpdAgentStillCaptureCompletion completion;
+                completion.result.run_id = run;
+                completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+                completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                completion.result.rows = {{"result", "原画像を保存しました"}};
+                completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                completion.may_restart = true;
+                return completion;
+            };
+            // The product's finish: the verified record goes to the frozen session's live view (a throw here keeps Live stopped).
+            job.finish = [&, runtime](const WpdAgentStillCaptureCompletion&) {
+                wpd_agent_product_still_detail::ApplyVerifiedReview(*runtime, record);
+                finished = true;
+            };
+            return std::optional{std::move(job)};
+        };
+        WpdCameraAgentV3Session<RestartStage> session(boundaries, counts);
+        const auto first = session.State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+        Check(state && state->holds.size() == 1, "the new root has its first hold");
+        WpdAgentV3Request release;
+        release.press = WpdAgentV3Press::ReleaseCameraHold;
+        release.seen_hold_serial = state->holds.front().hold_serial;
+        Check(!session.Press(release), "the synthetic root is acknowledged before the capture");
+        counts.camera = WpdAgentCameraState::Live;
+        counts.start_allowed = false;
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session.Press(capture) && counts.stops == 1, "the capture is taken and Live is stopped for it");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; counts.starts == 0 && WpdAgentStillClock::now() < end;) {
+            session.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        const auto after = runtime->Status().placement;
+        Check(finished && counts.starts == 1 && counts.restart_logs == 1 && counts.camera == WpdAgentCameraState::Live,
+            "the capture's finish did not throw and Live started again once");
+        if (hand) {
+            Check(!after.photo_corrected_wanted && after.source == LivePlacementSource::manual && after.serial == before.serial,
+                "a position set by hand is not moved by a record corrected from the photos");
+        } else {
+            Check(after.photo_corrected_wanted && LivePlacementSameMapping(*after.photo_corrected_wanted, record.registration.level.mapping) &&
+                after.serial == before.serial && after.source == before.source,
+                "the corrected position waits to be drawn in the session after the capture; P stays until then");
+        }
+    }
+}
+
+void PreflightApprovalAndVerifiedCapture() {
+    const CaptureSandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    (void)records::EnsureRootFolders(root);
+    CameraHoldSession holds;
+    const auto location = records::HoldsLocation::From(root);
+    const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+    const std::string digest(64, 'a');
+    const auto initial = ReadCameraHolds(holds, location, aliases, digest);
+    Check(initial.holds_readable && initial.holds.size() == 1, "new test root has its initial hold");
+    const auto& hold = initial.holds.front();
+    Check(ReleaseCameraHold(holds, location, aliases, digest, hold.hold_serial, false, true, hold.recovery) ==
+        ReleaseCameraHoldResult::released, "synthetic operator acknowledges initial hold");
+    const auto run = records::RunId::Check("run-100-1").value();
+    WpdAgentStillCaptureRequest request{run, {"CAM-A", "CAM-B"}, digest,
+        WpdAgentStillClock::now() + std::chrono::seconds{10}, {}};
+    WpdAgentStillCaptureControl control;
+    std::array<Fake, 2> body;
+    std::array<unsigned, 2> closed{};
+    std::array<bool, 2> opened{};
+    std::array<ProductCaptureSession, 2> sessions{};
+    std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
+    std::vector<std::string> diagnostic_lines;
+    bool approved = false;
+    const auto logged = [&](std::string_view expected) {
+        return std::ranges::count_if(diagnostic_lines, [&](const std::string& line) { return line == expected; }) == 1;
+    };
+    for (auto& camera : body) {
+        camera.capture_setting = [](DWORD code) -> std::vector<unsigned char> {
+            switch (code) {
+            case 0x500e: return {1, 0};
+            case 0xd054: return {0};
+            case 0x500f: return {100, 0};
+            case 0x500d: return {125, 0, 0, 0};
+            case 0x5007: return {32, 3};
+            case 0x5005: return {2, 0};
+            case 0x500b: return {2, 0};
+            default: throw std::runtime_error("unexpected synthetic setting");
+            }
+        };
+    }
+    WpdAgentStillCaptureBoundaries io;
+    io.current_registration_digest = [&] { return digest; };
+    io.settings_write_hold = [] { return false; };
+    io.log = [&](std::string_view line) { diagnostic_lines.emplace_back(line); };
+    io.open = [&](std::string_view alias, ProductCaptureSession phase) {
+        Check(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+        Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
+        const std::size_t index = alias == "CAM-A" ? 0 : 1;
+        Check(!opened[index], "each camera has only one active session");
+        opened[index] = true;
+        sessions[index] = phase;
+        body[index].recording_media.front() = media_refusal == std::pair{index, phase} ? 0 : 1;
+        return WpdAgentStillPort{
+            [&, index](auto* command) {
+                auto reply = body[index].Emulate(command);
+                DWORD command_id{};
+                if (body[index].current_operation == 0x1009 && reply.results &&
+                    command->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID, &command_id) == S_OK &&
+                    command_id == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid) {
+                    // The shared fake uses three-byte chunks for small protocol tests.
+                    Check(reply.results->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64 * 1024) == S_OK,
+                        "synthetic object returns a practical transfer chunk size");
+                }
+                return reply;
+            },
+            [&, index] { return opened[index]; },
+            [&, index] { opened[index] = false; ++closed[index]; return true; }};
+    };
+    const auto result = RunWpdAgentStillCapture(request, io, root, holds, control);
+    Check(result.settings && result.settings->bodies[0] == result.settings->bodies[1] &&
+        result.settings->bodies[0][3] == std::vector<unsigned char>{1}, "both WPD preflights returned genuine setting bytes");
+    Check(closed == std::array<unsigned, 2>{1, 1} && body[0].shutters == 0 && body[1].shutters == 0 &&
+        result.result.camera_side == WpdAgentV3CameraSide::NotSent && !result.may_restart,
+        "unapproved settings close both cameras and send no shutter");
+    Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
+    Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
+    Check(logged("capture_pair stage=worker outcome=started") &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved") &&
+        logged("capture_pair stage=shutter outcome=not_sent camera=CAM-A") &&
+        logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
+        "unapproved settings name the stopping stage and show that neither shutter was sent");
+
+    const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
+    Check(approval == WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0], result.settings->bodies[1]) &&
+        approval.starts_with("{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v1\",\"mapSha256\":\""),
+        "matching pairs retain the existing approval format");
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    approved = true;
+
+    const auto check_media_refusal = [&](std::string_view run_name, std::size_t lane, ProductCaptureSession phase,
+        const char* expected_line) {
+        media_refusal = std::pair{lane, phase};
+        diagnostic_lines.clear();
+        WpdAgentStillCaptureRequest refused_request{records::RunId::Check(run_name).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{10}, {}};
+        WpdAgentStillCaptureControl refused_control;
+        const auto refused = RunWpdAgentStillCapture(refused_request, io, root, holds, refused_control);
+        Check(logged(expected_line) &&
+            logged("capture_pair stage=shutter outcome=not_sent camera=CAM-A") &&
+            logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
+            "the diagnostic reports the refused camera alias and check stage without attributing a shutter");
+        Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && body[0].shutters == 0 &&
+            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart && !refused.seam_view,
+            "a recording media refusal closes both cameras without a shutter and makes no seam view answer");
+        Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "a known nonshooting refusal clears its marks");
+    };
+    check_media_refusal("run-100-3", 0, ProductCaptureSession::Preflight,
+        "capture_recording_media_refused camera=CAM-A stage=check");
+    check_media_refusal("run-100-4", 1, ProductCaptureSession::Capture,
+        "capture_recording_media_refused camera=CAM-B stage=recheck");
+    media_refusal.reset();
+    diagnostic_lines.clear();
+    const auto closed_before_capture = closed;
+
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto mount = m2::MountOrientation::normal;
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        mount, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto drawn = PlanFixedPreviewV3(*condition.source.loaded_v3, mount, 400, 267);
+    Check(!drawn.skip && drawn.live, "the product can draw the synthetic registered preview");
+    LiveRegistrationRuntime::Config runtime_config;
+    runtime_config.base_pose = condition.source.loaded_v3->condition.base_pose;
+    runtime_config.condition_sha256 = condition.sha256;
+    LiveRegistrationRuntime runtime(std::move(runtime_config), condition.source.loaded_v3->profile.parameters);
+    runtime.PublishBase(drawn);
+    const auto displayed_plan = runtime.BasePlan();
+    const auto frozen = runtime.BeginCapture(displayed_plan);
+    Check(frozen.grant.has_value(), "the registered preview supplied a frozen placement");
+    const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, displayed_plan.get(), frozen.grant);
+    Check(setup.geometry.width == 400 && setup.geometry.height == 267 && setup.geometry.overlap == 120 &&
+        setup.geometry.vertical == 0 && setup.geometry.revision == frozen.grant->serial && setup.geometry.orientation == mount,
+        "the product setup took review geometry from the frozen preview");
+    std::vector<std::size_t> shutter_order;
+    shutter_order.reserve(body.size());
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const auto input = sandbox.Path() / (aliases[i] + ".jpg");
+        synthetic::WriteJpeg(input, synthetic::Flat(i == 0 ? 128 : 129));
+        body[i].jpeg = synthetic::ReadBytes(input);
+        Check(!body[i].jpeg.empty(), "synthetic original was encoded");
+        body[i].on_shutter = [&, i] { shutter_order.push_back(i); };
+    }
+    Check(body[0].jpeg != body[1].jpeg, "the two synthetic originals can be distinguished");
+
+    const auto capture_id = records::RunId::Check("run-100-2").value();
+    WpdAgentStillCaptureRequest capture{capture_id, {"CAM-A", "CAM-B"}, digest,
+        WpdAgentStillClock::now() + std::chrono::seconds{180}, setup};
+    WpdAgentStillCaptureControl capture_control;
+    unsigned verified_reviews = 0;
+    io.verified_review = [&](const m2::SavedFixedCompositeRegistration&) { ++verified_reviews; };
+    const auto capture_started = MatTiltBoard::Clock::now();
+    const auto completed = RunWpdAgentStillCapture(capture, io, root, holds, capture_control);
+    Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1,
+        "approved capture sent one shutter to each camera in A/B order");
+    Check(body[0].object_reads == 1 && body[1].object_reads == 1 &&
+        closed[0] == closed_before_capture[0] + 2 && closed[1] == closed_before_capture[1] + 2 &&
+        !opened[0] && !opened[1], "both originals were downloaded once and all preflight and capture sessions closed");
+    Check(logged("capture_pair stage=preflight outcome=confirmed camera=CAM-A") &&
+        logged("capture_pair stage=recheck outcome=confirmed camera=CAM-B") &&
+        logged("capture_pair stage=shutter outcome=acknowledged camera=CAM-A") &&
+        logged("capture_pair stage=shutter outcome=acknowledged camera=CAM-B") &&
+        logged("capture_pair stage=original camera=CAM-A outcome=saved close=confirmed") &&
+        logged("capture_pair stage=original camera=CAM-B outcome=saved close=confirmed") &&
+        logged("capture_pair stage=merge outcome=saved"), "successful capture traces each stage without repeating a line");
+    Check(std::ranges::none_of(diagnostic_lines, [&](const std::string& line) {
+        return line.find(digest) != std::string::npos || line.find(capture_id.Str()) != std::string::npos ||
+            line.find("shutter_gap") != std::string::npos || line.find("capture_recording_media_refused") != std::string::npos;
+    }), "successful capture diagnostics carry neither identifiers nor measurements nor a media refusal");
+    Check(completed.result.camera_side == WpdAgentV3CameraSide::Complete && completed.may_restart &&
+        ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "verified capture cleared both prospective holds");
+    Check(completed.result.kind == WpdAgentV3ResultKind::Composite && completed.result.images.size() == 3 &&
+        verified_reviews == 1 && completed.result.choices == std::vector{WpdAgentV3Choice::Retake, WpdAgentV3Choice::Output},
+        "capture produced a verified composite and offered it for output");
+
+    const auto folder = root.Path() / "pairs" / capture_id.Str();
+    const auto receipt = m2::LoadSavedStillReview(folder / "review" / "uncalibrated-review.json");
+    Check(receipt.pair_id == capture_id.Str() && receipt.fixed_composite_registration &&
+        receipt.fixed_composite_registration->condition_sha256 == settings.loaded.file_sha256 &&
+        receipt.report_sha256 == synthetic::Sha(receipt.report), "the saved report verifies the pair, condition and report bytes");
+    Check(receipt.geometry.width == setup.geometry.width && receipt.geometry.height == setup.geometry.height &&
+        receipt.geometry.overlap == setup.geometry.overlap && receipt.geometry.revision == frozen.grant->serial,
+        "the verified report kept the product's frozen preview metadata");
+    // The answer to seamView made with the result (#351, #418): the result's own run id and digest, the saved JPEG's size.
+    Check(completed.seam_view && completed.seam_view->present && completed.seam_view->run_id == completed.result.run_id &&
+        completed.seam_view->jpeg_sha256 == completed.result.images.back().sha256 && completed.seam_view->width == receipt.width &&
+        completed.seam_view->height == receipt.height && CheckWpdAgentV3SeamView(*completed.seam_view) == nullptr,
+        "the capture made the seam view answer of its saved composite with the result's run id and digest");
+    // The seam column of the result and the one the window and the crops are made around are one number (design 2.4; ADR-0050 (f)).
+    Check(!completed.seam_view->seam.available || completed.result.seam_column == completed.seam_view->seam.column,
+        "the result's seam column is the seam column of the seam view");
+    Check(completed.seam_view->seam.available || !completed.seam_view->seam.reason.empty(),
+        "a seam view without a seam column says why");
+    {
+        // What the capture really made, written as the pipe writes it and read as the client reads it: the same run, digest and numbers come back.
+        const auto wire = BuildWpdAgentV3SeamViewResponse("wd-0901", *completed.seam_view);
+        const auto read = ParseWpdAgentV3Response(wire, WpdAgentV3ResponseExpectation::ForSeamView("wd-0901"));
+        const auto* back = read.ok ? std::get_if<WpdAgentV3SeamView>(&read.response.payload) : nullptr;
+        Check(back != nullptr && back->present && back->run_id == completed.result.run_id && back->jpeg_sha256 == completed.seam_view->jpeg_sha256 &&
+            back->seam.column == completed.seam_view->seam.column && back->lines == completed.seam_view->lines && back->title == completed.seam_view->title,
+            "the answer of the real capture is read back by the reader of the client as it was written");
+    }
+    // The window and the result say the same unconfirmed sentence: the first line of the answer's summary is the text of the result's own
+    // "unconfirmed" row (ADR-0050 (b)).
+    Check(completed.seam_view && !completed.seam_view->summary.empty() &&
+        std::ranges::count_if(completed.result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }) == 1 &&
+        std::ranges::any_of(completed.result.rows, [&](const auto& row) {
+            return row.kind == "unconfirmed" && row.text == completed.seam_view->summary.front(); }),
+        "the seam view answer of the capture says first what the result's unconfirmed row says");
+    const std::array original_paths{receipt.camera_a_original, receipt.camera_b_original};
+    const std::array original_hashes{receipt.camera_a_sha256, receipt.camera_b_sha256};
+    const std::array original_sizes{receipt.camera_a_bytes, receipt.camera_b_bytes};
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const auto original = folder / "capture" / aliases[i] / "original.jpg";
+        const auto& image = completed.result.images[i];
+        Check(original_paths[i] == original && synthetic::ReadBytes(original) == body[i].jpeg &&
+            original_sizes[i] == body[i].jpeg.size() && original_hashes[i] == synthetic::Sha(original) &&
+            image.role == WpdAgentV3ImageRole::Original && image.camera_alias == aliases[i] &&
+            image.bytes == original_sizes[i] && image.sha256 == original_hashes[i], "original file, receipt and image identity agree");
+    }
+    // The two verified originals of the complete pair go to the tilt against the mat (display only), each with the profile of its own camera
+    // and the size and digest the capture recorded; the moment is one of the capture.
+    {
+        const auto& sources = completed.mat_tilt_sources;
+        const auto* loaded = setup.selection.loaded ? std::get_if<m2::LoadedFixedCompositeConditionV3>(&*setup.selection.loaded) : nullptr;
+        Check(sources.size() == 2 && loaded != nullptr, "a complete pair hands two originals to the tilt against the mat");
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            Check(sources[i].camera == aliases[i] && sources[i].original == original_paths[i] && sources[i].sha256 == original_hashes[i] &&
+                sources[i].bytes == original_sizes[i] && sources[i].profile && sources[i].profile->picture_width == 7360 &&
+                sources[i].profile->picture_height == 4912 && sources[i].taken >= capture_started &&
+                sources[i].taken <= MatTiltBoard::Clock::now(), "each source is one verified original with its own camera's profile");
+        }
+        Check(sources[0].profile->projection.document_to_image == loaded->profile.parameters.camera_a.document_to_image &&
+            sources[1].profile->projection.document_to_image == loaded->profile.parameters.camera_b.document_to_image &&
+            sources[0].profile->projection.document_to_image != sources[1].profile->projection.document_to_image,
+            "camera A is measured with A's profile and camera B with B's");
+
+        // The product's measuring reads each verified original again as stored and measures it with the component. The synthetic originals
+        // are of the profile's picture size (7360 x 4912) and flat: the component runs on them, finds no lines of a mat, and refuses them in the
+        // group of a mat too small to measure. The same original against a profile of another picture size is refused as not matching the
+        // settings. A file that does not match its record is not read.
+        WpdAgentStage3Boundaries<FactoryStage> tilt_boundaries{root};
+        std::vector<std::string> logged;
+        wpd_agent_product_still_detail::AddMatTiltBoundaries(tilt_boundaries, [&](std::string_view line) { logged.emplace_back(line); });
+        Check(tilt_boundaries.measure_mat_tilt && tilt_boundaries.mat_tilt_low_priority && tilt_boundaries.mat_tilt_log,
+            "the product gives the three boundaries of the tilt against the mat");
+        namespace tilt_display = a0::m2::experimental::grid_sheet_tilt_display;
+        for (const auto& source : sources) {
+            const auto measurement = tilt_boundaries.measure_mat_tilt(source);
+            Check(measurement.outcome.has_value() && !measurement.refusal_code.empty() && measurement.result.state == tilt_display::MatTiltState::not_measured &&
+                measurement.result.reason == tilt_display::MatTiltReason::mat_too_small,
+                "a verified original of the profile's size is measured, and a flat picture is refused as showing no mat");
+            if (!source.profile) continue;   // said above: each source has its camera's profile
+            auto smaller_profile = source;
+            smaller_profile.profile->picture_width /= 2;
+            smaller_profile.profile->picture_height /= 2;
+            const auto mismatch = tilt_boundaries.measure_mat_tilt(smaller_profile);
+            Check(mismatch.result.state == tilt_display::MatTiltState::not_measured &&
+                mismatch.result.reason == tilt_display::MatTiltReason::picture_settings_mismatch,
+                "a verified original of another size than the profile's is refused as not matching the settings");
+        }
+        const auto refused = [&](MatTiltSource source) {
+            try { (void)tilt_boundaries.measure_mat_tilt(source); }
+            catch (const std::exception&) { return true; }
+            return false;
+        };
+        auto other_digest = sources[0];
+        other_digest.sha256 = sources[1].sha256;
+        auto other_size = sources[0];
+        other_size.bytes += 1;
+        auto missing = sources[0];
+        missing.original = original_paths[0].parent_path() / "missing.jpg";
+        Check(refused(other_digest) && refused(other_size) && refused(missing), "an original that does not match its record, or is gone, is not read");
+        const int before = GetThreadPriority(GetCurrentThread());
+        int inside = before;
+        tilt_boundaries.mat_tilt_low_priority([&] { inside = GetThreadPriority(GetCurrentThread()); });
+        Check(inside == THREAD_PRIORITY_LOWEST && GetThreadPriority(GetCurrentThread()) == before, "the measuring runs at the lowest priority and gives it back");
+        tilt_boundaries.mat_tilt_log("mat_tilt camera=CAM-A");
+        Check(logged == std::vector<std::string>{"mat_tilt camera=CAM-A"}, "the line of the log is the host's");
+    }
+    const auto& composite = completed.result.images.back();
+    Check(receipt.jpeg == folder / "review" / "uncalibrated-review.jpg" && receipt.jpeg_bytes > 0 &&
+        receipt.jpeg_bytes == fs::file_size(receipt.jpeg) && receipt.jpeg_sha256 == synthetic::Sha(receipt.jpeg) &&
+        composite.role == WpdAgentV3ImageRole::Composite && !composite.camera_alias &&
+        composite.bytes == receipt.jpeg_bytes && composite.sha256 == receipt.jpeg_sha256,
+        "composite file, receipt and image identity agree");
+
+    const auto property_index = [](std::uint32_t code) {
+        return static_cast<std::size_t>(FindProductCaptureProperty(code) - kProductCaptureProperties.data());
+    };
+    const auto& left = result.settings->bodies[0];
+    auto right = left;
+    right[property_index(0x500fu)] = {200, 0};
+    right[property_index(0x500du)] = {250, 0, 0, 0};
+    right[property_index(0x5007u)] = {118, 2};
+    right[property_index(0x5005u)] = {4, 0};
+    right[property_index(0x500bu)] = {3, 0};
+    Check(WpdAgentCaptureSettingsPairAllowed(left, right), "all five variable settings can differ between readable bodies");
+    auto blocked = right;
+    blocked[property_index(0x5004u)].push_back(0);
+    Check(ProductCapturePropertyDataAllowed(0x5004u, blocked[property_index(0x5004u)]) &&
+        !WpdAgentCaptureSettingsPairAllowed(left, blocked), "a fixed-field difference in length cannot be approved");
+    blocked = right;
+    blocked[property_index(0x5005u)].pop_back();
+    Check(!WpdAgentCaptureSettingsPairAllowed(left, blocked), "allowed differences still require exact individual field lengths");
+
+    std::array readback{left, right};
+    bool settings_changed_at_recheck = false;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        body[i].shutters = 0;
+        body[i].event_sent = false;
+        body[i].capture_setting = [&, i](DWORD code) {
+            const auto index = property_index(code);
+            if (i == 1 && code == 0x5005u && settings_changed_at_recheck && sessions[i] == ProductCaptureSession::Capture)
+                return left[index];
+            return readback[i][index];
+        };
+    }
+    shutter_order.clear();
+    const auto run_readback = [&](std::string_view name) {
+        diagnostic_lines.clear();
+        WpdAgentStillCaptureControl try_control;
+        return RunWpdAgentStillCapture(
+            {records::RunId::Check(name).value(), {"CAM-A", "CAM-B"}, digest,
+                WpdAgentStillClock::now() + std::chrono::seconds{30}, {}}, io, root, holds, try_control);
+    };
+    const auto did_not_shoot = [&](const WpdAgentStillCaptureCompletion& attempt) {
+        return attempt.result.camera_side == WpdAgentV3CameraSide::NotSent && shutter_order.empty() &&
+            !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty();
+    };
+    approved = false;
+    const auto needs_pair_approval = run_readback("run-100-5");
+    Check(did_not_shoot(needs_pair_approval) && needs_pair_approval.settings &&
+        needs_pair_approval.settings->bodies == readback &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
+        "a matching v1 approval for the left body alone cannot approve an observed differing pair");
+    const auto pair_approval = WpdAgentCaptureApprovalRecord(digest, left, right);
+    Check(pair_approval.starts_with("{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v2\",\"mapSha256\":\"") &&
+        pair_approval != WpdAgentCaptureApprovalRecord(digest, right, left), "the new record binds both sides in order");
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(pair_approval.begin(), pair_approval.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    std::swap(readback[0], readback[1]);
+    Check(did_not_shoot(run_readback("run-100-6")) &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
+        "an approval is invalid if the bodies swap their values");
+    std::swap(readback[0], readback[1]);
+
+    approved = true;
+    settings_changed_at_recheck = true;
+    Check(did_not_shoot(run_readback("run-100-7")) &&
+        logged("capture_pair stage=recheck outcome=refused camera=CAM-B reason=settings_mismatch"),
+        "even a permitted property cannot change between preflight and a body's pre-shutter recheck");
+    settings_changed_at_recheck = false;
+    const auto approved_pair = run_readback("run-100-8");
+    Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1 &&
+        approved_pair.result.camera_side == WpdAgentV3CameraSide::Complete && approved_pair.result.images.size() == 2 &&
+        !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty(),
+        "the ordered approved pair with differing settings captures both originals and closes both bodies");
+
+    // A write of the camera settings after the approval (#416, design chapter 5(b)): the record on disk still binds the pair as it was
+    // approved, a body now reads another ISO, and the check before the shutters stops the capture on its own. The settings screen's own
+    // hold on capture is held by the session and the screen's tests; this is the second line, which does not depend on it.
+    shutter_order.clear();
+    for (auto& camera : body) {
+        camera.shutters = 0;
+        camera.event_sent = false;
+    }
+    approved = false;
+    const auto readback_before_write = readback[1];
+    readback[1][property_index(0x500fu)] = {0x90, 0x01};
+    Check(WpdAgentCaptureApprovalRecord(digest, left, readback[1]) != pair_approval,
+        "the pair as the cameras read it after the write is not the pair that the record on disk binds");
+    const auto after_write = run_readback("run-100-9");
+    const auto not_approved_lines = std::ranges::count_if(diagnostic_lines, [](const std::string& line) {
+        return line.starts_with("capture_pair stage=preflight outcome=refused ") && line.find("reason=settings_not_approved") != std::string::npos;
+    });
+    Check(did_not_shoot(after_write) && body[0].shutters == 0 && body[1].shutters == 0 && not_approved_lines == 1 &&
+        after_write.settings && after_write.settings->bodies == readback,
+        "an approval record from before a settings write stops the capture with settings_not_approved and no shutter");
+    readback[1] = readback_before_write;
+}
+
+void ProjectVerifiedComposite() {
+    m2::SavedStillReview saved;
+    saved.jpeg_sha256 = std::string(64, 'd');
+    saved.jpeg_bytes = 141;
+    saved.fixed_composite_registration.emplace();
+    auto& record = *saved.fixed_composite_registration;
+    record.registration.photo_correction.emplace();
+    record.registration.photo_correction->outcome = "kept-by-hand";
+    record.limits.seam_limit_px = 3.1;
+    record.registration.gate.after.maximum_px = 4.2;
+    record.registration.warning_tolerance = m2::WarningToleranceRecord{3.1, "seam-line"};
+    record.seam_column = 200;
+    WpdAgentV3Result result;
+    result.run_id = "run-100-2";
+    result.choices = {WpdAgentV3Choice::Retake};
+    result.camera_side = WpdAgentV3CameraSide::Deadline;
+    result.record.past_deadline = true;
+    wpd_agent_still_capture_detail::AddComposite(result, saved);
+    Check(result.choices == std::vector{WpdAgentV3Choice::Retake, WpdAgentV3Choice::Output} &&
+        result.kind == WpdAgentV3ResultKind::Composite && result.record.over_line &&
+        result.record.photo_correction == WpdAgentV3PhotoCorrection::KeptByHand &&
+        result.warnings.size() == 2 && result.images.front().sha256 == saved.jpeg_sha256 &&
+        result.seam_column == 200U, "verified composite remains available with over-line and deadline warnings");
+}
+
+// ---- Every warning of the registration record reaches the capture result ----
+
+// The seam gate of a saved review: its largest displacement against the tolerance of the warnings (the line of the gate is 3.1).
+enum class GateCase { under_tolerance, not_measured, over_tolerance };
+
+void Require(bool value, std::string_view what, std::string_view detail) {
+    if (!value) throw std::runtime_error(std::string(what) + ": " + std::string(detail));
+}
+
+m2::SavedStillReview SavedReview(GateCase gate, const std::vector<m2::WarningCode>& codes, const char* outcome = "kept-by-hand") {
+    m2::SavedStillReview saved;
+    saved.jpeg_sha256 = std::string(64, 'd');
+    saved.jpeg_bytes = 141;
+    saved.fixed_composite_registration.emplace();
+    auto& record = *saved.fixed_composite_registration;
+    record.registration.photo_correction.emplace();
+    record.registration.photo_correction->outcome = outcome;
+    record.limits.seam_limit_px = 3.1;
+    record.registration.gate.after.maximum_px = gate == GateCase::not_measured ? std::optional<double>{} :
+        gate == GateCase::under_tolerance ? std::optional<double>{0.5} : std::optional<double>{4.2};
+    record.registration.warning_tolerance = m2::WarningToleranceRecord{gate == GateCase::under_tolerance ? 1.0 : 3.1, "seam-line"};
+    record.seam_column = 200;
+    for (const auto code : codes) {
+        m2::RegistrationWarning warning;
+        warning.code = code;
+        record.warnings.push_back(warning);
+    }
+    return saved;
+}
+
+WpdAgentV3Result NewResult(bool past_deadline = false) {
+    WpdAgentV3Result result;
+    result.run_id = "run-100-2";
+    result.choices = {WpdAgentV3Choice::Retake};
+    if (past_deadline) {
+        result.camera_side = WpdAgentV3CameraSide::Deadline;
+        result.record.past_deadline = true;
+    }
+    return result;
+}
+
+// Whether the agreement's rules let a code into the warnings of a result with this gate (the rest are said in rows of the kind warningNote).
+bool InWarnings(WpdAgentV3WarningCode code, GateCase gate) {
+    switch (code) {
+    case WpdAgentV3WarningCode::SeamDisplacement: return gate == GateCase::over_tolerance;
+    case WpdAgentV3WarningCode::SeamUnmeasurable:
+    case WpdAgentV3WarningCode::GateNotRun: return gate == GateCase::not_measured;
+    default: return true;
+    }
+}
+
+std::vector<std::string> RowTexts(const WpdAgentV3Result& result, std::string_view kind) {
+    std::vector<std::string> texts;
+    for (const auto& row : result.rows) {
+        if (row.kind == kind) texts.push_back(row.text);
+    }
+    return texts;
+}
+
+// The sentence of the window for one warning of a record, as the pipe says it.
+std::string PipeSentenceOf(const m2::SavedFixedCompositeRegistration& record, std::size_t index) {
+    return wpd_agent_still_capture_detail::FitPipeText(
+        RegistrationWarningLine(record.warnings.at(index), pair_review_detail::ContextOf(record)));
+}
+
+void CheckResultRules(const WpdAgentV3Result& result, std::string_view what) {
+    const char* refusal = wpd_agent_v3_detail::CheckResult(result, {});
+    Require(refusal == nullptr, what, refusal ? refusal : "");
+}
+
+void EveryWarningOfTheRecordReachesTheResult() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    // Every code of the record, from its own tables: a code added there with no code in the agreement fails here and in AddComposite.
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) {
+        codes.push_back(static_cast<m2::WarningCode>(i));
+    }
+    Check(codes.size() == m2::kWarningCodeTexts.size() + m2::kWarningCodeTextsV9.size(), "the codes of the record are the codes of its tables");
+    Check(kWpdAgentV3WarningCodeNames.size() == codes.size() + 1U && kWpdAgentV3MaxWarnings == codes.size() + 1U,
+        "the agreement has every code of the record and the code of the deadline");
+    for (const auto code : codes) {
+        const auto name = m2::WarningCodeText(code);
+        Require(capture_detail::PipeWarningCodeOf(code) == WpdAgentV3WarningCodeFromName(name).value(), "a code of the record has its own code in the agreement", name);
+    }
+
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        // Each code alone: in the warnings with the sentence of the window, or in a warningNote row with the same sentence.
+        for (const auto code : codes) {
+            const auto name = m2::WarningCodeText(code);
+            const auto saved = SavedReview(gate, {code});
+            const auto& record = *saved.fixed_composite_registration;
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved);
+            const auto sentence = PipeSentenceOf(record, 0);
+            Require(sentence != capture_detail::kUnshowableText, "the sentence of the window passes the rules of the pipe", name);
+            const auto pipe = capture_detail::PipeWarningCodeOf(code);
+            const auto found = std::ranges::find(result.warnings, pipe, &WpdAgentV3Warning::code);
+            const auto notes = RowTexts(result, "warningNote");
+            if (InWarnings(pipe, gate)) {
+                Require(found != result.warnings.end() && found->text == sentence && notes.empty(), "the warning is in the warnings with the sentence of the window", name);
+            } else {
+                Require(found == result.warnings.end() && notes == std::vector<std::string>{sentence}, "the warning is in a warningNote row with the sentence of the window", name);
+            }
+            Require(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a warning of the record is never accepted without warnings", name);
+            CheckResultRules(result, name);
+        }
+
+        // All of them in one record: none is dropped, and the result keeps the agreement's rules.
+        const auto saved = SavedReview(gate, codes);
+        auto result = NewResult();
+        capture_detail::AddComposite(result, saved);
+        const auto in_warnings = static_cast<std::size_t>(std::ranges::count_if(codes, [&](auto code) {
+            return InWarnings(capture_detail::PipeWarningCodeOf(code), gate);
+        }));
+        Check(result.warnings.size() == in_warnings && RowTexts(result, "warningNote").size() == codes.size() - in_warnings,
+            "every warning of the record is in the warnings or in a warningNote row");
+        Check(result.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "all the warnings: accepted with warnings");
+        CheckResultRules(result, "a result with every warning of the record");
+
+        // ...and with the deadline of the capture besides, which is a code of the agreement only.
+        auto late = NewResult(true);
+        capture_detail::AddComposite(late, saved);
+        Check(late.warnings.size() == in_warnings + 1U && late.warnings.size() <= kWpdAgentV3MaxWarnings &&
+            std::ranges::any_of(late.warnings, [](const auto& warning) { return warning.code == WpdAgentV3WarningCode::CaptureDeadline; }),
+            "the deadline is one more warning");
+        CheckResultRules(late, "a late result with every warning of the record");
+
+        // The rows: the status lines of an Agent without the estimate (the window's without the button "自動調整"; the default of AddComposite, see
+        // RegistrationRowsFollowTheEstimateButton), the tolerance, the notes. The result rows fit the limit.
+        std::vector<std::string> status;
+        for (auto& line : RegistrationStatusLines(*saved.fixed_composite_registration, false)) {
+            auto fitted = capture_detail::FitPipeTextOrEmpty(std::move(line));
+            if (!fitted.empty()) status.push_back(std::move(fitted));
+        }
+        Check(RowTexts(result, "registration") == status && !status.empty() && RowTexts(result, "tolerance").size() == 1U &&
+            result.rows.size() <= kWpdAgentV3MaxRows, "the rows say the status lines of the operator app");
+    }
+
+    // Without a warning of the record: accepted, and the seam sentences of the gate come from the shared text when the gate asks for them.
+    {
+        auto none = NewResult();
+        capture_detail::AddComposite(none, SavedReview(GateCase::under_tolerance, {}));
+        Check(none.warnings.empty() && RowTexts(none, "warningNote").empty() && none.record.decision == WpdAgentV3RecordDecision::Accepted,
+            "no warning in the record and none made: accepted");
+        auto over = NewResult();
+        capture_detail::AddComposite(over, SavedReview(GateCase::over_tolerance, {}));
+        Check(over.warnings.size() == 1U && over.warnings.front().code == WpdAgentV3WarningCode::SeamDisplacement &&
+            over.warnings.front().text == SeamBeyondToleranceWarningText() && over.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings,
+            "over the tolerance: the displacement warning with the shared sentence");
+        auto unmeasured = NewResult();
+        capture_detail::AddComposite(unmeasured, SavedReview(GateCase::not_measured, {}));
+        Check(unmeasured.warnings.size() == 1U && unmeasured.warnings.front().code == WpdAgentV3WarningCode::SeamUnmeasurable &&
+            unmeasured.warnings.front().text == SeamNotMeasuredWarningText(), "not measured: the warning with the shared sentence");
+        CheckResultRules(over, "over the tolerance");
+        CheckResultRules(unmeasured, "not measured");
+    }
+
+    // A warning that only a warningNote row carries still makes the decision acceptedWithWarnings.
+    {
+        auto note_only = NewResult();
+        capture_detail::AddComposite(note_only, SavedReview(GateCase::under_tolerance, {m2::WarningCode::seam_displacement}));
+        Check(note_only.warnings.empty() && RowTexts(note_only, "warningNote").size() == 1U &&
+            note_only.record.decision == WpdAgentV3RecordDecision::AcceptedWithWarnings, "a note only: accepted with warnings");
+    }
+
+    // The same code twice in the record: one warning, the two sentences joined.
+    {
+        auto saved = SavedReview(GateCase::under_tolerance, {m2::WarningCode::camera_tilt, m2::WarningCode::camera_tilt});
+        saved.fixed_composite_registration->warnings[1].value = 2.0;
+        const auto& record = *saved.fixed_composite_registration;
+        auto twice = NewResult();
+        capture_detail::AddComposite(twice, saved);
+        Check(twice.warnings.size() == 1U && twice.warnings.front().text ==
+            capture_detail::FitPipeText(RegistrationWarningLine(record.warnings[0], pair_review_detail::ContextOf(record)) + "\xE3\x80\x82" +
+                RegistrationWarningLine(record.warnings[1], pair_review_detail::ContextOf(record))), "one code twice: one warning with both sentences");
+        CheckResultRules(twice, "one code twice");
+    }
+
+    // The first row says a corrected composite when the photos corrected the position.
+    {
+        auto corrected = NewResult();
+        capture_detail::AddComposite(corrected, SavedReview(GateCase::under_tolerance, {}, "corrected"));
+        auto kept = NewResult();
+        capture_detail::AddComposite(kept, SavedReview(GateCase::under_tolerance, {}, "kept-by-hand"));
+        Check(!corrected.rows.empty() && corrected.rows.front().kind == "result" &&
+            corrected.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::CorrectedComposite).front().text &&
+            kept.rows.front().text == capture_stage_text::DescribeResult(capture_stage_text::ResultReason::Composite).front().text,
+            "the first row says whether the photos corrected the position");
+    }
+}
+
+// The registration rows of a composite result name the button "自動調整" exactly when the Agent has it (the setup's estimate_button, which the
+// product sets from the stage 2 session's EstimateConnected, #437). With it, the rows are the development window's status lines as they are,
+// and they name the button where the window's do; without it (an Agent with no entrance of the estimate), no row and no warning names it,
+// whatever the record says of the position the JPEG was made with. The window's sentences of the same record do name it, so the flag is what
+// keeps it out. The warnings never depend on the flag.
+bool NamesTheEstimateButton(const std::string& text) { return text.find("自動調整") != std::string::npos; }
+
+void RegistrationRowsFollowTheEstimateButton() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    namespace gate_state = m2::registration_gate;
+    namespace content = m2::content_registration;
+    const auto condition = std::string(64, '7');
+    const auto position_of = [&](m2::ConfirmedPositionSource source, const std::string& position_condition) {
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{{0.25, 0, 0, 1.5, 0, 0}, {}, std::nullopt};
+        position.source = source;
+        position.condition_sha256 = position_condition;
+        if (source == m2::ConfirmedPositionSource::manual) {
+            position.base_source = m2::ConfirmedPositionSource::auto_start;
+            position.manual_entered = m2::HandCounts{3, 0, 0};
+        }
+        return position;
+    };
+    struct Case {
+        const char* what;
+        m2::ConfirmedPositionSource source;
+        m2::GeometryLevel level;
+        bool used;
+        std::vector<std::string> reasons;
+        bool gate_failed;
+        bool beyond;
+        bool condition_changed;
+    };
+    using Source = m2::ConfirmedPositionSource;
+    using Level = m2::GeometryLevel;
+    const std::vector<Case> cases{
+        {"a position of the live view, the gate failed", Source::auto_button, Level::confirmed, true, {}, true, false, false},
+        {"a hand position, the gate failed", Source::manual, Level::confirmed, true, {}, true, false, false},
+        {"a hand position that was refused, the gate failed", Source::manual, Level::g4, false, {"seam-outside-overlap-at-level"}, true, false, false},
+        {"a position of the live view that was refused, the gate failed", Source::auto_start, Level::g4, false, {"output-uncovered-at-level"}, true, false, false},
+        {"the estimate is beyond a range", Source::auto_button, Level::confirmed, true, {}, false, true, false},
+        {"the condition changed, a position of the live view", Source::auto_button, Level::g3, false, {}, false, false, true},
+        {"the condition changed, a hand position", Source::manual, Level::g4, false, {}, false, false, true},
+    };
+    for (const auto& item : cases) {
+        for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+            auto saved = SavedReview(gate, {});
+            auto& record = *saved.fixed_composite_registration;
+            record.condition_sha256 = condition;
+            record.base_pose = {0.05, 0, 0, 0.5, 0, 0};
+            record.registration.confirmed_position = position_of(item.source, item.condition_changed ? std::string(64, '8') : condition);
+            record.registration.confirmed_check = m2::ConfirmedPositionCheck{item.used, 1.5};
+            record.registration.level.level = item.level;
+            record.registration.level.reasons = item.reasons;
+            if (item.gate_failed) record.registration.gate.state = gate_state::GateState::fail;
+            if (item.beyond) {
+                record.registration.registration.has_estimate = true;
+                record.registration.registration.state = content::RegistrationState::verified;
+                record.registration.registration.exceeded = {content::EnvelopeComponent::position};
+            }
+            const auto fitted_lines = [&](bool estimate_button) {
+                std::vector<std::string> fitted;
+                for (auto& line : RegistrationStatusLines(record, estimate_button)) {
+                    auto one = capture_detail::FitPipeTextOrEmpty(std::move(line));
+                    if (!one.empty()) fitted.push_back(std::move(one));
+                }
+                return fitted;
+            };
+            // The window's sentences of the same record (the default of the shared functions) name the button: the cases test something.
+            const auto window_lines = RegistrationStatusLines(record);
+            Require(std::ranges::any_of(window_lines, NamesTheEstimateButton), "the window's sentences of the same record name the button",
+                item.what);
+            for (const bool estimate_button : {false, true}) {
+                auto result = NewResult();
+                capture_detail::AddComposite(result, saved, estimate_button);
+                const auto what = std::string(item.what) + (estimate_button ? " / with the button" : " / without the button");
+                // The rows are the status lines for this Agent; the sentence of the position is among them (the test would hold for a record
+                // that says nothing otherwise), and the request to adjust again is, where the record asks for it.
+                const auto lines = RowTexts(result, "registration");
+                Require(!lines.empty() && lines == fitted_lines(estimate_button), "the registration rows are the status lines of this Agent", what);
+                const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, estimate_button));
+                Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
+                    "the sentence of the position is in the registration rows", what);
+                if (item.gate_failed || item.beyond) {
+                    Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("合わせ直してください") != std::string::npos; }),
+                        "the request to adjust again is in the registration rows", what);
+                }
+                if (estimate_button) {
+                    // With the button: the window's status lines as they are, naming the button where the window's do.
+                    Require(lines == fitted_lines(true) && std::ranges::any_of(lines, NamesTheEstimateButton),
+                        "an Agent with the button says the window's sentences, which name it", what);
+                } else {
+                    for (const auto& row : result.rows)
+                        Require(!NamesTheEstimateButton(row.text), "no row names the button", what + " / " + row.kind);
+                }
+                for (const auto& warning : result.warnings) Require(!NamesTheEstimateButton(warning.text), "no warning names the button", what);
+                CheckResultRules(result, what);
+            }
+        }
+    }
+}
+
+// A saved review of a size and with the seam column of every row, which the crops of the seam view are cut from.
+m2::SavedStillReview SavedReviewWithSeam(const std::vector<m2::WarningCode>& codes, GateCase gate = GateCase::under_tolerance) {
+    auto saved = SavedReview(gate, codes);
+    saved.width = 2400;
+    saved.height = 1800;
+    saved.blend.emplace();
+    saved.blend->seam_x.assign(saved.height, 1200U);
+    saved.blend->ratio_minimum = 0.95;
+    saved.blend->ratio_maximum = 1.05;
+    return saved;
+}
+
+// The answer to seamView of a saved composite (#351, #418): what the shared MakeSeamView makes of it, in the pipe's form, with the result's own
+// run id and digest, every sentence fitted to the rules, the lists cut at the limit, and nothing at all when the answer would break the rules.
+void SeamViewAnswerFollowsTheSavedComposite() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto saved = SavedReviewWithSeam({});
+    const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, true);
+    Check(answer && answer->present && answer->run_id == run && answer->jpeg_sha256 == saved.jpeg_sha256 && answer->width == 2400U &&
+        answer->height == 1800U && CheckWpdAgentV3SeamView(*answer) == nullptr,
+        "the answer is the saved composite's, with the result's run id and the digest of the JPEG");
+    Check(answer->seam.available && answer->seam.reason.empty() && answer->seam.column == 1200U &&
+        answer->seam.point.x.lexeme == "1200.5" && answer->seam.point.y.lexeme == "900" && answer->seam.crops.size() == 3U &&
+        answer->cell.width == 481U && answer->cell.height == 640U && answer->cell.gap == 8U,
+        "the answer carries the seam column, the point of the go-to-seam command, the three crops and the cell");
+    for (std::size_t slot = 0; slot < answer->seam.crops.size(); ++slot) {
+        const auto& crop = answer->seam.crops[slot];
+        Check(crop.slot == static_cast<WpdAgentV3SeamCropSlot>(slot) && crop.left == 960U && crop.width == 481U && crop.height == 640U &&
+            crop.seam_index == 240U && !crop.label.empty(), "a crop is the cell around the seam column, in the order top, middle, bottom");
+    }
+    Check(answer->seam.crops[0].top == 0U && answer->seam.crops[1].top == 580U && answer->seam.crops[2].top == 1160U,
+        "the crops start at the first row, in the middle and end at the last row");
+    // The sentences are the shared ones, fitted: none names the run, a pair or a camera, and every one passes the rules of the pipe.
+    const auto shared = MakeSeamView(saved, true);
+    Check(answer->title == capture_detail::FitPipeText(shared.title) && answer->title.find(run) == std::string::npos &&
+        answer->help.size() == shared.help.size() && answer->summary.size() == shared.summary.size() &&
+        answer->lines == capture_detail::FitPipePanelLines(shared) && !answer->lines.empty(),
+        "the title, the help, the summary and the numbers are the shared view's");
+    Check(IsWpdAgentV3DisplayText(answer->title) && IsWpdAgentV3DisplayText(answer->labels.open) &&
+        IsWpdAgentV3DisplayText(answer->notices.crops_shown) && answer->labels.open == capture_detail::FitPipeText(shared.labels.open),
+        "the words of the buttons and the notices are the shared view's and pass the rules");
+
+    // Every warning of the record: the numbers are longer than the limit. Every line that is not a warning stays (the status lines, the
+    // brightness ratio and the spaces), the warnings stay from the first on, and the ones that do not fit are the last of them.
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
+    const auto many = SavedReviewWithSeam(codes);
+    const auto uncut = MakeSeamView(many, true);
+    const auto cut = capture_detail::MakeSeamViewAnswer(many, run, true);
+    const auto fit = [](const std::string& line) { return line.empty() ? std::string{} : capture_detail::FitPipeText(line); };
+    const std::size_t others = uncut.lines.size() - uncut.warnings_count;
+    Check(uncut.lines.size() > kWpdAgentV3MaxRows && others < kWpdAgentV3MaxRows && uncut.warnings_count > 0 && cut &&
+        cut->lines.size() <= kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*cut) == nullptr,
+        "a record with every warning gives numbers that are over the limit before the cut and within it after");
+    if (cut) {
+        const std::size_t kept = cut->lines.size() - others;
+        Check(kept < uncut.warnings_count && kept > 0, "some of the warnings are cut and some stay");
+        bool in_order = cut->lines.size() == others + kept;
+        for (std::size_t index = 0; in_order && index < cut->lines.size(); ++index) {
+            // The cut line `index` is the shared one at the same place before the run, the one `dropped` further on after the kept warnings.
+            const std::size_t dropped = index < uncut.warnings_first + kept ? 0 : uncut.warnings_count - kept;
+            in_order = cut->lines[index] == fit(uncut.lines[index + dropped]);
+        }
+        Check(in_order, "the lines before the warnings, the first warnings and the lines after them stay in the order of the shared view");
+        Check(cut->lines.front() == fit(uncut.lines.front()) && cut->lines.back() == fit(uncut.lines.back()) &&
+                std::ranges::find(cut->lines, fit(SeamViewBrightnessLine(*many.blend))) != cut->lines.end(),
+            "the first status line and the last lines (the brightness ratio) stay");
+        Check(std::ranges::all_of(cut->lines, [](const std::string& line) { return IsWpdAgentV3DisplayText(line, true); }),
+            "every line of the cut numbers passes the rules");
+    }
+
+    // A composite whose seam is not one column has no crops, and says why in a sentence of the rules.
+    auto feather = saved;
+    feather.blend.reset();
+    const auto plain = capture_detail::MakeSeamViewAnswer(feather, run, true);
+    Check(plain && plain->present && !plain->seam.available && !plain->seam.reason.empty() && plain->seam.crops.empty() &&
+        plain->seam.column == 0U && IsWpdAgentV3DisplayText(plain->seam.reason) && CheckWpdAgentV3SeamView(*plain) == nullptr,
+        "a composite with no seam column is still shown, without a seam, with the reason");
+
+    // No answer: a report that is not v8 or v9, a run id that is not one, and a composite with no size.
+    auto other = saved;
+    other.fixed_composite_registration.reset();
+    Check(!capture_detail::MakeSeamViewAnswer(other, run, true), "a report that is not v8 or v9 gives no answer");
+    Check(!capture_detail::MakeSeamViewAnswer(saved, "not a run id", true), "a run id that is not one gives no answer");
+    Check(!capture_detail::MakeSeamViewAnswer(SavedReview(GateCase::under_tolerance, {}), run, true), "a composite with no size gives no answer");
+}
+
+// The seam view of a composite says that the composite is unconfirmed (ADR-0050 (b)): the first line of the summary is the sentence of the live
+// composite band and of the result's "unconfirmed" row, from the same function, in the shared view and in the answer, whether or not the seam can
+// be looked at, with a record of no warning and of every one, with and without the button. The line that follows is the inspector's own.
+void SeamViewSaysUnconfirmedFirst() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    auto feather = SavedReviewWithSeam({});
+    feather.blend.reset();
+    std::size_t shapes = 0;
+    for (const auto& saved : {SavedReviewWithSeam({}), SavedReviewWithSeam(every_code), feather}) {
+        for (const bool estimate_button : {false, true}) {
+            const auto what = std::string(saved.blend ? (saved.fixed_composite_registration->warnings.empty() ? "no warning" : "every warning")
+                                                      : "no seam column") + (estimate_button ? " / with the button" : "");
+            const auto shared = MakeSeamView(saved, estimate_button);
+            Require(shared.usable && shared.seam_available == saved.blend.has_value() &&
+                shared.summary == std::vector<std::string>{sentence, SeamViewSummaryLine(saved)},
+                "the shared view says the unconfirmed sentence first and the inspector's summary line second", what);
+            const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, estimate_button);
+            Require(answer && answer->summary == shared.summary && answer->summary.size() < kWpdAgentV3MaxRows &&
+                answer->summary.front() == sentence && CheckWpdAgentV3SeamView(*answer) == nullptr,
+                "the answer carries both lines of the summary, the sentence first, and the limit of the lists does not touch them", what);
+            // The result's row and the window's first line are the same text, made by the same function.
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved, estimate_button);
+            Require(answer && std::ranges::any_of(result.rows, [&](const auto& row) { return row.kind == "unconfirmed" && row.text == answer->summary.front(); }),
+                "the result's unconfirmed row and the first line of the seam view are the same text", what);
+            if (answer) {
+                // The writer's rule: an answer without the sentence first is not an answer.
+                auto lacking = *answer;
+                lacking.summary.erase(lacking.summary.begin());
+                auto swapped = *answer;
+                std::swap(swapped.summary[0], swapped.summary[1]);
+                auto other = *answer;
+                other.summary[0] = "x";
+                Require(CheckWpdAgentV3SeamView(lacking) != nullptr && CheckWpdAgentV3SeamView(swapped) != nullptr &&
+                    CheckWpdAgentV3SeamView(other) != nullptr, "an answer whose summary does not begin with the sentence is refused", what);
+            }
+            ++shapes;
+        }
+    }
+    Check(shapes == 6U, "every shape of the seam view was made");
+    // A report the window does not show has no summary and no answer: nothing is said where nothing is shown.
+    auto other = SavedReviewWithSeam({});
+    other.fixed_composite_registration.reset();
+    Check(MakeSeamView(other, true).summary.empty() && !capture_detail::MakeSeamViewAnswer(other, run, true),
+        "a report that is not shown has no summary line");
+    // The sentence is the one of the live band, which passes the rules of the pipe as it is and says the word.
+    Check(sentence.find("未確認") != std::string::npos && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence passes the rules of the pipe as it is");
+}
+
+// A list of sentences: each one fitted, an empty line kept where the list may have one, the list cut at the limit.
+void SeamViewListsAreFittedAndCut() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string fixed(capture_detail::kUnshowableText);
+    Check(capture_detail::FitPipeLines({"a plain sentence", "", "look at CAM-A", "at 12:30"}, true) ==
+            std::vector<std::string>{"a plain sentence", "", fixed, fixed},
+        "a numbers list keeps its empty lines and replaces a sentence the rules refuse");
+    Check(capture_detail::FitPipeLines({"", "a plain sentence"}, false) == std::vector<std::string>{fixed, "a plain sentence"},
+        "a list with no empty line replaces an empty one");
+    const std::vector<std::string> twenty(20, "a plain sentence");
+    Check(capture_detail::FitPipeLines(twenty, true).size() == kWpdAgentV3MaxRows && capture_detail::FitPipeLines(twenty, false).size() == kWpdAgentV3MaxRows,
+        "a list is cut at the limit of the pipe");
+    Check(capture_detail::FitPipeLines({}, true).empty(), "an empty list stays empty");
+
+    // The numbers: lines a to t, of which d to m are the run of warnings. Ten other lines stay, six warnings fit, the last four are dropped.
+    SeamView panel;
+    for (char letter = 'a'; letter <= 't'; ++letter) panel.lines.push_back(std::string("line ") + letter);
+    panel.warnings_first = 3;
+    panel.warnings_count = 10;
+    const auto kept = capture_detail::FitPipePanelLines(panel);
+    Check(kept.size() == kWpdAgentV3MaxRows && kept[2] == "line c" && kept[3] == "line d" && kept[8] == "line i" && kept[9] == "line n" &&
+            kept.back() == "line t",
+        "the lines that are not warnings stay and the warnings are cut from their end");
+    panel.lines.insert(panel.lines.begin() + 5, std::string{});
+    panel.warnings_count = 11;
+    const auto spaced = capture_detail::FitPipePanelLines(panel);
+    Check(spaced.size() == kWpdAgentV3MaxRows && spaced[5].empty(), "an empty line of the numbers stays empty");
+    panel.warnings_first = 30;
+    const auto outside = capture_detail::FitPipePanelLines(panel);
+    Check(outside.size() == kWpdAgentV3MaxRows && outside.front() == "line a" && outside.back() == "line o",
+        "a run that is not inside the lines counts as no warnings and the list is cut at the limit from its end");
+    panel.warnings_first = 0;
+    panel.warnings_count = panel.lines.size();
+    Check(capture_detail::FitPipePanelLines(panel).size() == kWpdAgentV3MaxRows, "a list that is all warnings is cut at the limit");
+    Check(capture_detail::FitPipePanelLines(SeamView{}).empty(), "no numbers stay no numbers");
+}
+
+// A result that holds a composite image says that the composite is unconfirmed (ADR-0050): one row of the kind "unconfirmed" with the sentence
+// of the live composite band, the second row, right after the result sentence. A result that holds no composite image never has the row.
+void RequireUnconfirmedRow(const WpdAgentV3Result& result, std::string_view what) {
+    const auto count = std::ranges::count_if(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; });
+    Require(result.kind == WpdAgentV3ResultKind::Composite && std::ranges::any_of(result.images,
+        [](const auto& image) { return image.role == WpdAgentV3ImageRole::Composite; }), "the result holds a composite image", what);
+    Require(count == 1 && result.rows.size() >= 2U && result.rows[0].kind == "result" && result.rows[1].kind == "unconfirmed" &&
+        result.rows[1].text == capture_stage_text::AgentUnconfirmedRowText(),
+        "a result with a composite image says unconfirmed once, in its second row, with the sentence of the live band", what);
+    CheckResultRules(result, what);
+}
+
+void CompositeResultsSayUnconfirmed() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Reason = capture_stage_text::ResultReason;
+    const auto sentence = capture_stage_text::AgentUnconfirmedRowText();
+    Check(sentence.find("未確認") != std::string::npos && IsWpdAgentV3DisplayText(sentence) && capture_detail::FitPipeTextOrEmpty(sentence) == sentence,
+        "the unconfirmed sentence says the word and passes the rules of the pipe as it is");
+
+    // Through AddComposite, in every shape of a verified composite: the position corrected or kept, the three cases of the gate, with and
+    // without the deadline, with and without the button, with no warning of the record and with every one.
+    std::vector<m2::WarningCode> every_code;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) every_code.push_back(static_cast<m2::WarningCode>(i));
+    std::size_t shapes = 0;
+    std::size_t largest = 0;
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        for (const char* outcome : {"kept-by-hand", "corrected"}) {
+            for (const auto& codes : {std::vector<m2::WarningCode>{}, every_code}) {
+                for (const bool past_deadline : {false, true}) {
+                    for (const bool estimate_button : {false, true}) {
+                        const auto saved = SavedReview(gate, codes, outcome);
+                        auto result = NewResult(past_deadline);
+                        capture_detail::AddComposite(result, saved, estimate_button);
+                        RequireUnconfirmedRow(result, std::string(outcome) + (codes.empty() ? " / no warning" : " / every warning") +
+                            (past_deadline ? " / late" : "") + (estimate_button ? " / with the button" : ""));
+                        ++shapes;
+                        largest = std::max(largest, result.rows.size());
+                    }
+                }
+            }
+        }
+    }
+    Check(shapes == 48U, "every shape of a verified composite was made");
+    // The rows that are added after AddComposite: the hold notice of the capture (always kept) and the settings warning of the session (kept
+    // while the rows are under the limit). The largest result still fits the limit of 16 rows with both, so the limit drops none of them.
+    Check(largest + 2U <= kWpdAgentV3MaxRows, "the largest composite result and the two rows added after it fit the limit of the rows");
+    {
+        auto full = NewResult();
+        capture_detail::AddComposite(full, SavedReview(GateCase::not_measured, every_code), true);
+        capture_detail::AppendRows(full, Reason::HoldNotice);
+        full.rows.push_back({"settingsWarning", "settings"});
+        Check(full.rows.size() <= kWpdAgentV3MaxRows && full.rows[1].kind == "unconfirmed", "the unconfirmed row stays the second row of the fullest result");
+    }
+    // A result without a composite image: every reason of the result sentences, and none of them has the row (the row is added by
+    // AddComposite and by nothing else).
+    for (const auto reason : {Reason::NoPhotograph, Reason::SaveUnavailable, Reason::CoverageShort, Reason::NoCondition, Reason::StoppedBeforeCapture,
+            Reason::SettingsMismatch, Reason::SettingsNotApproved, Reason::RecordingDestination, Reason::CaptureUncertain, Reason::Composite,
+            Reason::CorrectedComposite, Reason::HoldNotice, Reason::Deadline}) {
+        for (const auto& row : capture_stage_text::DescribeResult(reason)) Check(row.kind != "unconfirmed", "no sentence of the result table is the unconfirmed row");
+        auto result = NewResult();
+        capture_detail::AppendRows(result, reason);
+        Check(result.images.empty() && result.kind != WpdAgentV3ResultKind::Composite &&
+            std::ranges::none_of(result.rows, [](const auto& row) { return row.kind == "unconfirmed"; }),
+            "a result without a composite image has no unconfirmed row");
+    }
+}
+
+void FitPipeTextKeepsTheRules() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string letter = "\xE3\x81\x82";
+    std::string long_text;
+    for (int i = 0; i < 300; ++i) long_text += letter;
+    // 300 characters of 3 bytes: cut at the last character boundary that leaves room for the 3 bytes of the ellipsis.
+    const auto cut = capture_detail::FitPipeText(long_text);
+    Check(cut.size() == 510U && cut.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(cut), "a long sentence is cut at a character boundary");
+    std::string exact;
+    for (int i = 0; i < 170; ++i) exact += letter;
+    exact += "ab";
+    Check(exact.size() == kWpdAgentMaxTextBytes && capture_detail::FitPipeText(exact) == exact, "a sentence of the limit is kept as it is");
+    const auto one_over = capture_detail::FitPipeText(exact + "c");
+    Check(one_over.size() <= kWpdAgentMaxTextBytes && one_over.ends_with("\xE2\x80\xA6") && IsWpdAgentV3DisplayText(one_over),
+        "a sentence one byte over the limit is cut");
+    const std::string fixed(capture_detail::kUnshowableText);
+    Check(IsWpdAgentV3DisplayText(fixed), "the fixed sentence passes the rules");
+    Check(capture_detail::FitPipeText("look at CAM-A") == fixed && capture_detail::FitPipeText("at 12:30") == fixed && capture_detail::FitPipeText("") == fixed,
+        "a sentence the rules refuse becomes the fixed sentence");
+    Check(capture_detail::FitPipeTextOrEmpty("look at CAM-B").empty() && capture_detail::FitPipeTextOrEmpty("a plain sentence") == "a plain sentence",
+        "the same without the fixed sentence");
+}
+
+// ---- The result and the seam view answer are one answer of one saved composite (#351, #418, design 2.4 and 9) ----
+
+// A saved review whose seam column of the record and the seam column of every row of the blend are the same number, as a loaded report has them.
+m2::SavedStillReview ConsistentSavedReview(const std::vector<m2::WarningCode>& codes, GateCase gate = GateCase::under_tolerance) {
+    auto saved = SavedReviewWithSeam(codes, gate);
+    saved.fixed_composite_registration->seam_column = 1200;
+    return saved;
+}
+
+std::vector<m2::WarningCode> EveryWarningCode() {
+    std::vector<m2::WarningCode> codes;
+    for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
+    return codes;
+}
+
+// The seam column of the result is the column of the seam view; the registration rows of the result are the first lines of the numbers of the
+// seam view, for an Agent with the estimate button and for one without. Both are made from the same record by the same shared function, so a
+// sentence cannot be said in one place and not in the other (the dev review window and the operator app say the same sentence).
+void ResultAndSeamViewAreMadeFromOneRecord() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    for (const auto gate : {GateCase::under_tolerance, GateCase::not_measured, GateCase::over_tolerance}) {
+        for (const bool estimate_button : {false, true}) {
+            const auto saved = ConsistentSavedReview({}, gate);
+            auto result = NewResult();
+            capture_detail::AddComposite(result, saved, estimate_button);
+            const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, estimate_button);
+            const auto what = std::string(estimate_button ? "with the button" : "without the button");
+            Require(answer && answer->seam.available, "the seam view of a saved composite with a seam column is made", what);
+            Require(result.seam_column == answer->seam.column && result.seam_column == 1200U,
+                "the seam column of the result is the column of the seam view", what);
+            const auto rows = RowTexts(result, "registration");
+            Require(!rows.empty() && rows.size() <= answer->lines.size(), "the numbers have the registration rows", what);
+            Require(std::equal(rows.begin(), rows.end(), answer->lines.begin()),
+                "the registration rows of the result are the first lines of the numbers of the seam view", what);
+            // Not only equal to each other: the lines are the status lines of the shared text for this Agent.
+            const auto expected = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(*saved.fixed_composite_registration, estimate_button));
+            Require(expected.empty() || std::ranges::find(answer->lines, expected) != answer->lines.end(),
+                "the sentence of the position is among the lines of the seam view", what);
+        }
+    }
+    // The button changes the sentence of the position and nothing about the column.
+    auto adjusted = ConsistentSavedReview({}, GateCase::over_tolerance);
+    auto& record = *adjusted.fixed_composite_registration;
+    record.condition_sha256 = std::string(64, '7');
+    record.base_pose = {0.05, 0, 0, 0.5, 0, 0};
+    record.registration.confirmed_position.emplace();
+    record.registration.confirmed_position->mapping = m2::RegisteredMapping{{0.25, 0, 0, 1.5, 0, 0}, {}, std::nullopt};
+    record.registration.confirmed_position->source = m2::ConfirmedPositionSource::auto_button;
+    record.registration.confirmed_position->condition_sha256 = record.condition_sha256;
+    record.registration.confirmed_check = m2::ConfirmedPositionCheck{true, 1.5};
+    record.registration.level.level = m2::GeometryLevel::confirmed;
+    record.registration.gate.state = m2::registration_gate::GateState::fail;
+    const auto with_button = capture_detail::MakeSeamViewAnswer(adjusted, run, true);
+    const auto without_button = capture_detail::MakeSeamViewAnswer(adjusted, run, false);
+    Check(with_button && without_button && with_button->seam.column == without_button->seam.column &&
+        with_button->seam.crops.size() == without_button->seam.crops.size() && with_button->lines != without_button->lines &&
+        std::ranges::none_of(without_button->lines, NamesTheEstimateButton),
+        "the estimate button changes the sentences of the numbers and not the seam");
+}
+
+// Every warning of the record makes the numbers longer than the pipe takes. The cut drops warnings only: the brightness line and the colour line
+// of the blend stay (design 2.4), and the numbers stay within the limit.
+void ManyWarningsKeepTheBrightnessAndColourLines() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const auto codes = EveryWarningCode();
+    for (const bool measured : {true, false}) {
+        auto saved = ConsistentSavedReview(codes);
+        saved.blend->color.mode = m2::ColorMatchMode::rgb_paper;
+        saved.blend->color.global_measured = measured;
+        saved.blend->color.global_gain = {1.021, 0.982, 1.013};
+        saved.blend->color.paper_cells = 1234;
+        const auto what = std::string(measured ? "colour measured" : "colour not measured");
+        const auto uncut = MakeSeamView(saved, true);
+        const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, true);
+        Require(uncut.lines.size() > kWpdAgentV3MaxRows, "the premise: the numbers of every warning are over the limit", what);
+        Require(answer && answer->lines.size() <= kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*answer) == nullptr,
+            "the cut numbers are within the limit and pass the rules", what);
+        const auto& lines = answer->lines;
+        const auto brightness = std::ranges::find_if(lines, [](const auto& line) { return line.starts_with(seam_view_text::kBrightnessRatioHead); });
+        const auto colour = std::ranges::find_if(lines, [](const auto& line) { return line.starts_with(seam_view_text::kColorRatioHead); });
+        Require(brightness != lines.end(), "the brightness line stays after the cut", what);
+        Require(colour != lines.end(), "the colour line stays after the cut", what);
+        Require(brightness < colour && colour + 1 == lines.end(), "the colour line is the last line, after the brightness line", what);
+        Require(*colour != std::string(capture_detail::kUnshowableText) && *brightness != std::string(capture_detail::kUnshowableText),
+            "the two lines are not replaced by the fixed sentence", what);
+        Require(measured == (colour->find(std::string(seam_view_text::kColorRatioNotMeasured)) == std::string::npos),
+            "the colour line says whether the ratio was measured", what);
+        Require(!measured || colour->find("1234") != std::string::npos, "the colour line carries the number of paper cells", what);
+        // The first status line and the first warning stay: the cut is from the end of the run of the warnings.
+        Require(!lines.empty() && lines.front() == capture_detail::FitPipeText(uncut.lines.front()),
+            "the first status line stays", what);
+        Require(lines.size() > uncut.lines.size() - uncut.warnings_count, "some of the warnings stay besides the lines that are not warnings", what);
+    }
+}
+
+// What the Agent writes for seamView is read by the reader of the client, and the reader gives back the same answer: in a record with a seam, one
+// with every warning and the colour line, one for each button, and a composite without a seam column.
+void SeamViewAnswerIsReadByTheReaderOfTheClient() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    const std::string run = "run-100-2";
+    const std::string request = "wd-0901";
+    auto many = ConsistentSavedReview(EveryWarningCode());
+    many.blend->color.mode = m2::ColorMatchMode::rgb_paper;
+    many.blend->color.global_measured = true;
+    many.blend->color.paper_cells = 1234;
+    auto without_seam = ConsistentSavedReview({});
+    without_seam.blend.reset();
+    struct Case {
+        const char* what;
+        m2::SavedStillReview saved;
+        bool estimate_button;
+    };
+    const std::vector<Case> cases{
+        {"a seam, without the button", ConsistentSavedReview({}), false},
+        {"a seam, with the button", ConsistentSavedReview({}), true},
+        {"every warning and the colour line", many, true},
+        {"no seam column", without_seam, true},
+    };
+    for (const auto& item : cases) {
+        const auto answer = capture_detail::MakeSeamViewAnswer(item.saved, run, item.estimate_button);
+        Require(answer && answer->present, "the answer is made", item.what);
+        const auto json = BuildWpdAgentV3SeamViewResponse(request, *answer);
+        const auto read = ParseWpdAgentV3Response(json, WpdAgentV3ResponseExpectation::ForSeamView(request));
+        Require(read.ok && read.response.success, "the reader of the client reads what the Agent wrote", item.what);
+        const auto* view = std::get_if<WpdAgentV3SeamView>(&read.response.payload);
+        Require(view != nullptr && view->present, "the payload is a seam view that is present", item.what);
+        Require(view->run_id == answer->run_id && view->jpeg_sha256 == answer->jpeg_sha256 && view->width == answer->width &&
+                view->height == answer->height && view->title == answer->title && view->lines == answer->lines &&
+                view->help == answer->help && view->summary == answer->summary && view->labels.open == answer->labels.open &&
+                view->notices.crops_shown == answer->notices.crops_shown,
+            "the reader gives back the answer of the Agent: identity, size and sentences", item.what);
+        Require(view->seam.available == answer->seam.available && view->seam.column == answer->seam.column &&
+                view->seam.point.x.lexeme == answer->seam.point.x.lexeme && view->seam.point.y.lexeme == answer->seam.point.y.lexeme &&
+                view->seam.crops.size() == answer->seam.crops.size() && view->cell.width == answer->cell.width &&
+                view->cell.height == answer->cell.height && view->cell.gap == answer->cell.gap,
+            "the reader gives back the seam: column, point, crops and cell", item.what);
+        for (std::size_t slot = 0; slot < view->seam.crops.size(); ++slot) {
+            const auto& read_crop = view->seam.crops[slot];
+            const auto& written = answer->seam.crops[slot];
+            Require(read_crop.slot == written.slot && read_crop.left == written.left && read_crop.top == written.top &&
+                    read_crop.width == written.width && read_crop.height == written.height && read_crop.seam_index == written.seam_index &&
+                    read_crop.label == written.label,
+                "the reader gives back each crop", item.what);
+        }
+        // The identity of the answer is the identity a reader checks against the result before it opens the window.
+        const auto other = ParseWpdAgentV3Response(json, WpdAgentV3ResponseExpectation::ForSeamView("wd-0902"));
+        Require(!other.ok, "an answer of another request is not read", item.what);
+    }
+}
+
+// ---- One-camera capture (#351, A1a) ----
+// RunWpdAgentStillCaptureOne on two synthetic bodies (no camera, no device). The first body is CAM-A and the second is CAM-B. Both bodies
+// say each command to one trace, "<tag>:<opcode>[(<argument>)]" with the tag A or B, so that the commands of a capture can be read in order.
+
+using RowList = std::vector<std::pair<std::string, std::string>>;
+
+RowList RowsOfResult(const WpdAgentV3Result& result) {
+    RowList rows;
+    for (const auto& row : result.rows) rows.emplace_back(std::string(row.kind), std::string(row.text));
+    return rows;
+}
+
+RowList RowsOfReason(capture_stage_text::ResultReason reason) {
+    RowList rows;
+    for (auto& row : capture_stage_text::DescribeResult(reason)) rows.emplace_back(std::string(row.kind), std::string(row.text));
+    return rows;
+}
+
+bool HasAllRows(const RowList& all, const RowList& wanted) {
+    return std::ranges::all_of(wanted, [&](const auto& row) { return std::ranges::find(all, row) != all.end(); });
+}
+
+// The first entry for the command `entry` ("<tag>:<opcode>"), with or without an argument (the shutter is sent as "<tag>:90c0(ffffffff)").
+std::size_t TraceIndex(const std::vector<std::string>& trace, std::string_view entry) {
+    for (std::size_t i = 0; i < trace.size(); ++i) {
+        if (trace[i] == entry || (trace[i].starts_with(entry) && trace[i][entry.size()] == '(')) return i;
+    }
+    return std::string::npos;
+}
+
+std::size_t TraceCount(const std::vector<std::string>& trace, std::string_view start) {
+    return static_cast<std::size_t>(std::ranges::count_if(trace, [&](const std::string& entry) { return entry.starts_with(start); }));
+}
+
+std::size_t LineCount(const std::vector<std::string>& lines, std::string_view part) {
+    return static_cast<std::size_t>(std::ranges::count_if(lines, [&](const std::string& line) { return line.find(part) != std::string::npos; }));
+}
+
+std::size_t PropertyIndexOf(std::uint32_t code) {
+    return static_cast<std::size_t>(FindProductCaptureProperty(code) - kProductCaptureProperties.data());
+}
+
+using BodySettings = std::array<WpdAgentCaptureSettingsValues, 2>;
+
+class OneCameraRig {
+public:
+    OneCameraRig() : root(records::TrustedRecordRoot::ForKnownFolder()) {
+        (void)records::EnsureRootFolders(root);
+        const auto initial = ReadCameraHolds(holds, Location(), aliases, digest);
+        Check(initial.holds_readable && initial.holds.size() == 1, "a new record root has its initial hold");
+        const auto& hold = initial.holds.front();
+        Check(ReleaseCameraHold(holds, Location(), aliases, digest, hold.hold_serial, false, true, hold.recovery) ==
+            ReleaseCameraHoldResult::released, "the initial hold is acknowledged");
+        const auto& originals = Originals();
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            body[i].tag = i == 0 ? 'A' : 'B';
+            body[i].trace = &trace;
+            body[i].jpeg = originals[i];
+            body[i].capture_setting = [this, i](DWORD code) -> std::vector<unsigned char> {
+                for (const auto& [changed_code, bytes] : changed[i]) {
+                    if (changed_code == code) return bytes;
+                }
+                switch (code) {
+                case 0x500e: return {1, 0};
+                case 0xd054: return {0};
+                case 0x500f: return {100, 0};
+                case 0x500d: return {125, 0, 0, 0};
+                case 0x5007: return {32, 3};
+                case 0x5005: return {2, 0};
+                case 0x500b: return {2, 0};
+                default: throw std::runtime_error("unexpected synthetic setting");
+                }
+            };
+        }
+        io.current_registration_digest = [this] { return current_digest.empty() ? digest : current_digest; };
+        io.settings_write_hold = [this] { return settings_hold; };
+        io.log = [this](std::string_view line) {
+            lines.emplace_back(line);
+            if (on_line) on_line(line);
+        };
+        io.verified_review = [this](const m2::SavedFixedCompositeRegistration&) { ++verified_reviews; };
+        io.open = [this](std::string_view alias, ProductCaptureSession phase) {
+            Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
+            const std::size_t index = alias == "CAM-A" ? 0 : 1;
+            Check(!opened[index], "each camera has only one active session");
+            if (on_open) on_open(index, phase);
+            opened[index] = true;
+            ++opens[index][phase == ProductCaptureSession::Preflight ? 0 : 1];
+            body[index].recording_media.front() = media_refusal == std::pair{index, phase} ? 0 : 1;
+            return WpdAgentStillPort{
+                [this, index](auto* command) {
+                    auto reply = body[index].Emulate(command);
+                    DWORD command_id{};
+                    if (body[index].current_operation == 0x1009 && reply.results &&
+                        command->GetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID, &command_id) == S_OK &&
+                        command_id == WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid) {
+                        Check(reply.results->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPTIMAL_TRANSFER_BUFFER_SIZE, 64 * 1024) == S_OK,
+                            "synthetic object returns a practical transfer chunk size");
+                    }
+                    return reply;
+                },
+                [this, index] { return opened[index]; },
+                [this, index] {
+                    opened[index] = false;
+                    ++closed[index];
+                    if (on_close) on_close(index);
+                    // The close of the session that exposes (the second one of a body) can be made to fail.
+                    return !(fail_capture_close[index] && opens[index][1] != 0);
+                }};
+        };
+    }
+    OneCameraRig(const OneCameraRig&) = delete;
+    OneCameraRig& operator=(const OneCameraRig&) = delete;
+
+    [[nodiscard]] records::HoldsLocation Location() const { return records::HoldsLocation::From(root); }
+
+    // The original of each body: a JPEG of its own, made once for the whole test.
+    [[nodiscard]] const std::array<std::vector<unsigned char>, 2>& Originals() const {
+        static const auto originals = [&] {
+            std::array<std::vector<unsigned char>, 2> made;
+            for (std::size_t i = 0; i < made.size(); ++i) {
+                const auto input = sandbox.Path() / (aliases[i] + ".jpg");
+                synthetic::WriteJpeg(input, synthetic::Flat(i == 0 ? 128 : 129));
+                made[i] = synthetic::ReadBytes(input);
+                Check(!made[i].empty(), "a synthetic original was encoded");
+            }
+            Check(made[0] != made[1], "the two synthetic originals can be told apart");
+            return made;
+        }();
+        return originals;
+    }
+
+    [[nodiscard]] std::string NextRun() { return "run-200-" + std::to_string(++run_count); }
+
+    WpdAgentStillCaptureCompletion RunOne(int target, WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::one_camera) {
+        last_run = NextRun();
+        WpdAgentStillCaptureControl control;
+        running_control = &control;
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, purpose, target};
+        auto completion = RunWpdAgentStillCaptureOne(request, io, root, holds, control);
+        running_control = nullptr;
+        return completion;
+    }
+
+    WpdAgentStillCaptureCompletion RunPair() {
+        last_run = NextRun();
+        WpdAgentStillCaptureControl control;
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, {}};
+        return RunWpdAgentStillCapture(request, io, root, holds, control);
+    }
+
+    void WriteApproval(const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
+        const auto text = WpdAgentCaptureApprovalRecord(digest, left, right);
+        records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(text.begin(), text.end()),
+            WpdAgentStillClock::now() + std::chrono::seconds{5});
+    }
+
+    void Approve(const BodySettings& settings) { WriteApproval(settings[0], settings[1]); }
+
+    [[nodiscard]] bool HoldsEmpty() { return ReadCameraHolds(holds, Location(), aliases, digest).holds.empty(); }
+    [[nodiscard]] unsigned Shutters() const { return static_cast<unsigned>(body[0].shutters + body[1].shutters); }
+
+    void ResetCounts() {
+        trace.clear();
+        lines.clear();
+        opens = {};
+        closed = {};
+        verified_reviews = 0;
+    }
+
+    CaptureSandbox sandbox;
+    records::TrustedRecordRoot root;
+    CameraHoldSession holds;
+    const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+    const std::string digest = std::string(64, 'a');
+    std::string current_digest;
+    std::array<Fake, 2> body;
+    std::vector<std::string> trace, lines;
+    std::array<bool, 2> opened{};
+    std::array<unsigned, 2> closed{};
+    std::array<std::array<unsigned, 2>, 2> opens{};   // [body][0: the preflight session, 1: the capture session]
+    std::array<std::vector<std::pair<DWORD, std::vector<unsigned char>>>, 2> changed;   // settings that a body reads other than the default
+    std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
+    std::function<void(std::string_view)> on_line;
+    std::function<void(std::size_t, ProductCaptureSession)> on_open;
+    std::function<void(std::size_t)> on_close;                // called when a body's session is closed
+    std::array<bool, 2> fail_capture_close{};                 // the close of the capture session of a body is not confirmed
+    WpdAgentStillCaptureControl* running_control{};           // the control of the capture that RunOne is running
+    unsigned verified_reviews{};
+    bool settings_hold{};
+    std::string last_run;
+    WpdAgentStillCaptureBoundaries io;
+
+private:
+    unsigned run_count{};
+};
+
+// The settings that both bodies read by default, as a capture reports them: read once from a refused run, and used by every case after it.
+const BodySettings& DefaultBodySettings() {
+    static const BodySettings settings = [] {
+        OneCameraRig rig;
+        const auto refused = rig.RunPair();
+        Check(refused.settings && refused.settings->bodies[0] == refused.settings->bodies[1], "both bodies gave their settings");
+        return refused.settings->bodies;
+    }();
+    return settings;
+}
+
+// What a capture may send to a body: the commands of the read-only preflight and the ones of the shot and the import. Nothing that writes a
+// setting, moves the focus or starts the Live View.
+bool OnlyAllowedCommands(const std::vector<std::string>& trace) {
+    return std::ranges::all_of(trace, [](const std::string& entry) {
+        for (const char* allowed : {"90c8", "90c7", "1015", "90c0", "1008", "1009"}) {
+            if (entry.size() >= 6 && entry.compare(2, 4, allowed) == 0 && (entry.size() == 6 || entry[6] == '(')) return true;
+        }
+        return false;
+    });
+}
+
+// The answers of the purposes: one table for the functions that answer for every purpose. A purpose that is added later changes the
+// number of the table's rows and is answered here.
+void OneCameraPurposeAnswers() {
+    struct Row {
+        WpdAgentCapturePurpose purpose;
+        bool compose, tilt, review, calibration, one_camera;
+    };
+    constexpr std::array rows{
+        Row{WpdAgentCapturePurpose::pair, true, true, true, false, false},
+        Row{WpdAgentCapturePurpose::calibration_mat, false, false, false, true, false},
+        Row{WpdAgentCapturePurpose::calibration_drawing, false, false, false, true, false},
+        Row{WpdAgentCapturePurpose::calibration_decided, false, false, false, true, false},
+        Row{WpdAgentCapturePurpose::one_camera, false, false, false, false, true},
+    };
+    Check(rows.size() == static_cast<std::size_t>(WpdAgentCapturePurpose::one_camera) + 1,
+        "the table has a row for every purpose up to the last one");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        Check(static_cast<std::size_t>(row.purpose) == i, "the rows of the table are in the order of the purposes");
+        Check(ShouldComposeAtCapture(row.purpose) == row.compose, "ShouldComposeAtCapture answers for the purpose");
+        Check(ShouldMeasureTilt(row.purpose) == row.tilt, "ShouldMeasureTilt answers for the purpose");
+        Check(ShouldApplyVerifiedReview(row.purpose) == row.review, "ShouldApplyVerifiedReview answers for the purpose");
+        Check(IsCalibrationCapture(row.purpose) == row.calibration, "IsCalibrationCapture answers for the purpose");
+        Check(IsOneCameraCapture(row.purpose) == row.one_camera, "IsOneCameraCapture answers for the purpose");
+    }
+    static_assert(!IsCalibrationCapture(WpdAgentCapturePurpose::pair) && !IsCalibrationCapture(WpdAgentCapturePurpose::one_camera) &&
+        IsCalibrationCapture(WpdAgentCapturePurpose::calibration_mat) && IsCalibrationCapture(WpdAgentCapturePurpose::calibration_drawing) &&
+        IsCalibrationCapture(WpdAgentCapturePurpose::calibration_decided), "a one-camera capture is not a calibration shot");
+}
+
+// T4, T6, T7 (a saved capture), T8: the shot of one body, its result, its records and the commands it sent, for the target A and the target B.
+void OneCameraSavesOnlyTheTarget() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        const int other = 1 - target;
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        std::optional<std::size_t> marks_at_first_open;
+        std::optional<bool> run_mark_at_first_open;
+        std::size_t commands_at_first_open{};
+        rig.on_open = [&](std::size_t, ProductCaptureSession) {
+            if (marks_at_first_open) return;
+            const auto now = ReadCameraHolds(rig.holds, rig.Location(), rig.aliases, rig.digest);
+            marks_at_first_open = now.holds_readable ? now.holds.size() : std::size_t{999};
+            run_mark_at_first_open = fs::exists(rig.root.Path() / "pairs" / rig.last_run / "state" / "one-camera.json");
+            commands_at_first_open = rig.trace.size();
+        };
+        const auto done = rig.RunOne(target);
+        const std::string tag_target(1, target == 0 ? 'A' : 'B'), tag_other(1, other == 0 ? 'A' : 'B');
+        const auto& alias = rig.aliases[target];
+
+        // The commands: the shutter goes to the target once and to the other body never; the other body gets the read-only preflight only.
+        Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 &&
+            TraceCount(rig.trace, tag_target + ":90c0") == 1 && TraceCount(rig.trace, tag_other + ":90c0") == 0,
+            "one shutter, sent to the target only");
+        Check(TraceCount(rig.trace, tag_other + ":1008") == 0 && TraceCount(rig.trace, tag_other + ":1009") == 0 &&
+            TraceCount(rig.trace, tag_target + ":1009") == 1 && OnlyAllowedCommands(rig.trace),
+            "the other body is not asked for an object, the target's object is read once, and no other command is sent");
+        Check(rig.opens[other] == std::array<unsigned, 2>{1, 0} && rig.opens[target] == std::array<unsigned, 2>{1, 1} &&
+            rig.closed[other] == 1 && rig.closed[target] == 2 && !rig.opened[0] && !rig.opened[1],
+            "the other body is opened once for the preflight, the target twice, and every session is closed");
+        const auto shutter_at = TraceIndex(rig.trace, tag_target + ":90c0");
+        std::size_t other_last = 0;
+        for (std::size_t i = 0; i < rig.trace.size(); ++i) {
+            if (rig.trace[i].starts_with(tag_other + ":")) other_last = i;
+        }
+        const auto first_a = TraceIndex(rig.trace, "A:90c8"), first_b = TraceIndex(rig.trace, "B:90c8");
+        Check(shutter_at != std::string::npos && other_last < shutter_at && first_a != std::string::npos && first_b != std::string::npos &&
+            first_a < first_b, "both bodies are read, A first, before the shutter");
+        std::size_t info_index = std::string::npos, object_index = std::string::npos;
+        for (std::size_t i = shutter_at + 1; i < rig.trace.size(); ++i) {
+            if (rig.trace[i].starts_with(tag_target + ":1008") && info_index == std::string::npos) info_index = i;
+            if (rig.trace[i].starts_with(tag_target + ":1009") && object_index == std::string::npos) object_index = i;
+        }
+        Check(info_index != std::string::npos && object_index != std::string::npos && info_index < object_index,
+            "after the shutter the target's object is described and then read");
+
+        // T7: both aliases are held before the first command, and the mark of the run is already written then.
+        Check(marks_at_first_open && *marks_at_first_open == 2 && run_mark_at_first_open && *run_mark_at_first_open &&
+            commands_at_first_open == 0, "both holds and the mark of the run are written before the first command");
+        Check(rig.HoldsEmpty(), "a saved capture clears both holds");
+
+        // T6: the shape of the result.
+        const auto folder = rig.root.Path() / "pairs" / rig.last_run;
+        // The place of the original is written out as the string that the reader of the operator app builds: pairs/<run>/capture/<alias>/original.jpg.
+        const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + alias + "/original.jpg");
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart &&
+            done.result.kind == WpdAgentV3ResultKind::OriginalsOnly && done.result.images.size() == 1 &&
+            done.result.images.front().role == WpdAgentV3ImageRole::Original && done.result.images.front().camera_alias == alias &&
+            done.result.images.front().bytes == fs::file_size(original) && done.result.images.front().sha256 == synthetic::Sha(original) &&
+            synthetic::ReadBytes(original) == rig.body[target].jpeg,
+            "the result has the one original of the target, with the size and the digest of the saved file");
+        Check(done.result.choices == std::vector{WpdAgentV3Choice::Retake} && done.result.warnings.empty() && !done.result.seam_column &&
+            !done.seam_view && done.mat_tilt_sources.empty() && !done.calibration && rig.verified_reviews == 0,
+            "no composite, seam answer, tilt source, calibration end, verified review or choice but the retake");
+        Check(done.one_camera && done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::saved &&
+            done.run && done.settings, "the completion says which body was shot and that its original was saved");
+        std::vector<WpdAgentCameraStatus> cameras(2);
+        cameras[0].alias = "CAM-A";
+        cameras[1].alias = "CAM-B";
+        Check(wpd_agent_v3_detail::CheckResult(done.result, cameras) == nullptr, "the agreement's rules for a result let the result through");
+
+        // T8: the records.
+        Check(!fs::exists(folder / "capture" / rig.aliases[other]) && !fs::exists(folder / "review"),
+            "nothing is made for the other body, and no review folder is made");
+        Check(synthetic::ReadText(folder / "state" / "one-camera.json") == wpd_agent_still_capture_detail::OneCameraRecordText(target),
+            "the mark of the run names the target");
+        Check(LineCount(rig.lines, "stage=shutter") == 1 && LineCount(rig.lines, "stage=original") == 1 &&
+            LineCount(rig.lines, "stage=shutter outcome=acknowledged camera=" + alias) == 1 &&
+            LineCount(rig.lines, "stage=merge") == 0, "the log says the shutter and the original of the target only, and no merge");
+    }
+}
+
+// T5: where a pair capture refuses, a one-camera capture of either body refuses with the same rows, and no shutter goes out anywhere.
+void OneCameraRefusesWhereThePairRefuses() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&)> arrange;
+    };
+    auto other_iso = defaults[0];
+    other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
+    const std::vector<Case> cases{
+        {"settings that no approval covers", [](OneCameraRig&) {}},
+        {"an approval of other settings", [&](OneCameraRig& rig) { rig.WriteApproval(other_iso, defaults[1]); }},
+        {"a fixed setting that the left body reads wrong", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.changed[0].push_back({0xd054, {1}});
+        }},
+        {"a fixed setting that the right body reads wrong", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.changed[1].push_back({0xd054, {1}});
+        }},
+        {"a recording place that is not the SDRAM of the left body", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.media_refusal = std::pair{std::size_t{0}, ProductCaptureSession::Preflight};
+        }},
+        {"a recording place that is not the SDRAM of the right body", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.media_refusal = std::pair{std::size_t{1}, ProductCaptureSession::Preflight};
+        }},
+        {"Live View on in the left body", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.body[0].live_on = true;
+        }},
+        {"Live View on in the right body", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.body[1].live_on = true;
+        }},
+        {"a write of the camera settings in progress", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.settings_hold = true;
+        }},
+        {"a map that is not the one the capture was asked for", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.current_digest = std::string(64, 'b');
+        }},
+    };
+    for (const auto& item : cases) {
+        RowList pair_rows;
+        auto pair_side = WpdAgentV3CameraSide::Complete;
+        bool pair_holds_empty{};
+        {
+            OneCameraRig rig;
+            item.arrange(rig);
+            const auto pair = rig.RunPair();
+            Check(rig.Shutters() == 0 && pair.result.camera_side == WpdAgentV3CameraSide::NotSent && !pair.result.rows.empty(), item.what);
+            pair_rows = RowsOfResult(pair.result);
+            pair_side = pair.result.camera_side;
+            pair_holds_empty = rig.HoldsEmpty();
+        }
+        for (const int target : {0, 1}) {
+            OneCameraRig rig;
+            item.arrange(rig);
+            const auto one = rig.RunOne(target);
+            Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0, item.what);
+            Check(one.result.camera_side == pair_side && RowsOfResult(one.result) == pair_rows && one.result.images.empty() &&
+                one.result.kind == WpdAgentV3ResultKind::None && one.result.choices == std::vector{WpdAgentV3Choice::Retake} && !one.may_restart,
+                item.what);
+            Check(one.one_camera && one.one_camera->target == target && one.one_camera->end == WpdAgentOneCameraEnd::not_captured, item.what);
+            Check(!rig.opened[0] && !rig.opened[1] && rig.HoldsEmpty() == pair_holds_empty, item.what);
+        }
+    }
+}
+
+// T4: the approval is read again right before the first shutter of the transaction, whichever body that shutter is for. The line that the
+// capture logs when it has rechecked the last body to be exposed is the last thing before the shutter; at that line another approval is
+// written, as another tool could. No shutter goes out. The pair is checked the same way (once, before A: its behaviour is as it was).
+void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
+    const auto& defaults = DefaultBodySettings();
+    auto other_iso = defaults[0];
+    other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
+    struct Case {
+        const char* what;
+        int target;   // -1: a pair
+        const char* line;
+    };
+    const std::vector<Case> cases{
+        {"pair", -1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+        {"target A", 0, "capture_pair stage=recheck outcome=confirmed camera=CAM-A"},
+        {"target B", 1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+    };
+    for (const auto& item : cases) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        bool changed = false;
+        rig.on_line = [&](std::string_view line) {
+            if (line == item.line && !changed) {
+                changed = true;
+                rig.WriteApproval(other_iso, defaults[1]);
+            }
+        };
+        const auto refused = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
+        Check(changed, item.what);
+        Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0 &&
+            refused.result.camera_side == WpdAgentV3CameraSide::NotSent && !refused.may_restart && !rig.opened[0] && !rig.opened[1],
+            item.what);
+        Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::SettingsNotApproved)), item.what);
+        Check(item.target < 0 || (refused.one_camera && refused.one_camera->end == WpdAgentOneCameraEnd::not_captured), item.what);
+        Check(rig.HoldsEmpty(), item.what);
+    }
+    // With the approval left as it was written, the same arrangements shoot: a pair twice, a one-camera capture once.
+    for (const auto& item : cases) {
+        OneCameraRig again;
+        again.Approve(defaults);
+        const auto shot = item.target < 0 ? again.RunPair() : again.RunOne(item.target);
+        Check(shot.result.camera_side == WpdAgentV3CameraSide::Complete && again.Shutters() == (item.target < 0 ? 2U : 1U), item.what);
+    }
+}
+
+// T7: the holds follow the facts of the capture. A failed import of the target keeps the holds; a shutter that is not confirmed is sent
+// once, keeps them too, and says it is uncertain. Neither sends anything to the other body.
+void OneCameraHoldsStayWhereTheCaptureFailed() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&, int)> arrange;
+        WpdAgentOneCameraEnd end;
+        WpdAgentV3CameraSide side;
+    };
+    const std::vector<Case> cases{
+        {"an import that fails", [](OneCameraRig& rig, int target) { rig.body[target].reject_object_end = true; },
+            WpdAgentOneCameraEnd::not_captured, WpdAgentV3CameraSide::Failed},
+        {"a shutter that is not confirmed", [](OneCameraRig& rig, int target) { rig.body[target].reject_shutter = true; },
+            WpdAgentOneCameraEnd::uncertain, WpdAgentV3CameraSide::Uncertain},
+    };
+    for (const auto& item : cases) {
+        for (const int target : {0, 1}) {
+            const int other = 1 - target;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            item.arrange(rig, target);
+            const auto done = rig.RunOne(target);
+            Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 && !rig.opened[0] && !rig.opened[1], item.what);
+            Check(done.one_camera && done.one_camera->target == target && done.one_camera->end == item.end &&
+                done.result.camera_side == item.side && !done.may_restart && !rig.HoldsEmpty(), item.what);
+            // The other body's hold is gone: only the target is named by what is left.
+            const auto left = ReadCameraHolds(rig.holds, rig.Location(), rig.aliases, rig.digest);
+            Check(left.holds_readable && std::ranges::none_of(left.holds, [&](const auto& hold) { return hold.alias == rig.aliases[other]; }),
+                item.what);
+            Check(done.result.images.empty() && done.result.kind == WpdAgentV3ResultKind::None && !done.calibration && !done.seam_view &&
+                done.mat_tilt_sources.empty() && rig.verified_reviews == 0, item.what);
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::HoldNotice)), item.what);
+            if (item.end == WpdAgentOneCameraEnd::uncertain)
+                Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::CaptureUncertain)), item.what);
+        }
+    }
+}
+
+// M1: the shutter was sent and the original was published, but the capture does not count it as saved: a stop request that came after the
+// shutter, or a close of the exposing session that was not confirmed. The result says it could not be confirmed (no image, the sentence of an
+// uncertain shot), not that no photograph was made; the shutter went out once; the original stays in the run's folder.
+void OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&, int)> arrange;
+    };
+    const std::vector<Case> cases{
+        {"a stop request after the shutter", [](OneCameraRig& rig, int target) {
+            rig.on_close = [&rig, target](std::size_t index) {
+                if (index == static_cast<std::size_t>(target) && rig.closed[index] == 2 && rig.running_control)
+                    rig.running_control->stop_requested.store(true);
+            };
+        }},
+        {"a close of the exposing session that is not confirmed", [](OneCameraRig& rig, int target) {
+            rig.fail_capture_close[target] = true;
+        }},
+    };
+    for (const auto& item : cases) {
+        for (const int target : {0, 1}) {
+            const int other = 1 - target;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            item.arrange(rig, target);
+            const auto done = rig.RunOne(target);
+            const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[target] + "/original.jpg");
+            Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 && TraceCount(rig.trace, "A:90c0") + TraceCount(rig.trace, "B:90c0") == 1,
+                item.what);
+            Check(fs::exists(original) && synthetic::ReadBytes(original) == rig.body[target].jpeg, item.what);
+            Check(done.one_camera && done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::uncertain &&
+                done.result.camera_side == WpdAgentV3CameraSide::Uncertain && !done.result.record.past_deadline && !done.may_restart, item.what);
+            Check(done.result.images.empty() && done.result.kind == WpdAgentV3ResultKind::None &&
+                done.result.choices == std::vector{WpdAgentV3Choice::Retake}, item.what);
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::CaptureUncertain)) &&
+                !HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::NoPhotograph)), item.what);
+            Check(!rig.opened[0] && !rig.opened[1], item.what);
+        }
+    }
+}
+
+// What a capture that cannot start sends: no command and no run for a target that is not 0 or 1 or for a purpose that is not a one-camera
+// one, and no command when the run's folder cannot be made.
+void OneCameraStartsOnlyWithAValidTargetAndRun() {
+    const auto& defaults = DefaultBodySettings();
+    OneCameraRig rig;
+    rig.Approve(defaults);
+    rig.ResetCounts();
+    for (const int target : {-1, 2, 7}) {
+        const auto done = rig.RunOne(target);
+        Check(done.one_camera && done.one_camera->target == -1 && done.one_camera->end == WpdAgentOneCameraEnd::not_captured &&
+            !done.run && done.result.images.empty() && !done.may_restart, "a target that is not 0 or 1 sends nothing and makes no run");
+    }
+    const auto as_pair = rig.RunOne(0, WpdAgentCapturePurpose::pair);
+    Check(as_pair.one_camera && as_pair.one_camera->end == WpdAgentOneCameraEnd::not_captured && !as_pair.run,
+        "a purpose that is not a one-camera one sends nothing and makes no run");
+    const auto as_calibration = rig.RunOne(0, WpdAgentCapturePurpose::calibration_mat);
+    Check(as_calibration.one_camera && !as_calibration.run && !as_calibration.calibration, "a calibration purpose is refused as well");
+    // A run folder that is there already: the run cannot be made, so no command goes out.
+    const auto name = rig.NextRun();
+    fs::create_directories(rig.root.Path() / "pairs" / name);
+    WpdAgentStillCaptureControl control;
+    const WpdAgentStillCaptureRequest request{records::RunId::Check(name).value(), {"CAM-A", "CAM-B"}, rig.digest,
+        WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, WpdAgentCapturePurpose::one_camera, 0};
+    const auto blocked = RunWpdAgentStillCaptureOne(request, rig.io, rig.root, rig.holds, control);
+    Check(rig.trace.empty() && rig.Shutters() == 0 && blocked.one_camera && blocked.one_camera->end == WpdAgentOneCameraEnd::not_captured &&
+        !blocked.run && blocked.result.images.empty() && !blocked.result.rows.empty() && !blocked.may_restart,
+        "a run folder that cannot be made sends no command and ends the capture as not captured");
+    // The aliases are the registered pair, as for a pair capture.
+    WpdAgentStillCaptureControl other_control;
+    const WpdAgentStillCaptureRequest odd_aliases{records::RunId::Check(rig.NextRun()).value(), {"CAM-A", "CAM-C"}, rig.digest,
+        WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, WpdAgentCapturePurpose::one_camera, 0};
+    const auto odd = RunWpdAgentStillCaptureOne(odd_aliases, rig.io, rig.root, rig.holds, other_control);
+    Check(rig.trace.empty() && !odd.run && odd.one_camera && odd.one_camera->end == WpdAgentOneCameraEnd::not_captured,
+        "aliases that are not the registered pair send nothing");
+}
+
+// T14: the end of a capture's job. A one-camera capture (like a calibration shot) gives the live view no position corrected from its photos
+// even when a verified review is at hand; a pair capture gives it. The row of the hand presses that were dropped is made for any capture.
+void OneCameraFinishLeavesThePositionAlone() {
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the product condition reader loaded the generated revision");
+    const auto& loaded = *condition.source.loaded_v3;
+    struct Stage {
+        unsigned closes{};
+        void EndStillClose() { ++closes; }
+    };
+    for (const auto purpose : {WpdAgentCapturePurpose::pair, WpdAgentCapturePurpose::one_camera, WpdAgentCapturePurpose::calibration_mat}) {
+        LiveRegistrationRuntime::Config config;
+        config.base_pose = loaded.condition.base_pose;
+        config.condition_sha256 = condition.sha256;
+        const auto runtime = std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+        const auto before = runtime->Status().placement;
+        m2::SavedFixedCompositeRegistration record;
+        record.condition_sha256 = condition.sha256;
+        auto pose = loaded.condition.base_pose;
+        pose.tx_mm += 0.5;
+        record.registration.level.level = m2::GeometryLevel::photo_corrected;
+        record.registration.level.mapping = m2::RegisteredMapping{pose, m2::SurfacePlane{}, std::nullopt};
+        m2::ConfirmedPosition position;
+        position.mapping = m2::RegisteredMapping{loaded.condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        position.serial = before.serial;
+        position.condition_sha256 = condition.sha256;
+        record.registration.confirmed_position = position;
+        record.registration.confirmed_check = m2::ConfirmedPositionCheck{false, 2.0};
+        Stage stage;
+        wpd_agent_product_still_detail::FinishProductCapture(stage, runtime, std::optional{record}, purpose);
+        const auto after = runtime->Status().placement;
+        Check(stage.closes == 1, "the finish closes the still of the stage 2 session once");
+        Check(after.serial == before.serial && after.source == before.source, "the finish does not move P");
+        if (purpose == WpdAgentCapturePurpose::pair) {
+            Check(after.photo_corrected_wanted.has_value(), "a pair capture gives the live view its corrected position");
+        } else {
+            Check(!after.photo_corrected_wanted.has_value(), "a capture that is not a pair gives the live view no corrected position");
+        }
+    }
+    {
+        Stage stage;
+        wpd_agent_product_still_detail::FinishProductCapture(stage, std::shared_ptr<LiveRegistrationRuntime>{},
+            std::optional<m2::SavedFixedCompositeRegistration>{}, WpdAgentCapturePurpose::one_camera);
+        Check(stage.closes == 1, "a freeze that gave no runtime still closes the still");
+    }
+    WpdAgentStillCaptureCompletion completion;
+    wpd_agent_product_still_detail::AddUnenteredPressRow(completion, 0);
+    Check(completion.result.rows.empty(), "no dropped press, no row");
+    wpd_agent_product_still_detail::AddUnenteredPressRow(completion, 2);
+    Check(completion.result.rows.size() == 1 && completion.result.rows.front().kind == "handNotice" &&
+        completion.result.rows.front().text == LiveCaptureUnenteredAskText(2), "the presses that were dropped are counted in a row");
+    // A capture of one camera says it in the sentence of the development window's one-camera result (no JPEG or live position to speak of).
+    WpdAgentStillCaptureCompletion one_camera;
+    wpd_agent_product_still_detail::AddUnenteredPressRow(one_camera, 0, false);
+    Check(one_camera.result.rows.empty(), "no dropped press, no row for one camera either");
+    wpd_agent_product_still_detail::AddUnenteredPressRow(one_camera, 2, false);
+    Check(one_camera.result.rows.size() == 1 && one_camera.result.rows.front().kind == "handNotice" &&
+        one_camera.result.rows.front().text == LiveCaptureUnenteredResultText(2, false) &&
+        one_camera.result.rows.front().text != LiveCaptureUnenteredResultText(2) &&
+        one_camera.result.rows.front().text.find("JPEG") == std::string::npos,
+        "a capture of one camera counts the dropped presses in the sentence of one camera");
+    Check(IsWpdAgentV3DisplayText(one_camera.result.rows.front().text) && IsWpdAgentV3Text(one_camera.result.rows.front().text),
+        "the sentence of one camera passes the text rule of a result row");
+}
+
+} // namespace
+
+// M1 (#351): the entrance of a pair capture refuses a request of the one-camera purpose or one that names a body, before any camera, record or
+// run is touched, and says only what a capture that stopped before it began says. The pair request with no target is unchanged (the other
+// tests of this file run it).
+void PairEntranceRefusesTheOneCameraPurpose() {
+    struct Case {
+        const char* what;
+        WpdAgentCapturePurpose purpose;
+        int target;
+    };
+    const std::vector<Case> cases{
+        {"one-camera purpose with a target", WpdAgentCapturePurpose::one_camera, 0},
+        {"one-camera purpose with no target", WpdAgentCapturePurpose::one_camera, -1},
+        {"pair purpose with a target", WpdAgentCapturePurpose::pair, 1},
+    };
+    for (const auto& item : cases) {
+        OneCameraRig rig;
+        rig.last_run = rig.NextRun();
+        WpdAgentStillCaptureControl control;
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(rig.last_run).value(), {"CAM-A", "CAM-B"}, rig.digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, item.purpose, item.target};
+        const auto refused = RunWpdAgentStillCapture(request, rig.io, rig.root, rig.holds, control);
+        Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && !refused.may_restart && !refused.run && !refused.one_camera &&
+            refused.result.images.empty() && refused.mat_tilt_sources.empty() && !refused.seam_view, item.what);
+        Check(rig.Shutters() == 0 && !rig.opened[0] && !rig.opened[1] && rig.opens[0][0] == 0 && rig.opens[1][0] == 0, item.what);
+        Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::StoppedBeforeCapture)) &&
+            RowsOfResult(refused.result).size() == RowsOfReason(capture_stage_text::ResultReason::StoppedBeforeCapture).size(), item.what);
+        Check(rig.HoldsEmpty(), item.what);
+    }
+}
+
+// ---- The hand adjustment of the result screen and the remake from the two saved photos (#445) ----
+
+// The root of the hand amount of a composite, one row of the table each, and the position and the intent record of a version made from it.
+// Pure: no session, no file.
+void ResultRootFollowsTheCapturesPosition() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Source = m2::ConfirmedPositionSource;
+    const auto same = [](const m2::RegisteredMapping& a, const m2::RegisteredMapping& b) { return LivePlacementSameMapping(a, b); };
+    m2::RegisteredMapping corrected;
+    corrected.pose.tx_mm = 0.5;
+    m2::RegisteredMapping hand_base;
+    hand_base.pose.ty_mm = 0.25;
+    m2::RegisteredMapping given_mapping;
+    given_mapping.pose.rz_deg = 0.1;
+
+    // Row 1: the position corrected from the photos, with count 0 and the base after-capture; none without the corrected position.
+    WpdAgentStillCaptureSetup setup;
+    m2::SavedFixedCompositeRegistration photo;
+    photo.registration.level.level = m2::GeometryLevel::photo_corrected;
+    Check(!capture_detail::ResultRootOf(photo, setup), "a correction from the photos without its position has no root");
+    photo.registration.photo_correction.emplace();
+    photo.registration.photo_correction->corrected_mapping = corrected;
+    auto root = capture_detail::ResultRootOf(photo, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::photo_corrected && same(root->base, corrected) && root->counts.IsZero() &&
+        root->base_source == Source::after_capture, "row 1: the corrected position, count 0, base after-capture");
+
+    // Row 2: a position set by hand: the hand base of the frozen view, the capture's count and the base's source; nothing close without the base.
+    m2::SavedFixedCompositeRegistration manual;
+    manual.registration.level.level = m2::GeometryLevel::confirmed;
+    m2::ConfirmedPosition hand;
+    hand.mapping = given_mapping;
+    hand.source = Source::manual;
+    hand.base_source = Source::auto_start;
+    hand.manual_entered = m2::HandCounts{2, -1, 3};
+    hand.serial = 9;
+    manual.registration.confirmed_position = hand;
+    Check(!capture_detail::ResultRootOf(manual, setup), "a position set by hand without the hand base has no root");
+    setup.hand_base = hand_base;
+    root = capture_detail::ResultRootOf(manual, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::hand && same(root->base, hand_base) && root->counts == m2::HandCounts{2, -1, 3} &&
+        root->base_source == Source::auto_start, "row 2: the hand base, the capture's count and the base's source");
+    manual.registration.confirmed_position->base_source = Source::manual;
+    Check(!capture_detail::ResultRootOf(manual, setup), "a hand base whose own source is manual has no root");
+
+    // Row 3: a position not set by hand that made the composite; the levels g1 to g3 have no root whatever was given.
+    m2::SavedFixedCompositeRegistration confirmed;
+    confirmed.registration.level.level = m2::GeometryLevel::confirmed;
+    m2::ConfirmedPosition button;
+    button.mapping = given_mapping;
+    button.source = Source::auto_button;
+    confirmed.registration.confirmed_position = button;
+    root = capture_detail::ResultRootOf(confirmed, setup);
+    Check(root && root->kind == WpdAgentResultRootKind::confirmed && same(root->base, given_mapping) && root->counts.IsZero() &&
+        root->base_source == Source::auto_button, "row 3: the given position, count 0, its own source");
+    for (const auto level : {m2::GeometryLevel::g1, m2::GeometryLevel::g2, m2::GeometryLevel::g3}) {
+        confirmed.registration.level.level = level;
+        Check(!capture_detail::ResultRootOf(confirmed, setup), "the levels g1 to g3 have no root");
+    }
+
+    // Row 4: the condition's own position, of the condition the capture composed with only.
+    const CaptureSandbox sandbox;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    m2::SavedFixedCompositeRegistration g4;
+    g4.registration.level.level = m2::GeometryLevel::g4;
+    g4.condition_sha256 = settings.loaded.file_sha256;
+    WpdAgentStillCaptureSetup condition_setup;
+    Check(!capture_detail::ResultRootOf(g4, condition_setup), "g4 without the condition of the capture has no root");
+    condition_setup.selection.loaded = settings.loaded;
+    root = capture_detail::ResultRootOf(g4, condition_setup);
+    Check(root && root->kind == WpdAgentResultRootKind::condition && root->counts.IsZero() && root->base_source == Source::fixed_condition,
+        "row 4: the condition's own position, count 0, base fixed-condition");
+    g4.condition_sha256 = std::string(64, 'f');
+    Check(!capture_detail::ResultRootOf(g4, condition_setup), "g4 of another condition has no root");
+
+    // The position of a version: root + delta. A total of 0 is the base with the base's source; any other total is a hand position with the
+    // solved mapping and the total. The serial is the given position's and the condition the report's.
+    WpdAgentRemakeBasis basis;
+    basis.run_id = "run-100-2";
+    basis.condition_sha256 = std::string(64, 'b');
+    basis.prior_report_sha256 = std::string(64, 'e');
+    basis.given = hand;
+    const WpdAgentResultRoot hand_root{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, -1, 3}, Source::auto_start};
+    auto position = WpdAgentRemakePositionOf(basis, hand_root, m2::HandCounts{-2, 1, -3}, given_mapping);
+    Check(position.source == Source::auto_start && same(position.mapping, hand_base) && !position.manual_entered && !position.base_source &&
+        position.serial == 9U && position.condition_sha256 == basis.condition_sha256, "a total of 0 is the base with its own source");
+    position = WpdAgentRemakePositionOf(basis, hand_root, {}, given_mapping);
+    Check(position.source == Source::manual && position.base_source == Source::auto_start &&
+        position.manual_entered == m2::HandCounts{2, -1, 3} && same(position.mapping, given_mapping),
+        "a delta of 0 on a hand root is the capture's own hand position");
+    bool refused = false;
+    try {
+        const WpdAgentResultRoot edge{WpdAgentResultRootKind::hand, hand_base,
+            m2::HandCounts{std::numeric_limits<std::int32_t>::max(), 0, 0}, Source::auto_start};
+        (void)WpdAgentRemakePositionOf(basis, edge, m2::HandCounts{1, 0, 0}, given_mapping);
+    } catch (const std::out_of_range&) {
+        refused = true;
+    }
+    Check(refused, "a total out of the range of the counts is refused, never rounded to the end");
+
+    // The intent record: one line, the fields in order, the counts of the root, the delta and the total.
+    const auto intent = WpdAgentRevisionIntentText(basis, hand_root, 3, 2, m2::HandCounts{1, 0, 0});
+    Check(intent.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"run-100-2\",\"revision\":3,\"shownRevision\":2,") &&
+        intent.find("\"prior\":{\"path\":\"review/uncalibrated-review.json\",\"sha256\":\"" + basis.prior_report_sha256 + "\"}") != std::string::npos &&
+        intent.find("\"kind\":\"hand\",\"baseSource\":\"auto-start\"") != std::string::npos &&
+        intent.find("\"delta\":{\"seamDx\":1,\"seamDy\":0,\"rotation\":0}") != std::string::npos &&
+        intent.find("\"total\":{\"seamDx\":3,\"seamDy\":-1,\"rotation\":3}") != std::string::npos &&
+        intent.back() == '}' && intent.find('\n') == std::string::npos, "the intent record says the version, its root and its amounts");
+
+    // The log lines of #445 name no run, no path and no measured position.
+    Check(capture_detail::RemakeTimeLine(2, 1234.4, nullptr) ==
+        "pair_review_revision_ms revision=2 total_ms=1234 composite_ms=none gate_ms=none", "the time line of a remake");
+    Check(LiveEstimateRefusedLine({}, LivePlacementSource::fixed_condition) ==
+        "live_estimate_refused reasons=none source=" + std::string(LivePlacementSourceCode(LivePlacementSource::fixed_condition)),
+        "a refused estimate with no reason says none");
+    Check(LiveEstimateRefusedLine({"no-overlap", "low-texture"}, LivePlacementSource::manual) ==
+        "live_estimate_refused reasons=no-overlap,low-texture source=" + std::string(LivePlacementSourceCode(LivePlacementSource::manual)),
+        "a refused estimate lists its reasons in order");
+}
+
+// A stage 2 for the result screen: Live as RestartStage runs it, and the condition that the live view draws with (ConditionInForce), which a
+// test may change or take away.
+class AdjustStage final {
+public:
+    AdjustStage(RestartCounts& counts, const std::optional<AgentCondition>& condition) : live_(counts), condition_(condition) {}
+    std::vector<std::string> RegisteredAliases() { return live_.RegisteredAliases(); }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return live_.StepSizes(); }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return live_.State(); }
+    bool Press(const WpdAgentV2Request& request) { return live_.Press(request); }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string& alias) { return live_.Frame(alias); }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return live_.CompositeFrame(); }
+    void Tick() { live_.Tick(); }
+    void RequestStop() { live_.RequestStop(); }
+    void StopAndClose() { live_.StopAndClose(); }
+    std::optional<AgentCondition> ConditionInForce() const { return condition_; }
+
+private:
+    RestartStage live_;
+    const std::optional<AgentCondition>& condition_;
+};
+
+void WriteTestText(const fs::path& path, std::string_view text) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    Check(static_cast<bool>(out), "a file of the test was written");
+}
+
+// Every folder and file under `folder`, with the bytes of each file.
+std::map<std::string, std::string> TreeOf(const fs::path& folder) {
+    std::map<std::string, std::string> tree;
+    for (const auto& entry : fs::recursive_directory_iterator(folder)) {
+        tree[fs::relative(entry.path(), folder).generic_string()] = entry.is_directory() ? std::string("<folder>") : synthetic::ReadText(entry.path());
+    }
+    return tree;
+}
+
+std::vector<std::string> NamesIn(const fs::path& folder) {
+    std::vector<std::string> names;
+    for (const auto& entry : fs::directory_iterator(folder)) names.push_back(entry.path().filename().generic_string());
+    std::ranges::sort(names);
+    return names;
+}
+
+// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.25 mm and 0.05 degree a count),
+// a larger one is outside the envelope.
+LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base, const m2::HandCounts& total) {
+    LiveHandCheck check;
+    if (total.seam_dx > limit || total.seam_dx < -limit) {
+        check.status = LiveHandCheck::Status::refused_envelope;
+        check.exceeded = {"position"};
+        return check;
+    }
+    check.status = LiveHandCheck::Status::accepted;
+    check.mapping = m2::RegisteredMapping{base.pose, base.surface, std::nullopt};
+    check.mapping.pose.tx_mm += 0.25 * total.seam_dx;
+    check.mapping.pose.rz_deg += 0.05 * total.rotation;
+    return check;
+}
+LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(3, base, total); }
+
+// The shade a fake preview draws for a position (#446): 1 for the root's own position, 2 + the total along the seam otherwise, so that the
+// picture of a crop tells which Δ it was drawn for.
+std::uint8_t PreviewShade(const m2::ConfirmedPosition& position) {
+    if (!position.manual_entered) return 1U;
+    return static_cast<std::uint8_t>(2 + (position.manual_entered->seam_dx & 0x3F));
+}
+
+// The encoder the tests give the session: a JPEG of SOI, the first pixel and EOI, so that a crop's picture names the shade it was drawn with.
+std::vector<std::uint8_t> ShadeJpeg(const WpdAgentPreviewCropPixels& frame) {
+    if (frame.bytes.size() < 4U) return {};
+    return {0xFFU, 0xD8U, frame.bytes[0], frame.bytes[1], frame.bytes[2], 0xFFU, 0xD9U};
+}
+
+// The shade in the picture of a crop made by ShadeJpeg (0: none).
+std::uint8_t ShadeOf(const std::optional<WpdAgentV3ResultPreviewCrop>& crop) {
+    if (!crop || crop->jpeg.size() != 7U) return 0U;
+    return static_cast<std::uint8_t>(crop->jpeg[2]);
+}
+
+// A stage 3 session whose pair capture is a fake that makes a real run folder (its two originals and its version 1 report) and the basis of
+// a remake: the real making of a version's folder and intent record (PrepareRemake), and a compose that writes the version's report into its
+// folder, can be held running, and can be told to fail. No camera, no image, no writer.
+struct AdjustRig {
+    CaptureSandbox sandbox;
+    records::TrustedRecordRoot root{records::TrustedRecordRoot::ForKnownFolder()};
+    fs::path settings_folder;
+    AgentCondition condition;
+    std::optional<AgentCondition> in_force;
+    m2::RegisteredMapping base;
+    std::optional<WpdAgentResultRoot> next_root;              // the root the next capture leaves
+    std::optional<m2::ConfirmedPosition> next_given;          // the position the next capture was given
+    RestartCounts counts;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool hold{false};                                         // a remake waits while this is set
+    bool remaking{false};                                     // a remake waits now
+    bool fail{false};                                         // the next remake makes no composite
+    std::vector<m2::ConfirmedPosition> positions;             // the positions the remakes were given, in order
+    std::vector<std::string> log;
+    std::atomic<unsigned> captures{0};
+    std::atomic<unsigned> checkers{0};
+    std::string last_run_id;                                  // written by the capture's worker before `captures` is counted
+    std::optional<records::RecordRun> last_run;
+    // How the next capture ends (#449): whether the host lets Live start after it, whether the result offers a retake, and the rows the
+    // result is padded to (0: not padded).
+    bool may_restart{true};
+    bool offer_retake{true};
+    std::size_t pad_rows{0};
+    RowList made_rows;                                        // the rows of the result the last capture made
+    // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
+    std::int32_t step_limit{3};
+    bool check_hold{false};                                   // a check waits while this is set
+    bool checking{false};                                     // a check waits now
+    std::vector<m2::HandCounts> checked;
+    // The preview of a remake (#446): fakes of the load and the drawing that read and write nothing.
+    bool preview_hold{false};                                 // a drawing waits while this is set
+    bool drawing{false};                                      // a drawing waits now
+    std::optional<m2::RemakePreviewFailure> load_failure;     // the next load fails so
+    bool draw_out_of_memory{false};                           // the next drawing runs out of memory
+    std::atomic<unsigned> loads{0};
+    std::atomic<unsigned> draws{0};                           // counted when a drawing ends
+    std::vector<m2::ConfirmedPosition> drawn;                 // the positions the drawings were given, in order
+    std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
+    std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
+
+    // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449; WpdAgentStage3Boundaries::hold_live_for_result).
+    explicit AdjustRig(bool with_checker = true, bool with_preview = true, bool hold_live = false) {
+        const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+        const auto profile = synthetic::ReadText(fixture);
+        Check(!profile.empty(), "the synthetic rig profile fixture is available");
+        const auto settings = synthetic::MakeSettings(sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+            m2::MountOrientation::normal, synthetic::TallRaster());
+        settings_folder = settings.folder;
+        condition = ReadAgentCondition(settings.folder);
+        Check(condition.Read(), "the product condition reader loaded the generated revision");
+        in_force = condition;
+        base = m2::RegisteredMapping{condition.source.loaded_v3->condition.base_pose, m2::SurfacePlane{}, std::nullopt};
+        next_root = WpdAgentResultRoot{WpdAgentResultRootKind::confirmed, base, {}, m2::ConfirmedPositionSource::auto_button};
+
+        WpdAgentStage3Boundaries<AdjustStage> boundaries{root, [] { return std::string(64, 'a'); }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](AdjustStage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.before_capture_restart = [this] { ++counts.restart_logs; };
+        boundaries.hold_live_for_result = hold_live;
+        boundaries.capture_log = [this](std::string_view line) {
+            const std::lock_guard lock(mutex);
+            log.emplace_back(line);
+        };
+        if (with_checker) {
+            boundaries.result_hand_checker = [this](const m2::LoadedFixedCompositeConditionV3&) {
+                ++checkers;
+                return LiveHandChecker{[this](const m2::RegisteredMapping& base, const m2::HandCounts& total) {
+                    std::int32_t limit = 3;
+                    {
+                        std::unique_lock lock(mutex);
+                        checked.push_back(total);
+                        checking = true;
+                        changed.notify_all();
+                        (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !check_hold; });
+                        checking = false;
+                        limit = step_limit;
+                    }
+                    return StepsWithin(limit, base, total);
+                }};
+            };
+        }
+        if (with_preview) boundaries.result_preview_encoder = ShadeJpeg;
+        boundaries.freeze_capture = [this](AdjustStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+            WpdAgentStillCaptureJob job;
+            job.run = [this, id](CameraHoldSession&, WpdAgentStillCaptureControl&) { return Captured(id); };
+            job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+            return std::optional{std::move(job)};
+        };
+        session.emplace(std::move(boundaries), counts, in_force);
+        const auto first = session->State();
+        const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+        Check(state && state->holds.size() == 1, "the new root has its first hold");
+        WpdAgentV3Request release;
+        release.press = WpdAgentV3Press::ReleaseCameraHold;
+        release.seen_hold_serial = state->holds.front().hold_serial;
+        Check(!session->Press(release), "the synthetic root is acknowledged before the capture");
+        counts.camera = WpdAgentCameraState::Live;
+        counts.start_allowed = false;
+    }
+    AdjustRig(const AdjustRig&) = delete;
+    AdjustRig& operator=(const AdjustRig&) = delete;
+    ~AdjustRig() {
+        {
+            const std::lock_guard lock(mutex);
+            hold = false;
+            check_hold = false;
+            preview_hold = false;
+        }
+        changed.notify_all();
+    }
+
+    // The capture's worker: the run folder with the two originals and the version 1 report, the result with its composite, and the basis.
+    WpdAgentStillCaptureCompletion Captured(const records::RunId& id) {
+        const auto run = records::RecordRun::CreateExclusive(root, id);
+        records::CreateRunPart(run, records::RunPart::review);
+        WriteTestText(run.Path() / "review" / "uncalibrated-review.json", "version 1");
+        for (const char* alias : {"CAM-A", "CAM-B"}) {
+            fs::create_directories(run.Path() / "capture" / alias);
+            WriteTestText(run.Path() / "capture" / alias / "original.jpg", alias);
+        }
+        WpdAgentStillCaptureCompletion completion;
+        auto& result = completion.result;
+        result.run_id = id.Str();
+        result.camera_side = WpdAgentV3CameraSide::Complete;
+        if (offer_retake) result.choices = {WpdAgentV3Choice::Retake};
+        result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+            {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+        const auto before = result;
+        wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}));
+        while (pad_rows != 0U && result.rows.size() < pad_rows) result.rows.push_back({"result", "テスト用の行"});
+        made_rows = RowsOfResult(result);
+        // The seam view of the composite: its three crops are where the preview draws (#446).
+        completion.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), id.Str(), false);
+        completion.may_restart = may_restart;
+        WpdAgentRemakeBasis basis;
+        basis.run_id = id.Str();
+        basis.root = next_root;
+        basis.condition_sha256 = condition.sha256;
+        basis.prior_report_sha256 = std::string(64, 'e');
+        basis.given = next_given;
+        basis.condition = std::make_shared<const m2::LoadedFixedCompositeConditionV3>(*condition.source.loaded_v3);
+        basis.prepare = [run](records::ReviewRevisionNumber revision, const std::vector<unsigned char>& intent) {
+            return wpd_agent_still_capture_detail::PrepareRemake(run, revision, intent);
+        };
+        basis.compose = [this, run, before](records::ReviewRevisionNumber revision, const m2::ConfirmedPosition& position,
+            WpdAgentStillClock::time_point) { return Remade(run, before, revision, position); };
+        basis.load_preview = [this](const m2::ConfirmedPosition&) { return LoadedPreview(); };
+        basis.draw_preview = [this](const WpdAgentPreviewSource& photos, const m2::ConfirmedPosition& position,
+            std::span<const m2::RasterRect> rects, unsigned threads) { return DrawnPreview(photos, position, rects, threads); };
+        completion.remake = std::move(basis);
+        last_run_id = id.Str();
+        last_run = run;
+        ++captures;
+        return completion;
+    }
+
+    // The remake's worker: waits while the test holds it, then writes the version's report into the version's folder only.
+    WpdAgentRemakeOutcome Remade(const records::RecordRun& run, const WpdAgentV3Result& before, records::ReviewRevisionNumber revision,
+        const m2::ConfirmedPosition& position) {
+        WpdAgentRemakeOutcome outcome;
+        try {
+            bool failed = false;
+            {
+                std::unique_lock lock(mutex);
+                positions.push_back(position);
+                remaking = true;
+                changed.notify_all();
+                (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !hold; });
+                remaking = false;
+                failed = std::exchange(fail, false);
+            }
+            if (failed) {
+                outcome.end = WpdAgentRemakeEnd::composite_unavailable;
+                return outcome;
+            }
+            WriteTestText(records::RevisionReviewPath(run, revision) / "uncalibrated-review.json", "version " + std::to_string(revision.Value()));
+            auto result = before;
+            wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}), false, revision.Value());
+            outcome.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), before.run_id, false);
+            outcome.end = WpdAgentRemakeEnd::saved;
+            outcome.result = std::move(result);
+        } catch (...) {
+            outcome = {};
+        }
+        return outcome;
+    }
+
+    // The load of the preview's photos: reads nothing. The photos cannot be made by a test (the type is opaque), so a counted stand-in is
+    // given whose pointer is never read; the rig keeps a weak reference to see when the session lets it go.
+    WpdAgentPreviewSource LoadedPreview() {
+        ++loads;
+        std::optional<m2::RemakePreviewFailure> failure;
+        {
+            const std::lock_guard lock(mutex);
+            failure = std::exchange(load_failure, std::nullopt);
+        }
+        if (failure) throw m2::RemakePreviewUnavailable(*failure, "test: the load fails");
+        const auto owner = std::make_shared<int>(0);
+        WpdAgentPreviewSource photos(owner, reinterpret_cast<const m2::RemakePreviewSource*>(owner.get()));
+        const std::lock_guard lock(mutex);
+        source = photos;
+        return photos;
+    }
+
+    // The drawing of the preview: waits while the test holds it, then gives each rectangle in the shade of its position. Writes nothing.
+    WpdAgentPreviewDrawing DrawnPreview(const WpdAgentPreviewSource& photos, const m2::ConfirmedPosition& position,
+        std::span<const m2::RasterRect> rects, unsigned threads) {
+        bool out_of_memory = false;
+        {
+            std::unique_lock lock(mutex);
+            drawn.push_back(position);
+            drawing = true;
+            changed.notify_all();
+            (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !preview_hold; });
+            drawing = false;
+            out_of_memory = std::exchange(draw_out_of_memory, false);
+        }
+        ++draws;
+        if (out_of_memory) throw std::bad_alloc();
+        if (!photos || threads < 1U || threads > 256U)
+            throw m2::RemakePreviewUnavailable(m2::RemakePreviewFailure::internal, "test: not the photos or not the threads");
+        WpdAgentPreviewDrawing drawing_made;
+        for (const auto& rect : rects) {
+            drawing_made.regions.push_back(a0::m2::render::BgrImage{rect.width, rect.height,
+                std::vector<std::uint8_t>(static_cast<std::size_t>(rect.width) * rect.height * 3U, PreviewShade(position))});
+        }
+        drawing_made.held_bytes = 3U * 1024U * 1024U;
+        return drawing_made;
+    }
+
+    // Takes a pair capture and waits until its result is shown and Live runs again.
+    std::string Capture() {
+        const unsigned before = captures.load();
+        const unsigned starts = counts.starts;
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session->Press(capture), "the pair capture is taken");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            if (captures.load() == before + 1U && counts.starts == starts + 1U) {
+                const auto answer = session->ResultAdjust();
+                if (answer.run_id && *answer.run_id == last_run_id) return last_run_id;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the pair capture did not end with Live started again");
+    }
+
+    // Takes a pair capture and waits until its result is shown, whether or not Live starts again (#449).
+    std::string CaptureShown() {
+        const unsigned before = captures.load();
+        WpdAgentV3Request capture;
+        capture.press = WpdAgentV3Press::CapturePair;
+        capture.seen_serial = 0;
+        Check(!session->Press(capture), "the pair capture is taken");
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            if (captures.load() == before + 1U) {
+                const auto answer = session->ResultAdjust();
+                if (answer.run_id && *answer.run_id == last_run_id) return last_run_id;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the pair capture did not show its result");
+    }
+
+    // The press that puts the result of `run` away (#449). The session answers no refusal for it.
+    std::optional<WpdAgentV3PressCode> Dismiss(const std::string& run) {
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::DismissResult;
+        request.dismiss_run_id = run;
+        return session->Press(request);
+    }
+
+    WpdAgentV3StatePayload StatePayload() {
+        const auto state = session->State();
+        const auto* payload = std::get_if<WpdAgentV3StatePayload>(&state);
+        Check(payload != nullptr, "the state keeps the rules of the client");
+        return *payload;
+    }
+
+    // The lines of the capture log about the start of Live View (#449), in order.
+    std::vector<std::string> LiveRestartLog() {
+        const std::lock_guard lock(mutex);
+        std::vector<std::string> lines;
+        for (const auto& line : log) {
+            if (line.find("live_restart=") != std::string::npos) lines.push_back(line);
+        }
+        return lines;
+    }
+
+    std::optional<WpdAgentV3PressCode> Adjust(WpdAgentV3ResultAdjustAction action, WpdAgentV2Direction direction = WpdAgentV2Direction::Right,
+        WpdAgentV2StepSize size = WpdAgentV2StepSize::Coarse) {
+        const auto answer = session->ResultAdjust();
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::AdjustResult;
+        request.adjust_action = action;
+        request.adjust_run_id = answer.run_id.value_or(std::string{});
+        request.seen_adjust_serial = answer.adjust_serial;
+        request.direction = direction;
+        request.size = size;
+        return session->Press(request);
+    }
+
+    std::optional<WpdAgentV3PressCode> PressOnly(WpdAgentV3Press press) {
+        WpdAgentV3Request request;
+        request.press = press;
+        return session->Press(request);
+    }
+
+    // Ticks until no check of a step and no remake runs, and gives the answer; every answer on the way keeps the rules of the client.
+    WpdAgentV3ResultAdjust Settle() {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            auto answer = session->ResultAdjust();
+            const char* broken = CheckWpdAgentV3ResultAdjust(answer);
+            Require(broken == nullptr, "the answer to resultAdjust keeps its rules", broken ? broken : "");
+            // The sentence of a check, with or without the steps that wait behind it (#446).
+            const bool checking = std::ranges::any_of(answer.rows, [](const std::string& row) {
+                return row.starts_with(result_adjust_text::CheckingText());
+            });
+            if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking) return answer;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the result screen did not settle");
+    }
+
+    // A step pressed on the answer whose adjustSerial is `seen` (the screen presses on before it has read the answer of its last press).
+    std::optional<WpdAgentV3PressCode> StepOn(std::uint32_t seen, WpdAgentV2Direction direction = WpdAgentV2Direction::Right,
+        WpdAgentV2StepSize size = WpdAgentV2StepSize::Fine, WpdAgentV3ResultAdjustAction action = WpdAgentV3ResultAdjustAction::Step) {
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::AdjustResult;
+        request.adjust_action = action;
+        request.adjust_run_id = last_run_id;
+        request.seen_adjust_serial = seen;
+        request.direction = direction;
+        request.size = size;
+        return session->Press(request);
+    }
+
+    // The answer to resultPreview, held to the rules of the client.
+    WpdAgentV3ResultPreview Preview(std::optional<WpdAgentV3SeamCropSlot> slot = std::nullopt, std::uint32_t serial = 0) {
+        auto answer = session->ResultPreviewAnswer(slot, serial);
+        const char* broken = CheckWpdAgentV3ResultPreview(answer);
+        Require(broken == nullptr, "the answer to resultPreview keeps its rules", broken ? broken : "");
+        return answer;
+    }
+
+    // Ticks until the result screen settles and the preview neither loads nor draws, and gives the preview's answer. Every answer on the
+    // way that carries a crop carries the one of the Δ entered then (`shade_now` gives its shade; 0: not looked at).
+    WpdAgentV3ResultPreview SettlePreview(const std::function<std::uint8_t()>& shade_now = {}) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            (void)Settle();
+            const auto state = Preview();
+            if (shade_now) {
+                const auto top = Preview(WpdAgentV3SeamCropSlot::Top, state.preview_serial);
+                Check(!top.crop || ShadeOf(top.crop) == shade_now(), "a crop is never one of another Δ than the one entered");
+            }
+            if (state.status != WpdAgentV3ResultPreviewStatus::Loading && state.status != WpdAgentV3ResultPreviewStatus::Drawing) return state;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the preview did not settle");
+    }
+
+    // Ticks until `ready` holds (read under the rig's lock).
+    void TickUntil(const std::function<bool()>& ready, const char* what) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            {
+                const std::lock_guard lock(mutex);
+                if (ready()) return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error(what);
+    }
+
+    void HoldCheck(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            check_hold = value;
+        }
+        changed.notify_all();
+    }
+
+    void HoldPreview(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            preview_hold = value;
+        }
+        changed.notify_all();
+    }
+
+    bool SourceHeld() {
+        const std::lock_guard lock(mutex);
+        return !source.expired();
+    }
+
+    void Hold(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            hold = value;
+        }
+        changed.notify_all();
+    }
+
+    bool Logged(std::string_view part) {
+        const std::lock_guard lock(mutex);
+        return std::ranges::any_of(log, [part](const std::string& line) { return line.find(part) != std::string::npos; });
+    }
+
+    std::optional<WpdAgentV3Result> ShownResult() {
+        const auto state = session->State();
+        const auto* payload = std::get_if<WpdAgentV3StatePayload>(&state);
+        Check(payload != nullptr, "the state keeps the rules of the client");
+        return payload->capture.result;
+    }
+
+    [[nodiscard]] fs::path RunPath() const { return last_run.value().Path(); }
+};
+
+bool HasRow(const WpdAgentV3ResultAdjust& answer, const std::string& row) {
+    return std::ranges::find(answer.rows, row) != answer.rows.end();
+}
+
+// A step of the result screen is checked as a live hand step is; one that the check refuses, and one whose sum leaves the range of the counts,
+// leave the entered amount as it was. Reset takes the amount off, and a remake with nothing new to make does nothing. An answer the Agent has
+// not given and another run are refused (an older answer from the basis on is taken for a step since #446: ResultStepsPressedQuicklyAllEnter).
+void ResultStepKeepsTheAmountWhenRefused() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    {
+        const auto none = rig.session->ResultAdjust();
+        Check(!none.run_id && !none.available && none.rows.empty() && CheckWpdAgentV3ResultAdjust(none) == nullptr,
+            "before a capture the answer has no result and offers nothing");
+    }
+    const auto run = rig.Capture();
+    auto answer = rig.Settle();
+    Check(answer.available && answer.revision == 1U && answer.entered == say::EnteredText({}) && answer.rows == std::vector{say::HeadingText()} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false}, "a composite with a root is offered with nothing entered");
+
+    WpdAgentV3Request old;
+    old.press = WpdAgentV3Press::AdjustResult;
+    old.adjust_action = Action::Step;
+    old.adjust_run_id = run;
+    old.seen_adjust_serial = answer.adjust_serial + 1U;
+    Check(rig.session->Press(old) == Code::SeenSerialChanged, "a press made on another answer is refused");
+    old.seen_adjust_serial = answer.adjust_serial;
+    old.adjust_run_id = "run-1-1";
+    Check(rig.session->Press(old) == Code::CompositeNotReady, "a press for a result that is not shown is refused");
+
+    const auto coarse = LiveHandCountsOf(LiveHandButton::right, false);
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText(coarse) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true} &&
+        rig.checkers.load() == 1U, "an accepted step enters its amount; reset and remake can be pressed");
+    const auto serial = answer.adjust_serial;
+    Check(!rig.Adjust(Action::Step), "a second step is taken to the check");
+    answer = rig.Settle();
+    Check(answer.adjust_serial != serial && answer.entered == say::EnteredText(coarse) &&
+        std::ranges::any_of(answer.rows, [](const std::string& row) { return row.starts_with("範囲の端です"); }),
+        "a step the check refuses leaves the amount and says why");
+
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText({}) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false} &&
+        answer.rows == std::vector{say::HeadingText()}, "reset takes the amount off and the refusal with it");
+    Check(!rig.Adjust(Action::Remake) && !fs::exists(rig.RunPath() / "review-r0002") && !fs::exists(rig.RunPath() / "state"),
+        "a remake of what is shown makes nothing");
+
+    // A capture given a position set by hand at the end of the range: the next step leaves the range and is refused, unchecked.
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    m2::HandCounts edge;
+    edge.seam_dx = fine.seam_dx > 0 ? std::numeric_limits<std::int32_t>::max() : std::numeric_limits<std::int32_t>::min();
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, rig.base, edge, m2::ConfirmedPositionSource::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.source = m2::ConfirmedPositionSource::manual;
+    given.base_source = m2::ConfirmedPositionSource::fixed_condition;
+    given.manual_entered = edge;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    (void)rig.Capture();
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step out of the range is taken as a press");
+    answer = rig.Settle();
+    LiveHandResult range;
+    range.outcome = LiveHandOutcome::refused_range;
+    Check(answer.entered == say::EnteredText({}) && HasRow(answer, say::StepRefusedText(range)) && rig.checkers.load() == 1U,
+        "a sum out of the range is refused before the check and the amount stays");
+}
+
+// A remake makes its own folder and intent record and nothing else: the originals, the version 1 report and the condition stay byte for byte,
+// earlier versions stay, a folder that is there already is not used and its number is not used again, and a failed remake keeps the version
+// that is shown.
+void ResultRemakeWritesOnlyItsOwnVersion() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Source = m2::ConfirmedPositionSource;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto run_id = rig.Capture();
+    const auto run = rig.RunPath();
+    const auto originals = TreeOf(run / "capture");
+    const auto first = TreeOf(run / "review");
+    const auto settings = TreeOf(rig.settings_folder);
+    const auto coarse = LiveHandCountsOf(LiveHandButton::right, false);
+
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    // The folder of version 2 is there already: refused, nothing written, and the number is not used again.
+    Check(fs::create_directory(run / "review-r0002"), "a folder of version 2 is left in the run");
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && rig.Logged("reason=folder_exists") &&
+        fs::is_empty(run / "review-r0002") && !fs::exists(run / "state" / "revision-0002.json"),
+        "a version whose folder is there is refused and writes nothing");
+    auto answer = rig.Settle();
+    Check(answer.revision == 1U && answer.allowed.remake, "the shown version stays and a remake can be pressed again");
+
+    Check(!rig.Adjust(Action::Remake), "the remake of version 3 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 3U && answer.status == WpdAgentV3ResultAdjustStatus::Idle && answer.entered == say::EnteredText(coarse) &&
+        !answer.allowed.remake && answer.allowed.reset, "version 3 is shown with the amount it was made with");
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->revision == 3U && std::ranges::any_of(shown->rows, [](const auto& row) { return row.kind == "revision"; }),
+        "the state's result is version 3 and says so");
+    const auto intent3 = synthetic::ReadText(run / "state" / "revision-0003.json");
+    Check(intent3.starts_with("{\"schema\":\"a0.wpd-result-revision.v1\",\"runId\":\"" + run_id +
+        "\",\"revision\":3,\"shownRevision\":1,") &&
+        intent3.find("\"delta\":{\"seamDx\":" + std::to_string(coarse.seam_dx) + ",\"seamDy\":0,\"rotation\":0}") != std::string::npos,
+        "the intent record of version 3 is written before it is made");
+    Check(synthetic::ReadText(run / "review-r0003" / "uncalibrated-review.json") == "version 3", "version 3 is in its own folder");
+
+    // Back to 0: version 4 is the root's base with the root's source.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Left), "a step back is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText({}) && answer.allowed.remake, "a sum of 0 is entered without a check and can be made");
+    Check(!rig.Adjust(Action::Remake), "the remake of version 4 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 4U && synthetic::ReadText(run / "state" / "revision-0004.json").find("\"revision\":4,\"shownRevision\":3,") !=
+        std::string::npos, "version 4 is made from version 3 on the screen");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.positions.size() == 2U, "two remakes were composed");
+        const auto& hand = rig.positions[0];
+        const auto& back = rig.positions[1];
+        Check(hand.source == Source::manual && hand.base_source == Source::auto_button && hand.manual_entered == coarse &&
+            hand.mapping.pose.tx_mm == rig.base.pose.tx_mm + 0.25 * coarse.seam_dx && hand.condition_sha256 == rig.condition.sha256,
+            "version 3 was made with the solved hand position, its total and the root's source");
+        Check(back.source == Source::auto_button && !back.manual_entered && LivePlacementSameMapping(back.mapping, rig.base),
+            "version 4 was made with the root's base and source");
+    }
+
+    // A remake that makes no composite: the shown version, its folder and its record stay; the failed version's folder stays as it was left.
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a fine step is taken");
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.fail = true;
+    }
+    Check(!rig.Adjust(Action::Remake), "the remake of version 5 starts");
+    answer = rig.Settle();
+    Check(answer.revision == 4U && answer.status == WpdAgentV3ResultAdjustStatus::Failed &&
+        HasRow(answer, say::RemakeFailedText(say::RemakeFailure::composite_unavailable)) && answer.allowed.remake,
+        "a failed remake says why and keeps version 4");
+    Check(fs::is_directory(run / "review-r0005") && fs::exists(run / "state" / "revision-0005.json"), "the failed version's folder and record stay");
+
+    // What the remakes left in the run: their folders and their intent records, nothing else; the rest byte for byte.
+    Check(NamesIn(run) == std::vector<std::string>{"capture", "review", "review-r0002", "review-r0003", "review-r0004", "review-r0005", "state"},
+        "the remakes add their own folders and the state folder only");
+    Check(NamesIn(run / "state") == std::vector<std::string>{"revision-0003.json", "revision-0004.json", "revision-0005.json"},
+        "an intent record for each version that was started");
+    Check(TreeOf(run / "capture") == originals && TreeOf(run / "review") == first && TreeOf(rig.settings_folder) == settings,
+        "the originals, the version 1 report and the condition are not touched");
+    Check(synthetic::ReadText(run / "review-r0003" / "uncalibrated-review.json") == "version 3" &&
+        synthetic::ReadText(run / "review-r0004" / "uncalibrated-review.json") == "version 4", "earlier versions stay");
+}
+
+// While a remake runs: no camera is used, so Live, the hand steps of the live view and back to automatic keep their own rules; the capture
+// row says the capture's refusal; every other press waits for the remake. The state keeps the rules of the client all along.
+void ResultRemakeHoldsOnlyWhatItMust() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Press = WpdAgentV3Press;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto run = rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    rig.Hold(true);
+    Check(!rig.Adjust(Action::Remake), "the remake starts");
+
+    const auto answer = rig.session->ResultAdjust();
+    Check(CheckWpdAgentV3ResultAdjust(answer) == nullptr && answer.status == WpdAgentV3ResultAdjustStatus::Remaking &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{} && answer.rows.size() == 2U && answer.rows[0] == say::HeadingText() &&
+        answer.rows[1].starts_with(say::RemakingReasonText()), "the answer says the remake runs and allows nothing");
+
+    const auto state_variant = rig.session->State();
+    const auto* state = std::get_if<WpdAgentV3StatePayload>(&state_variant);
+    Check(state != nullptr && state->presses.size() == kWpdAgentV3Presses.size(), "the state during a remake keeps the rules of the client");
+    Check(state->capture.result && state->capture.result->run_id == run, "the shown result stays while it is made again");
+    for (const auto& row : state->presses) {
+        if (row.press == Press::StartLive) {
+            Check(!row.allowed && row.reason == "ライブを開始できません", "StartLive keeps the live view's own row");
+        } else if (row.press == Press::StopLive || row.press == Press::StepPosition) {
+            Check(row.allowed, "StopLive and the live hand step keep the live view's own rows");
+        } else if (row.press == Press::CapturePair) {
+            Check(!row.allowed && !row.reason.empty(), "a capture waits for the remake");
+        } else if (row.press != Press::ReturnToAutomatic) {
+            Check(!row.allowed && row.reason == say::RemakingReasonText(), "every other press says the remake runs");
+        }
+    }
+    for (const auto press : {Press::ReleaseCameraHold, Press::ApproveCaptureSettings, Press::AutoFocus, Press::FocusNear, Press::FocusFar,
+             Press::AutoAdjust, Press::PrepareRecordingDestination, Press::CapturePair}) {
+        Check(rig.PressOnly(press) == Code::CaptureRunning, "a press that would use the cameras or the result waits for the remake");
+    }
+    Check(rig.Adjust(Action::Step) == Code::CaptureRunning && rig.Adjust(Action::Reset) == Code::CaptureRunning,
+        "the result screen's own buttons wait for the remake");
+
+    // Live stops and starts again while the remake runs.
+    const auto stops = rig.counts.stops;
+    const auto starts = rig.counts.starts;
+    Check(!rig.PressOnly(Press::StopLive) && rig.counts.stops == stops + 1U, "Live can be stopped during a remake");
+    rig.session->Tick();
+    Check(!rig.PressOnly(Press::StartLive) && rig.counts.starts == starts + 1U, "Live can be started during a remake");
+
+    rig.Hold(false);
+    const auto done = rig.Settle();
+    Check(done.revision == 2U && done.status == WpdAgentV3ResultAdjustStatus::Idle && done.allowed.step, "the remake ends and version 2 is shown");
+    const auto after = rig.session->State();
+    const auto* ended = std::get_if<WpdAgentV3StatePayload>(&after);
+    Check(ended != nullptr && std::ranges::any_of(ended->presses, [](const auto& row) {
+        return row.press == Press::ReleaseCameraHold || row.press == Press::AutoAdjust;
+    }), "the state after the remake is the ordinary one again");
+}
+
+// A remake needs the condition the capture composed with: none drawn refuses it for now; another one refuses it for good (the screen says
+// so and offers nothing more). No folder and no record is made either way.
+void ResultRemakeRefusesAnotherCondition() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    const auto run = rig.RunPath();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+
+    rig.in_force.reset();
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady, "with no condition drawn a remake is refused");
+    auto answer = rig.Settle();
+    Check(answer.available && answer.allowed.remake, "a condition that is not drawn yet refuses for now only");
+
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && rig.Logged("reason=condition_changed"),
+        "with another condition drawn a remake is refused");
+    answer = rig.Settle();
+    Check(!answer.available && answer.rows == std::vector{say::ConditionChangedText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{} &&
+        answer.revision == 1U, "the screen says the calibration changed and offers nothing");
+    rig.in_force = rig.condition;
+    Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && !rig.session->ResultAdjust().available,
+        "the condition of the capture drawn again does not bring the offer back");
+    Check(!fs::exists(run / "review-r0002") && !fs::exists(run / "state"), "a refused remake makes no folder and no record");
+}
+
+// The next capture's result replaces the hand adjustment: its own root, nothing entered, version 1. A capture with no root is not offered.
+void NextCaptureReplacesTheHandAdjustment() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Source = m2::ConfirmedPositionSource;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    const auto first = rig.Capture();
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    Check(!rig.Adjust(Action::Remake), "version 2 is made");
+    Check(rig.Settle().revision == 2U, "version 2 is shown");
+
+    // The next capture was given a position set by hand: its root is that position's base and count.
+    m2::RegisteredMapping hand_base = rig.base;
+    hand_base.pose.ty_mm += 0.25;
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, hand_base, m2::HandCounts{2, 0, 0}, Source::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = SmallStepsOnly(hand_base, m2::HandCounts{2, 0, 0}).mapping;
+    given.source = Source::manual;
+    given.base_source = Source::fixed_condition;
+    given.manual_entered = m2::HandCounts{2, 0, 0};
+    given.serial = 6;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    const auto second = rig.Capture();
+    auto answer = rig.Settle();
+    Check(second != first && answer.run_id == second && answer.revision == 1U && answer.entered == say::EnteredText({}) &&
+        answer.rows == std::vector{say::HeadingText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false},
+        "the next capture starts from its own root with nothing entered");
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->run_id == second && !shown->revision, "the next capture's own composite is version 1");
+    Check(!fs::exists(rig.RunPath() / "review-r0002"), "the new run has no version of its own yet");
+
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step on the hand root is taken");
+    (void)rig.Settle();
+    Check(!rig.Adjust(Action::Remake), "version 2 of the second run is made");
+    Check(rig.Settle().revision == 2U, "version 2 of the second run is shown");
+    {
+        const std::lock_guard lock(rig.mutex);
+        const auto& position = rig.positions.back();
+        Check(position.source == Source::manual && position.base_source == Source::fixed_condition &&
+            position.manual_entered == m2::AddHandCounts(m2::HandCounts{2, 0, 0}, fine) && position.serial == 6U &&
+            position.condition_sha256 == rig.condition.sha256, "the hand amount is counted from the capture's own count");
+    }
+
+    // A capture that leaves no root: the composite is not offered and a step is refused.
+    rig.next_root.reset();
+    rig.next_given.reset();
+    (void)rig.Capture();
+    answer = rig.Settle();
+    Check(!answer.available && answer.revision == 1U && answer.rows == std::vector{say::NotOfferedText()},
+        "a composite without a root is not offered and says so");
+    Check(rig.Adjust(Action::Step) == Code::CompositeNotReady, "a step on a composite that is not offered is refused");
+}
+
+// resultAdjust is an optional part: answered when the session was given the check of a hand step, and an unknown operation otherwise.
+void ResultAdjustIsAnOptionalPart() {
+    for (const bool with_checker : {true, false}) {
+        AdjustRig rig(with_checker);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        WpdAgentV3Request request;
+        request.request_id = "test-result-adjust";
+        request.operation = WpdAgentV3Operation::ResultAdjust;
+        const auto response = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        if (with_checker) {
+            Check(rig.session->SupportsResultAdjust() && response.find("\"ResultAdjust\"") != std::string::npos &&
+                response.find("\"available\":false") != std::string::npos, "resultAdjust is answered with the check of a hand step");
+        } else {
+            Check(!rig.session->SupportsResultAdjust() && response.find("UnsupportedOperation") != std::string::npos &&
+                response.find("\"available\"") == std::string::npos, "resultAdjust is an unknown operation without it");
+        }
+    }
+}
+
+// A DismissResult press as text with a run written as it is (to break its form).
+std::string DismissPressText(const std::string& press_id, const std::string& run) {
+    return "{\"schemaVersion\":\"a0.camera-agent.wpd-dual.v3\",\"simulation\":false,\"marker\":\"WpdDual\",\"requestId\":\"test-result-dismiss\","
+           "\"operation\":\"press\",\"payload\":{\"press\":\"DismissResult\",\"pressId\":\"" + press_id + "\",\"runId\":\"" + run + "\"}}";
+}
+
+// The press DismissResult is an optional part: read and answered when the session holds Live View for the result, an unknown press
+// otherwise. The answer repeats the press, the press id and the run; a press id is single-use; a refusal of the form is the one of the other
+// presses; the press sends the one start once, through the dispatcher.
+void ResultDismissIsAnOptionalPart() {
+    const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+    const auto request_of = [](std::string_view id, std::string_view run) {
+        WpdAgentV3Request request;
+        request.request_id = "test-result-dismiss";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = WpdAgentV3Press::DismissResult;
+        request.press_id = std::string(id);
+        request.dismiss_run_id = std::string(run);
+        return request;
+    };
+    const std::string first(32, 'a');
+    {
+        AdjustRig rig(true, true, true);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        const auto run = rig.CaptureShown();
+        const auto request = request_of(first, run);
+        const auto answer = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        const auto read = ParseWpdAgentV3Response(answer, WpdAgentV3ResponseExpectation::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+        Check(read.ok && read.response.success && read.response.result_code == "PressAccepted", "the press is accepted");
+        Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "the press that came through the dispatcher sent one start");
+        const auto again = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        Check(again.find("PressAlreadySeen") != std::string::npos && rig.counts.starts == 1U, "the same press id is refused and sends nothing");
+        const auto other = request_of(std::string(32, 'b'), run);
+        const auto accepted = dispatcher.Handle(BuildWpdAgentV3Request(other));
+        Check(accepted.find("PressAccepted") != std::string::npos && rig.counts.starts == 1U, "a new press id is accepted and sends nothing more");
+        const auto bad_run = dispatcher.Handle(DismissPressText(std::string(32, 'c'), "latest"));
+        Check(bad_run.find("InvalidFieldType") != std::string::npos && rig.counts.starts == 1U, "a run that is not a run id is refused by its form");
+    }
+    {
+        AdjustRig rig(true, true, false);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        const auto answer = dispatcher.Handle(BuildWpdAgentV3Request(request_of(first, "run-1-1")));
+        Check(answer.find("UnknownPress") != std::string::npos && answer.find("PressAccepted") == std::string::npos,
+            "the press is an unknown press without the boundary");
+    }
+}
+
+// ---- The preview of a remake and the steps pressed faster than the check (#446, T-P6 and the session's part of T-P4) ----
+
+// The shade the rig's preview draws for Δ on the rig's own root (a position not set by hand, count 0): the total is Δ.
+std::uint8_t ShadeOfDelta(const m2::HandCounts& delta) {
+    if (delta.IsZero()) return 1U;
+    return static_cast<std::uint8_t>(2 + (delta.seam_dx & 0x3F));
+}
+
+// T-P6 1, 3 and 4: steps pressed faster than the check wait behind it and all enter, in the order pressed, each checked on the amount entered
+// before it. A step or a reset is taken on any answer from the basis on (a reset moves the basis), a remake only on the newest answer. While
+// ten steps wait the eleventh is refused with captureRunning, and reset and remake wait for the check and the steps.
+void ResultStepsPressedQuicklyAllEnter() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Direction = WpdAgentV2Direction;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto right = LiveHandCountsOf(LiveHandButton::right, true);
+    const auto left = LiveHandCountsOf(LiveHandButton::left, true);
+    const std::array directions{Direction::Right, Direction::Right, Direction::Left, Direction::Right, Direction::Right};
+
+    // Five steps on the answer before the first one: the first is checked, the four behind it wait.
+    const auto seen = answer.adjust_serial;
+    rig.HoldCheck(true);
+    for (const auto direction : directions) Check(!rig.StepOn(seen, direction), "a step pressed on the answer before the first press is taken");
+    answer = rig.session->ResultAdjust();
+    Check(HasRow(answer, LiveHandBusyText(4)) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false} && answer.adjust_serial > seen,
+        "the first step is checked, four wait behind it, and only a step can be pressed");
+    Check(rig.Adjust(Action::Reset) == Code::CaptureRunning && rig.Adjust(Action::Remake) == Code::CaptureRunning,
+        "reset and remake wait for the check and the steps");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    std::vector<m2::HandCounts> expected;
+    m2::HandCounts sum;
+    for (const auto direction : directions) {
+        sum = m2::AddHandCounts(sum, direction == Direction::Right ? right : left);
+        expected.push_back(sum);
+    }
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked == expected, "each step is checked once, in the order pressed, on the amount entered before it");
+    }
+    Check(answer.entered == say::EnteredText(sum) && answer.rows == std::vector{say::HeadingText()} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true}, "all five steps are entered");
+
+    // The basis: a reset moves it; a step on an answer from before it is refused, a step on any answer from it on is taken.
+    const auto before_reset = answer.adjust_serial;
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    const auto after_reset = rig.Settle().adjust_serial;
+    Check(rig.StepOn(before_reset) == Code::SeenSerialChanged, "a step on an answer from before the reset is refused");
+    Check(!rig.StepOn(after_reset), "a step on the answer after the reset is taken");
+    (void)rig.Settle();
+    Check(!rig.StepOn(after_reset), "a step on an older answer from after the reset is taken");
+    answer = rig.Settle();
+    const auto two = m2::AddHandCounts(right, right);
+    Check(answer.entered == say::EnteredText(two), "both steps are entered");
+    Check(rig.StepOn(answer.adjust_serial + 1U) == Code::SeenSerialChanged, "a step on an answer not given yet is refused");
+
+    // A remake makes the Δ the screen showed: only on the newest answer.
+    Check(rig.StepOn(answer.adjust_serial - 1U, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake) == Code::SeenSerialChanged &&
+        rig.StepOn(answer.adjust_serial + 1U, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake) == Code::SeenSerialChanged,
+        "a remake on another answer than the newest is refused");
+    Check(!rig.StepOn(answer.adjust_serial, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake), "a remake on the newest answer is taken");
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(answer.revision == 2U && rig.positions.size() == 1U && rig.positions.back().manual_entered == two,
+            "version 2 is made with the amount the screen showed");
+    }
+
+    // Ten steps wait at most.
+    const auto now = answer.adjust_serial;
+    rig.HoldCheck(true);
+    Check(!rig.StepOn(now), "the first step is checked");
+    for (int i = 0; i < 10; ++i) Check(!rig.StepOn(now), "a step waits behind the check");
+    answer = rig.session->ResultAdjust();
+    Check(!answer.allowed.step && HasRow(answer, LiveHandBusyText(10)), "with ten steps waiting no step is offered");
+    Check(rig.StepOn(now) == Code::CaptureRunning, "the eleventh step while ten wait is refused with captureRunning");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    m2::HandCounts eleven = two;
+    for (int i = 0; i < 11; ++i) eleven = m2::AddHandCounts(eleven, right);
+    Check(answer.entered == say::EnteredText(eleven), "the eleven steps that were taken are entered, the refused one is not");
+}
+
+// T-P6 2: a step that the check refuses, or whose sum leaves the range of the counts, drops every step that waits behind it, says how many,
+// and moves nothing to the end of the range.
+void ResultStepRefusedDropsTheStepsBehindIt() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    const auto two = m2::AddHandCounts(fine, fine);
+    const auto three = m2::AddHandCounts(two, fine);
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = two.seam_dx < 0 ? -two.seam_dx : two.seam_dx;
+    }
+    // The sentence a refusal gets for the steps dropped behind it, taken from the shared sentences (the one place that words it).
+    const LiveHandResult any;
+    const auto dropped_two = say::StepsDroppedText(any, 2).substr(say::StepRefusedText(any).size());
+    Check(!dropped_two.empty() && say::StepsDroppedText(any, 0) == say::StepRefusedText(any), "the sentence of dropped steps is added to the refusal");
+
+    // The check refuses the third of five: the fourth and the fifth are never checked.
+    const auto seen = answer.adjust_serial;
+    rig.HoldCheck(true);
+    for (int i = 0; i < 5; ++i) Check(!rig.StepOn(seen), "a step is taken");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked == std::vector<m2::HandCounts>{fine, two, three}, "the steps behind the refused one are not checked");
+    }
+    Check(answer.entered == say::EnteredText(two) && std::ranges::any_of(answer.rows, [&](const std::string& row) {
+        return row.starts_with("範囲の端です") && row.ends_with(dropped_two);
+    }), "the amount stays at the last step taken, and the refusal says two steps behind it were not entered");
+    Check(!rig.Adjust(Action::Step), "a step after the refusal is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText(two) && std::ranges::any_of(answer.rows, [&](const std::string& row) {
+        return row.starts_with("範囲の端です") && !row.ends_with(dropped_two);
+    }), "the next refusal with nothing behind it says no dropped step; nothing is moved to the end of the range");
+
+    // A capture given a position set by hand at the end of the range: back one step (checked), then forward to the end (no check, the amount is
+    // 0) and past it: the step past the end is refused before any check and the two behind it are dropped.
+    m2::HandCounts edge;
+    edge.seam_dx = fine.seam_dx > 0 ? std::numeric_limits<std::int32_t>::max() : std::numeric_limits<std::int32_t>::min();
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, rig.base, edge, m2::ConfirmedPositionSource::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.source = m2::ConfirmedPositionSource::manual;
+    given.base_source = m2::ConfirmedPositionSource::fixed_condition;
+    given.manual_entered = edge;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    (void)rig.Capture();
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = std::numeric_limits<std::int32_t>::max();
+        rig.checked.clear();
+    }
+    rig.HoldCheck(true);
+    const auto edge_seen = answer.adjust_serial;
+    Check(!rig.StepOn(edge_seen, WpdAgentV2Direction::Left), "a step back from the end is taken to the check");
+    for (int i = 0; i < 4; ++i) Check(!rig.StepOn(edge_seen, WpdAgentV2Direction::Right), "a step waits");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    LiveHandResult range;
+    range.outcome = LiveHandOutcome::refused_range;
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked.size() == 1U, "only the step back was checked");
+    }
+    Check(answer.entered == say::EnteredText({}) && HasRow(answer, say::StepsDroppedText(range, 2)),
+        "the step past the end is refused before the check, the two behind it are dropped, and the amount is the last one taken");
+}
+
+// T-P6 5: the preview is drawn for the newest Δ: one job at a time, a Δ entered while a drawing runs makes that drawing old (dropped when it
+// ends) and the newest is drawn once more; a crop is given only for the number it was drawn for and never one of another Δ. Reading answers
+// reads nothing, and a preview that is shown does not move adjustSerial.
+void ResultPreviewDrawsTheNewestDelta() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    using Slot = WpdAgentV3SeamCropSlot;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    for (std::uint32_t i = 0; i < 5U; ++i) {
+        rig.session->Tick();
+        (void)rig.session->State();
+        (void)rig.session->ResultAdjust();
+        (void)rig.Preview(Slot::Top, i);
+    }
+    auto preview = rig.Preview();
+    Check(preview.status == Status::None && preview.rows == std::vector{show::SavedText(1)} && !preview.crop && rig.loads.load() == 0U,
+        "before a press the saved version's crops are shown and nothing is read");
+
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    m2::HandCounts entered = fine;
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step is taken");
+    const auto adjusted = rig.Settle();
+    preview = rig.SettlePreview([&] { return ShadeOfDelta(entered); });
+    Check(preview.status == Status::Shown && preview.rows == std::vector{show::ShownText(1)} && rig.loads.load() == 1U && rig.draws.load() == 1U,
+        "the first step reads the photos once and draws the crops");
+    Check(rig.session->ResultAdjust().adjust_serial == adjusted.adjust_serial, "a preview that is shown does not move adjustSerial");
+    const auto first = preview.preview_serial;
+    const auto seam = rig.session->SeamView();
+    for (const auto slot : {Slot::Top, Slot::Middle, Slot::Bottom}) {
+        const auto crop = rig.Preview(slot, first).crop;
+        const auto place = std::ranges::find(seam.seam.crops, slot, &WpdAgentV3SeamViewCrop::slot);
+        Check(crop && place != seam.seam.crops.end() && crop->place.slot == slot && crop->place.top == place->top &&
+            crop->place.left == place->left && crop->place.width == place->width && crop->place.height == place->height &&
+            ShadeOf(crop) == ShadeOfDelta(entered), "each crop is the seam view's crop of the shown version, drawn for the Δ entered");
+    }
+    Check(!rig.Preview(Slot::Top, first - 1U).crop && !rig.Preview(Slot::Top, first + 1U).crop && !rig.Preview(std::nullopt, first).crop,
+        "no crop for another number, or when no slot is asked for");
+
+    // A step while the drawing of the one before runs.
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a second step is taken");
+    entered = m2::AddHandCounts(entered, fine);
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing of the second step did not start");
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.rows == std::vector{show::DrawingText(true)} && preview.preview_serial == first + 1U,
+        "the second step's preview is drawn while the first one stays on the screen");
+    Check(!rig.Preview(Slot::Top, first).crop && !rig.Preview(Slot::Top, first + 1U).crop, "no crop is given while the newest is drawn");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a third step is taken while the second one is drawn");
+    entered = m2::AddHandCounts(entered, fine);
+    (void)rig.Settle();
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.preview_serial == first + 2U && !rig.Preview(Slot::Top, first + 2U).crop,
+        "the third step asks for its own preview while the second one's drawing still runs");
+    rig.HoldPreview(false);
+    preview = rig.SettlePreview([&] { return ShadeOfDelta(entered); });
+    Check(preview.status == Status::Shown && preview.preview_serial == first + 2U &&
+        ShadeOf(rig.Preview(Slot::Bottom, first + 2U).crop) == ShadeOfDelta(entered), "the newest Δ is shown");
+    Check(!rig.Preview(Slot::Top, first + 1U).crop, "the number of the dropped drawing never gives a crop");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.drawn.size() == 3U && rig.drawn.back().manual_entered == entered,
+            "the second step's drawing was dropped and the newest Δ was drawn once more");
+    }
+    Check(rig.loads.load() == 1U, "the photos are read once for every drawing");
+
+    // Back to the shown version's amount: nothing to preview, the saved crops.
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::None && preview.rows == std::vector{show::SavedText(1)} &&
+        !rig.Preview(Slot::Top, preview.preview_serial).crop, "with the shown version's amount the saved crops are shown");
+}
+
+// T-P6 6: the decoded photos are let go when a capture starts (without waiting for a drawing that runs), when a remake starts, when the
+// condition in force is not the capture's (the hand adjustment is then not offered), and when the session stops.
+void ResultPreviewLetsThePhotosGo() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held while the preview is shown");
+    (void)rig.Capture();
+    Check(!rig.SourceHeld() && rig.Preview().status == Status::None, "a capture lets the photos go");
+
+    // A capture while a drawing runs does not wait for it; the drawing is dropped when it ends and the photos go with it.
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step on the new result is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing did not start");
+    const auto before = rig.captures.load();
+    const auto run = rig.Capture();
+    Check(rig.captures.load() == before + 1U && rig.Preview().run_id == run, "the capture ends while the drawing still waits");
+    rig.HoldPreview(false);
+    rig.TickUntil([&rig] { return rig.source.expired(); }, "the photos of the dropped drawing were not let go");
+    Check(rig.Preview().status == Status::None && rig.loads.load() == 2U, "nothing of the dropped drawing is shown on the new result");
+
+    // A remake reads the photos itself: the preview's go when it starts.
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held again after a press");
+    Check(!rig.Adjust(Action::Remake) && !rig.SourceHeld(), "a remake that starts lets the photos go");
+    auto answer = rig.Settle();
+    auto preview = rig.SettlePreview();
+    Check(answer.revision == 2U && preview.status == Status::None && preview.rows == std::vector{show::SavedText(2)},
+        "the version made is shown with its own crops");
+
+    // The condition in force changed: found before the next drawing; the photos go and nothing more is offered.
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held");
+    const auto loads = rig.loads.load();
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(!rig.Adjust(Action::Step), "a step is taken while another condition is drawn");
+    (void)rig.Settle();
+    rig.TickUntil([&rig] { return rig.source.expired(); }, "the photos were not let go when the condition changed");
+    preview = rig.Preview();
+    Check(preview.status == Status::None && preview.rows == std::vector{result_adjust_text::ConditionChangedText()} &&
+        !rig.session->ResultAdjust().available && rig.loads.load() == loads && rig.Logged("reason=condition_changed"),
+        "the preview says the calibration changed, offers nothing and reads nothing");
+    rig.in_force = rig.condition;
+
+    // The session stops: the photos go.
+    AdjustRig stopping;
+    (void)stopping.Capture();
+    (void)stopping.Settle();
+    Check(!stopping.Adjust(Action::Step), "a step is taken");
+    (void)stopping.SettlePreview();
+    Check(stopping.SourceHeld(), "the photos are held");
+    stopping.session->RequestStop();
+    Check(!stopping.SourceHeld(), "RequestStop lets the photos go");
+    stopping.session->StopAndClose();
+}
+
+// T-P6 7: StopAndClose returns only after the drawing of the preview that runs has ended (after the cameras are closed).
+void StopAndCloseWaitsForThePreview() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing did not start");
+    const auto draws = rig.draws.load();
+    std::thread release([&rig] {
+        std::this_thread::sleep_for(std::chrono::milliseconds{200});
+        rig.HoldPreview(false);
+    });
+    rig.session->RequestStop();
+    rig.session->StopAndClose();
+    const bool ended = rig.draws.load() == draws + 1U;
+    release.join();
+    Check(ended, "StopAndClose returns only after the drawing of the preview ended");
+    rig.session.reset();
+    Check(!rig.SourceHeld(), "nothing holds the photos once the session is gone");
+}
+
+// What a failed preview says: the reason of the load or the drawing in the three words of the screen (never the exception's own), a drawing
+// out of memory included; the Agent goes on, and the next press tries again.
+void ResultPreviewSaysWhyItFailed() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+        rig.load_failure = m2::RemakePreviewFailure::photos_changed;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    auto preview = rig.SettlePreview();
+    Check(preview.status == Status::Failed && preview.rows == std::vector{show::FailedText(show::Failure::photos_changed)} &&
+        !rig.SourceHeld() && rig.Logged("reason=photos_changed"), "photos that are not the capture's say so");
+    Check(!rig.Adjust(Action::Step), "the next step is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Shown && rig.loads.load() == 2U, "the next press reads the photos again");
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.draw_out_of_memory = true;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Failed && preview.rows == std::vector{show::FailedText(show::Failure::memory)} && !preview.crop,
+        "a drawing out of memory says so");
+    Check(rig.ShownResult().has_value() && !rig.Adjust(Action::Step), "the session goes on");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Shown, "the next press draws again");
+}
+
+// T-P4 (the session's part): the preview's load and drawings make or change no file or folder (the runs and the condition compared before and
+// after), use no camera (Live is neither stopped nor started, nothing is captured) and log one line of numbers for each drawing.
+void ResultPreviewWritesNothingAndUsesNoCamera() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto runs = rig.RunPath().parent_path();
+    const auto records_before = TreeOf(runs);
+    const auto settings_before = TreeOf(rig.settings_folder);
+    const auto starts = rig.counts.starts;
+    const auto stops = rig.counts.stops;
+    const auto captures = rig.captures.load();
+    std::size_t lines = 0;
+    {
+        const std::lock_guard lock(rig.mutex);
+        lines = rig.log.size();
+    }
+    for (int i = 0; i < 3; ++i) {
+        Check(!rig.Adjust(Action::Step), "a step is taken");
+        (void)rig.SettlePreview();
+    }
+    Check(rig.loads.load() == 1U && rig.draws.load() == 3U, "the photos were read once and three previews drawn");
+    Check(TreeOf(runs) == records_before && TreeOf(rig.settings_folder) == settings_before, "no file or folder is made or changed");
+    Check(rig.counts.starts == starts && rig.counts.stops == stops && rig.captures.load() == captures, "no camera is used");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.log.size() == lines + 3U, "one log line for each drawing");
+        for (std::size_t i = lines; i < rig.log.size(); ++i) {
+            const auto& line = rig.log[i];
+            Check(line.starts_with("result_preview_ms load_ms=") && line.find(" encode_ms=") != std::string::npos &&
+                line.find(" threads=") != std::string::npos && line.find(" held_mb=3") != std::string::npos &&
+                line.find("run-") == std::string::npos && line.find('/') == std::string::npos && line.find('\\') == std::string::npos,
+                "the log line of a drawing has numbers only");
+        }
+    }
+}
+
+// resultPreview is an optional part: answered when the session was given the encoder of the crops (and has resultAdjust), an unknown
+// operation otherwise.
+void ResultPreviewIsAnOptionalPart() {
+    for (const bool with_preview : {true, false}) {
+        AdjustRig rig(true, with_preview);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        WpdAgentV3Request request;
+        request.request_id = "test-result-preview";
+        request.operation = WpdAgentV3Operation::ResultPreview;
+        const auto response = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        if (with_preview) {
+            Check(rig.session->SupportsResultPreview() && response.find("\"ResultPreview\"") != std::string::npos &&
+                response.find("\"status\":\"none\"") != std::string::npos, "resultPreview is answered with the encoder");
+        } else {
+            Check(!rig.session->SupportsResultPreview() && rig.session->SupportsResultAdjust() &&
+                response.find("UnsupportedOperation") != std::string::npos && response.find("\"previewSerial\"") == std::string::npos,
+                "resultPreview is an unknown operation without it");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The result screen keeps Live View stopped (#449)
+// ---------------------------------------------------------------------------
+
+std::size_t LiveHeldRows(const std::optional<WpdAgentV3Result>& result) {
+    if (!result) return 0U;
+    return static_cast<std::size_t>(std::ranges::count_if(result->rows, [](const WpdAgentV3Row& row) {
+        return row.kind == capture_stage_text::kLiveHeldRowKind;
+    }));
+}
+
+bool AllCamerasStopped(const WpdAgentV3StatePayload& state) {
+    return !state.cameras.empty() && std::ranges::all_of(state.cameras, [](const WpdAgentCameraStatus& camera) {
+        return camera.state == WpdAgentCameraState::Stopped;
+    });
+}
+
+// A pair capture that ends with a result that offers a retake leaves Live View stopped, and sends nothing to the cameras. The one start is
+// sent when the result of that run is put away; another run, and a second press, send nothing. The hand adjustment and the preview of the
+// result run while the start is kept, and the log names the way the start was used without any run id.
+void ResultHoldKeepsLiveStoppedUntilTheResultIsPutAway() {
+    AdjustRig rig(true, true, true);
+    Check(rig.session->SupportsResultDismiss(), "a session with the boundary and a capture offers the press");
+    const auto run = rig.CaptureShown();
+    Check(rig.counts.starts == 0U && rig.counts.restart_logs == 0U && rig.counts.stops == 1U,
+        "no start is sent and the host is not told when the result is shown");
+    {
+        const auto state = rig.StatePayload();
+        Check(AllCamerasStopped(state), "the cameras are stopped while the result is shown");
+        const auto& result = state.capture.result;
+        Check(result && LiveHeldRows(result) == 1U && result->rows.back().kind == capture_stage_text::kLiveHeldRowKind &&
+            result->rows.back().text == capture_stage_text::kLiveHeldRowText, "the last row of the result says that the camera is stopped");
+        Check(result->rows.back().text == "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。", "the sentence of the row is as the owner agreed");
+        Check(std::ranges::any_of(state.presses, [](const WpdAgentV3PressStatus& press) {
+            return press.press == WpdAgentV3Press::StartLive && press.allowed; }), "a person can still start Live View");
+    }
+    // The hand adjustment and the preview of the result work without the cameras, and the start stays kept.
+    Check(!rig.Adjust(WpdAgentV3ResultAdjustAction::Step), "a step is taken while the start is kept");
+    (void)rig.Settle();
+    (void)rig.SettlePreview();
+    Check(!rig.Adjust(WpdAgentV3ResultAdjustAction::Remake), "a remake is taken while the start is kept");
+    const auto remade = rig.Settle();
+    Check(remade.revision == 2U && rig.counts.starts == 0U && rig.counts.stops == 1U,
+        "the remake ends without a message to the cameras");
+    Check(LiveHeldRows(rig.ShownResult()) == 1U, "the remade result still says that the camera is stopped");
+
+    // Another result: nothing is sent and the start is kept.
+    Check(!rig.Dismiss("run-1-1") && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "the press of another run sends nothing");
+    Check(LiveHeldRows(rig.ShownResult()) == 1U, "the press of another run keeps the start");
+    // This result: one start, after the holds were read again and the host was told.
+    Check(!rig.Dismiss(run), "the press of the shown result is taken");
+    Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U && rig.counts.camera == WpdAgentCameraState::Live,
+        "the press sends one start and tells the host once");
+    Check(LiveHeldRows(rig.ShownResult()) == 0U, "the row goes when the start is sent");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "a second press sends nothing");
+
+    // The log: the words of the way the start was kept and used, and no run id.
+    const auto lines = rig.LiveRestartLog();
+    Check(lines.size() == 4U && lines[0] == "capture_pair live_restart=held" && lines[1] == "capture_pair live_restart=none reason=other_result" &&
+        lines[2] == "capture_pair live_restart=dismissed" && lines[3] == "capture_pair live_restart=none reason=nothing_kept",
+        "the log names how the start was kept and used");
+    Check(std::ranges::none_of(lines, [&](const std::string& line) { return line.find(run) != std::string::npos || line.find("run-") != std::string::npos; }),
+        "the log has no run id");
+}
+
+// The part is off or the result cannot be left: Live View starts when the capture ends, as it did before.
+void ResultHoldIsOffWithoutItsBoundaryOrItsRetake() {
+    {
+        AdjustRig rig(true, true, false);
+        Check(!rig.session->SupportsResultDismiss(), "a session without the boundary does not offer the press");
+        const auto run = rig.Capture();
+        Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U && LiveHeldRows(rig.ShownResult()) == 0U && rig.LiveRestartLog().empty(),
+            "without the boundary Live View starts when the capture ends, as before");
+        bool refused = false;
+        try { (void)rig.Dismiss(run); } catch (const std::runtime_error&) { refused = true; }
+        Check(refused, "the press is not taken by a session that does not offer it");
+    }
+    {
+        AdjustRig rig(true, true, true);
+        rig.offer_retake = false;
+        const auto run = rig.Capture();
+        // The state of such a result is not read here: the rules of the client refuse a result without the retake choice, so no screen
+        // shows it. What is fixed is that the camera is not left stopped behind it.
+        Check(rig.counts.starts == 1U && rig.LiveRestartLog().empty(), "a result without a retake never leaves Live View stopped");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press of such a result sends nothing");
+    }
+    {
+        AdjustRig rig(true, true, true);
+        rig.may_restart = false;
+        const auto run = rig.CaptureShown();
+        Check(rig.counts.starts == 0U && LiveHeldRows(rig.ShownResult()) == 0U && rig.LiveRestartLog().empty(),
+            "a capture that may not restart Live keeps no start");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "the press sends nothing when nothing was kept");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 1U && lines[0] == "capture_pair live_restart=none reason=nothing_kept", "the log says that nothing was kept");
+    }
+}
+
+// The kept start goes when a person starts Live View, when the Agent stops, and when another capture begins; it is sent only if nothing in the
+// way of a start has come up since (a hold). A start that cannot be sent is not kept for later.
+void ResultHoldDropsTheKeptStart() {
+    {
+        // A person starts Live View: one start, and the press that follows sends nothing.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        Check(!rig.PressOnly(WpdAgentV3Press::StartLive) && rig.counts.starts == 1U, "a person starts Live View");
+        Check(LiveHeldRows(rig.ShownResult()) == 0U, "the row goes when Live View starts");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press after a person's start sends nothing");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 3U && lines[1] == "capture_pair live_restart=dropped reason=live_started" &&
+            lines[2] == "capture_pair live_restart=none reason=nothing_kept", "the log says why the start went");
+        // The next capture keeps its own start; the press of the first run sends nothing, the press of the second sends one.
+        const auto second = rig.CaptureShown();
+        Check(second != run && rig.counts.starts == 1U && LiveHeldRows(rig.ShownResult()) == 1U, "the next capture keeps its own start");
+        Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "the press of the first run sends nothing");
+        Check(!rig.Dismiss(second) && rig.counts.starts == 2U, "the press of the second run sends one start");
+    }
+    {
+        // The Agent stops: nothing is sent.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        rig.session->RequestStop();
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U, "a stopping Agent sends no start");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() >= 2U && lines[1] == "capture_pair live_restart=dropped reason=stopping", "the log says that the Agent stopped");
+    }
+    {
+        // A hold of a camera that came up after the capture ended: no start is sent and none is kept.
+        AdjustRig rig(true, true, true);
+        const auto run = rig.CaptureShown();
+        namespace hold = camera_hold_detail;
+        const auto location = records::HoldsLocation::From(rig.root);
+        records::CreateHoldExclusive(location, records::HoldFileKind::power_cycle, hold::Name("CAM-B"),
+            hold::HoldBytes("CAM-B", CameraHoldKind::power_cycle, 31));
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U && rig.counts.restart_logs == 0U, "a hold that came up stops the start");
+        rig.session->Tick();
+        Check(!rig.Dismiss(run) && rig.counts.starts == 0U, "the start is not kept for later");
+        const auto lines = rig.LiveRestartLog();
+        Check(lines.size() == 3U && lines[1] == "capture_pair live_restart=dropped reason=not_started" &&
+            lines[2] == "capture_pair live_restart=none reason=nothing_kept", "the log says that the start was not sent and is gone");
+    }
+}
+
+// When the rows of the result are at the limit, the row that says Live View is stopped is not added and no other row is dropped; the start
+// is kept and the press still sends it once.
+void ResultHoldAddsNoRowToAFullResult() {
+    AdjustRig rig(true, true, true);
+    rig.pad_rows = kWpdAgentV3MaxRows;
+    const auto run = rig.CaptureShown();
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->rows.size() == kWpdAgentV3MaxRows && LiveHeldRows(shown) == 0U, "a full result gets no liveHeld row");
+    Check(RowsOfResult(*shown) == rig.made_rows, "no row of the capture was dropped for it");
+    Check(rig.counts.starts == 0U, "the start is kept for the full result");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U && rig.counts.restart_logs == 1U, "the press still sends the start once");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "and only once");
+}
+
+int main() {
+    try {
+        const wpd_agent_still_capture_detail::CaptureApartment apartment;
+        PhotoCorrectedCaptureRestartsLive();
+        PreflightApprovalAndVerifiedCapture();
+        ProjectVerifiedComposite();
+        EveryWarningOfTheRecordReachesTheResult();
+        RegistrationRowsFollowTheEstimateButton();
+        SeamViewAnswerFollowsTheSavedComposite();
+        ResultAndSeamViewAreMadeFromOneRecord();
+        ManyWarningsKeepTheBrightnessAndColourLines();
+        SeamViewAnswerIsReadByTheReaderOfTheClient();
+        SeamViewSaysUnconfirmedFirst();
+        SeamViewListsAreFittedAndCut();
+        CompositeResultsSayUnconfirmed();
+        FitPipeTextKeepsTheRules();
+        OneCameraPurposeAnswers();
+        OneCameraSavesOnlyTheTarget();
+        OneCameraRefusesWhereThePairRefuses();
+        OneCameraApprovalIsCheckedBeforeItsFirstShutter();
+        OneCameraHoldsStayWhereTheCaptureFailed();
+        OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain();
+        OneCameraStartsOnlyWithAValidTargetAndRun();
+        OneCameraFinishLeavesThePositionAlone();
+        PairEntranceRefusesTheOneCameraPurpose();
+        ResultRootFollowsTheCapturesPosition();
+        ResultStepKeepsTheAmountWhenRefused();
+        ResultRemakeWritesOnlyItsOwnVersion();
+        ResultRemakeHoldsOnlyWhatItMust();
+        ResultRemakeRefusesAnotherCondition();
+        NextCaptureReplacesTheHandAdjustment();
+        ResultAdjustIsAnOptionalPart();
+        ResultStepsPressedQuicklyAllEnter();
+        ResultStepRefusedDropsTheStepsBehindIt();
+        ResultPreviewDrawsTheNewestDelta();
+        ResultPreviewLetsThePhotosGo();
+        StopAndCloseWaitsForThePreview();
+        ResultPreviewSaysWhyItFailed();
+        ResultPreviewWritesNothingAndUsesNoCamera();
+        ResultPreviewIsAnOptionalPart();
+        ResultHoldKeepsLiveStoppedUntilTheResultIsPutAway();
+        ResultHoldIsOffWithoutItsBoundaryOrItsRetake();
+        ResultHoldDropsTheKeptStart();
+        ResultHoldAddsNoRowToAFullResult();
+        ResultDismissIsAnOptionalPart();
+    } catch (const std::exception& error) {
+        std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}

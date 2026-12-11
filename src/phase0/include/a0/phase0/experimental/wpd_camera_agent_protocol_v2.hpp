@@ -60,6 +60,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace a0::phase0::experimental {
@@ -122,6 +123,9 @@ enum class WpdAgentV2Rejection {
     UnknownDirection,
     UnknownStepSize,
 };
+
+template<class Value>
+using WpdAgentV2Answer = std::variant<Value, WpdAgentV2Rejection>;
 
 inline constexpr std::string_view kWpdAgentV2ResultHello = "AgentHello";
 inline constexpr std::string_view kWpdAgentV2ResultState = "AgentState";
@@ -784,6 +788,7 @@ struct WpdAgentV2CompositeFramePayload {
     std::uint32_t width{0};
     std::uint32_t height{0};
     std::vector<std::uint8_t> jpeg;
+    std::uint32_t seam_column{0}; // Sent with the composite picture in v3 only.
 };
 
 // The hello of an Agent, made from what is fixed while the Agent runs: the

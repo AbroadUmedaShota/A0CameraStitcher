@@ -1,0 +1,577 @@
+#include "a0/phase0/experimental/camera_hold.hpp"
+#include "record_root_test_seam.hpp"
+
+#include <Windows.h>
+#include <Aclapi.h>
+
+#include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace rs = a0::phase0::record_store;
+using namespace a0::phase0::experimental;
+
+const std::vector<std::string> kAliases{"CAM-A", "CAM-B"};
+const std::string kMap(64, 'a');
+const std::string kChangedMap(64, 'b');
+int failures = 0;
+
+void Check(bool condition, std::string_view message) {
+    if (!condition) {
+        ++failures;
+        std::cerr << "FAIL: " << message << '\n';
+    }
+}
+
+class Store final {
+public:
+    Store() : temp_(TempParent()),
+        sandbox_(MakeSandbox(temp_)), root_(MakeRoot(sandbox_)), holds(rs::HoldsLocation::From(root_)) {
+        (void)rs::EnsureRootFolders(root_);
+    }
+
+    ~Store() {
+        if (sandbox_.parent_path() == temp_ && sandbox_.filename().native().starts_with(L"a0-camera-hold-")) {
+            std::error_code ignored;
+            fs::remove_all(sandbox_, ignored);
+        }
+    }
+
+    Store(const Store&) = delete;
+    Store& operator=(const Store&) = delete;
+
+    [[nodiscard]] fs::path Root() const { return root_.Path(); }
+    [[nodiscard]] fs::path Folder() const { return Root() / "holds"; }
+
+    void Prepare(CameraHoldSession& session) const {
+        const auto initial = ReadCameraHolds(session, holds, kAliases, kMap);
+        Check(initial.holds_readable && initial.holds.size() == 1 && initial.holds.front().kind == CameraHoldKind::records_missing,
+            "a new root has a single group hold");
+        const auto result = ReleaseCameraHold(session, holds, kAliases, kMap, initial.holds.at(0).hold_serial, false, true,
+            CameraHoldRecovery::power_cycle);
+        Check(result == ReleaseCameraHoldResult::released, "operator confirmation prepares the hold folders");
+    }
+
+private:
+    static fs::path TempParent() {
+        const auto temp = fs::absolute(fs::temp_directory_path()).lexically_normal();
+        return temp.filename().empty() ? temp.parent_path() : temp;
+    }
+
+    static fs::path MakeSandbox(const fs::path& temp) {
+        static unsigned sequence{};
+        const auto unique = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(++sequence);
+        const auto sandbox = temp / ("a0-camera-hold-" + unique);
+        if (!fs::create_directory(sandbox)) throw std::runtime_error("test sandbox is already present");
+        return sandbox;
+    }
+
+    static rs::TrustedRecordRoot MakeRoot(const fs::path& sandbox) {
+        rs::test_seam::SetKnownFolderBase(sandbox / "A0CameraStitcher");
+        rs::test_seam::SetDriveType(DRIVE_FIXED);
+        return rs::TrustedRecordRoot::ForKnownFolder();
+    }
+
+    fs::path temp_;
+    fs::path sandbox_;
+    rs::TrustedRecordRoot root_;
+
+public:
+    const rs::HoldsLocation holds;
+};
+
+// Deny creating a child file without restricting reads of the marks written before the test injects the failure.
+class DenyNewFiles final {
+public:
+    explicit DenyNewFiles(const fs::path& folder) {
+        directory_ = CreateFileW(folder.c_str(), READ_CONTROL | WRITE_DAC,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (directory_ == INVALID_HANDLE_VALUE) throw std::runtime_error("test could not open its directory ACL");
+        if (!SetTemporaryAcl()) {
+            Close();
+            throw std::runtime_error("test could not restrict new files in its directory");
+        }
+        changed_ = true;
+    }
+
+    ~DenyNewFiles() {
+        if (changed_) {
+            const DWORD restored = SetSecurityInfo(directory_, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, original_acl_, nullptr);
+            Check(restored == ERROR_SUCCESS, "restore the test directory ACL");
+        }
+        Close();
+    }
+
+    DenyNewFiles(const DenyNewFiles&) = delete;
+    DenyNewFiles& operator=(const DenyNewFiles&) = delete;
+
+private:
+    bool SetTemporaryAcl() {
+        if (GetSecurityInfo(directory_, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+            &original_acl_, nullptr, &original_descriptor_) != ERROR_SUCCESS || !original_acl_) return false;
+        alignas(DWORD) std::array<BYTE, SECURITY_MAX_SID_SIZE> world_sid{};
+        DWORD sid_size = static_cast<DWORD>(world_sid.size());
+        if (!CreateWellKnownSid(WinWorldSid, nullptr, world_sid.data(), &sid_size)) return false;
+        EXPLICIT_ACCESSW deny{};
+        deny.grfAccessPermissions = FILE_ADD_FILE;
+        deny.grfAccessMode = DENY_ACCESS;
+        deny.grfInheritance = NO_INHERITANCE;
+        deny.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        deny.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        deny.Trustee.ptstrName = reinterpret_cast<LPWSTR>(world_sid.data());
+        PACL restricted = nullptr;
+        if (SetEntriesInAclW(1, &deny, original_acl_, &restricted) != ERROR_SUCCESS) return false;
+        const DWORD applied = SetSecurityInfo(directory_, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, restricted, nullptr);
+        (void)LocalFree(restricted);
+        return applied == ERROR_SUCCESS;
+    }
+
+    void Close() noexcept {
+        if (original_descriptor_) (void)LocalFree(original_descriptor_);
+        (void)CloseHandle(directory_);
+    }
+
+    HANDLE directory_{INVALID_HANDLE_VALUE};
+    PSECURITY_DESCRIPTOR original_descriptor_{};
+    PACL original_acl_{};
+    bool changed_{};
+};
+
+void Write(const fs::path& file, std::string_view bytes) {
+    std::ofstream output(file, std::ios::binary);
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!output) throw std::runtime_error("could not write test record");
+}
+
+[[nodiscard]] std::string Read(const fs::path& file) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) throw std::runtime_error("could not open test record");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+[[nodiscard]] std::size_t EntryCount(const fs::path& folder) {
+    return static_cast<std::size_t>(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}));
+}
+
+[[nodiscard]] std::vector<CaptureHoldSignals> NormalFacts() {
+    std::vector<CaptureHoldSignals> facts;
+    for (const auto& alias : kAliases) {
+        CaptureHoldSignals body;
+        body.alias = alias;
+        body.original_published_and_verified = true;
+        body.notification_read_complete = true;
+        facts.push_back(body);
+    }
+    return facts;
+}
+
+[[nodiscard]] const CameraHold& OnlyRow(const CameraHolds& state, CameraHoldKind kind) {
+    Check(state.holds_readable && state.holds.size() == 1 && state.holds.front().kind == kind, "expected exactly one hold of the given kind");
+    return state.holds.at(0);
+}
+
+void MissingLayout() {
+    Store store;
+    CameraHoldSession session;
+    int calls = 0;
+    const auto core = [&] { ++calls; return NormalFacts(); };
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, core) == HeldPairCaptureResult::camera_hold && calls == 0,
+        "the first capture stops before sending a command");
+    Check(!fs::exists(store.Folder()), "reading and pressing capture do not prepare missing holds");
+    store.Prepare(session);
+    for (const auto& missing : {store.Folder(), store.Root() / "pairs", store.Root() / "approved-settings"}) {
+        const auto aside = missing.parent_path() / "aside";
+        fs::rename(missing, aside);
+        const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        const auto serial = OnlyRow(state, CameraHoldKind::records_missing).hold_serial;
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, core) == HeldPairCaptureResult::camera_hold && calls == 0,
+            "a missing folder causes zero core calls");
+        Check(!fs::exists(missing), "only operator confirmation repairs the missing folder");
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, true, CameraHoldRecovery::power_cycle) ==
+            ReleaseCameraHoldResult::released,
+            "confirmation repairs the missing folder");
+        Check(fs::is_directory(missing), "the expected folder has been recreated");
+        fs::rename(aside, aside.parent_path() / ("previous-" + missing.filename().string()));
+    }
+}
+
+void PrewriteAndNormalCleanup() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    std::vector<std::pair<std::string, std::int32_t>> clears;
+    const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+        const auto before = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        Check(before.holds_readable && before.holds.size() == 2, "both marks exist before the first core call");
+        const auto mark = Read(store.Folder() / "CAM-A.power-cycle");
+        const std::string prefix = "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-hold.v1\",\"alias\":\"CAM-A\",\"kind\":\"powerCycle\",\"reason\":\"inFlight\",\"holdSerial\":";
+        Check(mark.starts_with(prefix) && mark.ends_with('}') && mark.substr(prefix.size(), mark.size() - prefix.size() - 1).find_first_not_of("0123456789") == std::string::npos,
+            "the persisted mark contains only the specified JSON fields");
+        const auto registration = Read(store.Folder() / "registration.json");
+        Check(registration == "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-hold-registration.v1\",\"mapSha256\":\"" + kMap + "\"}",
+            "the registration record contains only the schema and map hash");
+        return NormalFacts();
+    }, [&](const HoldClearedEvent& event) {
+        Check(event.code == "holdCleared", "callback reports the fixed clear code");
+        clears.emplace_back(event.alias, event.serial);
+    });
+    Check(result == HeldPairCaptureResult::completed, "normal capture completes");
+    Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.empty(), "normal capture clears both active marks");
+    Check(clears.size() == 2 && EntryCount(store.Folder() / "released") == 0, "both clear callbacks and no operator releases");
+    for (const auto& [alias, serial] : clears) {
+        Check(fs::is_regular_file(store.Folder() / "cleared" / (alias + ".power-cycle." + std::to_string(serial) + ".json")),
+            "the physical mark was archived under its stored serial");
+    }
+}
+
+void FailureHoldsRemainAfterRestart() {
+    const std::array failures_to_signal{&CaptureHoldSignals::authorized_import_incomplete, &CaptureHoldSignals::shutter_uncertain,
+        &CaptureHoldSignals::object_after_failure, &CaptureHoldSignals::additional_unattributed_object,
+        &CaptureHoldSignals::object_at_preflight, &CaptureHoldSignals::card_image};
+    for (const auto flag : failures_to_signal) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].*flag = true;
+            return facts;
+        });
+        Check(result == HeldPairCaptureResult::completed, "the core completed and holds were retained");
+        if (flag == &CaptureHoldSignals::card_image) {
+            const auto current = ReadCameraHolds(session, store.holds, kAliases, kMap);
+            Check(current.holds.size() == 2 && current.holds[0].kind == CameraHoldKind::power_cycle &&
+                current.holds[0].cause == CameraHoldCause::in_flight && current.holds[1].kind == CameraHoldKind::card_check &&
+                current.holds[1].cause == CameraHoldCause::card_image,
+                "card notice causes match both v3 rows immediately after capture");
+        }
+        CameraHoldSession restarted;
+        const auto held = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+        const auto expected = flag == &CaptureHoldSignals::card_image ? 2u : 1u;
+        Check(held.holds_readable && held.holds.size() == expected, "retained marks survive restart");
+        Check(!held.holds.empty() && held.holds.front().alias == kAliases.front() && held.holds.front().kind == CameraHoldKind::power_cycle,
+            "the power-cycle check applies only to the affected body and comes first");
+        if (expected == 2 && held.holds.size() == 2) {
+            Check(held.holds[1].kind == CameraHoldKind::card_check && held.holds[1].cause == CameraHoldCause::card_image &&
+                held.holds[1].hold_serial != held.holds[0].hold_serial,
+                "card notice creates a second distinct hold on the same body");
+        }
+        bool called = false;
+        Check(RunHeldPairCapture(restarted, store.holds, kAliases, kMap, [&] { called = true; return NormalFacts(); }) == HeldPairCaptureResult::camera_hold && !called,
+            "capture after restart sends no commands");
+    }
+}
+
+void InterruptedNotificationsRemainHeld() {
+    for (const bool sent : {false, true}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].shutter_not_sent = !sent;
+            facts[0].original_published_and_verified = sent;
+            facts[0].notification_read_complete = false;
+            return facts;
+        }) == HeldPairCaptureResult::completed, "a completed core can leave unread notifications");
+        const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        Check(OnlyRow(state, CameraHoldKind::power_cycle).alias == kAliases.front(), "an incomplete notification read retains its body's hold");
+        Check(EntryCount(store.Folder() / "cleared") == 1, "the other body was cleared");
+    }
+}
+
+void CoreAndCallbackExceptionsPreserveEvidence() {
+    struct CoreInterrupted {};
+    struct CallbackInterrupted {};
+    Store interrupted;
+    CameraHoldSession session;
+    interrupted.Prepare(session);
+    try {
+        (void)RunHeldPairCapture(session, interrupted.holds, kAliases, kMap, []() -> std::vector<CaptureHoldSignals> { throw CoreInterrupted{}; });
+        Check(false, "core interruption reaches the caller");
+    } catch (const CoreInterrupted&) {
+        CameraHoldSession restarted;
+        Check(ReadCameraHolds(restarted, interrupted.holds, kAliases, kMap).holds.size() == 2, "marks survive an interrupted core");
+    }
+    Store callback;
+    CameraHoldSession fresh;
+    callback.Prepare(fresh);
+    try {
+        (void)RunHeldPairCapture(fresh, callback.holds, kAliases, kMap, NormalFacts, [](const HoldClearedEvent&) { throw CallbackInterrupted{}; });
+        Check(false, "callback interruption reaches the caller");
+    } catch (const CallbackInterrupted&) {
+        Check(ReadCameraHolds(fresh, callback.holds, kAliases, kMap).holds.size() == 1 && EntryCount(callback.Folder() / "cleared") == 1,
+            "callback interruption occurs after the first archive and leaves the other mark active");
+    }
+}
+
+void CardEvidencePrecedesClearCallbacks() {
+    struct CallbackInterrupted {};
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    try {
+        (void)RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+            auto facts = NormalFacts();
+            facts[1].card_image = true;
+            return facts;
+        }, [](const HoldClearedEvent&) { throw CallbackInterrupted{}; });
+        Check(false, "clear callback exception keeps its original type");
+    } catch (const CallbackInterrupted&) {
+        CameraHoldSession restarted;
+        const auto holds = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+        Check(holds.holds.size() == 2 && holds.holds[0].alias == kAliases[1] &&
+            holds.holds[0].kind == CameraHoldKind::power_cycle && holds.holds[1].kind == CameraHoldKind::card_check &&
+            holds.holds[1].cause == CameraHoldCause::card_image,
+            "the second camera's card evidence is persisted before the first safe camera's callback");
+    }
+}
+
+void PendingCardRecordRequiresCardCheck() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[0].object_at_preflight = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "fixture retains the first body's prewrite");
+    // A card-record write was interrupted before its partial could be published.
+    const auto partial = store.Folder() / "CAM-A.card-check.partial";
+    Write(partial, "{");
+    CameraHoldSession restarted;
+    const auto after = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+    Check(after.holds.size() == 2 && after.holds[0].kind == CameraHoldKind::power_cycle &&
+        after.holds[1].kind == CameraHoldKind::card_check && after.holds[1].cause == CameraHoldCause::record_unreadable,
+        "a pending card file is a separate card check after restart");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, after.holds.at(0).hold_serial, false, true,
+        CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::hold_changed,
+        "power cycle alone is insufficient for a restarted unresolved capture");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, after.holds.at(0).hold_serial, false, true,
+        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        "combined confirmation releases only the power hold");
+    const auto held = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+    const auto& row = OnlyRow(held, CameraHoldKind::card_check);
+    Check(fs::is_regular_file(partial) && row.cause == CameraHoldCause::record_unreadable &&
+        row.recovery == CameraHoldRecovery::card_check, "the separate card record keeps its card-only confirmation");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, row.hold_serial, false, true, CameraHoldRecovery::card_check) ==
+        ReleaseCameraHoldResult::released && !fs::exists(partial), "card confirmation archives the pending record");
+}
+
+void UnreadableAndUnknownRecords() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, NormalFacts) == HeldPairCaptureResult::completed,
+        "fixture has a matching registration record");
+    const auto active = store.Folder() / "CAM-A.power-cycle";
+    for (const auto text : {"", "{\"schemaVersion\":", "{\"schemaVersion\":\"future-format\",\"alias\":\"CAM-A\",\"kind\":\"powerCycle\",\"reason\":\"inFlight\",\"holdSerial\":9}"}) {
+        Write(active, text);
+        const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        const auto& row = OnlyRow(state, CameraHoldKind::power_cycle);
+        Check(row.cause == CameraHoldCause::record_unreadable && row.hold_serial > 0, "malformed records hold the named body and have a visible serial");
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, 0, false, true, std::nullopt) == ReleaseCameraHoldResult::hold_changed,
+            "release without a matching serial is refused");
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, row.hold_serial, false, true, CameraHoldRecovery::power_cycle) ==
+            ReleaseCameraHoldResult::hold_changed, "unreadable power records cannot fall back to power-only proof");
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, row.hold_serial, false, true,
+            CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+            "operator can archive an unreadable active entry");
+    }
+    const auto unknown = store.Folder() / "unknown.ext";
+    const auto unknown_folder = store.Folder() / "unrecognized-folder";
+    Write(active, "{");
+    Write(unknown, "retained");
+    fs::create_directory(unknown_folder);
+    Write(unknown_folder / "inside", "retained");
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    Check(state.holds.size() == 2 && state.holds.front().kind == CameraHoldKind::unknown_record && !state.holds.front().alias,
+        "unknown group hold comes before the body hold");
+    const auto serial = state.holds.at(0).hold_serial;
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, true, CameraHoldRecovery::power_cycle) ==
+        ReleaseCameraHoldResult::released,
+        "operator can archive the unknown entries together");
+    Check(fs::is_regular_file(active) && !fs::exists(unknown) && !fs::exists(unknown_folder), "group release leaves the named body hold in place");
+    Check(EntryCount(store.Folder() / "released") == 5, "unknown directory and file were moved alongside the prior three archives");
+}
+
+void ReleaseRequiresCurrentSerialAndClosedSessions() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[0].authorized_import_incomplete = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "fixture retains a valid hold");
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    const auto serial = OnlyRow(state, CameraHoldKind::power_cycle).hold_serial;
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, true, true, CameraHoldRecovery::power_cycle_and_card_check) ==
+        ReleaseCameraHoldResult::capture_running,
+        "capture must have finished");
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, false, CameraHoldRecovery::power_cycle_and_card_check) ==
+        ReleaseCameraHoldResult::live_running,
+        "live and its sessions must be closed");
+    const auto active = store.Folder() / "CAM-A.power-cycle";
+    Write(active, "changed");
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, true, CameraHoldRecovery::power_cycle_and_card_check) ==
+        ReleaseCameraHoldResult::hold_changed,
+        "a replacement entry is never moved using the old serial");
+    const auto fresh = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, fresh.holds.at(0).hold_serial, false, true,
+        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        "the newly observed hold can be released");
+    Check(!fs::exists(active) && EntryCount(store.Folder() / "released") == 1, "release moves the record without discarding it");
+}
+
+void RegistrationChanges() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[0].object_at_preflight = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "fixture retains a hold of the old registration");
+    const std::vector<std::string> changed_aliases{"CAM-C", "CAM-D"};
+    const auto group = ReadCameraHolds(session, store.holds, changed_aliases, kChangedMap);
+    const auto serial = OnlyRow(group, CameraHoldKind::registration_changed).hold_serial;
+    bool called = false;
+    Check(RunHeldPairCapture(session, store.holds, changed_aliases, kChangedMap, [&] { called = true; return NormalFacts(); }) == HeldPairCaptureResult::camera_hold && !called,
+        "new aliases do not bypass a hold of the old registration");
+    Check(ReleaseCameraHold(session, store.holds, changed_aliases, kChangedMap, serial, false, true, CameraHoldRecovery::power_cycle) ==
+        ReleaseCameraHoldResult::hold_changed, "registration change cannot skip card confirmation when moving a capture hold");
+    Check(ReleaseCameraHold(session, store.holds, changed_aliases, kChangedMap, serial, false, true,
+        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        "explicit confirmation archives old marks and map record");
+    Check(EntryCount(store.Folder() / "released") == 2, "old hold and old map bytes were archived");
+    Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.empty(), "registration can change freely when no holds remain");
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, NormalFacts) == HeldPairCaptureResult::completed,
+        "the next capture updates the map and proceeds");
+    Check(EntryCount(store.Folder() / "released") == 3, "outdated map was archived instead of overwritten");
+}
+
+void UnwritablePreflightDoesNotCallCore() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, NormalFacts) == HeldPairCaptureResult::completed,
+        "fixture created the initial map file");
+    const auto registration = store.Folder() / "registration.json";
+    const HANDLE locked = CreateFileW(registration.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (locked == INVALID_HANDLE_VALUE) throw std::runtime_error("test could not lock the registration file");
+    bool called = false;
+    const auto result = RunHeldPairCapture(session, store.holds, kAliases, kChangedMap, [&] { called = true; return NormalFacts(); });
+    (void)CloseHandle(locked);
+    Check(result == HeldPairCaptureResult::record_unwritable && !called, "unwritable preflight is a refusal with no core call");
+    Check(fs::is_regular_file(registration), "failed archive leaves registration in place");
+}
+
+void UnrecordableCardImageRequiresBothChecksAfterRestart() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    std::optional<DenyNewFiles> deny;
+    const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+        Check(fs::is_regular_file(store.Folder() / "CAM-A.power-cycle"), "power mark precedes the first camera instruction");
+        deny.emplace(store.Folder());
+        auto facts = NormalFacts();
+        facts[0].card_image = true;
+        return facts;
+    });
+    deny.reset();
+    Check(result == HeldPairCaptureResult::hold_finalization_failed, "new card evidence could not be written");
+    Check(!fs::exists(store.Folder() / "CAM-A.card-check") && !fs::exists(store.Folder() / "CAM-A.card-check.partial"),
+        "the failure left neither full nor partial card evidence");
+
+    const auto check_power_proof = [&](CameraHoldSession& process) {
+        const auto state = ReadCameraHolds(process, store.holds, kAliases, kMap);
+        Check(state.holds_readable && state.holds.size() == 2, "both prewritten marks still hold capture");
+        const auto& marked = state.holds.at(0);
+        Check(marked.alias == "CAM-A" && marked.kind == CameraHoldKind::power_cycle &&
+            marked.recovery == CameraHoldRecovery::power_cycle_and_card_check,
+            "a retained mark without a durably confirmed outcome requires both physical checks");
+        for (const auto proof : {CameraHoldRecovery::power_cycle, CameraHoldRecovery::card_check}) {
+            Check(ReleaseCameraHold(process, store.holds, kAliases, kMap, marked.hold_serial, false, true, proof) ==
+                ReleaseCameraHoldResult::hold_changed, "one physical check cannot release the uncertain hold");
+        }
+        Check(ReleaseCameraHold(process, store.holds, kAliases, kMap, marked.hold_serial, false, true, std::nullopt) ==
+            ReleaseCameraHoldResult::hold_changed, "a serial without operator confirmation cannot release the hold");
+        return marked.hold_serial;
+    };
+    (void)check_power_proof(session);
+    CameraHoldSession restarted;
+    const auto serial = check_power_proof(restarted);
+    bool called = false;
+    Check(RunHeldPairCapture(restarted, store.holds, kAliases, kMap, [&] { called = true; return NormalFacts(); }) ==
+        HeldPairCaptureResult::camera_hold && !called, "a restart cannot capture before recovery checks");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, serial, false, true,
+        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        "the current serial and both checks release the named hold");
+    Check(!fs::exists(store.Folder() / "CAM-A.power-cycle") && fs::is_regular_file(store.Folder() / "CAM-B.power-cycle"),
+        "recovery applies only to the named camera");
+}
+
+void KnownOutcomeKeepsOrdinaryRecoveryInThisSession() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[0].original_published_and_verified = false;
+        facts[0].shutter_not_sent = true;
+        facts[0].object_at_preflight = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "fixture has a retained mark for a known no-shutter result");
+    const auto incoming = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    const auto& marked = OnlyRow(incoming, CameraHoldKind::power_cycle);
+    Check(marked.recovery == CameraHoldRecovery::power_cycle, "confirmed in-session outcomes keep ordinary power-cycle recovery");
+    fs::rename(store.Root() / "approved-settings", store.Root() / "previous-settings");
+    const auto missing = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    const auto& repair = OnlyRow(missing, CameraHoldKind::records_missing);
+    Check(repair.recovery == CameraHoldRecovery::power_cycle && ReleaseCameraHold(session, store.holds, kAliases, kMap,
+        repair.hold_serial, false, true, CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::released,
+        "layout repair keeps its ordinary group confirmation");
+    Check(fs::is_regular_file(store.Folder() / "CAM-A.power-cycle"), "layout repair preserves the retained mark");
+    const std::vector<std::string> remaining_aliases{"CAM-B"};
+    const auto unknown = ReadCameraHolds(session, store.holds, remaining_aliases, kMap);
+    const auto& group = OnlyRow(unknown, CameraHoldKind::unknown_record);
+    Check(group.recovery == CameraHoldRecovery::power_cycle_and_card_check, "an unknown group cannot archive a camera mark without both checks");
+    Check(ReleaseCameraHold(session, store.holds, remaining_aliases, kMap, group.hold_serial, false, true,
+        CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::hold_changed, "ordinary unknown-record confirmation preserves unrelated camera evidence");
+    const auto original = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, original.holds.at(0).hold_serial, false, true,
+        CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::released, "power-only proof still releases a known outcome when targeted");
+}
+
+} // namespace
+
+int main() {
+    for (const auto test : {MissingLayout, PrewriteAndNormalCleanup, FailureHoldsRemainAfterRestart,
+        InterruptedNotificationsRemainHeld, CoreAndCallbackExceptionsPreserveEvidence, CardEvidencePrecedesClearCallbacks,
+        PendingCardRecordRequiresCardCheck, UnreadableAndUnknownRecords,
+        ReleaseRequiresCurrentSerialAndClosedSessions, RegistrationChanges, UnwritablePreflightDoesNotCallCore,
+        UnrecordableCardImageRequiresBothChecksAfterRestart, KnownOutcomeKeepsOrdinaryRecoveryInThisSession}) {
+        try {
+            test();
+        } catch (...) {
+            Check(false, "unexpected error from a camera hold test scene");
+        }
+    }
+    return failures == 0 ? 0 : 1;
+}

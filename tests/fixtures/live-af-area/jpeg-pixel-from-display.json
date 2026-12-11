@@ -1,0 +1,647 @@
+{
+  "description": "JPEG pixel that holds the middle of a display pixel: pixel = floor((2*offset+1)*jpeg / (2*display)) on each axis, offset relative to the picture; null for a click outside the picture or a size that is not positive. Read by tests/preview_af_point_tests.cpp (LiveAfJpegPixelFromDisplay) and by the OperatorShell tests (WpdAfClickPixel).",
+  "cases": [
+    {
+      "name": "identity first pixel",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 12,
+        "y": 174
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "name": "identity last pixel",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 651,
+        "y": 599
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 639,
+        "y": 425
+      }
+    },
+    {
+      "name": "identity middle",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 332,
+        "y": 387
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 320,
+        "y": 213
+      }
+    },
+    {
+      "name": "outside left",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 11,
+        "y": 300
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "outside right",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 652,
+        "y": 300
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "outside above",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 300,
+        "y": 173
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "outside below",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 300,
+        "y": 600
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "picture width zero",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 0,
+        "height": 10
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "picture height zero",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 10,
+        "height": 0
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "picture size negative",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": -5,
+        "height": 10
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "jpeg width zero",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 300,
+        "y": 300
+      },
+      "jpeg": {
+        "width": 0,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "jpeg height zero",
+      "picture": {
+        "left": 12,
+        "top": 174,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 300,
+        "y": 300
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 0
+      },
+      "pixel": null
+    },
+    {
+      "name": "twice size 0,0",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "name": "twice size 1,1",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 1,
+        "y": 1
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "name": "twice size 2,3",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 2,
+        "y": 3
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "name": "twice size 7,5",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 7,
+        "y": 5
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 3,
+        "y": 2
+      }
+    },
+    {
+      "name": "twice size 1279,851",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 1279,
+        "y": 851
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 639,
+        "y": 425
+      }
+    },
+    {
+      "name": "twice size 640,426",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 640,
+        "y": 426
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 320,
+        "y": 213
+      }
+    },
+    {
+      "name": "half size 0,0",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 320,
+        "height": 213
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "name": "half size 1,1",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 320,
+        "height": 213
+      },
+      "click": {
+        "x": 1,
+        "y": 1
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 3,
+        "y": 3
+      }
+    },
+    {
+      "name": "half size 159,106",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 320,
+        "height": 213
+      },
+      "click": {
+        "x": 159,
+        "y": 106
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 319,
+        "y": 213
+      }
+    },
+    {
+      "name": "half size 319,212",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 320,
+        "height": 213
+      },
+      "click": {
+        "x": 319,
+        "y": 212
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 639,
+        "y": 425
+      }
+    },
+    {
+      "name": "non integer scale x=3",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1000,
+        "height": 700
+      },
+      "click": {
+        "x": 3,
+        "y": 3
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "name": "non integer scale middle",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1000,
+        "height": 700
+      },
+      "click": {
+        "x": 500,
+        "y": 350
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 320,
+        "y": 213
+      }
+    },
+    {
+      "name": "non integer scale last",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 1000,
+        "height": 700
+      },
+      "click": {
+        "x": 999,
+        "y": 699
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 639,
+        "y": 425
+      }
+    },
+    {
+      "name": "shifted twice size",
+      "picture": {
+        "left": 100,
+        "top": 200,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 601,
+        "y": 501
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 250,
+        "y": 150
+      }
+    },
+    {
+      "name": "shifted twice size first",
+      "picture": {
+        "left": 100,
+        "top": 200,
+        "width": 1280,
+        "height": 852
+      },
+      "click": {
+        "x": 100,
+        "y": 200
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "name": "negative origin",
+      "picture": {
+        "left": -30,
+        "top": -20,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": -30,
+        "y": -20
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "name": "negative origin last",
+      "picture": {
+        "left": -30,
+        "top": -20,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": 609,
+        "y": 405
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": {
+        "x": 639,
+        "y": 425
+      }
+    },
+    {
+      "name": "negative origin outside",
+      "picture": {
+        "left": -30,
+        "top": -20,
+        "width": 640,
+        "height": 426
+      },
+      "click": {
+        "x": -31,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 640,
+        "height": 426
+      },
+      "pixel": null
+    },
+    {
+      "name": "large jpeg small picture",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 100,
+        "height": 100
+      },
+      "click": {
+        "x": 99,
+        "y": 99
+      },
+      "jpeg": {
+        "width": 6000,
+        "height": 4000
+      },
+      "pixel": {
+        "x": 5970,
+        "y": 3980
+      }
+    },
+    {
+      "name": "large jpeg small picture first",
+      "picture": {
+        "left": 0,
+        "top": 0,
+        "width": 100,
+        "height": 100
+      },
+      "click": {
+        "x": 0,
+        "y": 0
+      },
+      "jpeg": {
+        "width": 6000,
+        "height": 4000
+      },
+      "pixel": {
+        "x": 30,
+        "y": 20
+      }
+    }
+  ]
+}

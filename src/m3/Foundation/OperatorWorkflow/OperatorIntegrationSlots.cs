@@ -32,7 +32,10 @@ public static class OperatorIntegrationSlots
         "左右のカメラの設定の違いを調べる機能は、まだ入っていません。入ると、違いがあればここに出ます";
 
     public const string SeamLineDisabledReason =
-        "ライブで合成を見る機能がまだ入っていません。入ると選べます";
+        "つないだ映像を表示している時だけ、継ぎ目の線を出せます";
+
+    public const string SeamLineLiveStopped = "ライブが止まっているので、継ぎ目の線は出せません";
+    public const string SeamLineWaitingForPicture = "つないだ映像がまだ出ていないので、継ぎ目の線は出せません";
 
     public const string UnknownActionDisabledReason = "この操作はまだ使えません";
 

@@ -13,6 +13,8 @@
 #include "a0/phase0/hardware_process_lease.hpp"
 #include "a0/phase0/wpd_transport.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp" // where the settings and the records sit: the same known folder as the product Agent
+#include "a0/phase0/experimental/wpd_capture_registration_digest.hpp"
+#include "a0/phase0/experimental/preview_capture_holds.hpp"
 #include "a0/phase0/pc_direct_capture.hpp"
 #include <wincodec.h>
 #include <array>
@@ -40,12 +42,15 @@
 #include "a0/phase0/experimental/preview_window_title.hpp"
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 #include "a0/phase0/experimental/recalibration_job.hpp" // #434, only with A0_BUILD_WPD_RECALIBRATION: the button that makes the calibration again
+#include "a0/phase0/experimental/recalibration_flow.hpp" // the stages of the calibration and what each offers (no window, no camera)
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp" // #434: the one reader of the mark of the calibration in force (the camera program reads with it too)
 #include "a0/m2/experimental/recalibration_grid_reading.hpp" // #434: the grid reading that the job's mat grid measurement is given
 #include "a0/common/protocol_json.hpp"
 #include <ctime>
 #include <stop_token>
 #endif
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
+#include "a0/phase0/experimental/live_capture_handoff.hpp" // what a pair capture and the live view hand each other, shared with the operator app
 #include "a0/phase0/experimental/live_hand_lane.hpp" // the hand steps of the live C, no window
 #include "a0/phase0/experimental/live_registration_estimate.hpp"
 #include "a0/m2/experimental/confirmed_position_check.hpp" // #437 stage 2: the check of a hand step
@@ -60,6 +65,7 @@
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/m2/experimental/grid_sheet_tilt_display.hpp" // #440: the tilt against the mat in the lens-down level area
+#include "a0/phase0/experimental/mat_tilt_board.hpp" // #440: the record and the order of work of that tilt, without a window (the camera agent uses it too)
 #include "a0/m2/optical_planner.hpp"
 #include "a0/phase0/experimental/fixed_composite_lens_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
@@ -67,7 +73,10 @@
 #include "../../../tests/grid_sheet_scene.hpp" // #440: the test generator's grid sheet pictures, for --mat-tilt-jpeg-smoke only
 #include "a0/phase0/experimental/preview_button_layout.hpp" // #437: where the buttons stand
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#include "a0/phase0/experimental/d810_settings_write_screen.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE
+#include "wpd_settings_write_preview_entry.hpp" // #416 stage B, only with A0_BUILD_WPD_SETTINGS_WRITE: the one way to the write path
+#if defined(A0_SETTINGS_WRITE_TEST_TABLES)
+#include "../../../tests/d810_settings_write_test_access.hpp" // the confirmation test build only: a table of the test's own
+#endif
 #endif
 #if defined(A0_ENABLE_WPD_LIVE_CAPTURE_PROBE)
 #include "a0/phase0/experimental/preview_session_owner.hpp" // #426 stage 4, only with A0_BUILD_WPD_LIVE_CAPTURE_PROBE
@@ -382,6 +391,6 @@ int main(int argc,char** argv){
             }else policy_log<<"none rotation_correction=0 scale_correction=0";
             Log(policy_log.str());
         }
-        ComScope com;HardwareProcessLease lease;return RunPreviewWindow(Discover());
+        ComScope com;HardwareProcessLease lease;return RunPreviewWindow(Discover(),lease);
     }catch(const std::exception& e){Log(std::string("failure: ")+e.what());return 2;}
 }

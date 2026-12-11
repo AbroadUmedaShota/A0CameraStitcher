@@ -1,0 +1,144 @@
+#pragma once
+
+// The boundary between the v3 session and the one-button recalibration of the Agent (#351, #439). Declarations only: this header holds no
+// code of the calibration and reads none of its parts (the flow, the desk, the job, the confirmation, the reader of the mark, the sinks). The
+// build selects the translation unit that implements the factory: the standard Agent gets an empty boundary (no operation `calibration`, no
+// press `Recalibration`, and none of the calibration's parts linked), the dedicated build (A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION) gets the
+// desk of the calibration behind these functions (src/phase0/wpd_agent_recalibration.cpp).
+//
+// Every function is called by the session under the host lock, by one thread at a time; the boundary holds no lock of its own. The session
+// gives what it knows of itself (WpdAgentRecalibrationSessionFacts) and begins the shots itself, through its own capture path; the boundary
+// answers in the pipe's types and in the capture's. Every sentence comes from the calibration's own texts (recalibration_text.hpp): the
+// session makes none.
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/record_store/agent_records.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace a0::phase0 {
+class HardwareProcessLease;
+
+namespace experimental {
+
+// What the stage 3 session reads to fill the facts of the calibration flow. Every field is computed in the session's CalibrationFacts() alone.
+struct WpdAgentStage3CalibrationFacts {
+    bool capture_running{};          // a capture runs, its close was not confirmed, or a recording destination preparation holds the cameras
+    bool live_running{};             // every camera live (allLive), the close of the last capture was confirmed, no preparation holds them
+    bool composite_ready{};          // the drawn view can be frozen and no focus press holds a camera (CaptureRefusal's `ready`)
+    bool hold_record_unreadable{};
+    bool camera_hold{};
+    bool settings_write_hold{};      // the record of an earlier write blocks capture, or the settings screen reads or writes
+    bool sessions_closed{};          // allStopped (SessionsClosed): the job's live_view_stopped and the commit's check 4
+    std::string registration_sha256; // MapDigest()
+};
+
+// What the session gives the calibration at each step.
+struct WpdAgentRecalibrationSessionFacts {
+    WpdAgentStage3CalibrationFacts stage3;
+    // The condition that the live session read at its last start: its SHA-256 (empty: no condition was read) and its revision (empty: none,
+    // or a revision out of the pipe's range).
+    std::string condition_sha256;
+    std::optional<std::uint32_t> sequence_in_force;
+    // The position that the live view is drawn with was set by hand (placement.source is manual).
+    bool position_set_by_hand{};
+};
+
+// The kinds of the presses that are not the calibration's (the flow's RecalibrationOtherPress). The session maps each press to its kind in
+// one switch (WpdCameraAgentV3Session::CalibrationKindOf).
+enum class WpdAgentRecalibrationPressKind : unsigned char {
+    stop_live,       // StopLive
+    holds_cameras,   // CameraSettings, PrepareRecordingDestination
+    other,           // every other press
+};
+
+// A press that the calibration refuses while it is open: the code (one the press may carry) and the calibration's sentence for its row.
+struct WpdAgentRecalibrationRefusal {
+    WpdAgentV3PressCode code{WpdAgentV3PressCode::CaptureRunning};
+    std::string sentence;
+};
+
+// The end of a Recalibration press. `refusal` empty: taken. `resume_live`: the flow asks for Live to be started once (the session's
+// ResumeLiveOnce); it can be set for a refusal too (the drawing's shot under another condition goes back to the guide).
+struct WpdAgentRecalibrationPressEnd {
+    std::optional<WpdAgentV3PressCode> refusal;
+    bool resume_live{};
+};
+
+// Begins a calibration shot through the session's capture path (the same gate, holds, settings check and deadline as a pair capture).
+// Empty: begun. Otherwise the refusal, and nothing was begun.
+using WpdAgentRecalibrationBeginShot = std::function<std::optional<WpdAgentV3PressCode>(WpdAgentCapturePurpose)>;
+
+// Makes the composite of the drawing's pair after the decision: the same compose as a pair capture, on the two verified originals of the
+// shot. `used_condition`: the condition that was written and read again after the person used the calibration (empty: the frozen view of the
+// shot). `seam_view`: the answer to seamView of the composite (empty when no composite was saved). Given by the Agent's main, which holds the
+// capture's code; the calibration's parts do not read it. Called on the calibration's worker; it never uses a camera.
+using WpdAgentRecalibrationCompose = std::function<WpdAgentV3Result(const WpdAgentCalibrationShot& shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition, WpdAgentStillClock::time_point deadline,
+    std::optional<WpdAgentV3SeamView>& seam_view)>;
+
+// What a tick of the calibration gives the session.
+struct WpdAgentRecalibrationAdvance {
+    bool resume_live{};
+    // A composite of the drawing's pair (calibration_decided after a decision, or calibration_drawing for a pair that only a deadline or a hold
+    // stopped), with its rows of the calibration: the session shows it as the capture's result.
+    std::optional<WpdAgentV3Result> composed;
+    WpdAgentCapturePurpose composed_purpose{WpdAgentCapturePurpose::calibration_decided};
+    std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
+};
+
+struct WpdAgentRecalibrationBoundary {
+    // The answer to the optional operation `calibration`.
+    std::function<WpdAgentV3Calibration(const WpdAgentRecalibrationSessionFacts&)> state;
+    // A Recalibration press that passed the session's prefix (a recording destination preparation, a pair capture and a busy settings screen
+    // refuse it before). A shot that the flow asks for is begun through `begin_shot` before the step is taken.
+    std::function<WpdAgentRecalibrationPressEnd(const WpdAgentV3Request&, const WpdAgentRecalibrationSessionFacts&,
+        const WpdAgentRecalibrationBeginShot& begin_shot)> press;
+    // The end of a calibration shot (the session's TakeCalibrationShot), with the rows that say why a failed shot failed (empty for a shot that
+    // did not fail). True: Live is started once.
+    std::function<bool(WpdAgentCalibrationShot, std::vector<WpdAgentV3Row> failure_rows, const WpdAgentRecalibrationSessionFacts&)> shot_ended;
+    // True while the flow waits for the drawing or for its worker (the job, the commit, the composite): `advance` has something to look at.
+    std::function<bool()> advancing;
+    std::function<WpdAgentRecalibrationAdvance(const WpdAgentRecalibrationSessionFacts&)> advance;
+    // A press of another kind while the calibration is open. Empty: the calibration does not refuse it (the press's own rules decide).
+    std::function<std::optional<WpdAgentRecalibrationRefusal>(WpdAgentRecalibrationPressKind)> other_press;
+    // The flow holds the cameras' place: it composes, computes, waits for a decision or writes (Live is stopped and stays stopped).
+    std::function<bool()> holds_live;
+    // The flow composes the drawing's pair.
+    std::function<bool()> composing;
+    // The job of a pair capture, given the mark of the calibration of the condition that the composite is made with: a composite made while that
+    // mark is on the side of "unchecked" carries the row `calibrationMark`. The second argument is that condition, the SHA-256 of the condition
+    // that the live session draws with at the moment of the press (the frozen view of the capture is a copy of it); empty: no condition v3 is
+    // drawn, and the job is returned as it was, like any other job.
+    std::function<WpdAgentStillCaptureJob(WpdAgentStillCaptureJob, std::string_view)> mark_pair_job;
+    // Asks the worker of the calibration to stop. Never blocks.
+    std::function<void()> stop;
+    // Waits for the worker of the calibration to end (it reads saved files and writes through its sinks; it never uses a camera).
+    std::function<void()> wait;
+
+    // An empty boundary has no operation and no press.
+    [[nodiscard]] bool supported() const noexcept {
+        return static_cast<bool>(state) && static_cast<bool>(press) && static_cast<bool>(shot_ended) && static_cast<bool>(advancing) &&
+            static_cast<bool>(advance) && static_cast<bool>(other_press) && static_cast<bool>(holds_live) && static_cast<bool>(composing) &&
+            static_cast<bool>(mark_pair_job) && static_cast<bool>(stop) && static_cast<bool>(wait);
+    }
+};
+
+// The build selects the implementation of this factory. The standard Agent receives an empty boundary and links none of the calibration's
+// parts. A lease that this process does not hold gives an empty boundary as well, and so does an empty `parent_alive`, `log` or `compose_pair`.
+// `records` is the root of the capture records; the settings folder of the calibration is the one of the same known folder. `compose_pair` is
+// the compose of the drawing's pair (WpdAgentRecalibrationCompose); the standard Agent ignores it.
+WpdAgentRecalibrationBoundary MakeWpdAgentRecalibration(
+    const HardwareProcessLease& lease, const record_store::TrustedRecordRoot& records, std::chrono::steady_clock::time_point expires,
+    std::function<bool()> parent_alive, std::function<void(std::string_view)> log, WpdAgentRecalibrationCompose compose_pair);
+
+} // namespace experimental
+} // namespace a0::phase0

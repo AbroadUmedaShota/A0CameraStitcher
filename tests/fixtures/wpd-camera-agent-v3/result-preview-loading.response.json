@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8601",
+  "success": true,
+  "resultCode": "ResultPreview",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "previewSerial": 5,
+    "status": "loading",
+    "rows": [
+      "保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）…"
+    ],
+    "crop": null
+  }
+}

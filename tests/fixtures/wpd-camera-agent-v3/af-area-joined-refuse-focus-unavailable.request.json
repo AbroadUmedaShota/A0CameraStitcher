@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8334",
+  "operation": "press",
+  "payload": {
+    "press": "MoveAfAreaJoined",
+    "pressId": "67676767676767676767676767676767",
+    "seenFrame": 21,
+    "seenSerial": 5,
+    "frameWidth": 960,
+    "frameHeight": 400,
+    "x": 480,
+    "y": 200
+  }
+}

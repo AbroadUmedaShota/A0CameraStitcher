@@ -6,6 +6,7 @@
 #include "a0/phase0/experimental/wpd_still_pair.hpp"
 #include "a0/phase0/experimental/still_pair_text.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
+#include "a0/phase0/pc_direct_capture.hpp"
 #include <wincodec.h>
 #include <array>
 #include <atomic>
@@ -225,7 +226,7 @@ bool HasLog(const Harness& h,std::string_view part){for(const auto& line:h.log)i
 // operations, with the fixed no-AF shutter argument; never 0x9207; each shutter
 // at most once (no retry).
 void CheckSent(const Harness& h){
-    static const std::set<std::string> allowed{"90c8","90c7","90c0(ffffffff)","1015(0000d1a2)","1015(00005004)","1015(00005003)","1008(0000007b)","1009(0000007b)"};
+    static const std::set<std::string> allowed{"90c8","90c7","90c0(ffffffff)","1015(0000d1a2)","1015(00005004)","1015(00005003)","1015(0000d10b)","1008(0000007b)","1009(0000007b)"};
     bool all_allowed=true;
     for(const auto& entry:h.trace)all_allowed=all_allowed && entry.size()>2 && entry[1]==':' && allowed.count(entry.substr(2))==1;
     Check(all_allowed);

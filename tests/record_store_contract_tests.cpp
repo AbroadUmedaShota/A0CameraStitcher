@@ -5,7 +5,9 @@
 // file outside that folder is touched. Directory junctions are made without special rights; when one cannot be made the test
 // fails (it is never skipped).
 
+#include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/record_store/agent_records.hpp"
+#include "a0/phase0/record_store/agent_settings.hpp"
 #include "a0/phase0/record_store/caller_paths.hpp"
 #include "a0/phase0/sha256_hex.hpp"
 #include "a0/phase0/transport_error.hpp"
@@ -40,6 +42,8 @@ using namespace a0::phase0::record_store;
 namespace seam = a0::phase0::record_store::test_seam;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
+
+Clock::time_point CaptureDeadline() { return Clock::now() + std::chrono::minutes(5); }
 
 int failures = 0;
 int checks = 0;
@@ -294,6 +298,7 @@ void MakeAllParts(const RecordRun& run) {
     CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A"));
     CreateRunPart(run, RunPart::state);
     CreateRunPart(run, RunPart::review);
+    CreateRunPart(run, RunPart::review_fallback);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -313,6 +318,11 @@ void TestNameShapes() {
     static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>, bool>);
     static_assert(!std::is_constructible_v<Candidate, std::string_view, std::vector<unsigned char>&&, bool>);
     static_assert(!std::is_constructible_v<Candidate, std::string_view, const std::vector<unsigned char>&&, bool>);
+    static_assert(std::is_constructible_v<CaptureCandidate, const std::vector<unsigned char>&>);
+    static_assert(!std::is_constructible_v<CaptureCandidate, const std::vector<unsigned char>&&>);
+    static_assert(!std::is_constructible_v<CaptureCandidate, std::string_view, const std::vector<unsigned char>&>);
+    static_assert(!std::is_invocable_v<decltype(&PersistOriginalExactlyOne), const RecordRun&, const SafeName&,
+        const std::vector<CaptureCandidate>&, std::nullopt_t, const StateCallback&>);
 
     for (const char* good : {"CAM-A", "CAM-D", "a", "A_b-9", "original"}) {
         Check(SafeName::Check(good).has_value(), std::string("a safe name is accepted: ") + good);
@@ -463,6 +473,157 @@ void TestPartsAndFiles() {
 // ---------------------------------------------------------------------------------------------------------------------------
 // The original image
 
+// The two parts of a calibration job's record (recalibration and recalibration\review) and the .png suffix.
+void TestRecalibrationParts() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
+    const fs::path folder = run.Path() / "recalibration";
+    const fs::path review = folder / "review";
+    const std::optional<SafeName> none;
+
+    // The review folder needs its parent: nothing is made for it and nothing above it.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::recalibration_review); }),
+        "recalibration_review is refused while recalibration is not there");
+    Check(!Exists(folder) && !Exists(review), "a refused part makes nothing");
+
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made");
+    Check(fs::is_directory(folder), "the folder is recalibration under the run");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration), "a folder that is there is not made again (false)");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made");
+    Check(fs::is_directory(review), "the folder is review under recalibration");
+    Check(!CreateRunPartExclusive(run, RunPart::recalibration_review), "the review folder is not made again (false)");
+
+    // A part that needs an alias, or a part given an alias it does not take, is refused.
+    Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(run, RunPart::capture); }), "capture needs an alias: refused");
+    Check(!Exists(run.Path() / "capture"), "a refused part makes nothing (capture)");
+
+    // Files: .json and .png, exclusive, and the first one stays.
+    const std::vector<unsigned char> report = Bytes("{\"report\":1}\n");
+    const std::vector<unsigned char> png{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, report);
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+    Check(ReadAll(folder / "recalibration-report.json") == report, "a record is written under recalibration with .json");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the seam crops are written under recalibration with .png");
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, Bytes("other"));
+    }), "the second write of a name is refused");
+    Check(ReadAll(folder / "seam-crops.png") == png, "the first file stays");
+
+    // .png is for the recalibration part only: every other part of a run, with its folder there, refuses it and makes no file.
+    {
+        const RecordRun other = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
+        const SafeName cam_a = Name("CAM-A");
+        CreateRunPart(other, RunPart::transport);
+        CreateRunPart(other, RunPart::state);
+        CreateRunPart(other, RunPart::review);
+        CreateRunPart(other, RunPart::review_fallback);
+        CreateRunPart(other, RunPart::capture, cam_a);
+        CreateRunPart(other, RunPart::quarantine_capture, cam_a);
+        Check(CreateRunPartExclusive(other, RunPart::recalibration), "recalibration is made in the other run");
+        Check(CreateRunPartExclusive(other, RunPart::recalibration_review), "and so is its review folder");
+        const auto png_before = Snapshot(other.Path());
+        for (const RunPart part : {RunPart::transport, RunPart::state, RunPart::review, RunPart::review_fallback, RunPart::recalibration_review}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, none, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a part other than recalibration is refused");
+            Check(Throws([&] { (void)OpenExclusiveStream(other, part, none, Name("seam-crops"), FileSuffix::png); }),
+                "a .png stream in a part other than recalibration is refused");
+        }
+        for (const RunPart part : {RunPart::capture, RunPart::quarantine_capture}) {
+            Check(Throws([&] { WriteRunFileExclusive(other, part, cam_a, Name("seam-crops"), FileSuffix::png, png); }),
+                "a .png in a capture part is refused");
+        }
+        Check(Snapshot(other.Path()) == png_before, "and no file or folder is made by those refusals");
+        WriteRunFileExclusive(other, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        Check(ReadAll(other.Path() / "recalibration" / "seam-crops.png") == png, "while the recalibration part still takes a .png");
+    }
+    Check(Throws([&] {
+        WriteRunFileExclusive(run, RunPart::recalibration, Name("CAM-A"), Name("x"), FileSuffix::json, report);
+    }), "a file in recalibration given an alias is refused");
+
+    // Nothing else was made.
+    const auto tree = Snapshot(run.Path());
+    Check(tree.size() == 4 && tree.count("recalibration") == 1 && tree.count("recalibration/review") == 1 &&
+        tree.count("recalibration/recalibration-report.json") == 1 && tree.count("recalibration/seam-crops.png") == 1,
+        "the run holds the two folders and the two files and nothing else");
+
+    // A junction in place of recalibration is not followed: the folder counts as there (false) and nothing is written through it.
+    {
+        const RecordRun linked = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
+        const fs::path outside = fixture.Box().Child("outside");
+        fs::create_directory(outside);
+        ScopedDirectoryJunction junction(linked.Path() / "recalibration", outside);
+        Check(!CreateRunPartExclusive(linked, RunPart::recalibration), "a junction under the name counts as there");
+        Check(ThrowsAs<RecordStoreError>([&] { (void)CreateRunPartExclusive(linked, RunPart::recalibration_review); }),
+            "recalibration_review under a junction is refused");
+        Check(Throws([&] {
+            WriteRunFileExclusive(linked, RunPart::recalibration, none, Name("seam-crops"), FileSuffix::png, png);
+        }), "a file under a junction is refused");
+        Check(fs::is_empty(outside), "nothing is written through the junction");
+    }
+}
+
+// T8 (#445): the folder of a remade version of a run's composite. The number is 2 to 999 and is made by Check only; the folder is
+// review-rNNNN next to review, made exclusively and empty; a folder that is there (or a junction under the name) is not made again and
+// nothing is written through it; the version 1 folder (review) is never touched.
+void TestRevisionReviewFolders() {
+    RecordFixture fixture;
+    const TrustedRecordRoot root = fixture.Root();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-4"));
+
+    // The range of the number: 0, 1 and 1000 have no number; 2 and 999 have one.
+    for (const std::uint32_t outside : {0U, 1U, 1000U, 4294967295U})
+        Check(!ReviewRevisionNumber::Check(outside), "a version number outside 2..999 is not made");
+    const auto two = ReviewRevisionNumber::Check(2);
+    const auto last = ReviewRevisionNumber::Check(999);
+    Check(two && two->Value() == 2U && last && last->Value() == 999U, "the numbers 2 and 999 are made with their value");
+
+    // The path: four digits, next to review.
+    Check(RevisionReviewPath(run, *two) == run.Path() / "review-r0002", "version 2 is review-r0002 in the run");
+    Check(RevisionReviewPath(run, *last) == run.Path() / "review-r0999", "version 999 is review-r0999 in the run");
+
+    // Version 1 is the capture's own review folder, with its report: it stays as it is.
+    CreateRunPart(run, RunPart::review);
+    const auto v1_report = Bytes("{\"version\":1}\n");
+    {
+        std::ofstream out(run.Path() / "review" / "uncalibrated-review.json", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(v1_report.data()), static_cast<std::streamsize>(v1_report.size()));
+    }
+    const auto v1_before = Snapshot(run.Path() / "review");
+
+    // Exclusive: made once, empty; the second time false and the folder and what is in it stay.
+    Check(CreateRevisionReviewExclusive(run, *two), "version 2's folder is made");
+    Check(fs::is_directory(run.Path() / "review-r0002") && fs::is_empty(run.Path() / "review-r0002"), "it is made empty");
+    {
+        std::ofstream out(run.Path() / "review-r0002" / "uncalibrated-review.json", std::ios::binary);
+        out << "{\"version\":2}\n";
+    }
+    const auto v2_before = Snapshot(run.Path() / "review-r0002");
+    Check(!CreateRevisionReviewExclusive(run, *two), "a version folder that is there is not made again (false)");
+    Check(Snapshot(run.Path() / "review-r0002") == v2_before, "and what is in it stays");
+
+    // A later version is made next to it, and neither the earlier version nor version 1 changes.
+    const auto three = ReviewRevisionNumber::Check(3);
+    Check(three && CreateRevisionReviewExclusive(run, *three), "version 3's folder is made");
+    Check(Snapshot(run.Path() / "review-r0002") == v2_before && Snapshot(run.Path() / "review") == v1_before,
+        "the earlier versions stay as they were");
+    Check(ReadAll(run.Path() / "review" / "uncalibrated-review.json") == v1_report, "the report of version 1 is the same bytes");
+
+    // A junction under the name of a version counts as there: nothing is made through it.
+    {
+        const auto four = ReviewRevisionNumber::Check(4);
+        const fs::path outside = fixture.Box().Child("outside-revision");
+        fs::create_directory(outside);
+        ScopedDirectoryJunction junction(run.Path() / "review-r0004", outside);
+        bool made = true;
+        try { made = CreateRevisionReviewExclusive(run, *four); } catch (const RecordStoreError&) { made = false; }
+        Check(!made, "a junction under the name of a version is not made into a version");
+        Check(fs::is_empty(outside), "nothing is written through the junction");
+    }
+}
+
 void TestPersistOutcomes() {
     RecordFixture fixture;
     const TrustedRecordRoot root = fixture.Root();
@@ -478,8 +639,8 @@ void TestPersistOutcomes() {
 
     const std::vector<unsigned char> jpeg = FakeJpeg(1000, 0x11);
     {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), record);
         Check(outcome.success, "one attributable JPEG is kept");
         Check(outcome.path == layout.capture_alias / "original.jpg", "the original is capture\\CAM-A\\original.jpg");
         Check(outcome.bytes == jpeg.size(), "the outcome reports the size");
@@ -490,8 +651,8 @@ void TestPersistOutcomes() {
     }
     {
         // A second original for the same camera is refused and the first stays.
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, record); }),
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), record); }),
             "an original is not replaced");
         Check(ReadAll(layout.capture_alias / "original.jpg") == jpeg, "the first original is unchanged");
     }
@@ -502,33 +663,33 @@ void TestPersistOutcomes() {
     const std::vector<unsigned char> garbage = Bytes("not a jpeg");
     {
         states.clear();
-        const PersistOutcome none = PersistOriginalExactlyOne(second, alias, {}, std::nullopt, record);
+        const PersistOutcome none = PersistOriginalExactlyOne(second, alias, {}, CaptureDeadline(), record);
         Check(!none.success && none.error_category == "no_candidate", "no candidate is reported as no_candidate");
         Check(!Exists(second_layout.quarantine), "no candidate makes no quarantine folder");
         Check(states.size() == 1 && states[0].first == "Quarantined", "the quarantine state is reported");
     }
     {
         states.clear();
-        const std::vector<Candidate> candidates{Candidate{"a.jpg", jpeg, true}, Candidate{"b.jpg", jpeg, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(second, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}, CaptureCandidate{jpeg, true}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(second, alias, candidates, CaptureDeadline(), record);
         Check(!outcome.success && outcome.error_category == "ambiguous_candidates", "several candidates are ambiguous");
-        Check(ReadAll(second_layout.quarantine_alias / "0_a_jpg.bin") == jpeg &&
-              ReadAll(second_layout.quarantine_alias / "1_b_jpg.bin") == jpeg, "several candidates are all kept in quarantine");
+        Check(ReadAll(second_layout.quarantine_alias / "0_camera-original_jpg.bin") == jpeg &&
+              ReadAll(second_layout.quarantine_alias / "1_camera-original_jpg.bin") == jpeg, "several candidates are all kept in quarantine");
         Check(!Exists(second_layout.capture_alias / "original.jpg"), "no original is made from several candidates");
     }
     const RecordRun third = RecordRun::CreateExclusive(root, Id("run-1700000000000-3"));
     const Layout third_layout = LayoutOf(third);
     {
-        const std::vector<Candidate> candidates{Candidate{"late.jpg", jpeg, false}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(third, alias, candidates, std::nullopt, record);
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, false}};
+        const PersistOutcome outcome = PersistOriginalExactlyOne(third, alias, candidates, CaptureDeadline(), record);
         Check(!outcome.success && outcome.error_category == "late_candidate", "a candidate that cannot be attributed is late");
-        Check(ReadAll(third_layout.quarantine_alias / "0_late_jpg.bin") == jpeg, "a late candidate is kept in quarantine");
+        Check(ReadAll(third_layout.quarantine_alias / "0_camera-original_jpg.bin") == jpeg, "a late candidate is kept in quarantine");
     }
     const RecordRun fourth = RecordRun::CreateExclusive(root, Id("run-1700000000000-4"));
     const Layout fourth_layout = LayoutOf(fourth);
     {
         const std::vector<Candidate> candidates{Candidate{"bad name/..\\x", garbage, true}};
-        const PersistOutcome outcome = PersistOriginalExactlyOne(fourth, alias, candidates, std::nullopt, record);
+        const PersistOutcome outcome = caller::PersistOriginalExactlyOne(fourth.Path(), "capture", alias.Str(), candidates, std::nullopt, {}, {}, record);
         Check(!outcome.success && outcome.error_category == "invalid_jpeg", "a candidate that is not a JPEG is invalid_jpeg");
         Check(ReadAll(fourth_layout.quarantine_alias / "0_bad_name____x.bin") == garbage,
             "the name of a candidate is sanitized before it is a file name");
@@ -540,7 +701,7 @@ void TestPersistOutcomes() {
     const Layout fifth_layout = LayoutOf(fifth);
     {
         states.clear();
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const PersistOutcome outcome = PersistOriginalExactlyOne(
             fifth, alias, candidates, Clock::now() - std::chrono::seconds(1), record);
         Check(!outcome.success && outcome.error_category == "transaction_watchdog", "a past deadline is a watchdog failure");
@@ -554,8 +715,8 @@ void TestPersistOutcomes() {
     // Without a callback the same calls work.
     {
         const RecordRun sixth = RecordRun::CreateExclusive(root, Id("run-1700000000000-6"));
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        Check(PersistOriginalExactlyOne(sixth, alias, candidates, std::nullopt, StateCallback{}).success,
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        Check(PersistOriginalExactlyOne(sixth, alias, candidates, CaptureDeadline(), StateCallback{}).success,
             "an empty state callback is accepted");
     }
 }
@@ -573,7 +734,7 @@ void TestTakenNames() {
     const SafeName alias = Name("CAM-A");
     const std::optional<SafeName> none;
     const std::vector<unsigned char> jpeg = FakeJpeg(200, 0x22);
-    const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+    const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
     const fs::path nowhere = fixture.Box().Child("nowhere");
 
     // A file that is already there.
@@ -598,7 +759,7 @@ void TestTakenNames() {
 
     // The partial file of the original, as a file.
     PlaceFile(layout.capture_alias / "original.jpg.partial", "OLD-PARTIAL");
-    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
         "an original is not written over an existing partial file");
     Check(ReadAll(layout.capture_alias / "original.jpg.partial") == Bytes("OLD-PARTIAL"), "the existing partial file is unchanged");
     Check(!Exists(layout.capture_alias / "original.jpg"), "no original is made when the partial name is taken");
@@ -607,7 +768,7 @@ void TestTakenNames() {
     // The partial file of the original, as a link that points nowhere.
     {
         ScopedDirectoryJunction dangling(layout.capture_alias / "original.jpg.partial", nowhere);
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
             "an original is not written through a link at the partial name");
         Check(!Exists(nowhere), "nothing is made at the target of the link (partial)");
         Check(!Exists(layout.capture_alias / "original.jpg"), "no original is made when the partial name is a link");
@@ -615,7 +776,7 @@ void TestTakenNames() {
 
     // The final name, as a file: the partial file is written, the rename is refused, the file stays.
     PlaceFile(layout.capture_alias / "original.jpg", "OLD-ORIGINAL");
-    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+    Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
         "an original is not replaced by a rename");
     Check(ReadAll(layout.capture_alias / "original.jpg") == Bytes("OLD-ORIGINAL"), "the original that exists keeps its bytes");
     fs::remove(layout.capture_alias / "original.jpg.partial");
@@ -624,7 +785,7 @@ void TestTakenNames() {
     // The final name, as a link that points nowhere (a dangling link looks absent to a call that follows links).
     {
         ScopedDirectoryJunction dangling(layout.capture_alias / "original.jpg", nowhere);
-        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, std::nullopt, {}); }),
+        Check(Throws([&] { (void)PersistOriginalExactlyOne(run, alias, candidates, CaptureDeadline(), {}); }),
             "an original is not published over a link");
         Check(!Exists(nowhere), "nothing is made at the target of the link (original)");
         Check(caller::IsReparsePoint(layout.capture_alias / "original.jpg"), "the link at the final name is still there");
@@ -672,6 +833,11 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     const std::vector<unsigned char> garbage = Bytes("zzz");
     std::vector<Probe> probes;
     probes.push_back({root.Path(), "EnsureRootFolders", [=] { (void)EnsureRootFolders(root); }});
+    const auto approvals = root.Path() / "approved-settings";
+    probes.push_back({approvals, "read the current settings approval", [=] { (void)ReadApprovedSettings(root); }});
+    probes.push_back({approvals, "publish a settings approval", [=] {
+        WriteApprovedSettingsExclusive(root, garbage, std::chrono::steady_clock::now() + std::chrono::seconds{5});
+    }});
     probes.push_back({pairs_for_new_run, "make a second run", [=] {
         (void)RecordRun::CreateExclusive(root, Id("run-1700000000000-99"));
     }});
@@ -681,6 +847,7 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
         [=] { CreateRunPart(run, RunPart::quarantine_capture, Name("CAM-A")); }});
     probes.push_back({layout.state, "make state", [=] { CreateRunPart(run, RunPart::state); }});
     probes.push_back({layout.review, "make review", [=] { CreateRunPart(run, RunPart::review); }});
+    probes.push_back({layout.run / "review-fallback", "make review fallback", [=] { CreateRunPart(run, RunPart::review_fallback); }});
     probes.push_back({layout.transport, "write into transport", [=] {
         WriteRunFileExclusive(run, RunPart::transport, none, Name("probe"), FileSuffix::jpg_partial, garbage);
     }});
@@ -696,18 +863,21 @@ std::vector<Probe> AgentProbes(const TrustedRecordRoot& root, const RecordRun& r
     probes.push_back({layout.review, "write into review", [=] {
         WriteRunFileExclusive(run, RunPart::review, none, Name("probe"), FileSuffix::json, garbage);
     }});
+    probes.push_back({layout.run / "review-fallback", "write into review fallback", [=] {
+        WriteRunFileExclusive(run, RunPart::review_fallback, none, Name("probe"), FileSuffix::json, garbage);
+    }});
     probes.push_back({layout.transport, "stream into transport", [=] {
         auto stream = OpenExclusiveStream(run, RunPart::transport, none, Name("probe-stream"), FileSuffix::jpg_partial);
         stream->Write(garbage);
         stream->Finish();
     }});
     probes.push_back({layout.capture_alias, "persist an original", [=] {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
     }});
     probes.push_back({layout.quarantine_alias, "persist a rejected candidate", [=] {
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", garbage, true}};
-        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{garbage, true}};
+        (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
     }});
     return probes;
 }
@@ -765,6 +935,7 @@ void TestJunctionAtEveryStep() {
         {"the known folder base", [](const Layout&, const fs::path&, const fs::path& base) { return base; }},
         {"the root", [](const Layout& l, const fs::path&, const fs::path&) { return l.root; }},
         {"pairs", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "pairs"; }},
+        {"approved-settings", [](const Layout& l, const fs::path&, const fs::path&) { return l.root / "approved-settings"; }},
         {"the run", [](const Layout& l, const fs::path&, const fs::path&) { return l.run; }},
         {"capture (the transaction)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture; }},
         {"capture\\CAM-A (the alias)", [](const Layout& l, const fs::path&, const fs::path&) { return l.capture_alias; }},
@@ -774,6 +945,7 @@ void TestJunctionAtEveryStep() {
         {"quarantine\\capture\\CAM-A", [](const Layout& l, const fs::path&, const fs::path&) { return l.quarantine_alias; }},
         {"state", [](const Layout& l, const fs::path&, const fs::path&) { return l.state; }},
         {"review", [](const Layout& l, const fs::path&, const fs::path&) { return l.review; }},
+        {"review-fallback", [](const Layout& l, const fs::path&, const fs::path&) { return l.run / "review-fallback"; }},
     };
     for (const auto& [name, pick] : stages) RunJunctionStage(name, pick);
 }
@@ -829,6 +1001,113 @@ void TestJunctionAtEveryFolderOfTheOtherPlaces() {
     RunPathStage("holds\\released", [](const fs::path& root) { return root / "holds" / "released"; });
     RunPathStage("holds\\cleared", [](const fs::path& root) { return root / "holds" / "cleared"; });
     RunPathStage("approved-settings", [](const fs::path& root) { return root / "approved-settings"; });
+}
+
+void TestHoldStore() {
+    TempSandbox box;
+    seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+    seam::SetDriveType(3);
+    const auto root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const auto holds = HoldsLocation::From(root);
+    const auto folder = root.Path() / "holds";
+    const auto alias = Name("CAM-A");
+    const auto number = Name("37");
+    static_assert(!std::is_constructible_v<HoldsLocation, fs::path>);
+    static_assert(!std::is_constructible_v<HoldEntry, std::wstring>);
+    Check(HoldEntry::ListHolds(holds).records_missing && !Exists(folder), "missing holds is reported without creating it");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+        "a writer cannot make the hold folder");
+    fs::rename(root.Path() / "pairs", root.Path() / "pairs-aside");
+    PlaceFile(folder, "obstruction");
+    Check(Throws([&] { CreateHoldsFolders(holds); }) && !Exists(root.Path() / "pairs"),
+        "repair checks every folder before creating any missing folder");
+    fs::remove(folder);
+    fs::rename(root.Path() / "pairs-aside", root.Path() / "pairs");
+    CreateHoldsFolders(holds);
+    Check(!HoldEntry::ListHolds(holds).records_missing, "explicit repair prepares the full layout");
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CON"), Bytes("a")); }),
+        "hold creation rejects a checked name that is not a registered alias shape");
+    fs::rename(folder / "cleared", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "CLEARED");
+    Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "an archive spelling alias cannot be listed as an unknown entry");
+    fs::rename(folder / "CLEARED", folder / "cleared-aside");
+    fs::rename(folder / "cleared-aside", folder / "cleared");
+    {
+        ScopedDirectoryJunction taken(folder / "CAM-A.power-cycle", box.Child("not-present"));
+        Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("a")); }),
+            "creating an active hold refuses a broken junction");
+        Check(Throws([&] { (void)HoldEntry::ListHolds(holds); }), "listing refuses an active reparse point");
+    }
+    CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("original"));
+    Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::power_cycle, alias, Bytes("replacement")); }),
+        "creating an active hold refuses an existing file");
+    const auto listed = HoldEntry::ListHolds(holds);
+    Check(listed.entries.size() == 1, "listing returns the one active file");
+    if (listed.entries.size() != 1) return;
+    const auto& entry = listed.entries.front();
+    Check(entry.ReadHoldFile(holds) == Bytes("original"), "reading the active hold returns the original bytes");
+    const auto archive = folder / "released" / "CAM-A.power-cycle.37.json";
+    {
+        ScopedDirectoryJunction taken(archive, box.Child("not-present"));
+        Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+            "moving an active hold refuses a broken junction at destination");
+    }
+    PlaceFile(archive, "untouched");
+    Check(Throws([&] { entry.MoveHold(holds, HoldDestination::released, HoldArchiveName::record, number); }),
+        "moving an active hold refuses an existing file at destination");
+    Check(entry.ReadHoldFile(holds) == Bytes("original") && ReadAll(archive) == Bytes("untouched"),
+        "failed moves leave both entries unchanged");
+    entry.MoveHold(holds, HoldDestination::cleared, HoldArchiveName::record, number);
+    Check(HoldEntry::ListHolds(holds).entries.empty(), "archive does not remain in the active listing");
+    Check(ReadAll(folder / "cleared" / archive.filename()) == Bytes("original"), "successful move preserves the record bytes");
+}
+
+void TestHoldStoreJunctions() {
+    for (const char* stage_name : {"holds", "holds/cleared", "holds/released", "approved-settings"}) {
+        TempSandbox box;
+        seam::SetKnownFolderBase(box.Child("outer") / "A0CameraStitcher");
+        seam::SetDriveType(3);
+        const auto root = TrustedRecordRoot::ForKnownFolder();
+        (void)EnsureRootFolders(root);
+        const auto holds = HoldsLocation::From(root);
+        CreateHoldsFolders(holds);
+        CreateHoldExclusive(holds, HoldFileKind::power_cycle, Name("CAM-A"), Bytes("keep"));
+        const auto entry = HoldEntry::ListHolds(holds).entries.at(0);
+        const auto stage = root.Path() / stage_name;
+        const auto moved = box.Child("moved");
+        fs::rename(stage, moved);
+        ScopedDirectoryJunction junction(stage, moved);
+        const auto before = Snapshot(moved);
+        try {
+            (void)HoldEntry::ListHolds(holds);
+            Check(false, "hold layout with junction is refused");
+        } catch (const RecordStoreError& error) {
+            Check(std::string_view(error.what()).find(box.Root().string()) == std::string_view::npos,
+                "hold layout error has no private path");
+        }
+        Check(Throws([&] { CreateHoldsFolders(holds); }), "repair refuses a junction in the holds layout");
+        a0::phase0::experimental::CameraHoldSession session;
+        bool core_called = false;
+        const auto run = a0::phase0::experimental::RunHeldPairCapture(session, holds, {"CAM-A", "CAM-B"}, std::string(64, 'a'), [&] {
+            core_called = true;
+            return std::vector<a0::phase0::experimental::CaptureHoldSignals>{};
+        });
+        Check(run == a0::phase0::experimental::HeldPairCaptureResult::hold_record_unreadable && !core_called,
+            "the capture hold policy refuses a junction without calling the core");
+        if (std::string_view(stage_name) == "holds") {
+            Check(Throws([&] { (void)entry.ReadHoldFile(holds); }), "read rechecks the source folder");
+            Check(Throws([&] { CreateHoldExclusive(holds, HoldFileKind::card_check, Name("CAM-A"), Bytes("new")); }),
+                "creation rechecks the source folder");
+        }
+        if (std::string_view(stage_name) != "approved-settings") {
+            const auto destination = std::string_view(stage_name) == "holds/released"
+                ? HoldDestination::released : HoldDestination::cleared;
+            Check(Throws([&] { entry.MoveHold(holds, destination, HoldArchiveName::record, Name("37")); }),
+                "move refuses a junction in the source or destination chain");
+        }
+        Check(Snapshot(moved) == before, "the tree behind the junction is unchanged");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -903,6 +1182,24 @@ fs::path BaseForRootLength(const TempSandbox& box, std::size_t wanted) {
     return box.Root() / std::string(padding, 'p') / "A0CameraStitcher";
 }
 
+// The places of a calibration job fit under a root at the limit.
+void TestRecalibrationLengths() {
+    constexpr std::size_t kLimit = 166;
+    TempSandbox box;
+    seam::SetDriveType(3);
+    seam::SetKnownFolderBase(BaseForRootLength(box, kLimit));
+    const TrustedRecordRoot root = TrustedRecordRoot::ForKnownFolder();
+    (void)EnsureRootFolders(root);
+    const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1234567890"));
+    Check(CreateRunPartExclusive(run, RunPart::recalibration), "recalibration is made under a root at the limit");
+    Check(CreateRunPartExclusive(run, RunPart::recalibration_review), "recalibration_review is made under a root at the limit");
+    const std::optional<SafeName> none;
+    WriteRunFileExclusive(run, RunPart::recalibration, none, Name("recalibration-report"), FileSuffix::json, Bytes("{}"));
+    const fs::path longest_review_file = run.Path() / "recalibration" / "review" / "uncalibrated-review.json.partial";
+    Check(longest_review_file.native().size() == kLimit + 89, "the longest path of the review folder is 89 under the root");
+    Check(longest_review_file.native().size() <= 259, "the review folder's longest path fits");
+}
+
 void TestLengths() {
     constexpr std::size_t kLimit = 166; // 259, the longest path that fits, minus the longest relative path of the store (93)
     TempSandbox box;
@@ -919,7 +1216,7 @@ void TestLengths() {
         const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1234567890"));
         Check(run.Path().filename().string().size() == 28, "the run ID is the longest run ID");
 
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const PersistOutcome longest = PersistOriginalExactlyOne(
             run, Name("CAM-A"), candidates, Clock::now() - std::chrono::seconds(1), {});
         const fs::path longest_file = run.Path() / "quarantine" / "capture" / "CAM-A" / "watchdog_camera-original_jpg.bin";
@@ -951,6 +1248,309 @@ void TestLengths() {
         seam::SetKnownFolderBase(base);
         Check(ThrowsAs<RecordStoreError>([] { (void)TrustedRecordRoot::ForKnownFolder(); }), "a root of 201 characters is refused");
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The settings entrance (agent_settings.hpp)
+
+constexpr std::string_view kRevisions = "wpd-fixed-composite-revisions";
+constexpr std::string_view kMarks = "wpd-recalibration-marks";
+
+// <known folder>\phase0 with the revisions folder and the first revision, as a technician's first set-up leaves them.
+fs::path MakeSettingsFolder(const RecordFixture& fixture, bool with_revisions = true) {
+    const fs::path phase0 = fixture.Base() / "phase0";
+    fs::create_directories(phase0);
+    if (with_revisions) {
+        fs::create_directories(phase0 / std::string(kRevisions));
+        PlaceFile(phase0 / std::string(kRevisions) / "r000001.json", "first");
+    }
+    return phase0;
+}
+
+TrustedSettingsRoot SettingsRootOf(const RecordFixture& fixture) {
+    const TrustedRecordRoot records = fixture.Root();
+    return TrustedSettingsRoot::ForSameKnownFolder(records);
+}
+
+// The text of the RecordStoreError that an action throws; empty when it throws nothing (or something else).
+std::string RefusalText(const std::function<void()>& action) {
+    try {
+        action();
+    } catch (const RecordStoreError& error) {
+        return error.what();
+    } catch (...) {
+    }
+    return {};
+}
+
+std::string Sixteen(const std::vector<unsigned char>& bytes) {
+    return a0::phase0::Sha256Hex(bytes).substr(0, 16);
+}
+
+void TestSettingsTypes() {
+    static_assert(!std::is_constructible_v<TrustedSettingsRoot, fs::path>);
+    static_assert(!std::is_default_constructible_v<TrustedSettingsRoot>);
+    static_assert(!std::is_convertible_v<TrustedSettingsRoot, TrustedRecordRoot>);
+    static_assert(!std::is_convertible_v<TrustedRecordRoot, TrustedSettingsRoot>);
+    static_assert(!std::is_constructible_v<RevisionNumber, std::uint32_t>);
+    static_assert(!std::is_constructible_v<ProfileSha256, std::string>);
+    Check(!RevisionNumber::Check(0), "revision number 0 is refused");
+    Check(RevisionNumber::Check(1) && RevisionNumber::Check(1)->Value() == 1, "revision number 1 is accepted");
+    Check(RevisionNumber::Check(999999) && RevisionNumber::Check(999999)->Value() == 999999, "revision number 999999 is accepted");
+    Check(!RevisionNumber::Check(1000000), "revision number 1000000 is refused");
+    const std::string good(64, 'a');
+    Check(ProfileSha256::Check(good) && ProfileSha256::Check(good)->Str() == good, "a lower-case 64 digit hash is accepted");
+    Check(!ProfileSha256::Check(std::string(63, 'a')), "63 digits are refused");
+    Check(!ProfileSha256::Check(std::string(65, 'a')), "65 digits are refused");
+    Check(!ProfileSha256::Check(std::string(64, 'A')), "upper-case digits are refused");
+    Check(!ProfileSha256::Check(std::string(63, 'a') + "g"), "a non-hex digit is refused");
+    Check(!ProfileSha256::Check(""), "an empty hash is refused");
+}
+
+void TestSettingsRoot() {
+    {
+        RecordFixture fixture;
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "the settings root is refused when phase0 is not there");
+        Check(!Exists(fixture.Base() / "phase0"), "a refused settings root makes nothing");
+    }
+    {
+        RecordFixture fixture;
+        const fs::path phase0 = MakeSettingsFolder(fixture);
+        const auto before = Snapshot(fixture.Base());
+        const TrustedSettingsRoot root = SettingsRootOf(fixture);
+        Check(root.Path() == phase0, "the settings root is phase0 beside the capture records root");
+        Check(Snapshot(fixture.Base()) == before, "making the settings root makes and writes nothing");
+        const TrustedRecordRoot records = fixture.Root();
+        Check(!IsUnder(records.Path(), root.Path()) && !IsUnder(root.Path(), records.Path()), "the two roots do not overlap");
+    }
+    {
+        RecordFixture fixture;
+        fs::create_directories(fixture.Base());
+        PlaceFile(fixture.Base() / "phase0", "a file");
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "phase0 that is a file is refused");
+    }
+    {
+        RecordFixture fixture;
+        fs::create_directories(fixture.Base());
+        const fs::path outside = fixture.Box().Child("elsewhere");
+        fs::create_directories(outside);
+        ScopedDirectoryJunction junction(fixture.Base() / "phase0", outside);
+        const TrustedRecordRoot records = fixture.Root();
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "phase0 that is a junction is refused");
+    }
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(ThrowsAs<RecordStoreError>([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }),
+            "a settings root on a drive that is not fixed is refused");
+        seam::SetDriveType(3);
+        Check(!Throws([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }), "and accepted again on a fixed drive");
+    }
+    // The refusal of the settings root says it is the settings root that cannot be used, and that of the capture records root is as it was.
+    {
+        RecordFixture fixture;
+        (void)MakeSettingsFolder(fixture);
+        const TrustedRecordRoot records = fixture.Root();
+        seam::SetDriveType(4);
+        Check(RefusalText([&] { (void)TrustedSettingsRoot::ForSameKnownFolder(records); }) ==
+                "settings root cannot be used: it is not on a fixed local drive",
+            "the settings root's refusal starts with the settings root");
+        Check(RefusalText([] { (void)TrustedRecordRoot::ForKnownFolder(); }) ==
+                "capture record root cannot be used: it is not on a fixed local drive",
+            "and the capture records root's refusal is unchanged");
+        seam::SetDriveType(3);
+    }
+}
+
+void TestSettingsRevision() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const fs::path revisions = phase0 / std::string(kRevisions);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const auto number = [](std::uint32_t value) { return *RevisionNumber::Check(value); };
+    const std::vector<unsigned char> second = Bytes("{\"second\":true}\n");
+
+    Check(PublishRevisionExclusive(root, number(2), second) == SettingsPublished::placed, "revision 2 is placed");
+    Check(ReadAll(revisions / "r000002.json") == second, "revision 2 is r000002.json with the bytes");
+    const auto after_second = Snapshot(phase0);
+    Check(after_second.size() == 3, "a placed revision leaves no partial file: revisions, r000001 and r000002");
+
+    Check(PublishRevisionExclusive(root, number(2), second) == SettingsPublished::same_bytes, "the same bytes under the name are done");
+    Check(Snapshot(phase0) == after_second, "and nothing is written");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(2), Bytes("other")); }), "other bytes under the name are refused");
+    Check(ReadAll(revisions / "r000002.json") == second, "and the first file stays");
+    Check(Snapshot(phase0) == after_second, "and nothing else is written");
+
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), second); }), "a number is never skipped");
+    Check(!Exists(revisions / "r000004.json"), "a skipped number makes no file");
+
+    // The first revision is not made here, whether or not a file is under that name.
+    {
+        const auto before_first = Snapshot(phase0);
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), second); }), "revision 1 with other bytes under the name is refused");
+        Check(Throws([&] { (void)PublishRevisionExclusive(root, number(1), Bytes("first")); }), "revision 1 with the same bytes is refused too");
+        Check(Snapshot(phase0) == before_first, "and nothing is written for revision 1");
+        Check(ReadAll(revisions / "r000001.json") == Bytes("first"), "and the first revision stays as it was");
+    }
+
+    // A partial file that an earlier failure left does not stand in the way, and stays.
+    PlaceFile(revisions / "r000003.json.0000000000000000.partial", "left over");
+    Check(PublishRevisionExclusive(root, number(3), second) == SettingsPublished::placed, "a left-over partial file does not stop a revision");
+    Check(ReadAll(revisions / "r000003.json.0000000000000000.partial") == Bytes("left over"), "and it is left as it was");
+
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), {}); }), "an empty revision is refused");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(4), std::vector<unsigned char>(16 * 1024 + 1, 'x')); }),
+        "a revision over 16 KiB is refused");
+    Check(PublishRevisionExclusive(root, number(4), std::vector<unsigned char>(16 * 1024, 'x')) == SettingsPublished::placed,
+        "a revision of 16 KiB is accepted");
+
+    // Something that is not a plain file under the name.
+    fs::create_directory(revisions / "r000005.json");
+    Check(Throws([&] { (void)PublishRevisionExclusive(root, number(5), second); }), "a folder under the name is refused");
+    Check(fs::is_directory(revisions / "r000005.json"), "and stays");
+
+    // No revisions folder: nothing is made.
+    {
+        RecordFixture bare;
+        (void)MakeSettingsFolder(bare, false);
+        const TrustedSettingsRoot bare_root = SettingsRootOf(bare);
+        Check(Throws([&] { (void)PublishRevisionExclusive(bare_root, number(2), second); }), "the revisions folder is not made");
+        Check(!Exists(bare.Base() / "phase0" / std::string(kRevisions)), "and it is not there");
+    }
+    // The revisions folder is a junction: nothing is written through it.
+    {
+        RecordFixture linked;
+        const fs::path linked_phase0 = linked.Base() / "phase0";
+        fs::create_directories(linked_phase0);
+        const fs::path outside = linked.Box().Child("outside-revisions");
+        fs::create_directories(outside);
+        PlaceFile(outside / "r000001.json", "first");
+        ScopedDirectoryJunction junction(linked_phase0 / std::string(kRevisions), outside);
+        const TrustedSettingsRoot linked_root = SettingsRootOf(linked);
+        Check(Throws([&] { (void)PublishRevisionExclusive(linked_root, number(2), second); }), "a junction as the revisions folder is refused");
+        Check(Snapshot(outside).size() == 1, "nothing is written through the junction");
+    }
+}
+
+void TestSettingsProfile() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::vector<unsigned char> profile = Bytes("{\"profile\":\"bytes\"}\n");
+    const std::string expected = "wpd-fixed-composite-profile-" + Sixteen(profile) + ".json";
+
+    Check(PublishProfileCopyExclusive(root, profile) == expected, "the profile copy is named by the first 16 digits of its SHA-256");
+    Check(ReadAll(phase0 / expected) == profile, "and holds the bytes");
+    const auto after = Snapshot(phase0);
+    Check(PublishProfileCopyExclusive(root, profile) == expected, "the same bytes again are done and give the same name");
+    Check(Snapshot(phase0) == after, "and nothing is written");
+
+    // Other bytes under that name are not ours to replace.
+    const std::vector<unsigned char> other = Bytes("{\"profile\":\"other\"}\n");
+    PlaceFile(phase0 / ("wpd-fixed-composite-profile-" + Sixteen(other) + ".json"), "not the profile");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, other); }), "other bytes under the name are refused");
+    Check(ReadAll(phase0 / ("wpd-fixed-composite-profile-" + Sixteen(other) + ".json")) == Bytes("not the profile"), "and the file stays");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, {}); }), "an empty profile is refused");
+    Check(Throws([&] { (void)PublishProfileCopyExclusive(root, std::vector<unsigned char>(256 * 1024 + 1, 'p')); }),
+        "a profile over 256 KiB is refused");
+}
+
+void TestSettingsMark() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const fs::path marks = phase0 / std::string(kMarks);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::string profile_text = "0123456789abcdef" + std::string(48, 'b');
+    const ProfileSha256 profile = *ProfileSha256::Check(profile_text);
+    const std::vector<unsigned char> mark = Bytes("{\"mark\":1}\n");
+
+    Check(!Exists(marks), "there is no marks folder yet");
+    Check(PublishRecalibrationMarkExclusive(root, profile, mark) == SettingsPublished::placed, "the mark is placed");
+    Check(fs::is_directory(marks), "the marks folder is made by the first mark");
+    Check(ReadAll(marks / "0123456789abcdef.json") == mark, "the mark is named by the first 16 digits of the profile");
+    const auto after = Snapshot(phase0);
+    Check(PublishRecalibrationMarkExclusive(root, profile, mark) == SettingsPublished::same_bytes, "the same bytes are done");
+    Check(Snapshot(phase0) == after, "and nothing is written");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, Bytes("{\"mark\":2}\n")); }), "other bytes are refused");
+    Check(ReadAll(marks / "0123456789abcdef.json") == mark, "and the mark stays");
+    // A profile that shares the first 16 digits with another and not the rest names the same file: the bytes decide.
+    const ProfileSha256 same_head = *ProfileSha256::Check("0123456789abcdef" + std::string(48, 'c'));
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, same_head, Bytes("{\"mark\":3}\n")); }),
+        "a profile with the same first 16 digits and other bytes is refused");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, {}); }), "an empty mark is refused");
+    Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(root, profile, std::vector<unsigned char>(1025, 'm')); }),
+        "a mark over 1 KiB is refused");
+
+    // The marks folder is a file, or a junction.
+    {
+        RecordFixture file_case;
+        const fs::path file_phase0 = MakeSettingsFolder(file_case);
+        PlaceFile(file_phase0 / std::string(kMarks), "a file");
+        const TrustedSettingsRoot file_root = SettingsRootOf(file_case);
+        Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(file_root, profile, mark); }), "a file as the marks folder is refused");
+        Check(ReadAll(file_phase0 / std::string(kMarks)) == Bytes("a file"), "and stays");
+    }
+    {
+        RecordFixture link_case;
+        const fs::path link_phase0 = MakeSettingsFolder(link_case);
+        const fs::path outside = link_case.Box().Child("outside-marks");
+        fs::create_directories(outside);
+        ScopedDirectoryJunction junction(link_phase0 / std::string(kMarks), outside);
+        const TrustedSettingsRoot link_root = SettingsRootOf(link_case);
+        Check(Throws([&] { (void)PublishRecalibrationMarkExclusive(link_root, profile, mark); }), "a junction as the marks folder is refused");
+        Check(Snapshot(outside).empty(), "nothing is written through the junction");
+    }
+}
+
+// What the entrance can make under the settings folder: the three places and nothing else, whatever is asked in what order.
+void TestSettingsOnlyThreePlaces() {
+    RecordFixture fixture;
+    const fs::path phase0 = MakeSettingsFolder(fixture);
+    const TrustedSettingsRoot root = SettingsRootOf(fixture);
+    const std::vector<unsigned char> profile = Bytes("{\"profile\":1}\n");
+    const ProfileSha256 hash = *ProfileSha256::Check(a0::phase0::Sha256Hex(profile));
+    (void)PublishRecalibrationMarkExclusive(root, hash, Bytes("{\"mark\":1}\n"));
+    const std::string profile_name = PublishProfileCopyExclusive(root, profile);
+    (void)PublishRevisionExclusive(root, *RevisionNumber::Check(2), Bytes("{\"revision\":2}\n"));
+
+    std::set<std::string> names;
+    for (const auto& [name, kind] : Snapshot(phase0)) {
+        (void)kind;
+        names.insert(name);
+    }
+    const std::set<std::string> expected{
+        std::string(kRevisions), std::string(kRevisions) + "/r000001.json", std::string(kRevisions) + "/r000002.json",
+        profile_name, std::string(kMarks), std::string(kMarks) + "/" + hash.Str().substr(0, 16) + ".json"};
+    Check(names == expected, "phase0 holds the revisions, the profile copy and the mark and nothing else");
+    for (const char* technician_file : {"camera-map-wpd.json", "wpd-merge-policy.json", "wpd-mount-orientation.json",
+             "wpd-registration-policy.json", "wpd-fixed-composite-condition.json"}) {
+        Check(!Exists(phase0 / technician_file), std::string("the entrance does not make ") + technician_file);
+    }
+    Check(!Exists(fixture.Base() / "operator-wpd"), "the entrance does not make the capture records root");
+}
+
+// A root at the limit of the capture records root leaves room for the longest settings path.
+void TestSettingsLengths() {
+    TempSandbox box;
+    seam::SetDriveType(3);
+    seam::SetKnownFolderBase(BaseForRootLength(box, 166));
+    const TrustedRecordRoot records = TrustedRecordRoot::ForKnownFolder();
+    fs::create_directories(records.Path().parent_path() / "phase0" / std::string(kRevisions));
+    PlaceFile(records.Path().parent_path() / "phase0" / std::string(kRevisions) / "r000001.json", "first");
+    const TrustedSettingsRoot root = TrustedSettingsRoot::ForSameKnownFolder(records);
+    const fs::path longest = root.Path() / "wpd-fixed-composite-profile-0123456789abcdef.json.0123456789abcdef.partial";
+    Check(longest.native().size() == root.Path().native().size() + 75, "the longest settings path is 75 under the root");
+    Check(longest.native().size() <= 259, "and fits");
+    Check(!Throws([&] { (void)PublishProfileCopyExclusive(root, Bytes("{\"p\":1}\n")); }), "a profile is placed under the longest root");
+    Check(!Throws([&] { (void)PublishRevisionExclusive(root, *RevisionNumber::Check(2), Bytes("{\"r\":2}\n")); }),
+        "a revision is placed under the longest root");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1100,7 +1700,7 @@ void TestOriginalSurvivesCallerAndAgentPath() {
     const TrustedRecordRoot root = fixture.Root();
     (void)EnsureRootFolders(root);
     const RecordRun run = RecordRun::CreateExclusive(root, Id("run-1700000000000-1"));
-    const PersistOutcome by_agent = PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+    const PersistOutcome by_agent = PersistOriginalExactlyOne(run, Name("CAM-A"), {CaptureCandidate{jpeg}}, CaptureDeadline(), {});
 
     Check(by_caller.success && by_agent.success, "both entrances keep the original");
     Check(by_caller.sha256 == by_agent.sha256 && by_caller.bytes == by_agent.bytes, "both entrances report the same size and digest");
@@ -1241,8 +1841,8 @@ void TestFailureTextHasNoPath() {
         }},
         {"a file where the capture folder should be (PersistOriginalExactlyOne)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
             PlaceFile(run.Path() / "capture", "x");
-            const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
-            (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, std::nullopt, {});
+            const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
+            (void)PersistOriginalExactlyOne(run, Name("CAM-A"), candidates, CaptureDeadline(), {});
         }},
         {"a file where the state folder should be (WriteRunFileExclusive)", [&](const TrustedRecordRoot&, const RecordRun& run, const fs::path&) {
             PlaceFile(run.Path() / "state", "x");
@@ -1310,14 +1910,14 @@ void TestStreamAndCallbackFailures() {
 
     // What the state callback throws is not a failure of the place: it comes out as it was thrown.
     const SafeName alias = Name("CAM-A");
-    const std::vector<Candidate> none_found;
+    const std::vector<CaptureCandidate> none_found;
     {
         std::string seen;
         const StateCallback throws_runtime_error = [&](std::string_view state, std::string_view) {
             seen = std::string(state);
             throw std::runtime_error("callback failed");
         };
-        const Outcome outcome = Try([&] { (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_runtime_error); });
+        const Outcome outcome = Try([&] { (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_runtime_error); });
         Check(outcome.threw && !outcome.record_store_error, "a runtime error of the callback is not turned into a RecordStoreError");
         Check(outcome.text == "callback failed", "the text of the callback's runtime error is kept");
         Check(seen == "Quarantined", "the callback was called at the state of the store");
@@ -1328,7 +1928,7 @@ void TestStreamAndCallbackFailures() {
         };
         bool kept = false;
         try {
-            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_transport_error);
+            (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_transport_error);
         } catch (const a0::phase0::TransportError& error) {
             kept = error.Category() == "callback_category";
         } catch (...) {
@@ -1339,7 +1939,7 @@ void TestStreamAndCallbackFailures() {
         const StateCallback throws_other = [](std::string_view, std::string_view) { throw CallerFailure{7}; };
         int number = 0;
         try {
-            (void)PersistOriginalExactlyOne(run, alias, none_found, std::nullopt, throws_other);
+            (void)PersistOriginalExactlyOne(run, alias, none_found, CaptureDeadline(), throws_other);
         } catch (const CallerFailure& failure) {
             number = failure.number;
         } catch (...) {
@@ -1351,9 +1951,9 @@ void TestStreamAndCallbackFailures() {
         const RecordRun obstructed = RecordRun::CreateExclusive(root, Id("run-1700000000000-2"));
         PlaceFile(obstructed.Path() / "capture", "x");
         const std::vector<unsigned char> jpeg = FakeJpeg(40, 0x99);
-        const std::vector<Candidate> candidates{Candidate{"camera-original.jpg", jpeg, true}};
+        const std::vector<CaptureCandidate> candidates{CaptureCandidate{jpeg, true}};
         const StateCallback quiet = [](std::string_view, std::string_view) {};
-        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(obstructed, alias, candidates, std::nullopt, quiet); }),
+        Check(ThrowsAs<RecordStoreError>([&] { (void)PersistOriginalExactlyOne(obstructed, alias, candidates, CaptureDeadline(), quiet); }),
             "a failure of the place is a RecordStoreError when a callback is given");
     }
 }
@@ -1380,12 +1980,24 @@ int main() {
     RunTest("TestFailureTextHasNoPath", TestFailureTextHasNoPath);
     RunTest("TestStreamAndCallbackFailures", TestStreamAndCallbackFailures);
     RunTest("TestPartsAndFiles", TestPartsAndFiles);
+    RunTest("TestRecalibrationParts", TestRecalibrationParts);
+    RunTest("TestRevisionReviewFolders", TestRevisionReviewFolders);
+    RunTest("TestRecalibrationLengths", TestRecalibrationLengths);
     RunTest("TestPersistOutcomes", TestPersistOutcomes);
     RunTest("TestTakenNames", TestTakenNames);
     RunTest("TestJunctionAtEveryStep", TestJunctionAtEveryStep);
     RunTest("TestJunctionAtEveryFolderOfTheOtherPlaces", TestJunctionAtEveryFolderOfTheOtherPlaces);
+    RunTest("TestHoldStore", TestHoldStore);
+    RunTest("TestHoldStoreJunctions", TestHoldStoreJunctions);
     RunTest("TestRootChecks", TestRootChecks);
     RunTest("TestLengths", TestLengths);
+    RunTest("TestSettingsTypes", TestSettingsTypes);
+    RunTest("TestSettingsRoot", TestSettingsRoot);
+    RunTest("TestSettingsRevision", TestSettingsRevision);
+    RunTest("TestSettingsProfile", TestSettingsProfile);
+    RunTest("TestSettingsMark", TestSettingsMark);
+    RunTest("TestSettingsOnlyThreePlaces", TestSettingsOnlyThreePlaces);
+    RunTest("TestSettingsLengths", TestSettingsLengths);
     RunTest("TestDeadlineAtEveryCheck", TestDeadlineAtEveryCheck);
     RunTest("TestPublishWithoutReplace", TestPublishWithoutReplace);
     RunTest("TestJpegChecks", TestJpegChecks);

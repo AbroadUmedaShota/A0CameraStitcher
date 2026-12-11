@@ -1,0 +1,713 @@
+#include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <regex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+namespace text = a0::phase0::experimental::capture_stage_text;
+namespace fs = std::filesystem;
+using a0::common::protocol_json::BasicJsonParser;
+using a0::common::protocol_json::JsonKind;
+using a0::common::protocol_json::JsonValue;
+using a0::phase0::experimental::IsValidWpdAgentText;
+using a0::phase0::experimental::IsWpdAgentV3DisplayText;
+using a0::phase0::experimental::IsWpdAgentV3Text;
+using a0::phase0::experimental::WpdAgentV2PositionWord;
+using a0::phase0::experimental::WpdAgentV2PositionWordKind;
+using a0::phase0::experimental::IsWpdAgentV2NonEmptyText;
+using a0::phase0::experimental::kWpdAgentMaxTextBytes;
+using a0::phase0::experimental::WpdAgentV2TextMentionsCameraAlias;
+
+struct FixtureReader {
+    [[noreturn]] static void Fail(std::string_view code, std::string_view message) {
+        throw std::runtime_error(std::string(code) + ": " + std::string(message));
+    }
+};
+
+std::size_t checked_texts = 0;
+
+void Require(bool value, std::string_view message) {
+    if (!value) throw std::runtime_error(std::string(message));
+}
+
+JsonValue ReadFixture(const fs::path& file) {
+    std::ifstream input(file, std::ios::binary);
+    Require(static_cast<bool>(input), "fixture could not be opened");
+    const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    return BasicJsonParser<FixtureReader>(bytes).Parse();
+}
+
+const JsonValue& Field(const JsonValue& value, std::string_view name) {
+    return value.object.at(std::string(name));
+}
+
+std::string_view StringField(const JsonValue& value, std::string_view name) {
+    const auto& field = Field(value, name);
+    Require(field.kind == JsonKind::string, "fixture expected a string field");
+    return field.string;
+}
+
+void CheckText(std::string_view actual, std::string_view expected, bool allow_alias = false) {
+    Require(actual == expected, "display text bytes differ from the expected text");
+    if (actual.empty()) return;
+    ++checked_texts;
+    Require(IsValidWpdAgentText(actual), "display text violates the existing text rules");
+    if (!allow_alias) {
+        Require(IsWpdAgentV2NonEmptyText(actual) && actual.find("CAM-") == std::string_view::npos,
+            "display text contains a camera alias");
+    }
+    static const std::regex run_id("run-[0-9]+-[0-9]+", std::regex_constants::icase);
+    Require(!std::regex_search(actual.begin(), actual.end(), run_id), "display text contains a run identifier");
+    for (const std::string_view word : {"合格", "通った", "成功", "良い"}) {
+        Require(actual.find(word) == std::string_view::npos, "display text contains a prohibited judgement");
+    }
+}
+
+template <typename Rows>
+void CheckRows(const Rows& actual, const std::vector<JsonValue>& expected, bool allow_alias = false) {
+    Require(actual.size() == expected.size(), "display row count differs from fixture");
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        Require(actual[i].kind == StringField(expected[i], "kind"), "display row kind differs from fixture");
+        CheckText(actual[i].text, StringField(expected[i], "text"), allow_alias);
+    }
+}
+
+void CheckConfirm(const text::Confirmation& actual, const JsonValue& expected, bool allow_alias = false) {
+    CheckText(actual.text, StringField(expected, "text"), allow_alias);
+    CheckText(actual.accept, StringField(expected, "accept"), allow_alias);
+    CheckText(actual.cancel, StringField(expected, "cancel"), allow_alias);
+}
+
+// The recovery that the hold record and the session's memory give a hold (camera_hold.hpp ReadSnapshot and Refresh): a registration
+// that changed always asks for both the power cycle and the card check; a card check is its own; a mark of unknown records asks for the
+// power cycle (the fixtures' unknown records are no camera marks). A power cycle asks for both unless the Agent confirmed that body's
+// outcome in a capture of this run and kept a card image; the fixtures have no such hold, so each of their power cycles asks for both.
+text::HoldRecovery RecoveryOf(text::HoldKind kind) {
+    return kind == text::HoldKind::RegistrationChanged || kind == text::HoldKind::PowerCycle
+        ? text::HoldRecovery::PowerCycleAndCardCheck : text::HoldRecovery::Standard;
+}
+
+void CheckHolds(const JsonValue& state) {
+    for (const auto& hold : Field(state, "holds").array) {
+        const auto kind_token = StringField(hold, "kind");
+        text::HoldKind kind;
+        if (kind_token == "powerCycle") kind = text::HoldKind::PowerCycle;
+        else if (kind_token == "cardCheck") kind = text::HoldKind::CardCheck;
+        else if (kind_token == "recordsMissing") kind = text::HoldKind::RecordsMissing;
+        else if (kind_token == "registrationChanged") kind = text::HoldKind::RegistrationChanged;
+        else if (kind_token == "unknownRecord") kind = text::HoldKind::UnknownRecord;
+        else throw std::runtime_error("unknown hold kind in fixture");
+
+        std::optional<text::HoldCause> cause;
+        const auto& cause_field = Field(hold, "cause");
+        if (cause_field.kind != JsonKind::null_value) {
+            const auto token = StringField(hold, "cause");
+            if (token == "inFlight") cause = text::HoldCause::InFlight;
+            else if (token == "importIncomplete") cause = text::HoldCause::ImportIncomplete;
+            else if (token == "shutterUncertain") cause = text::HoldCause::ShutterUncertain;
+            else if (token == "objectAfterFailure") cause = text::HoldCause::ObjectAfterFailure;
+            else if (token == "objectAtPreflight") cause = text::HoldCause::ObjectAtPreflight;
+            else if (token == "cardImage") cause = text::HoldCause::CardImage;
+            else if (token == "recordUnreadable") cause = text::HoldCause::RecordUnreadable;
+            else throw std::runtime_error("unknown hold cause in fixture");
+        }
+        const auto& alias_field = Field(hold, "alias");
+        const std::string_view alias = alias_field.kind == JsonKind::null_value ? "" : StringField(hold, "alias");
+        const auto actual = text::DescribeHold(kind, cause, alias, RecoveryOf(kind));
+        Require(actual.has_value(), "hold did not produce text");
+        CheckRows(actual->rows, Field(hold, "rows").array, !alias.empty());
+        CheckRows(actual->result_rows, Field(hold, "resultRows").array, !alias.empty());
+        CheckText(actual->action, StringField(hold, "action"), !alias.empty());
+        CheckConfirm(actual->confirm, Field(hold, "confirm"), !alias.empty());
+    }
+}
+
+void CheckSettings(const JsonValue& state) {
+    const auto& settings = Field(state, "settings");
+    const auto status = StringField(settings, "status");
+    std::optional<text::SettingsText> actual;
+    if (status == "unread") actual = text::DescribeSettings(text::SettingsStatus::Unread);
+    else if (status == "mismatch") {
+        actual = text::DescribeSettings(text::SettingsStatus::Mismatch, std::nullopt, text::SettingDifference::Iso);
+    } else {
+        Require(status == "notApproved" || status == "approved", "unknown settings status in fixture");
+        actual = text::DescribeSettings(status == "approved" ? text::SettingsStatus::Approved :
+            text::SettingsStatus::NotApproved, text::SettingsSummary{100, 1, 125, 800});
+    }
+    Require(actual.has_value(), "settings did not produce text");
+    CheckRows(actual->rows, Field(settings, "rows").array);
+    CheckText(actual->action, StringField(settings, "action"));
+    CheckConfirm(actual->confirm, Field(settings, "confirm"));
+}
+
+std::string_view PressRefusalText(std::string_view code) {
+    for (const auto& entry : text::kPressRefusals) {
+        if (entry.code == code) return entry.text;
+    }
+    throw std::runtime_error("unknown press refusal code");
+}
+
+bool CaptureInProgress(std::string_view status) {
+    return status == "stoppingLive" || status == "capturing" || status == "composing";
+}
+
+bool AllCameras(const JsonValue& state, std::string_view camera_state) {
+    const auto& cameras = Field(state, "cameras").array;
+    if (cameras.empty()) return false;
+    for (const auto& camera : cameras) {
+        if (StringField(camera, "state") != camera_state) return false;
+    }
+    return true;
+}
+
+const JsonValue& PressOf(const JsonValue& state, std::string_view name) {
+    for (const auto& press : Field(state, "presses").array) {
+        if (StringField(press, "press") == name) return press;
+    }
+    throw std::runtime_error("press missing from fixture");
+}
+
+const JsonValue& CameraOf(const JsonValue& state, std::string_view alias) {
+    for (const auto& camera : Field(state, "cameras").array) {
+        if (StringField(camera, "alias") == alias) return camera;
+    }
+    throw std::runtime_error("focus row of a camera that is not listed");
+}
+
+// The reason the stage 3 session writes for a refused CapturePair (WpdCameraAgentV3Session::State): the sentence of its code, except
+// that a capture refused for a stopped live says how to start one, and a capture kept away by a focus press says that press's sentence.
+std::string_view CaptureRefusalReason(const JsonValue& state) {
+    const auto& allowed = Field(Field(state, "capture"), "allowed");
+    if (Field(allowed, "allowed").boolean) return {};
+    const auto code = StringField(allowed, "code");
+    if (code == "liveNotRunning") return text::DescribeStateReason(text::StateReason::LiveRequiredForCapture);
+    if (code == "compositeNotReady") {
+        for (const auto& row : Field(state, "focus").array) {
+            if (StringField(row, "status") == "running") return StringField(row, "text");
+        }
+    }
+    return PressRefusalText(code);
+}
+
+// What the stage 3 session writes in a row of the press table, from the fixture's state, in the order the session decides it
+// (WpdCameraAgentV3Session::State): empty when the press is allowed. Nothing for StartLive, StopLive and StepPosition outside a
+// capture: the stage 2 session writes those rows (wpd_camera_agent_session.hpp and wpd_camera_agent_v2_session.hpp), and this test
+// does not read its headers. A recording destination preparation and an unconfirmed capture close are not in any state fixture.
+std::optional<std::string_view> ExpectedPressReason(const JsonValue& state, std::string_view name) {
+    const auto status = StringField(Field(state, "capture"), "status");
+    if (name == "CapturePair") return CaptureRefusalReason(state);
+    if (CaptureInProgress(status)) {
+        if (name != "StopLive") return PressRefusalText("captureRunning");
+        // CanStopCapture: a stop is taken until composing begins (no fixture has asked for a stop yet).
+        return status == "composing" ? PressRefusalText("liveNotRunning") : std::string_view{};
+    }
+    if (name == "StartLive" || name == "StopLive" || name == "StepPosition") return std::nullopt;
+    if (name == "ReturnToAutomatic") {
+        // ReturnRefusal, with the product's boundary for the return installed.
+        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (StringField(Field(state, "placement"), "source") != "manual") return PressRefusalText("noManualPosition");
+        return std::string_view{};
+    }
+    if (name == "ReleaseCameraHold") {
+        // ReleaseAvailability: both sessions closed (every camera stopped and StartLive allowed), the holds readable, a hold up.
+        const bool closed = AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean;
+        if (!closed) return PressRefusalText("liveRunning");
+        if (!Field(state, "holdsReadable").boolean) return PressRefusalText("holdRecordUnreadable");
+        if (Field(state, "holds").array.empty()) return PressRefusalText("holdNotFound");
+        return std::string_view{};
+    }
+    if (name == "ApproveCaptureSettings") {
+        // ApprovalAvailability.
+        const auto settings = StringField(Field(state, "settings"), "status");
+        if (settings == "mismatch") return PressRefusalText("settingsMismatch");
+        if (settings != "notApproved") return PressRefusalText("noSettingsToApprove");
+        return std::string_view{};
+    }
+    if (name == "AutoFocus" || name == "FocusNear" || name == "FocusFar") {
+        // Allowed when a camera's focus row offers the action, else focusUnavailable.
+        const char* key = name == "AutoFocus" ? "autoFocus" : name == "FocusNear" ? "near" : "far";
+        for (const auto& row : Field(state, "focus").array) {
+            if (Field(Field(row, key), "allowed").boolean) return std::string_view{};
+        }
+        return PressRefusalText("focusUnavailable");
+    }
+    if (name == "AutoAdjust") {
+        // The estimate button, in the session's order after a capture: a stopped live, then no estimate to ask for. In the fixtures
+        // every read condition has a live estimate and the Agent has the estimate, so no estimate is "no condition read" (placement
+        // none). An estimate that runs, a position from the photos that waits to be drawn and a hand that moves do not refuse the
+        // row: the press is taken and the composite rows say it, as in the development preview.
+        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (StringField(Field(state, "placement"), "source") == "none") return PressRefusalText("autoAdjustUnavailable");
+        return std::string_view{};
+    }
+    throw std::runtime_error("unknown press in fixture");
+}
+
+std::size_t stage2_presses = 0;
+
+void CheckPresses(const JsonValue& state) {
+    for (const auto& press : Field(state, "presses").array) {
+        const auto expected = ExpectedPressReason(state, StringField(press, "press"));
+        if (!expected) {
+            ++stage2_presses;
+            continue;
+        }
+        Require(Field(press, "allowed").boolean == expected->empty(), "press allowance differs from the session's");
+        CheckText(*expected, StringField(press, "reason"));
+    }
+}
+
+// The fixtures of a live pair whose focus rows the state does not decide: in the Agent built without the focus entrance (the default)
+// the session says that this build has no focus, and in the Agent built with it the entrance gives each camera's reason from its focus
+// mode, its turn and the lease. Their rows keep the sentence of focusUnavailable and are not compared (README of the fixtures).
+constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+    "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
+    "state-capture-composite-unmeasured.response.json",
+    "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
+    "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
+    "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
+    "state-live-settings-pending.response.json"};
+
+std::size_t undecided_focus_actions = 0;
+
+// The reason the session gives all three actions of a focus row before it asks the focus entrance (WpdCameraAgentV3Session::FocusRow),
+// in its order. A settings write that is not confirmed is not in any state fixture. Nothing when the entrance decides.
+std::optional<text::FocusReason> SessionFocusReason(const JsonValue& state, const JsonValue& row) {
+    using Why = text::FocusReason;
+    if (CaptureInProgress(StringField(Field(state, "capture"), "status"))) return Why::CaptureRunning;
+    if (!AllCameras(state, "live")) return Why::LiveStopped;
+    const auto& age = Field(CameraOf(state, StringField(row, "alias")), "frameAgeMs");
+    if (age.kind == JsonKind::null_value || std::stoul(age.string) >= 2000U) return Why::WaitingForFrame;
+    return std::nullopt;
+}
+
+void CheckFocus(const JsonValue& state, std::string_view fixture) {
+    const bool undecided = std::find(kUndecidedLiveFocusRows.begin(), kUndecidedLiveFocusRows.end(), fixture) !=
+        kUndecidedLiveFocusRows.end();
+    for (const auto& row : Field(state, "focus").array) {
+        const auto reason = SessionFocusReason(state, row);
+        Require(!undecided || !reason, "a fixture listed as undecided has a focus row that the session decides");
+        for (const char* key : {"autoFocus", "near", "far"}) {
+            const auto& action = Field(row, key);
+            if (reason) {
+                Require(!Field(action, "allowed").boolean, "the session refuses this focus action");
+                CheckText(text::DescribeFocusReason(*reason), StringField(action, "reason"));
+            } else if (undecided) {
+                ++undecided_focus_actions;
+            } else {
+                // The entrance offered the action and the session left it as it was.
+                Require(Field(action, "allowed").boolean, "a focus action refused by the entrance is not in a decided fixture");
+                CheckText({}, StringField(action, "reason"));
+            }
+        }
+    }
+}
+
+void CheckCapture(const JsonValue& state) {
+    const auto& capture = Field(state, "capture");
+    const auto status = StringField(capture, "status");
+    // The session writes the progress row of a capture that runs, then the settings warning of the settings panel. Nothing else.
+    std::vector<text::Row> expected_rows;
+    if (status == "stoppingLive") expected_rows.push_back(text::DescribeProgress(text::Progress::StoppingLive));
+    else if (status == "capturing") expected_rows.push_back(text::DescribeProgress(text::Progress::Capturing));
+    else if (status == "composing") expected_rows.push_back(text::DescribeProgress(text::Progress::Composing));
+    for (const auto& row : Field(Field(state, "settings"), "rows").array) {
+        if (StringField(row, "kind") != "settingsWarning") continue;
+        expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
+    }
+    CheckRows(expected_rows, Field(capture, "rows").array);
+    CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
+
+    const auto& result = Field(capture, "result");
+    if (result.kind == JsonKind::null_value) return;
+    const auto kind = StringField(result, "kind");
+    const auto camera_side = StringField(result, "cameraSide");
+    using Reason = text::ResultReason;
+    Reason reason;
+    if (kind == "composite") {
+        const auto correction = StringField(Field(result, "record"), "photoCorrection");
+        reason = camera_side == "deadline" ? Reason::Deadline :
+            correction == "corrected" ? Reason::CorrectedComposite : Reason::Composite;
+    } else if (kind == "originalsOnly") {
+        bool calibrate = false;
+        for (const auto& choice : Field(result, "choices").array) calibrate = calibrate || choice.string == "calibrate";
+        reason = calibrate ? Reason::NoCondition : Reason::CoverageShort;
+    } else if (camera_side == "uncertain") reason = Reason::CaptureUncertain;
+    else if (camera_side == "failed") reason = Reason::NoPhotograph;
+    else if (camera_side == "notSent") {
+        reason = StringField(Field(state, "settings"), "status") == "mismatch" ?
+            Reason::SettingsMismatch : Reason::SettingsNotApproved;
+    } else throw std::runtime_error("unknown capture result in fixture");
+
+    auto actual = text::DescribeResult(reason);
+    if (kind == "composite" && !Field(state, "holds").array.empty()) {
+        auto notice = text::DescribeResult(Reason::HoldNotice);
+        actual.push_back(std::move(notice.front()));
+    }
+    std::vector<JsonValue> expected;
+    std::size_t unconfirmed_rows = 0;
+    std::size_t revision_rows = 0;
+    std::size_t live_held_rows = 0;
+    for (const auto& row : Field(result, "rows").array) {
+        const auto row_kind = StringField(row, "kind");
+        if (row_kind == text::kLiveHeldRowKind) {
+            ++live_held_rows;
+            continue;
+        }
+        if (row_kind == "unconfirmed") {
+            ++unconfirmed_rows;
+            continue;
+        }
+        if (row_kind == "revision") {
+            ++revision_rows;
+            continue;
+        }
+        if (row_kind != "seam" && row_kind != "correction") expected.push_back(row);
+    }
+    CheckRows(actual, expected);
+
+    // The row that says Live View is held (#449) is not a row of the result itself: the session adds it to the state that it writes, once,
+    // as the last row, with the one sentence of capture_stage_text.
+    Require(live_held_rows <= 1U, "the liveHeld row stands at most once in a result");
+    if (live_held_rows == 1U) {
+        const auto& rows = Field(result, "rows").array;
+        Require(StringField(rows.back(), "kind") == text::kLiveHeldRowKind, "the liveHeld row is the last row of the result");
+        CheckText(text::kLiveHeldRowText, StringField(rows.back(), "text"));
+    }
+
+    // A result that shows a composite image says that the composite is unconfirmed, in the row after the result sentence, with the sentence
+    // of the live composite band. A result without a composite image has no such row.
+    bool composite_image = false;
+    for (const auto& image : Field(result, "images").array) composite_image = composite_image || StringField(image, "role") == "composite";
+    Require(composite_image == (kind == "composite"), "a result has a composite image exactly when its kind is composite");
+    Require(unconfirmed_rows == (composite_image ? 1U : 0U), "an unconfirmed row stands once in a result with a composite image and never in one without");
+    if (composite_image) {
+        const auto& rows = Field(result, "rows").array;
+        Require(rows.size() >= 2U && StringField(rows[0], "kind") == "result" && StringField(rows[1], "kind") == "unconfirmed",
+            "the unconfirmed row is the second row of a result with a composite image");
+        CheckText(text::AgentUnconfirmedRowText(), StringField(rows[1], "text"));
+    }
+
+    // A composite made again from the saved photos has the field revision, as the last field of the result, and one row of the kind
+    // "revision" right after the unconfirmed row; every other result has neither.
+    const bool has_revision = result.object.count("revision") != 0U;
+    Require(revision_rows == (has_revision ? 1U : 0U), "a revision row stands once in a result with a version and never in one without");
+    if (has_revision) {
+        Require(kind == "composite" && composite_image, "a version is there only for a composite with an image");
+        const auto& version = Field(result, "revision");
+        Require(version.kind == JsonKind::number && !version.string.empty() &&
+                    version.string.find_first_not_of("0123456789") == std::string::npos,
+            "the version is a whole number");
+        const auto number = std::stoul(version.string);
+        Require(number >= 2U && number <= 999U, "the version of a made-again composite is from 2 to 999");
+        const auto& rows = Field(result, "rows").array;
+        Require(rows.size() >= 3U && StringField(rows[2], "kind") == "revision", "the revision row is the third row, right after the unconfirmed row");
+        CheckText(text::AgentRevisionRowText(static_cast<std::uint32_t>(number)), StringField(rows[2], "text"));
+        Require(IsWpdAgentV3DisplayText(StringField(rows[2], "text")), "the revision row is a displayed sentence of the pipe");
+    }
+
+    bool has_deadline_warning = false;
+    for (const auto& warning : Field(result, "warnings").array) {
+        const auto code = StringField(warning, "code");
+        if (code != "capture-deadline") continue;
+        Require(!has_deadline_warning && code == text::kDeadlineWarning.code, "invalid deadline warning code");
+        has_deadline_warning = true;
+        CheckText(text::kDeadlineWarning.text, StringField(warning, "text"));
+    }
+    Require(has_deadline_warning == (reason == Reason::Deadline), "wrong deadline warning presence");
+}
+
+void CheckPressRefusals(const fs::path& root) {
+    const auto hello = ReadFixture(root / "hello.response.json");
+    const auto index = ReadFixture(root / "index.json");
+    const auto& codes = Field(index, "pressNotAllowedCodes").array;
+    const auto& refusals = Field(Field(hello, "payload"), "pressRefusals").array;
+    Require(codes.size() == 17 && refusals.size() == codes.size(), "wrong fixture refusal count");
+    Require(text::kPressRefusals.size() == codes.size(), "wrong generated refusal count");
+    for (std::size_t i = 0; i < codes.size(); ++i) {
+        const auto& entry = text::kPressRefusals[i];
+        Require(entry.code == codes[i].string && entry.code == StringField(refusals[i], "code"), "wrong refusal order");
+        for (std::size_t earlier = 0; earlier < i; ++earlier) {
+            Require(entry.code != text::kPressRefusals[earlier].code, "duplicate refusal code");
+        }
+        CheckText(entry.text, StringField(refusals[i], "text"));
+    }
+    std::size_t rejected_presses = 0;
+    for (const auto& file : fs::directory_iterator(root)) {
+        const auto name = file.path().filename().string();
+        if (!name.starts_with("refuse-") || !name.ends_with(".response.json")) continue;
+        const auto response = ReadFixture(file.path());
+        if (StringField(response, "resultCode") != "PressNotAllowed") continue;
+        const auto code = StringField(Field(response, "payload"), "code");
+        std::size_t found = 0;
+        for (const auto& entry : text::kPressRefusals) found += (entry.code == code);
+        Require(found == 1, "press refusal response has no matching text");
+        ++rejected_presses;
+    }
+    Require(rejected_presses > 0, "no rejected presses in fixture set");
+}
+
+void CheckCombinedRecoveryText() {
+    constexpr auto recovery = text::HoldRecovery::PowerCycleAndCardCheck;
+    const auto camera = text::DescribeHold(text::HoldKind::PowerCycle, text::HoldCause::InFlight, "CAM-B", recovery);
+    Require(camera.has_value(), "combined recovery omitted the camera hold");
+    CheckText(camera->rows[0].text,
+        "CAM-B: 前の撮影が終わったか確かめられません。カメラの中に写真が残っているかもしれません。", true);
+    CheckText(camera->rows[1].text,
+        "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめてから、下のボタンを押してください。"
+        "両方を済ませるまで撮影できません。", true);
+    CheckText(camera->result_rows[1].text,
+        "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめてから、準備の画面の"
+        "『CAM-B の電源を入れ直し、カードの中を確かめました』を押してください。両方を済ませるまで撮影できません。", true);
+    CheckText(camera->action, "CAM-B の電源を入れ直し、カードの中を確かめました", true);
+    CheckText(camera->confirm.text,
+        "CAM-B の電源を切って入れ直し、CAM-B の本体でカードの中を確かめましたか。"
+        "押すと、このカメラの止めを解きます。このアプリはカードの写真を消しません。", true);
+    CheckText(camera->confirm.accept, "両方済ませた");
+    CheckText(camera->confirm.cancel, "まだ");
+
+    const auto group = text::DescribeHold(text::HoldKind::RegistrationChanged, std::nullopt, {}, recovery);
+    Require(group.has_value(), "combined recovery omitted the group hold");
+    CheckText(group->rows[1].text,
+        "前の登録で保留が残ったカメラも含め、対象のカメラすべての電源を切って入れ直し、"
+        "各カメラ本体でカードの中を確かめてから、下のボタンを押してください。"
+        "両方を済ませるまで撮影できません。");
+    CheckText(group->result_rows[1].text,
+        "前の登録で保留が残ったカメラも含め、対象のカメラすべての電源を切って入れ直し、"
+        "各カメラ本体でカードの中を確かめてから、準備の画面の"
+        "『対象のカメラすべての電源を入れ直し、カードの中を確かめました』を押してください。"
+        "両方を済ませるまで撮影できません。");
+    CheckText(group->action, "対象のカメラすべての電源を入れ直し、カードの中を確かめました");
+    CheckText(group->confirm.text,
+        "前の登録で保留が残ったカメラも含め、対象のカメラすべての電源を切って入れ直し、"
+        "各カメラ本体でカードの中を確かめましたか。"
+        "押すと、止めを解いて今の登録で新しく作ります。このアプリはカードの写真を消しません。");
+    CheckText(group->confirm.accept, "両方済ませた");
+    CheckText(group->confirm.cancel, "まだ");
+}
+
+void CheckAdditionalText() {
+    using Notice = text::LocalNotice;
+    CheckText(text::AgentUnconfirmedRowText(), "未確認　正式の校正がまだ無いため、品質の保証には使えません");
+    CheckText(text::AgentRevisionRowText(2U), "保存した 2 枚の写真から作り直した合成です（版 2）");
+    CheckText(text::AgentRevisionRowText(999U), "保存した 2 枚の写真から作り直した合成です（版 999）");
+    Require(IsWpdAgentV3DisplayText(text::AgentRevisionRowText(999U)), "the revision row is a displayed sentence of the pipe");
+    CheckText(text::DescribeLocalNotice(Notice::RecordingDestination, "CAM-B"),
+        "CAM-B の本体の設定を確かめてください。このアプリはカメラの設定を変えません。", true);
+    CheckText(text::DescribeLocalNotice(Notice::ImportIncomplete, "CAM-B"),
+        "CAM-B: 写真を取り込みきれませんでした。カメラの中に写真が残っているかもしれません。"
+        "CAM-B の電源を切って入れ直し、撮影用アプリの準備の画面で『CAM-B の電源を入れ直しました』を押すまで、この画面でも撮影できません。", true);
+    CheckText(text::DescribeLocalNotice(Notice::ObjectAtPreflight, "CAM-B"),
+        "CAM-B: カメラに前の写真の知らせが残っていました。写真が残っているかもしれないので、"
+        "CAM-B の電源を切って入れ直し、撮影用アプリの準備の画面で『CAM-B の電源を入れ直しました』を押すまで撮影できません。", true);
+    CheckText(text::DescribeLocalNotice(Notice::CameraHeld, "CAM-B"),
+        "CAM-B は前の撮影の確かめ待ちです。撮影用アプリの準備の画面で『CAM-B の電源を入れ直しました』を押すまで、この画面では撮影できません。", true);
+    Require(text::DescribeLocalNotice(Notice::CameraHeld, "CAM-AA").empty(), "local notice accepted invalid alias");
+    Require(!text::DescribeHold(text::HoldKind::PowerCycle, text::HoldCause::CardImage, "CAM-B"), "power cycle accepted card cause");
+    Require(!text::DescribeHold(text::HoldKind::PowerCycle, text::HoldCause::InFlight, "CAM-AA"), "hold accepted invalid alias");
+    Require(!text::DescribeHold(text::HoldKind::UnknownRecord, std::nullopt, "CAM-B"), "group hold accepted an alias");
+    for (const auto cause : {text::HoldCause::ObjectAfterFailure, text::HoldCause::ObjectAtPreflight}) {
+        const auto extra_hold = text::DescribeHold(text::HoldKind::PowerCycle, cause, "CAM-A");
+        Require(extra_hold.has_value() && WpdAgentV2TextMentionsCameraAlias(extra_hold->rows[0].text),
+            "camera hold omitted its authorized alias");
+        CheckText(extra_hold->rows[0].text, extra_hold->result_rows[0].text, true);
+    }
+    CheckText(text::DescribeResult(text::ResultReason::SaveUnavailable).at(0).text,
+        "保存先に書けなかったため、つないだ画像を作れませんでした");
+    CheckText(text::DescribeResult(text::ResultReason::StoppedBeforeCapture).at(0).text,
+        "撮影が始まる前に止まりました。シャッターは送っていません");
+    CheckText(text::DescribeResult(text::ResultReason::RecordingDestination).at(1).text,
+        "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。");
+}
+
+// A sentence that the stage 3 Agent sends in a row of a result or of the progress: the rules of the text of the capture stage, and the
+// rules of a displayed sentence of the pipe (no alias, no path, no time, no date, no run id, at most 512 bytes).
+void CheckDisplayRow(const text::Row& actual, std::string_view expected_kind, std::string_view expected_text) {
+    Require(actual.kind == expected_kind, "one-camera row kind differs from the expected kind");
+    CheckText(actual.text, expected_text);
+    Require(IsWpdAgentV3DisplayText(actual.text), "one-camera row is not a displayed sentence of the pipe");
+}
+
+// The row of a result that is shown while Live View is held stopped (#449), pinned as the owner agreed it: the kind and the sentence are the
+// ones of the document, the sentence is a displayed sentence of the pipe, and no alias, run id, path or time is in it.
+void CheckLiveHeldRow() {
+    Require(text::kLiveHeldRowKind == "liveHeld", "the kind of the row that says Live View is held changed");
+    CheckText(std::string(text::kLiveHeldRowText), "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。");
+    Require(IsWpdAgentV3DisplayText(std::string(text::kLiveHeldRowText)), "the liveHeld row is not a displayed sentence of the pipe");
+    Require(text::kLiveHeldRowText.find("CAM-") == std::string_view::npos && text::kLiveHeldRowText.find("run-") == std::string_view::npos,
+        "the liveHeld row names a camera or a run");
+    Require(text::kLiveHeldRowKind != text::kNoCompositeRowKind, "the liveHeld row has the kind of another row");
+}
+
+// The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
+// reasons it shares with the pair capture, and the text of its two buttons.
+void CheckOneCameraText() {
+    CheckDisplayRow(text::DescribeProgress(text::Progress::CapturingOne), "progress", "1 台に撮影を送っています");
+    Require(text::DescribeProgress(text::Progress::CapturingOne).text != text::DescribeProgress(text::Progress::Capturing).text,
+        "the progress of one camera is the sentence of the pair");
+
+    // The words that the Agent gives a camera in a result: the side words of a condition for two cameras, and the place in the
+    // registered order while no condition is read. They are made by the function that makes the words of the level rows.
+    const std::vector<std::string> registered{"CAM-A", "CAM-B"};
+    const std::vector<std::string> order{"CAM-A", "CAM-B"};
+    const auto word = [&](std::string_view alias, bool with_condition) {
+        return WpdAgentV2PositionWord(alias, registered, with_condition ? &order : nullptr, WpdAgentV2PositionWordKind::Camera);
+    };
+    Require(word("CAM-A", true) == "左側のカメラ" && word("CAM-B", true) == "右側のカメラ", "side words of the cameras changed");
+    Require(word("CAM-A", false) == "1 台目のカメラ" && word("CAM-B", false) == "2 台目のカメラ", "place words of the cameras changed");
+
+    using Reason = text::OneCameraResult;
+    for (const bool with_condition : {true, false}) {
+        for (const std::string_view alias : {"CAM-A", "CAM-B"}) {
+            const auto camera = word(alias, with_condition);
+            const auto saved = text::DescribeOneCameraResult(Reason::Saved, camera);
+            Require(saved.has_value() && saved->size() == 2U, "a saved one-camera result has two rows");
+            CheckDisplayRow((*saved)[0], "result", camera + "だけを撮影して、原画像を保存しました");
+            CheckDisplayRow((*saved)[1], text::kNoCompositeRowKind,
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません");
+            const auto failed = text::DescribeOneCameraResult(Reason::NoPhotograph, camera);
+            Require(failed.has_value() && failed->size() == 1U, "a failed one-camera result has one row");
+            CheckDisplayRow((*failed)[0], "result", camera + "の撮影ができませんでした。もう一度撮影してください");
+            const auto uncertain = text::DescribeOneCameraResult(Reason::CaptureUncertain, camera);
+            Require(uncertain.has_value() && uncertain->size() == 1U, "an uncertain one-camera result has one row");
+            CheckDisplayRow((*uncertain)[0], "result", camera + "の撮影が終わったか確かめられませんでした");
+            // The word that says which camera, and only the saved result says "no composite".
+            for (const auto* rows : {&*saved, &*failed, &*uncertain}) {
+                Require((*rows)[0].text.find(camera) != std::string::npos, "a one-camera result row omitted the camera word");
+            }
+            Require(failed->front().text.find("合成なし") == std::string::npos &&
+                    uncertain->front().text.find("合成なし") == std::string::npos,
+                "a result with no photograph says no composite");
+        }
+    }
+
+    // A word that names an alias, is empty or breaks the text rules gives no sentence: the alias is for the structured field.
+    for (const std::string_view bad : {std::string_view{}, std::string_view{"CAM-A のカメラ"}, std::string_view{"cam-b のカメラ"},
+             std::string_view{"左側の\nカメラ"}}) {
+        for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+            Require(!text::DescribeOneCameraResult(reason, bad).has_value(), "a one-camera result accepted an invalid camera word");
+        }
+    }
+
+    // A word that the text rules of the capture stage take, but that makes a row the rules of a displayed sentence of the pipe refuse,
+    // gives no sentence either. The first gate does not see these: the word alone is fine.
+    const auto repeated_kana = [](std::size_t count) {
+        std::string word;
+        for (std::size_t i = 0; i < count; ++i) word += "カ";  // three bytes
+        return word;
+    };
+    // A time with one digit before the colon: the rule of the pipe refuses it and the rule of the capture stage does not.
+    const std::string one_digit_time = "9:30のカメラ";
+    Require(IsWpdAgentV2NonEmptyText(one_digit_time) && !IsWpdAgentV3DisplayText(one_digit_time),
+        "the word with a one-digit time no longer shows the gap between the two rules");
+    // A word over 512 bytes: no row can hold it.
+    const std::string over_limit = repeated_kana(171);
+    Require(over_limit.size() == 513U, "the long word is not 513 bytes");
+    // A word under 512 bytes that is fine alone, whose row passes 512 bytes (about 480 bytes: every reason adds more than 32).
+    const std::string long_word = repeated_kana(160);
+    Require(IsWpdAgentV2NonEmptyText(long_word) && long_word.size() == 480U, "the long word is not a text of 480 bytes");
+    for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+        Require(!text::DescribeOneCameraResult(reason, one_digit_time).has_value(),
+            "a one-camera result accepted a word with a one-digit time");
+        Require(!text::DescribeOneCameraResult(reason, over_limit).has_value(), "a one-camera result accepted a word over 512 bytes");
+        Require(!text::DescribeOneCameraResult(reason, long_word).has_value(),
+            "a one-camera result accepted a word whose row passes 512 bytes");
+        // The edge of the row: the longest run of characters whose row still fits is a result, and one more character is not. The
+        // bytes of the sentence around the word are read from the result of a one-character word.
+        const auto probe = text::DescribeOneCameraResult(reason, repeated_kana(1));
+        Require(probe.has_value() && !probe->empty(), "a one-character camera word gave no sentence");
+        const std::size_t around = probe->front().text.size() - 3U;
+        const std::size_t fits = (kWpdAgentMaxTextBytes - around) / 3U;
+        const auto at_edge = text::DescribeOneCameraResult(reason, repeated_kana(fits));
+        Require(at_edge.has_value() && at_edge->front().text.size() <= kWpdAgentMaxTextBytes &&
+                at_edge->front().text.size() + 3U > kWpdAgentMaxTextBytes,
+            "the longest word whose row fits 512 bytes gave no sentence");
+        Require(IsWpdAgentV2NonEmptyText(repeated_kana(fits + 1U)), "the word one character over the edge is still a word the first gate takes");
+        Require(!text::DescribeOneCameraResult(reason, repeated_kana(fits + 1U)).has_value(),
+            "a one-camera result accepted a word whose row passes 512 bytes by one character");
+    }
+
+    // The reasons that both captures say go through DescribeResult. None of them says that the two photographs or the composite are
+    // missing or made, so one-camera captures use them as they are.
+    using Pair = text::ResultReason;
+    for (const auto reason : {Pair::Deadline, Pair::SettingsMismatch, Pair::SettingsNotApproved, Pair::RecordingDestination,
+             Pair::StoppedBeforeCapture, Pair::HoldNotice}) {
+        const auto rows = text::DescribeResult(reason);
+        Require(!rows.empty(), "a shared reason has no sentence");
+        for (const auto& row : rows) {
+            Require(IsWpdAgentV3DisplayText(row.text), "a shared reason is not a displayed sentence of the pipe");
+            Require(row.text.find("つないだ") == std::string::npos && row.text.find("両方") == std::string::npos &&
+                    row.text.find("合成") == std::string::npos,
+                "a shared reason says something that is wrong for one camera");
+        }
+    }
+
+    // The buttons: the alias is in the text, so it is a sentence that may name an alias and is not a displayed sentence.
+    for (const auto& [alias, expected] : {std::pair<std::string_view, std::string_view>{"CAM-A", "CAM-A だけ撮影・保存"},
+             std::pair<std::string_view, std::string_view>{"CAM-B", "CAM-B だけ撮影・保存"}}) {
+        const auto button = text::DescribeOneCameraButton(alias);
+        Require(button == expected, "one-camera button text differs from the expected text");
+        Require(IsValidWpdAgentText(button) && IsWpdAgentV3Text(button) && !IsWpdAgentV3DisplayText(button),
+            "one-camera button text breaks the rules of a text that may name an alias");
+        ++checked_texts;
+    }
+    for (const std::string_view alias : {"", "A", "CAM-AA", "CAM-", "cam-a ", "CAM-A\n"}) {
+        Require(text::DescribeOneCameraButton(alias).empty(), "one-camera button accepted an invalid alias");
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Require(argc == 2, "fixture directory argument is required");
+        const fs::path root(argv[1]);
+        CheckPressRefusals(root);
+        CheckCombinedRecoveryText();
+        CheckAdditionalText();
+        CheckOneCameraText();
+        CheckLiveHeldRow();
+        std::size_t state_fixtures = 0;
+        for (const auto& file : fs::directory_iterator(root)) {
+            const auto name = file.path().filename().string();
+            if (!name.starts_with("state-") || !name.ends_with(".response.json")) continue;
+            try {
+                const auto response = ReadFixture(file.path());
+                const auto& state = Field(response, "payload");
+                CheckHolds(state);
+                CheckSettings(state);
+                CheckPresses(state);
+                CheckFocus(state, name);
+                CheckCapture(state);
+            } catch (const std::exception& error) {
+                throw std::runtime_error(name + ": " + error.what());
+            }
+            ++state_fixtures;
+        }
+        Require(state_fixtures > 0, "no states in fixture set");
+        // Every listed fixture exists and is still undecided: three actions of two cameras each.
+        Require(undecided_focus_actions == kUndecidedLiveFocusRows.size() * 6U, "an undecided focus fixture is missing");
+        std::cout << "Verified " << checked_texts << " display fields in " << state_fixtures << " state fixtures; not compared here: "
+                  << stage2_presses << " press rows of the stage 2 session, " << undecided_focus_actions
+                  << " focus actions of live fixtures that the state does not decide\n";
+        return EXIT_SUCCESS;
+    } catch (const std::exception& error) {
+        std::cerr << "Capture stage text: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

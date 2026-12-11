@@ -10,6 +10,9 @@
 //  - the judgement of `seen_serial`: a picture older than the last change that no hand step made is refused, and so is a serial that P has not
 //    reached; nothing is added, P's serial is not changed;
 //  - the checks that the runtime is given (the same ones the window had) on a synthetic condition;
+//  - the button "自動調整" (PressEstimate, #437): the window's statements as they were (AskLiveEstimate), in each situation of the button and through
+//    scripts that press it among the hand presses; and the configuration of the runtime of a session (LiveRuntimeConfigFor), the window's as it was,
+//    with the sessions that it makes (the start, the same condition, another condition, a stopped estimate, a host without the entrance);
 //  - the header as a file: none of the words that a product Agent must not carry, no #if, no window words, and only the repository headers it is meant
 //    to read; the scan is shown to see what it is meant to see.
 // Camera free and window free. Argument 1 is the repository root.
@@ -23,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -136,6 +140,7 @@ struct Session {
     LiveFrameSource no_frames{[]{return false;},nullptr};
     LiveEstimator never{[](const LiveJob&,const render::BgrImage&,const render::BgrImage&){return LiveEstimateOutcome{};}};
     ex::LoadedFixedCompositeConditionV3 condition{MakeCondition(Pose{})};
+    bool live=true;   // the runtime has a live estimate (a runtime without one is made by setting this false and calling NewRuntime)
     Session(){
         plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
         NewRuntime();
@@ -143,7 +148,7 @@ struct Session {
     // A runtime of a new session on the same rig: the machine of the session before is not carried.
     void NewRuntime(){
         LiveRegistrationRuntime::Config config;
-        config.base_pose=Pose{};config.live_enabled=true;config.mount=ex::MountOrientation::normal;
+        config.base_pose=Pose{};config.live_enabled=live;config.mount=ex::MountOrientation::normal;
         config.condition_sha256=kSha;
         config.log=[this](const std::string& line){
             if(throw_in_log.load())throw std::runtime_error(R"(the log broke at C:\private\folder\file.txt)");
@@ -162,6 +167,22 @@ struct Session {
         screen.drawn=std::make_shared<const FixedPreviewPlan>(plan);
     }
     void Bake(){(void)screen.runtime->RunPass(no_frames,never);}
+    // Frames of the size of the plan's view, of one grey: a job that is asked for runs on them (the estimator here decides nothing).
+    LiveFrameSource Frames() const {
+        LiveFrameSource frames;
+        const unsigned w=plan.view_width,h=plan.view_height;
+        frames.ready=[]{return true;};
+        frames.snapshot=[w,h](render::BgrImage& a,render::BgrImage& b){
+            a=render::BgrImage{w,h,std::vector<std::uint8_t>(static_cast<size_t>(w)*h*3,128)};b=a;return true;
+        };
+        return frames;
+    }
+    // The estimate that is asked for runs and decides nothing (P stays): the machine is idle afterwards. `stopped`: the worker is stopped while the job
+    // runs, so that the request is kept for the next pass or session.
+    void EstimateNothing(bool stopped=false){
+        const std::function<bool()> stop=[stopped]{return stopped;};
+        (void)screen.runtime->RunPass(Frames(),never,stop);
+    }
     void Draw(){const auto current=screen.runtime->CurrentPlan();if(current)screen.drawn=current;}
     void HoldChecks(){open=false;hold=true;}
     void ReleaseChecks(){open=true;hold=false;}
@@ -234,6 +255,7 @@ struct Pair {
         same(sa.placement.hand_wanted==sb.placement.hand_wanted,"hand wanted");
         same(sa.placement.hand_entered==sb.placement.hand_entered,"hand entered");
         same(sa.placement.capturing==sb.placement.capturing,"capturing");
+        same(sa.placement.activity==sb.placement.activity,"estimate activity");
         same(sa.bake_failed==sb.bake_failed,"bake failed");
         same(a.screen.runtime->DrawnWithPlacement(a.screen.drawn)==b.screen.runtime->DrawnWithPlacement(b.screen.drawn),"drawn with placement");
         std::string joined;for(const auto& item:d)joined+=item+"; ";
@@ -283,9 +305,14 @@ struct Pair {
 
 // What the runs reached, counted from the lines of the lane's side (the two sides are equal, line by line). The scripts and the fixed situations are
 // both counted: a place that none of them reaches is a place that the comparison does not see.
-struct Totals {size_t queued=0,runs=0,dropped=0,overtaken=0,stale_dropped=0,refused_range=0,envelope=0,cover=0;};
+struct Totals {size_t queued=0,runs=0,dropped=0,overtaken=0,stale_dropped=0,refused_range=0,envelope=0,cover=0;
+    size_t estimate_accepted=0,estimate_busy=0,estimate_hand_busy=0,estimate_capturing=0;};
 Totals totals;
 void Tally(Session& s){
+    totals.estimate_accepted+=CountLines(s.screen.lines,"ui_live_estimate_requested=1 result=accepted");
+    totals.estimate_busy+=CountLines(s.screen.lines,"ui_live_estimate_requested=1 result=busy");
+    totals.estimate_hand_busy+=CountLines(s.screen.lines,"ui_live_estimate_requested=1 result=hand-busy");
+    totals.estimate_capturing+=CountLines(s.screen.lines,"ui_live_estimate_requested=1 result=capturing");
     totals.queued+=CountLines(s.screen.lines,"route=queue");
     totals.runs+=CountLines(s.screen.lines,"ui_live_hand_queue_run");
     totals.dropped+=CountLines(s.screen.lines,"ui_live_hand_presses_dropped");
@@ -304,15 +331,27 @@ struct Rng {
 
 // The actions of a script. A press is checked at once (the check of the stub answers at once), so after every action both sides are let finish what they
 // started: the two runs differ only in the code that takes the presses.
-std::string RunScript(unsigned seed,unsigned length,std::string& trace){
+// `with_estimate`: the button "自動調整" is pressed on both sides as well (x), and the estimate that is asked for runs and decides nothing (n) or is stopped
+// while it runs (k). Without it the actions, and so the scripts of every seed, are the ones they always were.
+std::string RunScript(unsigned seed,unsigned length,std::string& trace,bool with_estimate=false){
     Pair pair;
     Rng rng(seed);
-    const char actions[]{'p','p','p','p','p','a','a','a','a','b','b','b','w','w','w','c','e','o','d','s','u','t','T'};
+    const char hand_actions[]{'p','p','p','p','p','a','a','a','a','b','b','b','w','w','w','c','e','o','d','s','u','t','T'};
+    std::vector<char> actions(std::begin(hand_actions),std::end(hand_actions));
+    if(with_estimate)for(const char action:{'x','x','x','n','k'})actions.push_back(action);
     const auto finish=[&]{Tally(pair.a);};
     for(unsigned step=0;step<length;++step){
-        const char action=actions[rng.Next(sizeof(actions))];
+        const char action=actions[rng.Next(static_cast<unsigned>(actions.size()))];
         trace+=action;
         switch(action){
+        case 'x':{
+            pair.Settle();
+            const bool taken=pair.lane.PressEstimate(pair.a.screen.drawn).Taken();
+            const bool old_taken=pair.old.AskLiveEstimate(pair.b.screen.drawn);
+            if(taken!=old_taken){finish();return "after step "+std::to_string(step)+" ("+trace+"): the answer to the button";}
+            break;}
+        case 'n':pair.Settle();pair.a.EstimateNothing();pair.b.EstimateNothing();break;
+        case 'k':pair.Settle();pair.a.EstimateNothing(true);pair.b.EstimateNothing(true);break;
         case 'p':{
             const auto button=kButtons[rng.Next(6)];
             const bool fine=rng.Next(2)==1;
@@ -816,6 +855,399 @@ void SeenSerial(){
     CHECK(lane.last_non_hand_serial==serial2);
 }
 
+// ---- The button "back to automatic" (#437) ----
+// The nine numbers of P, compared to the bit.
+bool SameNine(const ex::RegisteredMapping& a,const ex::RegisteredMapping& b){
+    const auto nine=[](const ex::RegisteredMapping& m){return std::array<double,9>{m.pose.rx_deg,m.pose.ry_deg,m.pose.rz_deg,m.pose.tx_mm,m.pose.ty_mm,m.pose.tz_percent,
+        m.surface.h0_mm,m.surface.slope_x,m.surface.slope_y};};
+    const auto x=nine(a),y=nine(b);
+    return std::memcmp(x.data(),y.data(),sizeof(double)*9)==0;
+}
+LiveHandResult OutcomeOf(LiveHandOutcome outcome){LiveHandResult result;result.outcome=outcome;return result;}
+// The lane's press is the window's statements as they were: after every action the notice, the state and the log lines of the two are the same, in each
+// situation of the button. What each situation says is fixed on the lane's side.
+void ReturnToAutomaticSameAsTheWindowBefore(){
+    const auto code=[](LiveHandOutcome outcome){return std::string("C ui_live_return_to_automatic result=")+std::string(LiveHandOutcomeCode(outcome))+" quality_accepted=0";};
+    // No session: nothing is done, and one line says so.
+    {
+        Pair p;
+        p.a.screen.runtime.reset();p.b.screen.runtime.reset();
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::no_session);
+        CHECK(p.a.screen.lines==p.b.screen.lines && p.lane.notice==p.old.live_notice && p.lane.notice.empty());
+        CHECK(p.a.screen.lines.size()==1 && p.a.screen.lines[0]=="C ui_live_return_to_automatic result=no-session quality_accepted=0");
+    }
+    // Nothing was entered by hand: refused with its sentence, and P is not changed.
+    {
+        Pair p;
+        const auto serial=p.a.screen.runtime->Status().placement.serial;
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::refused_zero);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(OutcomeOf(LiveHandOutcome::refused_zero)) && !p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.size()==1 && p.a.screen.lines[0]==code(LiveHandOutcome::refused_zero) && p.a.screen.runtime->Status().placement.serial==serial);
+        p.Same("nothing entered by hand");
+    }
+    // A check of a hand press runs, or presses wait: the button is not pressed through, and says why. Nothing of the machine is touched.
+    {
+        Pair p;
+        p.Hold();
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.WaitEntered(1));
+        const auto serial=p.a.screen.runtime->Status().placement.serial;
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::hand_busy && p.lane.notice==LiveEstimateRefusedByHandText() && !p.lane.notice_until_drawn);
+        CHECK(HasLine(p.a.screen.lines,"C ui_live_return_to_automatic result=hand-busy presses_waiting=0 quality_accepted=0"));
+        p.PressBoth(LiveHandButton::up);   // a press waits behind the check
+        const auto waiting=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(waiting.kind==LiveReturnPressResult::hand_busy && HasLine(p.a.screen.lines,"result=hand-busy presses_waiting=1 quality_accepted=0"));
+        CHECK(p.a.screen.runtime->Status().placement.serial==serial && !p.a.screen.runtime->Status().placement.hand_wanted);
+        p.Same("a check runs");
+        p.Release();
+        CHECK(p.Settled());
+        p.Same("the checks ended");
+    }
+    // After hand steps: P goes back to the position before them, to the bit, with its source and no hand mark, once drawn. Pressed again before it is drawn,
+    // it says that it is going back; pressed again after, it says that nothing was entered.
+    {
+        Pair p;
+        const auto before_hand=p.a.screen.runtime->Status().placement;
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.Settled());
+        p.PressBoth(LiveHandButton::turn_clockwise);
+        CHECK(p.Settled());
+        const auto by_hand=p.a.screen.runtime->Status().placement;
+        CHECK(by_hand.source==LivePlacementSource::manual && by_hand.hand_entered && !SameNine(by_hand.mapping,before_hand.mapping));
+        const auto press=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::accepted);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(OutcomeOf(LiveHandOutcome::accepted)) && p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.back()==code(LiveHandOutcome::accepted));
+        p.Same("pressed");
+        const auto going=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(going.kind==LiveReturnPressResult::answered && going.result.outcome==LiveHandOutcome::refused_zero);
+        CHECK(p.lane.notice==LiveReturnToAutomaticText(going.result,false,true));
+        CHECK(p.lane.notice!=LiveReturnToAutomaticText(going.result,false,false));
+        p.Same("pressed while it goes back");
+        CHECK(p.Settled());
+        const auto back=p.a.screen.runtime->Status().placement;
+        CHECK(SameNine(back.mapping,before_hand.mapping) && back.source==before_hand.source && !back.hand_entered && back.hand_returned && back.serial==by_hand.serial+1);
+        p.Same("drawn");
+        const auto again=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(again.result.outcome==LiveHandOutcome::refused_zero && p.lane.notice==LiveReturnToAutomaticText(again.result) && p.a.screen.runtime->Status().placement.serial==back.serial);
+        p.Same("pressed after it went back");
+    }
+    // Live is stopping, a capture holds P, the screen is not drawn with the position yet: refused with the sentence of each, and P stays as it was.
+    {
+        Pair p;
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.Settled());
+        const auto by_hand=p.a.screen.runtime->Status().placement;
+        p.Stopping(true);
+        const auto stopped=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(stopped.result.outcome==LiveHandOutcome::refused_stopped && p.lane.notice==LiveReturnToAutomaticText(stopped.result) && !p.lane.notice_until_drawn);
+        p.Stopping(false);
+        p.PairCapture();
+        const auto capturing=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(capturing.result.outcome==LiveHandOutcome::refused_capturing && p.lane.notice==LiveReturnToAutomaticText(capturing.result));
+        p.EndCapture();
+        p.lane.SetNotice({});p.old.SetLiveNotice({});
+        p.a.screen.drawn=std::make_shared<const FixedPreviewPlan>(p.a.plan);p.b.screen.drawn=std::make_shared<const FixedPreviewPlan>(p.b.plan);
+        const auto undrawn=p.lane.PressReturnToAutomatic();p.old.PressReturnToAutomatic();
+        CHECK(undrawn.result.outcome==LiveHandOutcome::refused_not_drawn && p.lane.notice==LiveReturnToAutomaticText(undrawn.result) && p.lane.notice_until_drawn);
+        const auto now=p.a.screen.runtime->Status().placement;
+        CHECK(now.serial==by_hand.serial && SameNine(now.mapping,by_hand.mapping) && now.hand_entered);
+        p.Same("refused");
+        CHECK(p.Settled());
+        CHECK(p.lane.PressReturnToAutomatic().result.outcome==LiveHandOutcome::accepted);
+    }
+}
+// A host without the button "自動調整" is not told to press it; the words are the window's in every other case.
+void ReturnToAutomaticForAHostWithoutTheEstimateButton(){
+    LaneRun run;
+    auto& s=run.session;auto& lane=run.lane;
+    (void)lane.Press(LiveHandButton::right,false);
+    WaitReady(lane.future);lane.Advance();s.Bake();s.Draw();lane.Advance();
+    const auto press=lane.PressReturnToAutomatic(false);
+    CHECK(press.kind==LiveReturnPressResult::answered && press.result.outcome==LiveHandOutcome::accepted);
+    CHECK(lane.notice==LiveReturnToAutomaticText(press.result,false,false,false,false) && lane.notice==LiveReturnToAutomaticText(press.result));
+    CHECK(lane.notice_until_drawn && s.screen.lines.back()=="C ui_live_return_to_automatic result=accepted quality_accepted=0");
+    s.Bake();s.Draw();lane.Advance();
+    CHECK(!s.screen.runtime->Status().placement.hand_entered && s.screen.runtime->Status().placement.source==LivePlacementSource::fixed_condition);
+}
+
+// ---- The button "自動調整" (#437) ----
+// The lane's press is the window's statements as they were (AskLiveEstimate at 4475cefd, live_hand_lane_reference.hpp): after every press the answer to
+// the button, the notice, the state and the log lines of the two are the same, in each situation of the button. What each situation says is fixed on the
+// lane's side: the first session (its estimate is asked for at the start), after the estimate decided nothing, a second press while one is asked for, an
+// estimate that was stopped, a check of a hand press that runs or presses that wait, a hand position that is not drawn yet, after the hand moved, a capture,
+// and a position corrected from the photos that waits to be drawn.
+std::string EstimateLine(const char* result){return std::string("C ui_live_estimate_requested=1 result=")+result+" quality_accepted=0";}
+LiveEstimatePress PressEstimateBoth(Pair& p){
+    const auto press=p.lane.PressEstimate(p.a.screen.drawn);
+    const bool old_taken=p.old.AskLiveEstimate(p.b.screen.drawn);
+    Check(press.Taken()==old_taken,"the button is taken as the window took it");
+    return press;
+}
+LivePlacementActivity ActivityOf(Session& s){return s.screen.runtime->Status().placement.activity;}
+void PressEstimateSameAsTheWindowBefore(){
+    // No session: nothing is done, nothing is logged and nothing is said.
+    {
+        Pair p;
+        p.a.screen.runtime.reset();p.b.screen.runtime.reset();
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.kind==LiveEstimatePressResult::no_session && !press.Taken());
+        CHECK(p.a.screen.lines.empty() && p.b.screen.lines.empty() && p.lane.notice.empty() && p.lane.notice==p.old.live_notice);
+    }
+    // A runtime without a live estimate (the condition has no registration.live): the same, and nothing is asked of the machine.
+    {
+        Pair p;
+        p.a.live=false;p.b.live=false;p.a.NewRuntime();p.b.NewRuntime();
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.kind==LiveEstimatePressResult::disabled && !press.Taken());
+        CHECK(p.a.screen.lines.empty() && p.lane.notice.empty() && ActivityOf(p.a)==LivePlacementActivity::idle);
+        p.Same("no live estimate");
+    }
+    // The first session asked for its estimate when it began: the button while it is asked for is taken and says nothing more (the state row says "合成中").
+    {
+        Pair p;
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::requested);
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.kind==LiveEstimatePressResult::answered && press.answer==LiveAskResult::busy && press.Taken());
+        CHECK(p.lane.notice.empty() && p.a.screen.lines.size()==1 && p.a.screen.lines.back()==EstimateLine("busy"));
+        p.Same("the first session");
+    }
+    // The estimate of the start decided nothing: the button asks for one (no sentence), a second press while it is asked for is taken and says nothing,
+    // and an estimate that was stopped while it ran is still asked for, so the button is busy again.
+    {
+        Pair p;
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::idle);
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.kind==LiveEstimatePressResult::answered && press.answer==LiveAskResult::accepted);
+        CHECK(p.lane.notice.empty() && !p.lane.notice_until_drawn && p.a.screen.lines.back()==EstimateLine("accepted") && ActivityOf(p.a)==LivePlacementActivity::requested);
+        p.Same("asked");
+        const auto again=PressEstimateBoth(p);
+        CHECK(again.answer==LiveAskResult::busy && p.lane.notice.empty() && p.a.screen.lines.back()==EstimateLine("busy"));
+        p.Same("asked again");
+        p.a.EstimateNothing(true);p.b.EstimateNothing(true);
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::requested);
+        const auto stopped=PressEstimateBoth(p);
+        CHECK(stopped.answer==LiveAskResult::busy && p.lane.notice.empty());
+        p.Same("stopped while it ran");
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::idle && PressEstimateBoth(p).answer==LiveAskResult::accepted);
+        p.Same("asked after it decided nothing");
+    }
+    // A check of a hand press runs, then a press waits behind it: the button is not pressed through, no estimate is asked for, and the sentence says why.
+    // Once the hand has stopped moving (its position drawn), the button asks for an estimate, which replaces the position set by hand.
+    {
+        Pair p;
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        p.Hold();
+        p.PressBoth(LiveHandButton::right);
+        CHECK(p.WaitEntered(1));
+        const auto busy=PressEstimateBoth(p);
+        CHECK(busy.kind==LiveEstimatePressResult::hand_busy && busy.Taken() && p.lane.notice==LiveEstimateRefusedByHandText() && !p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.back()=="C ui_live_estimate_requested=1 result=hand-busy presses_waiting=0 awaiting_draw=0 quality_accepted=0");
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::idle);
+        p.Same("a check runs");
+        p.PressBoth(LiveHandButton::up);
+        const auto waiting=PressEstimateBoth(p);
+        CHECK(waiting.kind==LiveEstimatePressResult::hand_busy && HasLine(p.a.screen.lines,"result=hand-busy presses_waiting=1 awaiting_draw=0 quality_accepted=0"));
+        p.Same("a press waits");
+        p.Release();
+        CHECK(p.Settled());
+        p.Same("the hand stopped");
+        const auto by_hand=p.a.screen.runtime->Status().placement;
+        CHECK(by_hand.source==LivePlacementSource::manual && by_hand.hand_entered);
+        const auto after_hand=PressEstimateBoth(p);
+        CHECK(after_hand.kind==LiveEstimatePressResult::answered && after_hand.answer==LiveAskResult::accepted && !p.lane.undrawn);
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::requested && p.a.screen.lines.back()==EstimateLine("accepted"));
+        p.Same("after the hand moved");
+    }
+    // The position of a hand check is accepted and waits to be drawn, then is P and the picture is not drawn with it: the button waits for the screen
+    // (awaiting_draw=1). Drawn, it asks for an estimate, and the mark of the hand position comes down.
+    {
+        Pair p;
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        p.PressBoth(LiveHandButton::right);
+        p.Settle();p.AdvanceBoth();
+        CHECK(p.lane.undrawn && p.a.screen.runtime->Status().placement.hand_wanted.has_value());
+        const auto wanted=PressEstimateBoth(p);
+        CHECK(wanted.kind==LiveEstimatePressResult::hand_busy && HasLine(p.a.screen.lines,"result=hand-busy presses_waiting=0 awaiting_draw=1 quality_accepted=0"));
+        p.Same("the hand position waits to be drawn");
+        p.a.Bake();p.b.Bake();
+        CHECK(!p.a.screen.runtime->Status().placement.hand_wanted && !p.a.screen.runtime->DrawnWithPlacement(p.a.screen.drawn));
+        const auto undrawn=PressEstimateBoth(p);
+        CHECK(undrawn.kind==LiveEstimatePressResult::hand_busy && p.lane.notice==LiveEstimateRefusedByHandText());
+        p.Same("P is not drawn yet");
+        p.a.Draw();p.b.Draw();
+        const auto drawn=PressEstimateBoth(p);
+        CHECK(drawn.kind==LiveEstimatePressResult::answered && drawn.answer==LiveAskResult::accepted && !p.lane.undrawn);
+        p.Same("drawn");
+    }
+    // A capture holds P: the button is answered "capturing" with its sentence, also while a check of a hand press runs (the capture says its own sentence
+    // of the presses).
+    {
+        Pair p;
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        p.PairCapture();
+        CHECK(p.a.screen.runtime->Status().placement.capturing);
+        const auto capturing=PressEstimateBoth(p);
+        CHECK(capturing.kind==LiveEstimatePressResult::answered && capturing.answer==LiveAskResult::capturing);
+        CHECK(p.lane.notice==LiveEstimateRefusedText(LiveAskResult::capturing) && !p.lane.notice.empty() && p.a.screen.lines.back()==EstimateLine("capturing"));
+        p.Same("a capture holds P");
+        p.EndCapture();
+        p.Hold();
+        p.PressBoth(LiveHandButton::left);
+        CHECK(p.WaitEntered(1));
+        p.PairCapture();
+        const auto during=PressEstimateBoth(p);
+        CHECK(during.kind==LiveEstimatePressResult::answered && during.answer==LiveAskResult::capturing);
+        p.Same("a capture while a check runs");
+        p.Release();p.Settle();p.AdvanceBoth();p.EndCapture();
+        p.Same("the capture ended");
+    }
+    // A position corrected from the photos waits to be drawn: the button is not pressed through, the sentence says why and stays until the screen is drawn.
+    {
+        Pair p;
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        const ex::RegisteredMapping corrected{Pose{0,0,0.4,2.0,0.0,0.0},{},std::nullopt};
+        for(Session* s:{&p.a,&p.b}){
+            const auto begin=s->screen.runtime->BeginCapture(s->screen.drawn);
+            CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+            if(!begin.grant)return;
+            CHECK(s->screen.runtime->ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),kSha,std::nullopt,begin.grant->serial));
+        }
+        CHECK(p.a.screen.runtime->Status().placement.photo_corrected_wanted.has_value());
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.kind==LiveEstimatePressResult::photo_correction_drawing && press.Taken());
+        CHECK(p.lane.notice==LiveEstimateRefusedByPhotoCorrectionText() && p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.back()=="C ui_live_estimate_requested=1 result=photo-correction-drawing quality_accepted=0" && ActivityOf(p.a)==LivePlacementActivity::idle);
+        p.Same("a position corrected from the photos waits");
+    }
+}
+// The scripts of presses, ticks, bakes, draws, captures, drains, stops and passes of time again, with the button "自動調整" among them and estimates that
+// decide nothing or are stopped: after every action the two sides are the same. The scripts reach every answer that the machine gives the button.
+void EstimateScriptsSameAsTheWindowBefore(){
+    const auto before=totals;
+    for(unsigned seed=1;seed<=80;++seed){
+        std::string trace;
+        const auto difference=RunScript(seed,40,trace,true);
+        if(!difference.empty()){Check(false,"script with the estimate button "+std::to_string(seed)+" differs: "+difference);return;}
+    }
+    // What the button came to in these scripts (Tally counts the lines of the lane's side).
+    const size_t accepted=totals.estimate_accepted-before.estimate_accepted,busy=totals.estimate_busy-before.estimate_busy;
+    const size_t hand_busy=totals.estimate_hand_busy-before.estimate_hand_busy,capturing=totals.estimate_capturing-before.estimate_capturing;
+    Check(accepted>0,"the scripts ask for an estimate");
+    Check(busy>0,"the scripts press while an estimate is asked for");
+    Check(hand_busy>0,"the scripts press while the hand moves");
+    Check(capturing>0,"the scripts press while a capture holds P");
+    std::cout<<"estimate button in the scripts: accepted "<<accepted<<", busy "<<busy<<", hand busy "<<hand_busy<<", capturing "<<capturing<<'\n';
+}
+
+// ---- The runtime of a session (LiveRuntimeConfigFor) ----
+// The configuration that the development preview made in its window (PrepareLiveRuntime) and that the operator app's camera agent makes with the same
+// function: the condition's base pose and file, a live estimate when the condition has one and the host has the entrance, the checks (a live estimate is
+// never given without them), the position of the session before, the log and the design. Then the sessions that it makes: the first asks for its estimate,
+// the same condition again asks for nothing, another condition asks once, and an estimate that was stopped is asked for again in the next session.
+bool SamePose(const Pose& a,const Pose& b){
+    return a.rx_deg==b.rx_deg && a.ry_deg==b.ry_deg && a.rz_deg==b.rz_deg && a.tx_mm==b.tx_mm && a.ty_mm==b.ty_mm && a.tz_percent==b.tz_percent;
+}
+void RuntimeConfigForASession(){
+    const Pose base{0.05,-0.02,0.1,0.5,-0.25,0.0};
+    const auto posed=MakeCondition(base);           // for the fields: a base pose that is not zero
+    const auto condition=MakeCondition(Pose{});     // for the sessions: the rig of the other cases
+    const auto plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
+    if(plan.skip || !plan.live){Check(false,"plan");return;}
+    std::vector<std::string> lines;
+    const auto with_checks=[&]{
+        LiveRuntimeSetup setup;
+        setup.hand_check=[](const ex::RegisteredMapping& b,const ex::HandCounts& t){return StubCheck(b,t);};
+        setup.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+        setup.log=[&lines](const std::string& line){lines.push_back(line);};
+        return setup;
+    };
+    // The fields, as the window set them.
+    {
+        auto setup=with_checks();
+        setup.mount=ex::MountOrientation::rotated_180;
+        const auto config=LiveRuntimeConfigFor(posed,setup);
+        CHECK(config.live_enabled && config.condition_sha256==posed.file_sha256 && config.mount==ex::MountOrientation::rotated_180);
+        CHECK(SamePose(config.base_pose,base) && !config.placement && config.hand_check && config.mapping_check && config.log);
+        CHECK(config.design.difference_samples_per_axis==kLiveTrackerDesignDraft.difference_samples_per_axis);
+        config.log("a line");
+        CHECK(lines.size()==1 && lines[0]=="a line");
+        LiveTrackerDesign design=kLiveTrackerDesignDraft;design.difference_samples_per_axis=5;
+        setup.design=design;
+        CHECK(LiveRuntimeConfigFor(posed,setup).design.difference_samples_per_axis==5);
+        LivePlacementMachine carried;carried.BeginSession(kSha,Pose{},true);
+        setup.placement=carried;
+        const auto with_carry=LiveRuntimeConfigFor(posed,setup);
+        CHECK(with_carry.placement && with_carry.placement->Configured() && with_carry.placement->ConditionSha256()==kSha);
+    }
+    // No live estimate: the condition has none, or the host has no entrance. The checks may then be absent.
+    {
+        auto no_live=condition;no_live.condition.registration.live.reset();
+        CHECK(!LiveRuntimeConfigFor(no_live,LiveRuntimeSetup{}).live_enabled);
+        LiveRuntimeSetup unconnected;unconnected.estimate_connected=false;
+        CHECK(!LiveRuntimeConfigFor(condition,unconnected).live_enabled);
+        auto checked=with_checks();checked.estimate_connected=false;
+        CHECK(!LiveRuntimeConfigFor(condition,checked).live_enabled);
+    }
+    // The sentence of a position the video could not decide says what the shot does after the capture (#445): the field follows the condition's
+    // lower limit of the correction from the photos, whatever the host's entrance of the estimate.
+    {
+        auto without=condition;without.condition.registration.photo_correction.reset();
+        CHECK(!LiveRuntimeConfigFor(without,with_checks()).photo_correction_offered);
+        auto with=condition;
+        with.condition.registration.photo_correction=ex::FixedCompositeConditionV3::Registration::PhotoCorrection{4};
+        CHECK(LiveRuntimeConfigFor(with,with_checks()).photo_correction_offered);
+        LiveRuntimeSetup unconnected;unconnected.estimate_connected=false;
+        CHECK(LiveRuntimeConfigFor(with,unconnected).photo_correction_offered);
+    }
+    // A live estimate without one of its checks is a mistake of the setup, as it was in the window.
+    {
+        const auto throws=[&](LiveRuntimeSetup setup){
+            try{(void)LiveRuntimeConfigFor(condition,std::move(setup));}catch(const std::logic_error&){return true;}
+            return false;
+        };
+        auto no_hand=with_checks();no_hand.hand_check=nullptr;
+        auto no_mapping=with_checks();no_mapping.mapping_check=nullptr;
+        CHECK(throws(no_hand) && throws(no_mapping) && throws(LiveRuntimeSetup{}) && !throws(with_checks()));
+    }
+    // The sessions.
+    {
+        const auto session=[&](std::optional<LivePlacementMachine> carry,const ex::LoadedFixedCompositeConditionV3& of,bool connected=true){
+            auto setup=with_checks();setup.placement=std::move(carry);setup.estimate_connected=connected;
+            auto runtime=std::make_shared<LiveRegistrationRuntime>(LiveRuntimeConfigFor(of,std::move(setup)),of.profile.parameters);
+            runtime->PublishBase(PlanFixedPreviewV3(of,ex::MountOrientation::normal,kW,kH));
+            return runtime;
+        };
+        Session frames_of;   // only for its frames of the plan's size
+        const LiveEstimator nothing=[](const LiveJob&,const render::BgrImage&,const render::BgrImage&){return LiveEstimateOutcome{};};
+        const auto first=session(std::nullopt,condition);
+        CHECK(first->Enabled() && first->Status().placement.activity==LivePlacementActivity::requested);   // the start
+        (void)first->RunPass(frames_of.Frames(),nothing);
+        CHECK(first->Status().placement.activity==LivePlacementActivity::idle);
+        const auto again=session(first->PlacementMachine(),condition);
+        CHECK(again->Status().placement.activity==LivePlacementActivity::idle);   // the same condition: nothing is asked for
+        auto other=condition;other.file_sha256=std::string(64,'9');
+        const auto changed=session(again->PlacementMachine(),other);
+        CHECK(changed->Status().placement.activity==LivePlacementActivity::requested);   // another condition: once
+        (void)changed->RunPass(frames_of.Frames(),nothing,[]{return true;});   // stopped while it ran: the request is kept
+        CHECK(changed->Status().placement.activity==LivePlacementActivity::requested);
+        const auto resumed=session(changed->PlacementMachine(),other);
+        CHECK(resumed->Status().placement.activity==LivePlacementActivity::requested);   // and asked for once in the next session
+        const auto unconnected=session(resumed->PlacementMachine(),other,false);
+        CHECK(!unconnected->Enabled() && unconnected->Status().placement.activity==LivePlacementActivity::idle);   // no entrance: never asked
+        // The button on a host without the entrance is not taken.
+        Session host;
+        host.screen.runtime=unconnected;
+        LiveHandLane lane{HostOf(host)};
+        CHECK(lane.PressEstimate(host.screen.drawn).kind==LiveEstimatePressResult::disabled && host.screen.lines.empty());
+    }
+}
+
 // ---- The checks that the runtime is given ----
 void TheChecks(){
     Session s;
@@ -914,6 +1346,17 @@ void SourceOfTheHeader(const fs::path& root){
     const auto text=ReadAll(path);
     Check(!text.empty(),"the header is read");
     CHECK(StripComments(text).find("class LiveHandLane")!=std::string::npos && StripComments(text).find("MakeLiveHandChecker")!=std::string::npos);
+    // The two refusals that can name the button "自動調整" (a bake that failed, a position beyond the envelope) are made for the host's own button.
+    {
+        const auto flat=StripComments(text);
+        size_t asked=0;
+        for(size_t at=flat.find("LiveHandRefusalText(");at!=std::string::npos;at=flat.find("LiveHandRefusalText(",at+1)){
+            const auto end=flat.find(';',at);
+            const auto call=flat.substr(at,end==std::string::npos?std::string::npos:end-at);
+            if(call.find("bake_failed")!=std::string::npos){CHECK(call.find("host_.estimate_button")!=std::string::npos);++asked;}
+        }
+        CHECK(asked==2);
+    }
     const auto hits=Hits(text);
     for(const auto& hit:hits)std::cerr<<"the header holds: "<<hit<<'\n';
     Check(hits.empty(),"the header holds none of the words of a product Agent's check, no #if and no window");
@@ -956,6 +1399,9 @@ int main(int argc,char* argv[]){
         step("a check that throws");ACheckThatThrows();
         step("a position corrected from the photos waits");APositionCorrectedFromThePhotosWaits();
         step("seen serial");SeenSerial();
+        step("back to automatic");ReturnToAutomaticSameAsTheWindowBefore();ReturnToAutomaticForAHostWithoutTheEstimateButton();
+        step("the estimate button");PressEstimateSameAsTheWindowBefore();EstimateScriptsSameAsTheWindowBefore();
+        step("the runtime of a session");RuntimeConfigForASession();
         step("the checks");TheChecks();
         step("same as the window before");SameAsTheWindowBefore();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

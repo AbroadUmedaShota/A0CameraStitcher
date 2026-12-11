@@ -16,13 +16,12 @@
 //
 // The Japanese display names are UTF-8: build with /utf-8.
 //
-// Only targets built with A0_ENABLE_WPD_SETTINGS_WRITE (the CMake option A0_BUILD_WPD_SETTINGS_WRITE, OFF by
-// default, and the contract tests) can include this header. It holds no write code, but it includes the item
-// table, which carries the operation record's prefix, and the product binary check
-// (preview_settings_write_binary_contracts) must keep finding none of those strings in an OFF build.
-#if !defined(A0_ENABLE_WPD_SETTINGS_WRITE)
-#error "d810_settings_choice.hpp is only for targets built with A0_BUILD_WPD_SETTINGS_WRITE"
-#endif
+// The header has no conditional compilation: the camera agent reads only files without it. The development preview
+// reaches it only through its entry, src/phase0/experimental/wpd_settings_write_preview_entry.hpp, which refuses to compile
+// without A0_ENABLE_WPD_SETTINGS_WRITE (the CMake option A0_BUILD_WPD_SETTINGS_WRITE, OFF by default). It holds no
+// write code, but it includes the item table, which carries the operation record's prefix, and the product binary
+// check (preview_settings_write_binary_contracts) must keep finding none of those strings in an OFF build; the
+// source check preview_settings_write_entry_source_contracts keeps every other preview file from including it.
 #include "a0/phase0/experimental/d810_settings_write.hpp"
 #include <array>
 #include <cstddef>

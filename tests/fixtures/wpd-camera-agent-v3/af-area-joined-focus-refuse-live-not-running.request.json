@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8351",
+  "operation": "press",
+  "payload": {
+    "press": "FocusAfterJoinedMove",
+    "pressId": "68686868686868686868686868686868"
+  }
+}

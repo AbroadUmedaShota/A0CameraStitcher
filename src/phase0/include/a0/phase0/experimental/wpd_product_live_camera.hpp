@@ -55,6 +55,7 @@ struct ProductLiveCamera final:LiveCameraCore<ProductLiveCamera> {
     bool RunCleanupOnly(){return false;}
     void BetweenFrames(){}
     void OnTransferFailed(const WpdLiveViewTransferResult&){}
+    void OnTransferEnded(){}
     // Called by the worker after the decode of this frame succeeded: keeps the bytes that were decoded (the worker's own copy).
     void OnFrame(std::span<const unsigned char> payload,const Pixels& decoded){
         const auto jpeg=D810PreviewJpeg(payload);

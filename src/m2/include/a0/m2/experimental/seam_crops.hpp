@@ -69,24 +69,64 @@ struct SeamCrops {std::array<SeamCrop,3> crop;};
 // The row whose seam column centres a crop that starts at `top` and is `height` tall.
 inline std::uint32_t SeamCropCentreRow(std::uint32_t top,std::uint32_t height){return top+height/2;}
 
+// The size of a crop's cell where it does not depend on a window: the PNG export (--export-seam-crops) and the seam window of the
+// operator app cut crops of at most this size, in composite pixels, and leave this gap between them. The inspector's own window sizes
+// its cells from the window instead.
+inline constexpr std::uint32_t kSeamCropCellWidth=481,kSeamCropCellHeight=640,kSeamCropCellGap=8;
+
+// Where the three crops are cut: the rectangle of each, in composite pixels, in the order of SeamCropSlot (top, middle, bottom).
+struct SeamCropRect {
+    std::uint32_t left{},top{},width{},height{};
+    std::uint32_t seam_column{};     // composite column of the crop's centre
+    std::uint32_t center_index{};    // the same column inside the crop
+};
+struct SeamCropPlan {std::array<SeamCropRect,3> crop;};
+
+// Where the crops of a composite of image_width x image_height are cut, of at most cell_width x cell_height each. Pure: it reads
+// only the record. Nothing when the composite has no usable seam column or row range.
+inline std::optional<SeamCropPlan> PlanSeamCrops(const SavedStillReview& record,std::uint32_t image_width,std::uint32_t image_height,std::uint32_t cell_width,std::uint32_t cell_height){
+    auto valid=SeamValidRows(record);valid.end=std::min(valid.end,image_height);
+    const auto plan=DecideSeamCropRows(valid,cell_height);if(!plan)return std::nullopt;
+    SeamCropPlan out;const std::array<std::uint32_t,3> tops{plan->top,plan->middle,plan->bottom};
+    for(size_t i=0;i<3;++i){
+        const auto seam=SeamColumnAtRow(record,SeamCropCentreRow(tops[i],plan->height));if(!seam)return std::nullopt;
+        const auto columns=DecideSeamCropColumns(*seam,image_width,cell_width);if(!columns)return std::nullopt;
+        out.crop[i]=SeamCropRect{columns->left,tops[i],columns->width,plan->height,*seam,columns->center_index};
+    }
+    return out;
+}
+
 // Three crops of at most cell_width x cell_height. Nothing when the composite has no usable
 // seam column or row range. Throws std::invalid_argument when the image is not the record's.
 inline std::optional<SeamCrops> ExtractSeamCrops(const SavedStillReview& record,const render::BgrImage& composite,std::uint32_t cell_width,std::uint32_t cell_height){
     if(composite.width!=record.width || composite.height!=record.height || composite.bgr.size()!=render::PixelCount(composite.width,composite.height)*3)
         throw std::invalid_argument("seam crops: image is not the record's composite");
-    auto valid=SeamValidRows(record);valid.end=std::min(valid.end,composite.height);
-    const auto plan=DecideSeamCropRows(valid,cell_height);if(!plan)return std::nullopt;
-    SeamCrops out;const std::array<std::uint32_t,3> tops{plan->top,plan->middle,plan->bottom};
+    const auto plan=PlanSeamCrops(record,composite.width,composite.height,cell_width,cell_height);if(!plan)return std::nullopt;
+    SeamCrops out;
     for(size_t i=0;i<3;++i){
-        const auto seam=SeamColumnAtRow(record,SeamCropCentreRow(tops[i],plan->height));if(!seam)return std::nullopt;
-        const auto columns=DecideSeamCropColumns(*seam,composite.width,cell_width);if(!columns)return std::nullopt;
-        auto& crop=out.crop[i];crop.left=columns->left;crop.top=tops[i];crop.seam_column=*seam;crop.center_index=columns->center_index;
-        crop.image.width=columns->width;crop.image.height=plan->height;crop.image.bgr.resize(static_cast<size_t>(columns->width)*plan->height*3);
-        for(std::uint32_t y=0;y<plan->height;++y)
-            std::copy_n(composite.bgr.data()+(static_cast<size_t>(tops[i]+y)*composite.width+columns->left)*3,static_cast<size_t>(columns->width)*3,
-                crop.image.bgr.data()+static_cast<size_t>(y)*columns->width*3);
+        const auto& rect=plan->crop[i];
+        auto& crop=out.crop[i];crop.left=rect.left;crop.top=rect.top;crop.seam_column=rect.seam_column;crop.center_index=rect.center_index;
+        crop.image.width=rect.width;crop.image.height=rect.height;crop.image.bgr.resize(static_cast<size_t>(rect.width)*rect.height*3);
+        for(std::uint32_t y=0;y<rect.height;++y)
+            std::copy_n(composite.bgr.data()+(static_cast<size_t>(rect.top+y)*composite.width+rect.left)*3,static_cast<size_t>(rect.width)*3,
+                crop.image.bgr.data()+static_cast<size_t>(y)*rect.width*3);
     }
     return out;
+}
+
+// Where the view is centred by the command that goes to the seam: a point of the composite, in pixels. A report that records the seam
+// (v6 to v9, and a seam-cut) puts it at the recorded seam of the middle row and the middle of the height; any other report at the middle of the
+// overlap (the A image's width and the translation of B), as the inspector's "継ぎ目へ" always did.
+struct SeamFocus {double x{},y{};};
+inline SeamFocus OverlapCentrePoint(const SavedStillReview& record){
+    return {(record.source_width+record.translation_x)/2.0,record.height/2.0};
+}
+inline SeamFocus SeamFocusPoint(const SavedStillReview& record){
+    if(record.blend && !record.blend->seam_x.empty()){
+        const auto& seam=record.blend->seam_x;
+        return {seam[seam.size()/2]+0.5,record.height/2.0};
+    }
+    return OverlapCentrePoint(record);
 }
 
 // The three crops side by side in one image, separated by gap_pixels of gap_bgr. Crops of

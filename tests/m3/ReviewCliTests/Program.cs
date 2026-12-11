@@ -62,7 +62,14 @@ try
     using (var lease = new FileStream(Path.Combine(data, ".review.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         await Reject(() => store.QueryReadOnlyAsync());
     using (var result = await Invoke(0, "describe"))
+    {
         Check(result.RootElement.GetProperty("status").GetString() == "ok", "Describe failed.");
+        var unavailable = result.RootElement.GetProperty("data").GetProperty("unavailableOperations")
+            .EnumerateArray().Select(operation => operation.GetString()).ToArray();
+        Check(new[] { "capture", "output", "export", "retake", "release-camera-hold",
+            "move-unknown-hold-record", "approve-capture-settings" }.All(unavailable.Contains),
+            "Stage 3 operator actions must remain unavailable to the review CLI.");
+    }
     using (var result = await Invoke(0, "reviews", "--root", data, "--offset", "25", "--limit", "25"))
         Check(result.RootElement.GetProperty("data").GetProperty("records").GetArrayLength() == 2, "CLI paging failed.");
     using (var result = await Invoke(2, "reviews", "--root", missing))

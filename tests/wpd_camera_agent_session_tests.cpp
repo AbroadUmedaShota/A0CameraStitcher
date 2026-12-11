@@ -6,8 +6,8 @@
 // the bodies are looked for by the starter thread of that press only, never on the thread that made the press and never again after a
 // failure; the press returns while the bodies are being looked for, and state, the ending and a stop press are not held up by it; a press is judged again in
 // the state of the session now; a failure stays on display until a StopLive press acknowledges it and never starts a new session; an ended
-// session is not reused; the tick calls the watchdog and nothing else; the ending waits for the workers, helps the watchdog and reports an
-// unconfirmed close; every sentence that leaves the session is allowed text; the session behind the real dispatcher answers a repeated
+// session is not reused; the tick observes worker and watchdog completion, and the ending reports an unconfirmed close if either is
+// still running; every sentence that leaves the session is allowed text; the session behind the real dispatcher answers a repeated
 // press id and a press that is not allowed with the codec's refusals.
 #include "a0/phase0/experimental/d810_level_average.hpp"
 #include "a0/phase0/experimental/d810_live_frame.hpp"
@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -79,12 +80,13 @@ void check(bool value, const char* what = "") {
 enum class Mode { Live, FailSecond, Stall, CloseFails };
 
 struct World {
-    std::atomic<int> read_aliases{0}, discover_calls{0}, cameras_made{0}, cancel_calls{0}, ended_workers{0};
+    std::atomic<int> read_aliases{0}, discover_calls{0}, cameras_made{0}, cameras_gone{0}, cancel_calls{0}, ended_workers{0};
     std::atomic<Mode> mode{Mode::Live};
     std::atomic<bool> release_stall{false};
     std::atomic<bool> discover_throws{false};
     std::atomic<bool> hold_discover{false};
     std::atomic<int> discover_entered{0}, discover_returned{0};
+    std::atomic<bool> hold_cancel{false}, cancel_entered{false}, cancel_returned{false};
     std::mutex mutex;
     std::vector<std::string> aliases{"CAM-A", "CAM-B"};
     std::vector<RegisteredCamera> found{{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
@@ -97,6 +99,7 @@ void ResetWorld() {
     world.read_aliases = 0;
     world.discover_calls = 0;
     world.cameras_made = 0;
+    world.cameras_gone = 0;
     world.cancel_calls = 0;
     world.ended_workers = 0;
     world.mode = Mode::Live;
@@ -105,6 +108,9 @@ void ResetWorld() {
     world.hold_discover = false;
     world.discover_entered = 0;
     world.discover_returned = 0;
+    world.hold_cancel = false;
+    world.cancel_entered = false;
+    world.cancel_returned = false;
     std::lock_guard lock(world.mutex);
     world.aliases = {"CAM-A", "CAM-B"};
     world.found = {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
@@ -153,6 +159,7 @@ struct FakeCamera {
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
     }
+    ~FakeCamera() { ++world.cameras_gone; }
     std::atomic<bool>& stopping;
     std::string alias;
     std::wstring id;
@@ -170,8 +177,15 @@ struct FakeCamera {
     }
     void CancelStalled() {
         ++world.cancel_calls;
-        std::lock_guard lock(world.mutex);
-        world.cancel_threads.push_back(std::this_thread::get_id());
+        {
+            std::lock_guard lock(world.mutex);
+            world.cancel_threads.push_back(std::this_thread::get_id());
+        }
+        if (world.hold_cancel) {
+            world.cancel_entered = true;
+            while (world.hold_cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            world.cancel_returned = true;
+        }
     }
     // A worker in the shape of the core's: open, run until the stop flag, stop once, close, then done.
     void Run() {
@@ -369,8 +383,9 @@ void StartStopStart() {
     session.RequestStop();
     session.StopAndClose();
     check(world.ended_workers == 4, "all four workers ended");
-    check(!std::any_of(world.cancel_threads.begin(), world.cancel_threads.end(), [](auto id) { return id != std::this_thread::get_id(); }),
-        "the watchdog was called from the tick's thread only");
+    check(!world.cancel_threads.empty() &&
+              std::none_of(world.cancel_threads.begin(), world.cancel_threads.end(), [](auto id) { return id == std::this_thread::get_id(); }),
+        "the watchdog ran outside the tick thread");
 }
 
 // A camera that fails stays on display until a StopLive press acknowledges it. Nothing starts a new session meanwhile or afterwards.
@@ -477,9 +492,7 @@ void EndingWaitsForTheWorkers() {
     session.RequestStop();
     check(Refused(session.Press(WpdAgentPress::StartLive)) && Refused(session.Press(WpdAgentPress::StopLive)), "no press is allowed once the ending began");
     check(StateOf(session).presses[0].reason == kAgentReasonClosing, "and the reason says so");
-    const int watchdog_before = world.cancel_calls;
     for (int i = 0; i < 5; ++i) session.Tick();
-    check(world.cancel_calls == watchdog_before, "the tick does nothing after the ending began");
     session.StopAndClose();
     check(world.ended_workers == 2, "every worker had ended when StopAndClose returned");
     check(LogCount("live_session_finished closed=1") == 1, "the session was settled once");
@@ -489,7 +502,7 @@ void EndingWaitsForTheWorkers() {
     check(world.discover_calls == 1, "the ending looked for no bodies");
 }
 
-// A worker that does not end: the ending helps the watchdog, gives up after its budget and says so.
+// A worker that does not end: the watchdog keeps running during the close budget.
 void EndingGivesUp() {
     ResetWorld();
     world.mode = Mode::Stall;
@@ -503,9 +516,7 @@ void EndingGivesUp() {
     const auto waited = Clock::now() - begin;
     check(threw, "the ending reports workers that did not end");
     check(waited >= std::chrono::milliseconds(250) && waited < std::chrono::seconds(5), "after about the budget");
-    check(world.cancel_calls > 0, "the ending called the watchdog while it waited");
-    check(!std::any_of(world.cancel_threads.begin(), world.cancel_threads.end(), [](auto id) { return id != std::this_thread::get_id(); }),
-        "from its own thread");
+    check(world.cancel_calls > 0, "the watchdog was active during shutdown");
     bool threw_again = false;
     try { session.StopAndClose(); } catch (const std::exception&) { threw_again = true; }
     check(threw_again, "and keeps saying so");
@@ -513,6 +524,28 @@ void EndingGivesUp() {
     world.release_stall = true;
     WaitForEnded(2);
     check(world.ended_workers == 2, "the abandoned workers ended once released");
+}
+
+void BlockedCancelKeepsShutdownUnconfirmed() {
+    ResetWorld();
+    Session session(FakeBackend{}, std::chrono::milliseconds(300));
+    WpdCameraAgentDispatcher<Session> dispatcher(session, 1234, [] { return true; }, [](std::string_view) {});
+    check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+    check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Live, WpdAgentCameraState::Live); }), "live");
+    world.hold_cancel = true;
+    auto tick = std::async(std::launch::async, [&] { dispatcher.Tick(); });
+    check(WaitFor([&] { return world.cancel_entered.load(); }), "a watchdog call is held inside fake Cancel");
+    auto shutdown = std::async(std::launch::async, [&] { return dispatcher.Shutdown(); });
+    const bool ready = shutdown.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    check(ready, "shutdown returned within its budget while Cancel remained blocked");
+    check(tick.wait_for(std::chrono::seconds(0)) == std::future_status::ready, "Cancel held neither the tick nor the host lock");
+    check(world.ended_workers == 2 && !world.cancel_returned && world.cameras_gone == 0,
+        "both camera workers stopped and their state was retained while cancellation was unconfirmed");
+    // This also lets the previous synchronous implementation finish and report the failed checks.
+    world.hold_cancel = false;
+    check(!shutdown.get() && dispatcher.SessionFaulted(), "the host received the unsafe-close result and must retain the process lease");
+    tick.get();
+    check(WaitFor([&] { return world.cancel_returned.load(); }), "the abandoned fake cancellation was released");
 }
 
 // A stop press while the bodies are being looked for cancels the start: nothing is made.
@@ -709,6 +742,7 @@ int main() {
     EndingGivesUpOnAStartThatDoesNotComeBack();
     EndingIsNotHeldUpByAStart();
     BehindTheDispatcher();
+    BlockedCancelKeepsShutdownUnconfirmed();
     std::cout << "wpd_camera_agent_session_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();
     return failures == 0 ? 0 : 1;

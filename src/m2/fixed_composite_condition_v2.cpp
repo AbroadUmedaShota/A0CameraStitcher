@@ -272,7 +272,7 @@ std::optional<LoadedFixedCompositeConditionAny> fixed_composite_detail::LoadFixe
     return LoadedFixedCompositeConditionAny{LoadedFixedCompositeConditionV2{std::move(condition),hash(Bytes(text)),std::move(binding)}};
 }
 
-std::string FixedCompositeBytesSha256(const std::vector<unsigned char>& bytes){
+std::array<unsigned char,32> FixedCompositeBytesSha256Digest(const std::vector<unsigned char>& bytes){
     if(bytes.size()>std::numeric_limits<ULONG>::max())Reject("SHA-256 input is too large");
     std::array<unsigned char,32> digest{};
     BCRYPT_ALG_HANDLE algorithm{};
@@ -280,6 +280,11 @@ std::string FixedCompositeBytesSha256(const std::vector<unsigned char>& bytes){
     const auto status=BCryptHash(algorithm,nullptr,0,const_cast<PUCHAR>(bytes.data()),static_cast<ULONG>(bytes.size()),digest.data(),static_cast<ULONG>(digest.size()));
     BCryptCloseAlgorithmProvider(algorithm,0);
     if(status<0)throw std::runtime_error("SHA-256 calculation failed");
+    return digest;
+}
+
+std::string FixedCompositeBytesSha256(const std::vector<unsigned char>& bytes){
+    const auto digest=FixedCompositeBytesSha256Digest(bytes);
     static constexpr char kDigits[]="0123456789abcdef";
     std::string hex;hex.reserve(64);
     for(const auto b:digest){hex+=kDigits[b>>4];hex+=kDigits[b&15];}

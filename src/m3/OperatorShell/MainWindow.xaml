@@ -13,9 +13,14 @@
         UseLayoutRounding="True"
         PreviewKeyDown="Window_PreviewKeyDown">
 
-    <!-- 撮影画面は 1920×1080 の固定キャンバスとして組み、ウィンドウ側では等比縮小だけを行う。
-         操作者ごとに画面サイズが違ってもレイアウトが崩れず、要素の相対位置が撮影手順の記憶と
-         一致し続けるため。縮小で生じる余白はマスク色で塗り、スクロールは発生させない。 -->
+    <!-- 撮影画面は 1920×1080 を基準のキャンバスとして組み、ウィンドウ側では等比の拡大縮小を行う。
+         キャンバスの大きさはウィンドウの縦横比に合わせて変える（RootCanvasSizing）。窓が 16:9 より横長なら高さ 1080 のまま
+         幅を、縦長なら幅 1920 のまま高さを広げるので、余白の帯は出ず、広がった分は * の列・行（ステージ・映像の場所）が受け取る。
+         文字とボタンの大きさは窓の短いほうの辺に合わせて従来どおり縮む。16:9 ちょうどなら 1920×1080 のまま。
+         キャンバスの大きさは整数に丸めるので、等比で合わせた後に 1 単位に満たない端数（画面上で 1〜2 画素まで）が片方の辺に残る事がある。
+         外側の Grid（CanvasHost）はキャンバスと同じ WindowBrush で塗り、その端数が別の色の線として見えないようにする。
+         ウィンドウが縦横比の上限・下限（RootCanvasSizing）を超えた時の残りも同じ色になる。スクロールは発生させない。
+         大きさの更新は外側の Grid（CanvasHost）の実寸の変化で行う（MainWindow.xaml.cs の FitRootCanvas）。 -->
     <WindowChrome.WindowChrome>
         <!-- CaptionHeight=0: タイトルバーはキャンバス内にあり縮小率で実高が変わるため、
              物理座標で効く OS のキャプション判定は使わず、ドラッグを自前で処理する。 -->
@@ -29,18 +34,52 @@
                 <!-- ダークテーマは MainWindow だけに適用する。Application.Resources へ入れると
                      実機1台画面・起動モード選択画面の既存配色まで巻き込むため。 -->
                 <ResourceDictionary Source="Themes/Controls.xaml" />
+                <!-- The cells of the three crops of the seam, shared with the seam review window (#446). -->
+                <ResourceDictionary Source="Themes/SeamCrops.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+            <DataTemplate x:Key="WpdCaptureRowTemplate">
+                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2,0,2"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+            </DataTemplate>
+            <!-- カメラの設定の表の 1 マス。文・並び・今の番号はカメラ用プログラムの物をそのまま出す。
+                 読むだけの行は値、選べる行はドロップダウン。選べない行（今の値・読めない値）は選択できない。 -->
+            <DataTemplate x:Key="WpdSettingsCellTemplate">
+                <StackPanel Margin="0,2,8,2">
+                    <TextBlock Text="{Binding Value}" TextWrapping="Wrap"
+                               Visibility="{Binding IsReadOnly, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <ComboBox ItemsSource="{Binding Entries}" DisplayMemberPath="Label"
+                              SelectedIndex="{Binding SelectedIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              IsEnabled="{Binding PickEnabled}"
+                              Visibility="{Binding IsPickShown, Converter={StaticResource BoolToVisibilityConverter}}"
+                              AutomationProperties.Name="{Binding AutomationName}">
+                        <ComboBox.ItemContainerStyle>
+                            <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+                                <Setter Property="IsEnabled" Value="{Binding Pickable}" />
+                                <Style.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ComboBox.ItemContainerStyle>
+                    </ComboBox>
+                    <TextBlock Text="{Binding Note}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                               Visibility="{Binding HasNote, Converter={StaticResource BoolToVisibilityConverter}}" />
+                </StackPanel>
+            </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
         </ResourceDictionary>
     </Window.Resources>
 
 
-    <Grid Background="{StaticResource DesktopBrush}">
+    <Grid x:Name="CanvasHost" Background="{StaticResource WindowBrush}" SizeChanged="CanvasHost_SizeChanged">
         <Viewbox Stretch="Uniform">
-            <Grid x:Name="RootCanvas" Width="1920" Height="1080" Background="{StaticResource WindowBrush}">
+            <!-- Width/Height はまだ大きさが分からない間の基準値。CanvasHost の実寸が決まるたびに FitRootCanvas が入れ直す。 -->
+            <Grid x:Name="RootCanvas" Width="1920" Height="1080" Background="{StaticResource WindowBrush}"
+                  TextElement.Foreground="{StaticResource TextPrimaryBrush}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="40" />
                     <RowDefinition Height="30" />
@@ -80,6 +119,18 @@
                                            Foreground="{StaticResource AccentBrightBrush}" VerticalAlignment="Center"
                                            AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                             </StackPanel>
+                        </Border>
+
+                        <!-- 校正の札。カメラ用プログラムが札の文を出した時だけ出す（文はカメラ用プログラムのもの）。 -->
+                        <Border x:Name="CalibrationChip" DockPanel.Dock="Left" Margin="8,0,0,0" Height="22" Padding="9,0"
+                                VerticalAlignment="Center"
+                                Background="{StaticResource CautionBadgeBrush}" BorderBrush="{StaticResource CautionBorderBrush}"
+                                BorderThickness="1"
+                                Visibility="{Binding HasCalibrationChip, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <TextBlock Text="{Binding CalibrationChipText}" VerticalAlignment="Center"
+                                       FontSize="{StaticResource FontSizeCompact}" FontWeight="Bold"
+                                       Foreground="{StaticResource CautionBrush}"
+                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                         </Border>
 
                         <!-- 実行環境と検証範囲は常時見えていなければならない。畳まない・隠さない。 -->
@@ -220,6 +271,15 @@
                                 <Separator />
                                 <MenuItem Header="傾き読み値の表示" IsCheckable="True" IsChecked="{Binding IsTiltReadingVisible, Mode=TwoWay}"
                                           AutomationProperties.Name="表示 傾き読み値の表示切替" />
+                            </MenuItem>
+                            <MenuItem Header="表示(_V)" AutomationProperties.Name="表示メニュー"
+                                      Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <MenuItem x:Name="WpdCaptureStage_SeamMenu" Header="継ぎ目の線" IsCheckable="True"
+                                          IsEnabled="{Binding WpdCaptureStage.CanShowSeamLine, FallbackValue=False}"
+                                          IsChecked="{Binding WpdCaptureStage.IsSeamLineSelected, Mode=TwoWay}"
+                                          ToolTip="{Binding WpdCaptureStage.SeamLineDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                          AutomationProperties.HelpText="{Binding WpdCaptureStage.SeamLineDisabledReason}"
+                                          AutomationProperties.Name="表示 継ぎ目の線表示切替" />
                             </MenuItem>
                             <MenuItem Header="ツール(_T)" AutomationProperties.Name="ツールメニュー 設置校正 再合成別job 保存診断"
                                       Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -1269,6 +1329,314 @@
                                             </Grid>
                                         </Grid>
 
+                                        <Grid Background="{StaticResource StageBrush}" Panel.ZIndex="1"
+                                              Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <Grid Margin="16" DataContext="{Binding WpdCaptureStage}">
+                                                <Grid Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="*" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="176" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <ListBox Grid.ColumnSpan="2" Margin="0,0,0,8" HorizontalAlignment="Left"
+                                                             Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
+                                                             DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
+                                                             AutomationProperties.Name="表示の切り替え" />
+                                                    <Viewbox Grid.Row="1" Stretch="Uniform"
+                                                             Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <!-- つないだ映像の上で両台のAF枠を動かす（#442）: 格子の中の座標がつないだ映像のJPEGの画素なので、窓の大きさ・DPI・拡大率に左右されない。
+                                                             枠は見せるだけで、クリックを受けるのは格子の1か所（1回のクリック＝枠の移動。AFは Ctrl+F）。 -->
+                                                        <Grid Width="{Binding LivePictureWidth}" Height="{Binding LivePictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                              AutomationProperties.AutomationId="WpdJoinedPicture" AutomationProperties.HelpText="{Binding JoinedAfClickReasonText}"
+                                                              controls:WpdPictureMagnifier.IsEnabled="True"
+                                                              MouseLeftButtonDown="OnWpdJoinedPictureMouseLeftButtonDown">
+                                                            <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Fill"
+                                                                   AutomationProperties.Name="つないだ映像" />
+                                                            <Line x:Name="WpdCaptureStage_SeamLine" IsHitTestVisible="False" Stroke="#FF00FF" StrokeThickness="1"
+                                                                  X1="{Binding SeamLineCenter}" X2="{Binding SeamLineCenter}"
+                                                                  Y1="0" Y2="{Binding LivePictureHeight}"
+                                                                  Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Canvas IsHitTestVisible="False">
+                                                                <Rectangle Stroke="{Binding JoinedAfReported1Stroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="{Binding JoinedAfReported1Name}" AutomationProperties.HelpText="{Binding JoinedAfReported1HelpText}"
+                                                                           Canvas.Left="{Binding JoinedAfReported1.Left}" Canvas.Top="{Binding JoinedAfReported1.Top}"
+                                                                           Width="{Binding JoinedAfReported1.Width}" Height="{Binding JoinedAfReported1.Height}"
+                                                                           Visibility="{Binding IsJoinedAfReported1Visible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Rectangle Stroke="{Binding JoinedAfReported2Stroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="{Binding JoinedAfReported2Name}" AutomationProperties.HelpText="{Binding JoinedAfReported2HelpText}"
+                                                                           Canvas.Left="{Binding JoinedAfReported2.Left}" Canvas.Top="{Binding JoinedAfReported2.Top}"
+                                                                           Width="{Binding JoinedAfReported2.Width}" Height="{Binding JoinedAfReported2.Height}"
+                                                                           Visibility="{Binding IsJoinedAfReported2Visible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Rectangle Stroke="#FFFFFF" StrokeThickness="2" StrokeDashArray="3 3" IsHitTestVisible="False"
+                                                                           AutomationProperties.Name="クリックした位置の枠（白の点線）"
+                                                                           Canvas.Left="{Binding JoinedAfRequested.Left}" Canvas.Top="{Binding JoinedAfRequested.Top}"
+                                                                           Width="{Binding JoinedAfRequested.Width}" Height="{Binding JoinedAfRequested.Height}"
+                                                                           Visibility="{Binding IsJoinedAfRequestedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            </Canvas>
+                                                        </Grid>
+                                                    </Viewbox>
+                                                    <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
+                                                                  Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
+                                                                        AutomationProperties.Name="{Binding AccessibleName}">
+                                                                    <DockPanel>
+                                                                        <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
+                                                                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
+                                                                        <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。
+                                                                             押せるかどうかと押せない理由は画面が決める1か所から来る（今は［撮影］と同じ capture.allowed）。理由はツールチップと読み上げに出す。 -->
+                                                                        <Button DockPanel.Dock="Bottom" Margin="0,4,0,0" Content="{Binding OneCameraButtonText}"
+                                                                                Visibility="{Binding IsOneCameraButtonVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                                CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdCaptureOne"
+                                                                                Command="{Binding DataContext.OneCameraCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                ToolTip="{Binding OneCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding OneCameraReason}" />
+                                                                        <!-- AF枠の移動: 行・状態・押せない理由はカメラ用プログラムの文をそのまま出す。AF枠の移動を持たないカメラ用プログラムでは出ない。 -->
+                                                                        <StackPanel DockPanel.Dock="Bottom">
+                                                                            <TextBlock Text="{Binding AfStatusText}" TextWrapping="Wrap"
+                                                                                       Visibility="{Binding IsAfStatusVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <TextBlock Text="{Binding AfLineText}" TextWrapping="Wrap"
+                                                                                       Visibility="{Binding IsAfLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <TextBlock Text="{Binding AfClickReasonText}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                                       Visibility="{Binding IsAfClickReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                        </StackPanel>
+                                                                        <Grid>
+                                                                            <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                                       TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <Image Source="{Binding Image}" Stretch="Uniform"
+                                                                                  controls:WpdPictureMagnifier.IsEnabled="True"
+                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
+                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
+                                                                            <Viewbox Stretch="Uniform"
+                                                                                    Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                                <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                                                      AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
+                                                                                      controls:WpdPictureMagnifier.IsEnabled="True"
+                                                                                      MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
+                                                                                    <Image Source="{Binding Image}" Stretch="Fill" />
+                                                                                    <Canvas IsHitTestVisible="False">
+                                                                                        <Rectangle Stroke="{Binding AfReportedStroke}" StrokeThickness="2" IsHitTestVisible="False"
+                                                                                                  AutomationProperties.Name="{Binding AfReportedName}" AutomationProperties.HelpText="{Binding AfReportedHelpText}"
+                                                                                                  Canvas.Left="{Binding AfReported.Left}" Canvas.Top="{Binding AfReported.Top}"
+                                                                                                  Width="{Binding AfReported.Width}" Height="{Binding AfReported.Height}"
+                                                                                                  Visibility="{Binding IsAfReportedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                        <Rectangle Stroke="#FFFFFF" StrokeThickness="2" StrokeDashArray="3 3" IsHitTestVisible="False"
+                                                                                                  AutomationProperties.Name="クリックした位置の枠（白の点線）"
+                                                                                                  Canvas.Left="{Binding AfRequested.Left}" Canvas.Top="{Binding AfRequested.Top}"
+                                                                                                  Width="{Binding AfRequested.Width}" Height="{Binding AfRequested.Height}"
+                                                                                                  Visibility="{Binding IsAfRequestedVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                    </Canvas>
+                                                                                </Grid>
+                                                                            </Viewbox>
+                                                                        </Grid>
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <!-- 映像の横の列は「水平」だけ。位置合わせと AF の案内は右カラムの位置合わせのカードにある（Issue #452）。 -->
+                                                    <ScrollViewer x:Name="WpdCaptureStage_LevelColumn" Grid.Row="1" Grid.Column="1" Margin="8,0,0,0" VerticalScrollBarVisibility="Auto">
+                                                        <StackPanel>
+                                                            <TextBlock Text="水平" Style="{StaticResource SectionTitleStyle}" />
+                                                            <ItemsControl ItemsSource="{Binding LevelRows}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <StackPanel Margin="0,4,0,0">
+                                                                            <TextBlock Text="{Binding Position}" FontWeight="Bold" />
+                                                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                                                                            <!-- 写真から測った傾き: 文はカメラ用プログラムの2行をそのまま写し、図は形（点・矢印の8方向・古い・状態）をそのまま描く。表示だけ。
+                                                                                 列が細いので、図は文の右ではなく下に置く。 -->
+                                                                            <ItemsControl Margin="0,2,0,0" ItemsSource="{Binding PhotoTilt.Text}">
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" /></DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                            <!-- 状態 none の時は取り決めで文が空なので、画面の固定の文で行を空のまま残さない。 -->
+                                                                            <StackPanel>
+                                                                                <StackPanel.Style>
+                                                                                    <Style TargetType="StackPanel">
+                                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                                        <Style.Triggers>
+                                                                                            <DataTrigger Binding="{Binding PhotoTilt.State}" Value="None">
+                                                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                                            </DataTrigger>
+                                                                                        </Style.Triggers>
+                                                                                    </Style>
+                                                                                </StackPanel.Style>
+                                                                                <TextBlock Text="傾き: まだ出していません" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                                <TextBlock Text="撮影の後に、写真から測ってここに出します。" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
+                                                                            </StackPanel>
+                                                                            <controls:PhotoTiltFigureView Width="64" Height="64" Margin="0,4,0,0" HorizontalAlignment="Left"
+                                                                                                          Tilt="{Binding PhotoTilt}"
+                                                                                                          MarkBrush="{StaticResource TextPrimaryBrush}"
+                                                                                                          MutedBrush="{StaticResource TextMutedBrush}"
+                                                                                                          RingBrush="{StaticResource TextDisabledBrush}"
+                                                                                                          CautionBrush="{StaticResource CautionBrush}" />
+                                                                        </StackPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </ScrollViewer>
+                                                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
+                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                    </StackPanel>
+                                                    <!-- ライブの映像の拡大の吹き出し: 映像にマウスを乗せると、カーソルの近くにその部分を映像の画素の4倍で出す（表示だけ）。
+                                                         中身は WpdPictureMagnifier が決める。クリックは取らず、枠と描画だけの要素なので読み上げの木にも出ない。最後の子なので他の欄の上に重なる。 -->
+                                                    <Canvas Grid.RowSpan="3" Grid.ColumnSpan="2" IsHitTestVisible="False">
+                                                        <Border x:Name="WpdPictureMagnifierCallout" Width="236" Height="236" Visibility="Collapsed"
+                                                                IsHitTestVisible="False"
+                                                                Background="{StaticResource StageBrush}"
+                                                                BorderBrush="{StaticResource AccentBrightBrush}" BorderThickness="1"
+                                                                Effect="{StaticResource LoupeShadow}">
+                                                            <Rectangle IsHitTestVisible="False" />
+                                                        </Border>
+                                                    </Canvas>
+                                                </Grid>
+                                                <Grid Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="*" />
+                                                    </Grid.RowDefinitions>
+                                                    <TextBlock Text="撮影結果" Style="{StaticResource SectionTitleStyle}" />
+                                                    <Image x:Name="WpdCaptureStage_ResultImage" Grid.Row="1" Margin="0,8,0,0"
+                                                           Source="{Binding ResultImage}" Stretch="Uniform" AutomationProperties.Name="撮影結果の合成画像"
+                                                           Visibility="{Binding IsCompositeResultImageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- 片台の撮影の結果: 合成は無く、保存できた時だけ、確かめた元の1枚を出す。 -->
+                                                    <Image x:Name="WpdCaptureStage_OneCameraImage" Grid.Row="1" Margin="0,8,0,0"
+                                                           Source="{Binding OneCameraResultImage}" Stretch="Uniform" AutomationProperties.Name="{Binding OneCameraImageName}"
+                                                           Visibility="{Binding IsOneCameraImageVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- While the hand adjustment is open, the top, middle and bottom of the seam take the place of the whole picture
+                                                         (#446): the saved composite's own crops, or the Agent's preview of them, changed three at once. The cells are
+                                                         the seam review window's (Themes/SeamCrops.xaml), at native size and only made smaller when they do not fit.
+                                                         The sentences above them are the Agent's, as they came. -->
+                                                    <DockPanel x:Name="WpdCaptureStage_ResultSeamCrops" Grid.Row="1" Margin="0,8,0,0"
+                                                               Visibility="{Binding IsResultSeamCropsShown, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <ItemsControl x:Name="WpdCaptureStage_ResultPreviewRows" DockPanel.Dock="Top" Margin="0,0,0,6"
+                                                                      ItemsSource="{Binding ResultPreviewRows}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <Viewbox Stretch="Uniform" StretchDirection="DownOnly"
+                                                                 HorizontalAlignment="Left" VerticalAlignment="Top">
+                                                            <ItemsControl x:Name="WpdCaptureStage_ResultSeamCropCells" ItemsSource="{Binding ResultSeamCrops}"
+                                                                          TextElement.Foreground="{StaticResource TextPrimaryBrush}"
+                                                                          ItemsPanel="{StaticResource SeamCropRowPanel}"
+                                                                          ItemTemplate="{StaticResource SeamCropCellTemplate}" />
+                                                        </Viewbox>
+                                                    </DockPanel>
+                                                </Grid>
+                                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                                              Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="設置・校正" Style="{StaticResource SectionTitleStyle}" />
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding SettingsRows}"
+                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding RecordingDestinationPreparationRows}"
+                                                                      Visibility="{Binding ShowRecordingDestinationPreparation, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Grid Margin="0,2,0,2">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                            <ColumnDefinition Width="*" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <TextBlock Text="{Binding Alias}" Margin="0,0,8,0"
+                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                        <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap"
+                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                    </Grid>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <!-- ==================== カメラの設定（Issue #416） ====================
+                                                             書き込みはカメラ用プログラムの中だけ。ここは、カメラ用プログラムが返した表・文・確認をそのまま
+                                                             出し、押した事（台・項目・並びの何番目か・見ていた番号）を送るだけ。値は送らない。
+                                                             上の承認の行（撮影の前の確かめの 11 項目）とは別の表で、まとめない。 -->
+                                                        <StackPanel x:Name="WpdCaptureStage_CameraSettings" Margin="0,16,0,0"
+                                                                    DataContext="{Binding SettingsPanel}"
+                                                                    Visibility="{Binding IsAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <StackPanel Visibility="{Binding IsPanelOpen, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        AutomationProperties.Name="{Binding PanelTitle}">
+                                                                <TextBlock Text="{Binding PanelTitle}" Style="{StaticResource SectionTitleStyle}" />
+                                                                <Grid Margin="0,8,0,4">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="150" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="44" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="170" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Headers[0]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Headers[1]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="2" Text="{Binding Headers[2]}" FontWeight="Bold" HorizontalAlignment="Center" />
+                                                                    <TextBlock Grid.Column="3" Text="{Binding Headers[3]}" FontWeight="Bold" />
+                                                                    <TextBlock Grid.Column="4" Text="{Binding Headers[4]}" FontWeight="Bold" />
+                                                                </Grid>
+                                                                <ItemsControl ItemsSource="{Binding Rows}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <Grid Margin="0,4,0,4">
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="150" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="44" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="170" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,4,8,0" />
+                                                                                <ContentControl Grid.Column="1" Content="{Binding LeftCell}"
+                                                                                                ContentTemplate="{StaticResource WpdSettingsCellTemplate}"
+                                                                                                IsTabStop="False" />
+                                                                                <TextBlock Grid.Column="2" Text="{Binding Difference}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                                                                <ContentControl Grid.Column="3" Content="{Binding RightCell}"
+                                                                                                ContentTemplate="{StaticResource WpdSettingsCellTemplate}"
+                                                                                                IsTabStop="False" />
+                                                                                <Button Grid.Column="4" Content="{Binding SameAsALabel}"
+                                                                                        Command="{Binding SameAsACommand}" VerticalAlignment="Top"
+                                                                                        AutomationProperties.Name="{Binding SameAsAAutomationName}"
+                                                                                        Visibility="{Binding HasSameAsA, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </Grid>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                                <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                                            </StackPanel>
+                                                            <!-- 確認と結果の行。確認の全部の行が一度は見えるまで［書き込む（1回だけ）］は押せない（右の列）。 -->
+                                                            <StackPanel x:Name="WpdCaptureStage_CameraSettingsView" Margin="0,12,0,0"
+                                                                        Visibility="{Binding HasView, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        controls:ViewportCoverage.Watch="True"
+                                                                        controls:ViewportCoverage.Key="{Binding ViewSerial}"
+                                                                        controls:ViewportCoverage.Seen="{Binding ConfirmationSeen, Mode=OneWayToSource}">
+                                                                <TextBlock Text="{Binding ViewTitle}" Style="{StaticResource SectionTitleStyle}" />
+                                                                <ItemsControl ItemsSource="{Binding ViewLines}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2" />
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </ScrollViewer>
+                                            </Grid>
+                                        </Grid>
+
                                         <!-- ==================== 二台のライブ表示（Issue #291） ==================== -->
                                         <!-- 実機の二台構成だけ。CAM-A を左、CAM-B を右に固定し、選んだ側を Live、反対側を最終 frame の
                                              静止画にする。Live かどうかは、文字（Live／静止画）・枠の線種（実線／破線）・位置の
@@ -1696,11 +2064,29 @@
                                 <Border Grid.Row="0" Padding="12,10,12,12"
                                         BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
                                         AutomationProperties.Name="フォーカスパネル AF実行 MFステップ ピーキング 固定状態チップ 撮影系操作">
+                                    <!-- 2台の道では枠ごと出さない（AFは映像の下の案内のとおり Ctrl+F）。 -->
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
                                     <StackPanel>
                                         <DockPanel LastChildFill="False">
                                             <TextBlock DockPanel.Dock="Left" Text="フォーカス" Style="{StaticResource SectionTitleStyle}" />
-                                            <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center"
-                                                       Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap">
+                                            <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" TextWrapping="NoWrap">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
                                                 <Run Text="対象: " /><Run Text="{Binding FocusPanelCameraAlias, Mode=OneWay}" />
                                             </TextBlock>
                                         </DockPanel>
@@ -1810,7 +2196,17 @@
                                     <TextBlock Grid.Row="0" Text="撮影" Style="{StaticResource SectionTitleStyle}" />
 
                                     <!-- 設置判定カード -->
-                                    <Border Grid.Row="1" Margin="0,8,0,0" Style="{StaticResource CardStyle}">
+                                    <Border Grid.Row="1" Margin="0,8,0,0">
+                                        <!-- 2台の道の撮影の画面では、設置の判定をしていない（札が「まだしていません」のまま動かない）ので、カードごと出さない。位置合わせのカードが同じ行に出る。 -->
+                                        <Border.Style>
+                                            <Style TargetType="Border" BasedOn="{StaticResource CardStyle}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
                                         <StackPanel>
                                             <DockPanel LastChildFill="False">
                                                 <TextBlock DockPanel.Dock="Left" Text="設置判定" VerticalAlignment="Center"
@@ -1845,17 +2241,30 @@
                                                     </TextBlock>
                                                 </Border>
                                             </DockPanel>
-                                            <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
-                                            <DockPanel LastChildFill="False">
-                                                <TextBlock DockPanel.Dock="Left" Text="予定する自動補正" VerticalAlignment="Center"
-                                                           Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding CorrectionText}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                                       FontSize="{StaticResource FontSizeBody}" />
-                                            <TextBlock Text="{Binding PhysicalAdjustmentText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                                       FontSize="{StaticResource FontSizeBody}"
-                                                       Foreground="{StaticResource CautionBrush}"
-                                                       AutomationProperties.Name="必要な物理調整" />
+                                            <!-- 予定する自動補正・必要な物理調整: 設置の判定の結果を出す所。2台の道（撮影の段）ではその判定をしておらず、
+                                                 すぐ下に［自動で合わせる］と「手で直す」があるので、この3行は出さない（所有者 2026-12-10）。 -->
+                                            <StackPanel x:Name="SetupPlannedCorrectionRows">
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
+                                                <DockPanel LastChildFill="False">
+                                                    <TextBlock DockPanel.Dock="Left" Text="予定する自動補正" VerticalAlignment="Center"
+                                                               Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding CorrectionText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                           FontSize="{StaticResource FontSizeBody}" />
+                                                <TextBlock Text="{Binding PhysicalAdjustmentText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                           FontSize="{StaticResource FontSizeBody}"
+                                                           Foreground="{StaticResource CautionBrush}"
+                                                           AutomationProperties.Name="必要な物理調整" />
+                                            </StackPanel>
                                             <!-- 自動で合わせる・手で直す: 押せる判定は OperatorActionAvailability の 1 か所。押せない間は理由を出す。 -->
                                             <Border Height="1" Margin="0,10" Background="{StaticResource BorderBrush}" />
                                             <StackPanel x:Name="IntegrationSlot_AutoAdjust"
@@ -1923,41 +2332,320 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- 位置合わせ（Issue #452）: 2 台の道の撮影の準備の画面だけ。映像の横にあった［自動調整］・選び・矢印・AF の案内を、水準器を除いてここへ移した。
+                                         外側の要素で IsWpdCaptureStageVisible を見て、内側の要素で WpdCaptureStage を DataContext にする。同じ要素に両方を書くと、
+                                         WpdCaptureStage が null の道では Visibility のバインドが外れて「見える」になる。操作の欄の DataTemplate の外に置く（試験が FindName で探す）。
+                                         設置判定のカードは、この画面では隠れているので、同じ行に重ねて置く。 -->
+                                    <Grid x:Name="WpdCaptureStage_PositionHost" Grid.Row="1"
+                                          Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                        <Grid DataContext="{Binding WpdCaptureStage}">
+                                            <Border x:Name="WpdCaptureStage_PositionCard" Style="{StaticResource CardStyle}" Margin="0,8,0,0"
+                                                    Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                <StackPanel>
+                                                    <TextBlock Text="位置合わせ" Style="{StaticResource SectionTitleStyle}" />
+                                                    <!-- 自動調整: 1 回押すと 1 回だけ送る。進み具合と結果は帯の行（カメラ用プログラムの文）。
+                                                         押せない間はボタンを隠さず、理由を下とツールチップと読み上げに出す。
+                                                         キーボードの順は「位置合わせ」の題の直下が先頭なので、ボタンを題の次の子に置く。 -->
+                                                    <Button x:Name="WpdCaptureStage_AutoAdjust" Margin="0,6,0,0" Content="自動調整"
+                                                            Command="{Binding AutoAdjustCommand}" AutomationProperties.AutomationId="WpdAutoAdjust"
+                                                            ToolTip="{Binding AutoAdjustReason}" ToolTipService.ShowOnDisabled="True"
+                                                            AutomationProperties.HelpText="{Binding AutoAdjustReason}" />
+                                                    <TextBlock x:Name="WpdCaptureStage_AutoAdjustReason" Margin="0,4,0,0" Text="{Binding AutoAdjustReason}"
+                                                               TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                               Visibility="{Binding HasAutoAdjustReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- 動かす映像と刻みの選び: 項目の文はカメラ用プログラムの文。見出しは付けず、ツールチップと読み上げの名前で言う。 -->
+                                                    <Grid x:Name="WpdCaptureStage_PositionChoices" Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="8" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <ComboBox Grid.Column="0" ItemsSource="{Binding MovableCameras}" DisplayMemberPath="Text"
+                                                                  SelectedValuePath="Alias" SelectedValue="{Binding MovableAlias, Mode=TwoWay}"
+                                                                  ToolTip="動かす映像" AutomationProperties.Name="動かす映像" />
+                                                        <ComboBox Grid.Column="2" ItemsSource="{Binding StepSizes}" DisplayMemberPath="Text"
+                                                                  SelectedValuePath="Size" SelectedValue="{Binding StepSize, Mode=TwoWay}"
+                                                                  ToolTip="刻み" AutomationProperties.Name="刻み" />
+                                                    </Grid>
+                                                    <!-- 手で動かす: 矢印は記号だけ。向きの言葉はツールチップと読み上げの名前に残す。押せない理由は HelpText と、下の文。
+                                                         十字（3×3、真ん中は空き）。Tab の順は見たままの読みの順（↺ ↑ ↻ ← → ↓）なので、子はその順に書く。 -->
+                                                    <Grid Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid x:Name="WpdCaptureStage_PositionCross" HorizontalAlignment="Left">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                                <RowDefinition Height="Auto" />
+                                                            </Grid.RowDefinitions>
+                                                            <Button Grid.Row="0" Grid.Column="0" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="↺" Command="{Binding StepCommand}" CommandParameter="RotateCcw"
+                                                                    ToolTip="左に回す" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="左に回す" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <Button Grid.Row="0" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="↑" Command="{Binding StepCommand}" CommandParameter="Up"
+                                                                    ToolTip="上へ" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="上へ" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <Button Grid.Row="0" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="↻" Command="{Binding StepCommand}" CommandParameter="RotateCw"
+                                                                    ToolTip="右に回す" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="右に回す" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <Button Grid.Row="1" Grid.Column="0" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="←" Command="{Binding StepCommand}" CommandParameter="Left"
+                                                                    ToolTip="左へ" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="左へ" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <Button Grid.Row="1" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="→" Command="{Binding StepCommand}" CommandParameter="Right"
+                                                                    ToolTip="右へ" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="右へ" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <Button Grid.Row="2" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                    Content="↓" Command="{Binding StepCommand}" CommandParameter="Down"
+                                                                    ToolTip="下へ" ToolTipService.ShowOnDisabled="True"
+                                                                    AutomationProperties.Name="下へ" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                        </Grid>
+                                                        <Button Grid.Column="1" Margin="8,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Center" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
+                                                                Visibility="{Binding ShowReturnToAutomatic, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    </Grid>
+                                                    <!-- 手で動かせない理由（押せない時だけ）。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_StepReason" Margin="0,2,0,0" Text="{Binding StepReason}" TextWrapping="Wrap"
+                                                               Style="{StaticResource MutedTextStyle}"
+                                                               Visibility="{Binding HasStepReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- AF: 案内の1行（Ctrl+F）と、カメラごとのAFの文。文はカメラ用プログラムの文をそのまま、別名を付けて出す。
+                                                         出す文が1つも無い時は、区切りの線ごと出さない。 -->
+                                                    <StackPanel x:Name="WpdCaptureStage_AfBlock"
+                                                                Visibility="{Binding HasAfSection, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <Border Height="1" Margin="0,8" Background="{StaticResource BorderBrush}" />
+                                                        <TextBlock x:Name="WpdCaptureStage_FocusGuide" Text="{Binding FocusGuide}" Style="{StaticResource MutedTextStyle}"
+                                                                   Visibility="{Binding IsFocusGuideVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <ItemsControl x:Name="WpdCaptureStage_FocusLines" ItemsSource="{Binding FocusLines}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <!-- AF枠はカメラごとの映像の上でだけ動かせる。つないだ映像の時は、カメラ用プログラムの案内の文をそのまま出す。 -->
+                                                        <TextBlock x:Name="WpdCaptureStage_MergedAfHint" Margin="0,2,0,0" Text="{Binding MergedAfHint}" TextWrapping="Wrap"
+                                                                   Style="{StaticResource MutedTextStyle}"
+                                                                   Visibility="{Binding IsMergedAfHintVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <!-- つないだ映像のAF枠: 文はカメラ用プログラムの答えの文をそのまま出す。持たないカメラ用プログラムでは空で、何も出ない。 -->
+                                                        <ItemsControl ItemsSource="{Binding JoinedAfLines}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,0" Style="{StaticResource MutedTextStyle}" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <ItemsControl ItemsSource="{Binding JoinedAfCameraRows}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <StackPanel Margin="0,2,0,0">
+                                                                        <TextBlock TextWrapping="Wrap">
+                                                                            <Run Text="{Binding Alias, Mode=OneWay}" FontWeight="Bold" /><Run Text=" " /><Run Text="{Binding Line, Mode=OneWay}" />
+                                                                        </TextBlock>
+                                                                        <TextBlock Text="{Binding Reason}" TextWrapping="Wrap">
+                                                                            <TextBlock.Style>
+                                                                                <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                                                    <Style.Triggers>
+                                                                                        <DataTrigger Binding="{Binding Reason}" Value="">
+                                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                                        </DataTrigger>
+                                                                                    </Style.Triggers>
+                                                                                </Style>
+                                                                            </TextBlock.Style>
+                                                                        </TextBlock>
+                                                                    </StackPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
+                                    </Grid>
                                     <!-- 運用カメラと保存先 -->
                                     <Border Grid.Row="2" Margin="0,10,0,0" Style="{StaticResource CardStyle}">
                                         <StackPanel>
-                                            <DockPanel LastChildFill="False">
-                                                <TextBlock DockPanel.Dock="Left" Text="{Binding CameraSelectionLabel}" VerticalAlignment="Center"
-                                                           Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
-                                                <ListBox DockPanel.Dock="Right" Style="{StaticResource MonoSegmentListStyle}"
-                                                         ItemsSource="{Binding CameraAliases}" SelectedItem="{Binding SelectedCamera}"
-                                                         IsEnabled="{Binding CanSelectCamera}"
-                                                         AutomationProperties.Name="運用対象カメラの選択" />
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding OperatingModeDescription}" Margin="0,8,0,0"
-                                                       FontSize="{StaticResource FontSizeCompact}"
-                                                       Style="{StaticResource MutedTextStyle}"
-                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
-                                            <TextBlock Text="{Binding OutputDirectoryLabel}" Margin="0,10,0,0"
-                                                       Style="{StaticResource MutedTextStyle}"
-                                                       FontSize="{StaticResource FontSizeCompact}" />
-                                            <DockPanel Margin="0,4,0,0">
-                                                <Button DockPanel.Dock="Right" Content="選択…" Margin="8,0,0,0" Padding="12,4"
-                                                        Click="ChooseExportDirectory_Click"
-                                                        IsEnabled="{Binding CanChangeExportDirectory}"
-                                                        Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                        AutomationProperties.Name="選択 操作者が選ぶ保存先フォルダ このPC内のみ フォルダ選択ダイアログを開く" />
-                                                <Border Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
-                                                        BorderThickness="1" Padding="7,5">
-                                                    <TextBlock Text="{Binding OutputDirectory}" TextTrimming="CharacterEllipsis"
-                                                               TextWrapping="NoWrap" ToolTip="{Binding OutputDirectory}"
-                                                               VerticalAlignment="Center"
-                                                               FontFamily="{StaticResource MonoFontFamily}"
-                                                               FontSize="{StaticResource FontSizeCompact}"
-                                                               Foreground="{StaticResource TextSecondaryBrush}"
-                                                               AutomationProperties.Name="{Binding OutputDirectory, StringFormat='現在の保存先 {0}'}" />
-                                                </Border>
-                                            </DockPanel>
+                                            <!-- 2台の道の撮影の画面では、札「ライブ表示（2 台同時）」・選び・説明の1文を出さない（選びは押せず、命名ルールのカードの札と食い違うため）。ほかの道は今のまま。 -->
+                                            <StackPanel>
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <DockPanel LastChildFill="False">
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding CameraSelectionLabel}" VerticalAlignment="Center"
+                                                               Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" />
+                                                    <ListBox DockPanel.Dock="Right" Style="{StaticResource MonoSegmentListStyle}"
+                                                             ItemsSource="{Binding CameraAliases}" SelectedItem="{Binding SelectedCamera}"
+                                                             IsEnabled="{Binding CanSelectCamera}"
+                                                             AutomationProperties.Name="運用対象カメラの選択" />
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding OperatingModeDescription}" Margin="0,8,0,0"
+                                                           FontSize="{StaticResource FontSizeCompact}"
+                                                           Style="{StaticResource MutedTextStyle}"
+                                                           AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                            </StackPanel>
+                                            <!-- 2 台の道の撮影画面では、保存の行のかわりに命名ルールのカードを置く。 -->
+                                            <StackPanel>
+                                                <StackPanel.Style>
+                                                    <Style TargetType="StackPanel">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </StackPanel.Style>
+                                                <TextBlock Text="{Binding OutputDirectoryLabel}" Margin="0,10,0,0"
+                                                           Style="{StaticResource MutedTextStyle}"
+                                                           FontSize="{StaticResource FontSizeCompact}" />
+                                                <DockPanel Margin="0,4,0,0">
+                                                    <Button DockPanel.Dock="Right" Content="選択…" Margin="8,0,0,0" Padding="12,4"
+                                                            Click="ChooseExportDirectory_Click"
+                                                            IsEnabled="{Binding CanChangeExportDirectory}"
+                                                            Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                            AutomationProperties.Name="選択 操作者が選ぶ保存先フォルダ このPC内のみ フォルダ選択ダイアログを開く" />
+                                                    <Border Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
+                                                            BorderThickness="1" Padding="7,5">
+                                                        <TextBlock Text="{Binding OutputDirectory}" TextTrimming="CharacterEllipsis"
+                                                                   TextWrapping="NoWrap" ToolTip="{Binding OutputDirectory}"
+                                                                   VerticalAlignment="Center"
+                                                                   FontFamily="{StaticResource MonoFontFamily}"
+                                                                   FontSize="{StaticResource FontSizeCompact}"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   AutomationProperties.Name="{Binding OutputDirectory, StringFormat='現在の保存先 {0}'}" />
+                                                    </Border>
+                                                </DockPanel>
+                                            </StackPanel>
+
+                                            <!-- 命名ルール: 出力ボタンが書き出すファイル名と保存先。見本は実際に書く名前と同じ関数で作る。 -->
+                                            <StackPanel Margin="0,10,0,0" x:Name="WpdCaptureStage_NamingRule"
+                                                        Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                <StackPanel DataContext="{Binding WpdCaptureStage.ExportNaming}">
+                                                    <DockPanel LastChildFill="False">
+                                                        <TextBlock DockPanel.Dock="Left" Text="命名ルール" VerticalAlignment="Center"
+                                                                   Style="{StaticResource SectionTitleStyle}" />
+                                                        <TextBlock DockPanel.Dock="Right" Text=".jpg" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" />
+                                                    </DockPanel>
+                                                    <Grid Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Grid.Column="0">
+                                                            <TextBox x:Name="WpdCaptureStage_Prefix" Text="{Binding Prefix, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     IsEnabled="{Binding IsEditable}" AutomationProperties.Name="接頭辞" />
+                                                            <TextBlock Text="接頭辞" Margin="8,0,0,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource TextDisabledBrush}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Text, ElementName=WpdCaptureStage_Prefix}" Value="">
+                                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Grid>
+                                                        <TextBlock Grid.Column="1" Text="＋本体＋" Margin="8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}" />
+                                                        <Grid Grid.Column="2">
+                                                            <TextBox x:Name="WpdCaptureStage_Suffix" Text="{Binding Suffix, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     IsEnabled="{Binding IsEditable}" AutomationProperties.Name="接尾辞" />
+                                                            <TextBlock Text="接尾辞" Margin="8,0,0,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource TextDisabledBrush}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedTextStyle}">
+                                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Text, ElementName=WpdCaptureStage_Suffix}" Value="">
+                                                                                <Setter Property="Visibility" Value="Visible" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Grid>
+                                                    </Grid>
+                                                    <ListBox Margin="0,6,0,0" HorizontalAlignment="Left" Style="{StaticResource SegmentListStyle}"
+                                                             ItemsSource="{Binding CoreOptions}" SelectedItem="{Binding SelectedCore, Mode=TwoWay}"
+                                                             IsEnabled="{Binding IsEditable}" AutomationProperties.Name="＋本体＋" />
+                                                    <DockPanel Margin="0,6,0,0" LastChildFill="False"
+                                                               Visibility="{Binding IsSequence, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <TextBlock DockPanel.Dock="Left" Text="桁数" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <Button DockPanel.Dock="Left" Content="−" Margin="8,0,0,0" Padding="0" MinWidth="26"
+                                                                Command="{Binding DigitsDownCommand}" AutomationProperties.Name="桁数 −" />
+                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Digits}" Margin="8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MonoTextStyle}" FontSize="{StaticResource FontSizeBase}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <Button DockPanel.Dock="Left" Content="＋" Padding="0" MinWidth="26"
+                                                                Command="{Binding DigitsUpCommand}" AutomationProperties.Name="桁数 ＋" />
+                                                        <Button DockPanel.Dock="Right" Content="＋" Padding="0" MinWidth="26"
+                                                                Command="{Binding NextNumberUpCommand}" AutomationProperties.Name="次番 ＋" />
+                                                        <TextBox DockPanel.Dock="Right" x:Name="WpdCaptureStage_NextNumber" Margin="8,0" Padding="4,2" MinWidth="44"
+                                                                 VerticalAlignment="Center" TextAlignment="Center"
+                                                                 Text="{Binding NextNumberText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                 MaxLength="{Binding NextNumberMaxLength, Mode=OneWay}" IsEnabled="{Binding IsEditable}"
+                                                                 InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="次番"
+                                                                 PreviewMouseLeftButtonDown="NextNumberBox_PreviewMouseLeftButtonDown"
+                                                                 GotKeyboardFocus="NextNumberBox_GotKeyboardFocus"
+                                                                 LostKeyboardFocus="NextNumberBox_LostKeyboardFocus"
+                                                                 KeyDown="NextNumberBox_KeyDown" DataObject.Pasting="NextNumberBox_Pasting" />
+                                                        <Button DockPanel.Dock="Right" Content="−" Padding="0" MinWidth="26"
+                                                                Command="{Binding NextNumberDownCommand}" AutomationProperties.Name="次番 −" />
+                                                        <TextBlock DockPanel.Dock="Right" Text="次番" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                    </DockPanel>
+                                                    <Border Margin="0,6,0,0" Padding="8,6" Style="{StaticResource AccentRailStyle}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="保存されるファイル名" Style="{StaticResource MutedTextStyle}"
+                                                                       FontSize="{StaticResource FontSizeSmall}" />
+                                                            <TextBlock Text="{Binding Preview}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                                       FontFamily="{StaticResource MonoFontFamily}" FontSize="{StaticResource FontSizeSection}"
+                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                       AutomationProperties.Name="{Binding Preview, StringFormat='保存されるファイル名 {0}'}" />
+                                                            <TextBlock Text="{Binding NameProblem}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                                       FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
+                                                                       Visibility="{Binding HasNameProblem, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <DockPanel Margin="0,6,0,0">
+                                                        <TextBlock DockPanel.Dock="Left" Text="保存先" VerticalAlignment="Center"
+                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                        <Button DockPanel.Dock="Right" Content="変更" Margin="8,0,0,0" Padding="9,0"
+                                                                Command="{Binding ChangeFolderCommand}" AutomationProperties.Name="変更" />
+                                                        <TextBlock Text="{Binding FolderText}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding FolderText}"
+                                                                   FontFamily="{StaticResource MonoFontFamily}" FontSize="{StaticResource FontSizeCompact}"
+                                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                                   AutomationProperties.Name="{Binding FolderText, StringFormat='保存先 {0}'}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding FolderMessage}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
+                                                               Visibility="{Binding HasFolderMessage, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                </StackPanel>
+                                            </StackPanel>
 
                                             <!-- 保存したファイルの控え。自動保存はしないので、ここが増えていれば
                                                  操作者が保存を押したということ。 -->
@@ -1970,27 +2658,38 @@
                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding SavedFileCountText}" VerticalAlignment="Center"
                                                                Style="{StaticResource MonoTextStyle}" />
                                                 </DockPanel>
-                                                <ItemsControl ItemsSource="{Binding SavedFiles}" Margin="0,5,0,0"
-                                                              AutomationProperties.Name="保存したファイルの一覧 保存操作を行ったときだけ増えます">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <Border Margin="0,0,0,2" Padding="8,4" Background="{StaticResource RightColumnBrush}"
-                                                                    BorderBrush="{StaticResource AccentBrush}" BorderThickness="2,0,0,0">
-                                                                <DockPanel>
-                                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Time}" Margin="0,0,8,0"
-                                                                               FontFamily="{StaticResource MonoFontFamily}"
-                                                                               FontSize="{StaticResource FontSizeSmall}"
-                                                                               Foreground="{StaticResource TextMutedBrush}" />
-                                                                    <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis"
-                                                                               TextWrapping="NoWrap" ToolTip="{Binding Path}"
-                                                                               FontFamily="{StaticResource MonoFontFamily}"
-                                                                               FontSize="{StaticResource FontSizeCompact}"
-                                                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                                                </DockPanel>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
+                                                <ScrollViewer x:Name="WpdCaptureStage_SavedFilesScroll" Margin="0,5,0,0" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                    <ScrollViewer.Style>
+                                                        <Style TargetType="ScrollViewer">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                                    <Setter Property="MaxHeight" Value="78" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </ScrollViewer.Style>
+                                                    <ItemsControl ItemsSource="{Binding SavedFiles}"
+                                                                  AutomationProperties.Name="保存したファイルの一覧 保存操作を行ったときだけ増えます">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border Margin="0,0,0,2" Padding="8,4" Background="{StaticResource RightColumnBrush}"
+                                                                        BorderBrush="{StaticResource AccentBrush}" BorderThickness="2,0,0,0">
+                                                                    <DockPanel>
+                                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Time}" Margin="0,0,8,0"
+                                                                                   FontFamily="{StaticResource MonoFontFamily}"
+                                                                                   FontSize="{StaticResource FontSizeSmall}"
+                                                                                   Foreground="{StaticResource TextMutedBrush}" />
+                                                                        <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis"
+                                                                                   TextWrapping="NoWrap" ToolTip="{Binding Path}"
+                                                                                   FontFamily="{StaticResource MonoFontFamily}"
+                                                                                   FontSize="{StaticResource FontSizeCompact}"
+                                                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                                                    </DockPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>
@@ -2005,6 +2704,307 @@
                                     <Border Style="{StaticResource CardStyle}"
                                             AutomationProperties.Name="アクションゾーン 状態駆動 設置判定撮影 自動進捗 結果">
                                         <StackPanel>
+                                            <ContentControl Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                            Content="{Binding WpdCaptureStage}">
+                                                <ContentControl.ContentTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel>
+                                                            <!-- The camera program ended or could not be started (#451): the lifecycle's own sentence and, only
+                                                                 where it can start another one, the button for it. It is the first thing in the scrolled content,
+                                                                 so that it is in view without scrolling whatever else the column holds. -->
+                                                            <Border x:Name="WpdCaptureStage_AgentEndedBand" Margin="0,0,0,6" Padding="8"
+                                                                    BorderBrush="{StaticResource CautionBrush}" BorderThickness="1"
+                                                                    Visibility="{Binding ShowAgentEnded, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <StackPanel>
+                                                                    <TextBlock x:Name="WpdCaptureStage_AgentEndedText" Text="{Binding AgentEndedText}" TextWrapping="Wrap"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Assertive" controls:LiveRegion.Announce="True" />
+                                                                    <Button x:Name="WpdCaptureStage_RestartAgent" Content="{Binding RestartAgentLabel}"
+                                                                            Command="{Binding RestartAgentCommand}" Margin="0,6,0,0"
+                                                                            Visibility="{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                            AutomationProperties.AutomationId="WpdRestartAgent" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                            <StackPanel Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <!-- 校正が終わって idle に戻った後にカメラ用プログラムが残した行（更新・やめた・中止・撮影の失敗・
+                                                                     押しが断られた理由）。次の校正が始まるまで返し続けるので、そのまま写す。 -->
+                                                                <ItemsControl ItemsSource="{Binding Calibration.IdleRows}" Margin="0,0,0,8"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}"
+                                                                              Visibility="{Binding Calibration.HasIdleRows, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                              AutomationProperties.AutomationId="WpdCalibrationIdleRows" />
+                                                                <!-- 校正を勧める行と、その隣の入口（行も札もカメラ用プログラムの文）。 -->
+                                                                <StackPanel Margin="0,0,0,8"
+                                                                            Visibility="{Binding Calibration.HasSuggest, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <ItemsControl ItemsSource="{Binding Calibration.SuggestRows}"
+                                                                                  ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                    <Button Content="{Binding Calibration.OpenChoice.Label}" Margin="0,4,0,0"
+                                                                            Command="{Binding Calibration.OpenChoice.Command}"
+                                                                            CommandParameter="{Binding Calibration.OpenChoice.CommandParameter}"
+                                                                            ToolTip="{Binding Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
+                                                                            AutomationProperties.HelpText="{Binding Calibration.OpenChoice.Reason}"
+                                                                            AutomationProperties.AutomationId="WpdCalibrationOpenFromSuggestion"
+                                                                            Visibility="{Binding Calibration.IsOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                </StackPanel>
+                                                                <ItemsControl ItemsSource="{Binding CaptureRows}"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}" Margin="0,0,0,6" />
+                                                                <ItemsControl ItemsSource="{Binding Holds}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <Border Padding="8" Margin="0,0,0,8" BorderThickness="1"
+                                                                                    BorderBrush="{StaticResource BlockerBorderBrush}">
+                                                                                <StackPanel>
+                                                                                    <ItemsControl ItemsSource="{Binding Rows}"
+                                                                                                  ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                                    <Button Content="{Binding Action}" Margin="0,6,0,0"
+                                                                                            Command="{Binding DataContext.ReleaseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                            CommandParameter="{Binding}" AutomationProperties.AutomationId="WpdReleaseCameraHold"
+                                                                                            AutomationProperties.Name="{Binding Action}" />
+                                                                                </StackPanel>
+                                                                            </Border>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                                <!-- ライブのボタンは校正の間も出す。本体の上限でライブが止まった時に、人がここから戻す。押せるかどうかはカメラ用プログラムが決める。 -->
+                                                                <Button Content="{Binding LiveAction}" Command="{Binding LiveCommand}" ToolTip="{Binding LiveReason}"
+                                                                        ToolTipService.ShowOnDisabled="True" Margin="0,0,0,8"
+                                                                        AutomationProperties.HelpText="{Binding LiveReason}" />
+                                                                <!-- 校正のページが開いている間は、撮影のボタン類を出さない。 -->
+                                                                <StackPanel Visibility="{Binding IsCaptureControlsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Button Content="撮影" Command="{Binding CaptureCommand}" Style="{StaticResource PrimaryActionButtonStyle}"
+                                                                            AutomationProperties.AutomationId="WpdCapturePair" />
+                                                                    <TextBlock Text="{Binding CaptureReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource CautionBrush}" AutomationProperties.LiveSetting="Polite"
+                                                                               controls:LiveRegion.Announce="True" />
+                                                                    <Button Content="設置・校正" Command="{Binding OpenSettingsCommand}" Margin="0,8,0,0"
+                                                                            AutomationProperties.AutomationId="WpdOpenCaptureSettings" />
+                                                                </StackPanel>
+                                                            </StackPanel>
+                                                            <!-- 校正（ワンボタン）の進め方。行・ボタンの文・押せない理由は全部カメラ用プログラムの文を写す。 -->
+                                                            <StackPanel x:Name="WpdCalibrationFlow"
+                                                                        Visibility="{Binding Calibration.IsActive, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                        AutomationProperties.Name="校正">
+                                                                <TextBlock Text="校正" FontWeight="Bold" Margin="0,0,0,6" />
+                                                                <ItemsControl ItemsSource="{Binding Calibration.Rows}"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                <ProgressBar IsIndeterminate="True" Height="6" Margin="0,6,0,0"
+                                                                             Visibility="{Binding Calibration.Busy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Grid Margin="0,8,0,0"
+                                                                      Visibility="{Binding Calibration.HasSampleImage, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Image x:Name="CalibrationSampleImage" Source="{Binding Calibration.SampleImage}"
+                                                                           Stretch="Uniform" MaxHeight="220" HorizontalAlignment="Left"
+                                                                           AutomationProperties.Name="見本の合成" />
+                                                                    <Grid HorizontalAlignment="Left" IsHitTestVisible="False"
+                                                                          Width="{Binding ActualWidth, ElementName=CalibrationSampleImage}"
+                                                                          Height="{Binding ActualHeight, ElementName=CalibrationSampleImage}"
+                                                                          Visibility="{Binding Calibration.HasNewSeam, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="{Binding Calibration.NewSeamBefore}" />
+                                                                            <ColumnDefinition Width="{Binding Calibration.NewSeamAfter}" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <Rectangle Grid.Column="1" Width="2" HorizontalAlignment="Left"
+                                                                                   Fill="{StaticResource AccentBrightBrush}" />
+                                                                    </Grid>
+                                                                    <Grid HorizontalAlignment="Left" IsHitTestVisible="False"
+                                                                          Width="{Binding ActualWidth, ElementName=CalibrationSampleImage}"
+                                                                          Height="{Binding ActualHeight, ElementName=CalibrationSampleImage}"
+                                                                          Visibility="{Binding Calibration.HasPreviousSeam, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="{Binding Calibration.PreviousSeamBefore}" />
+                                                                            <ColumnDefinition Width="{Binding Calibration.PreviousSeamAfter}" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <Rectangle Grid.Column="1" Width="2" HorizontalAlignment="Left"
+                                                                                   Fill="{StaticResource CautionBrush}" />
+                                                                    </Grid>
+                                                                </Grid>
+                                                                <Image Source="{Binding Calibration.SeamCropsImage}" Stretch="Uniform" MaxHeight="160"
+                                                                       HorizontalAlignment="Left" Margin="0,8,0,0"
+                                                                       Visibility="{Binding Calibration.HasSeamCropsImage, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                       AutomationProperties.Name="継ぎ目の切り出し" />
+                                                                <ItemsControl ItemsSource="{Binding Calibration.Choices}" Margin="0,8,0,0">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <StackPanel Margin="0,0,0,6">
+                                                                                <Button Content="{Binding Label}" Command="{Binding Command}"
+                                                                                        CommandParameter="{Binding CommandParameter}"
+                                                                                        ToolTip="{Binding Reason}" ToolTipService.ShowOnDisabled="True"
+                                                                                        AutomationProperties.HelpText="{Binding Reason}"
+                                                                                        AutomationProperties.AutomationId="{Binding Action, StringFormat='WpdCalibration{0}'}"
+                                                                                        controls:CalibrationChoiceFocus.FocusOnLoad="{Binding IsSafe}" />
+                                                                                <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                                                           Style="{StaticResource MutedTextStyle}"
+                                                                                           Visibility="{Binding HasReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </StackPanel>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                            <StackPanel Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <Button Content="{Binding SettingsAction}" Command="{Binding ApproveCommand}"
+                                                                        AutomationProperties.AutomationId="WpdApproveCaptureSettings"
+                                                                        Visibility="{Binding HasSettingsAction, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <StackPanel Margin="0,8,0,0"
+                                                                            Visibility="{Binding ShowRecordingDestinationPreparation, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <Button Content="PCへ取り込む準備" Command="{Binding PrepareRecordingDestinationCommand}"
+                                                                            AutomationProperties.AutomationId="WpdPrepareRecordingDestination" />
+                                                                    <TextBlock Text="{Binding RecordingDestinationPreparationReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                </StackPanel>
+                                                                <!-- カメラの設定（Issue #416）。ボタンの名前・出す・押せるはカメラ用プログラムの物。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_CameraSettingsControls" Margin="0,8,0,0"
+                                                                            DataContext="{Binding SettingsPanel}"
+                                                                            Visibility="{Binding IsAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <TextBlock Text="{Binding Offer}" TextWrapping="Wrap">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding CaptureHeld}" Value="True">
+                                                                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <ItemsControl ItemsSource="{Binding Buttons}" IsTabStop="False">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <Button Content="{Binding Label}" Command="{Binding Command}" Margin="0,6,0,0"
+                                                                                        AutomationProperties.AutomationId="{Binding AutomationId}"
+                                                                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <TextBlock x:Name="WpdCaptureStage_CameraSettingsNotice" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_CameraSettingsStopNotice" Text="{Binding StopNotice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                               Visibility="{Binding HasStopNotice, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                </StackPanel>
+                                                                <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0"
+                                                                        ToolTip="{Binding ReturnToPreparationReason}" ToolTipService.ShowOnDisabled="True"
+                                                                        AutomationProperties.HelpText="{Binding ReturnToPreparationReason}" />
+                                                                <TextBlock x:Name="WpdCaptureStage_ReturnReason" Text="{Binding ReturnToPreparationReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                           Style="{StaticResource MutedTextStyle}"
+                                                                           Visibility="{Binding HasReturnToPreparationReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            </StackPanel>
+                                                            <StackPanel Visibility="{Binding IsResultPanelVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <ItemsControl ItemsSource="{Binding ResultRows}"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                <Border Padding="8" Margin="0,8" BorderThickness="1" BorderBrush="{StaticResource CautionBrush}"
+                                                                        Visibility="{Binding HasResultWarnings, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <StackPanel AutomationProperties.Name="確かめられなかった事">
+                                                                        <TextBlock Text="確かめられなかった事" FontWeight="Bold" Foreground="{StaticResource CautionBrush}" />
+                                                                        <ItemsControl ItemsSource="{Binding ResultWarnings}"
+                                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                    </StackPanel>
+                                                                </Border>
+                                                                <ItemsControl ItemsSource="{Binding ResultHoldRows}" Margin="0,0,0,8"
+                                                                              ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                                                <!-- The words are the Agent's. Shown only for the answer that names this result (#418). -->
+                                                                <Button x:Name="WpdCaptureStage_OpenSeamReview" Content="{Binding SeamReviewLabel}"
+                                                                        Command="{Binding OpenSeamReviewCommand}"
+                                                                        AutomationProperties.AutomationId="WpdSeamReview"
+                                                                        Visibility="{Binding HasSeamReview, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Button Content="撮り直す" Command="{Binding RetakeCommand}"
+                                                                        AutomationProperties.AutomationId="WpdRetake"
+                                                                        Visibility="{Binding CanRetake, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Button Content="出力する" Command="{Binding OutputCommand}" Margin="0,8,0,0"
+                                                                        Style="{StaticResource PrimaryActionButtonStyle}" AutomationProperties.AutomationId="WpdOutput"
+                                                                        Visibility="{Binding ShowOutput, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Button Content="書き出す" Command="{Binding ExportCommand}" Margin="0,8,0,0"
+                                                                        AutomationProperties.AutomationId="WpdExport"
+                                                                        Visibility="{Binding HasAcceptedReview, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <Button Content="校正" Command="{Binding CalibrationCommand}" Margin="0,8,0,0"
+                                                                        AutomationProperties.AutomationId="WpdCalibration"
+                                                                        Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 位置の手直し（Issue #445）。見出し・入れた量・断り・進みの文と、押せるかどうかはカメラ用プログラムの物。
+                                                                     ふだんは折りたたんだまま、結果の下に静かに置く。持たないカメラ用プログラムでは何も出ない。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_ResultAdjust" Margin="0,16,0,0"
+                                                                            Visibility="{Binding IsAdjustVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                    <ItemsControl x:Name="WpdCaptureStage_ResultAdjustNotOffered" ItemsSource="{Binding AdjustNotOfferedRows}"
+                                                                                  Visibility="{Binding IsAdjustNotOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                                           Style="{StaticResource MutedTextStyle}" />
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <Expander x:Name="WpdCaptureStage_ResultAdjustFold" IsExpanded="{Binding IsAdjustExpanded, Mode=TwoWay}"
+                                                                              AutomationProperties.Name="{Binding AdjustHeading}"
+                                                                              Visibility="{Binding IsAdjustOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Expander.Header>
+                                                                            <TextBlock Text="{Binding AdjustHeading}" TextWrapping="Wrap" />
+                                                                        </Expander.Header>
+                                                                        <StackPanel>
+                                                                            <TextBlock x:Name="WpdCaptureStage_ResultAdjustEntered" Text="{Binding AdjustEntered}" TextWrapping="Wrap"
+                                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                       Visibility="{Binding HasAdjustEntered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <ItemsControl x:Name="WpdCaptureStage_ResultAdjustRows" ItemsSource="{Binding AdjustDetailRows}" Margin="0,4,0,0">
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate>
+                                                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                                    </DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                            <ComboBox Margin="0,6,0,0" ItemsSource="{Binding StepSizes}" DisplayMemberPath="Text"
+                                                                                      SelectedValuePath="Size" SelectedValue="{Binding StepSize, Mode=TwoWay}"
+                                                                                      ToolTip="刻み" AutomationProperties.Name="刻み" />
+                                                                            <!-- 手直しの矢印も、準備の画面と同じ十字・同じ大きさ・記号だけ。向きの言葉はツールチップと読み上げの名前に残す。 -->
+                                                                            <Grid x:Name="WpdCaptureStage_ResultAdjustCross" Margin="0,6,0,0" HorizontalAlignment="Left">
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <Grid.RowDefinitions>
+                                                                                    <RowDefinition Height="Auto" />
+                                                                                    <RowDefinition Height="Auto" />
+                                                                                    <RowDefinition Height="Auto" />
+                                                                                </Grid.RowDefinitions>
+                                                                                <Button Grid.Row="0" Grid.Column="0" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="↺" Command="{Binding AdjustStepCommand}" CommandParameter="RotateCcw"
+                                                                                        ToolTip="左に回す" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="左に回す"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRotateCcw" />
+                                                                                <Button Grid.Row="0" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="↑" Command="{Binding AdjustStepCommand}" CommandParameter="Up"
+                                                                                        ToolTip="上へ" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="上へ"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustUp" />
+                                                                                <Button Grid.Row="0" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="↻" Command="{Binding AdjustStepCommand}" CommandParameter="RotateCw"
+                                                                                        ToolTip="右に回す" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="右に回す"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRotateCw" />
+                                                                                <Button Grid.Row="1" Grid.Column="0" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="←" Command="{Binding AdjustStepCommand}" CommandParameter="Left"
+                                                                                        ToolTip="左へ" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="左へ"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustLeft" />
+                                                                                <Button Grid.Row="1" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="→" Command="{Binding AdjustStepCommand}" CommandParameter="Right"
+                                                                                        ToolTip="右へ" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="右へ"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustRight" />
+                                                                                <Button Grid.Row="2" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                                        Content="↓" Command="{Binding AdjustStepCommand}" CommandParameter="Down"
+                                                                                        ToolTip="下へ" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="下へ"
+                                                                                        AutomationProperties.AutomationId="WpdAdjustDown" />
+                                                                            </Grid>
+                                                                            <Button Content="元に戻す" Command="{Binding AdjustResetCommand}" Margin="0,4,0,0"
+                                                                                    AutomationProperties.AutomationId="WpdAdjustReset" />
+                                                                            <Button Content="作り直す" Command="{Binding AdjustRemakeCommand}" Margin="0,4,0,0"
+                                                                                    AutomationProperties.AutomationId="WpdAdjustRemake" />
+                                                                        </StackPanel>
+                                                                    </Expander>
+                                                                </StackPanel>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ContentControl.ContentTemplate>
+                                            </ContentControl>
 
                                             <!-- state 1: NotReady/Ready/ReadyWithCorrection（起動時のAwaitingSafetyAck/
                                                  CheckingReadinessもここに含む）: 撮影ボタン2種 -->
@@ -2315,7 +3315,32 @@
                                              Text="{Binding TiltToleranceInputText, UpdateSourceTrigger=PropertyChanged}"
                                              AutomationProperties.Name="許容範囲チップ 許容値入力 簡素な入力 未設定なら既定値を作らない" />
                                     <!-- 校正（カメラの間隔を変えた時だけ）: 動く部品が入るまでは理由だけを出す。 -->
-                                    <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0">
+                                    <!-- 校正の入口。カメラ用プログラムが校正を持っている時だけ出す。行・ボタンの文・押せない理由はカメラ用プログラムの文。 -->
+                                    <StackPanel x:Name="WpdCalibrationEntrance" Margin="0,18,0,0"
+                                                Visibility="{Binding IsCalibrationEntranceAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                        <TextBlock Text="校正" FontWeight="Medium" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.EntryRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.InForceRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
+                                        <ItemsControl ItemsSource="{Binding WpdCaptureStage.Calibration.IdleRows}" Margin="0,4,0,0"
+                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}"
+                                                      Visibility="{Binding WpdCaptureStage.Calibration.HasIdleRows, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                      AutomationProperties.AutomationId="WpdCalibrationSetupIdleRows" />
+                                        <Button x:Name="WpdCalibrationEntranceButton" Content="{Binding WpdCaptureStage.Calibration.OpenChoice.Label}"
+                                                Margin="0,8,0,0" HorizontalAlignment="Left" Padding="12,4"
+                                                Command="{Binding WpdCaptureStage.Calibration.OpenChoice.Command}"
+                                                CommandParameter="{Binding WpdCaptureStage.Calibration.OpenChoice.CommandParameter}"
+                                                ToolTip="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}" ToolTipService.ShowOnDisabled="True"
+                                                AutomationProperties.HelpText="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}"
+                                                AutomationProperties.AutomationId="WpdCalibrationOpen"
+                                                Visibility="{Binding WpdCaptureStage.Calibration.IsOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                        <TextBlock Text="{Binding WpdCaptureStage.Calibration.OpenChoice.Reason}" TextWrapping="Wrap"
+                                                   Margin="0,6,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" />
+                                    </StackPanel>
+                                    <!-- 校正を持たないカメラ用プログラムでは、これまでの表示のまま。 -->
+                                    <StackPanel x:Name="IntegrationSlot_Recalibrate" Margin="0,18,0,0"
+                                                Visibility="{Binding IsCalibrationPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                         <TextBlock Text="校正（カメラの間隔を変えた時だけ）" FontWeight="Medium" />
                                         <TextBlock Text="撮影のたびには要りません。カメラを動かす時は平行に動かし、レンズの高さ・ピントリング・ズームには触らないでください。"
                                                    Margin="0,4,0,0" Style="{StaticResource MutedTextStyle}" MaxWidth="640" TextWrapping="Wrap" />

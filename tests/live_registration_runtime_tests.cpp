@@ -133,10 +133,10 @@ struct Rig {
     std::vector<std::pair<ex::RegisteredMapping,ex::HandCounts>> hand_checks;
     // `carry`: the machine of the session before. `sha`: the condition's sha; it is the condition's own unless a case says otherwise.
     explicit Rig(bool live=true,const Pose& base=Pose{},ex::MountOrientation mount=ex::MountOrientation::normal,
-        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha)
+        std::optional<LivePlacementMachine> carry=std::nullopt,const std::string& sha=kSha,bool photo_correction_offered=false)
         :condition(MakeCondition(live,base,mount)){
         LiveRegistrationRuntime::Config config;
-        config.base_pose=base;config.live_enabled=live;config.mount=mount;
+        config.base_pose=base;config.live_enabled=live;config.mount=mount;config.photo_correction_offered=photo_correction_offered;
         config.condition_sha256=sha;config.placement=std::move(carry);
         config.log=[this](const std::string& line){log.push_back(line);};
         config.hand_check=[this](const ex::RegisteredMapping& base,const ex::HandCounts& total){
@@ -207,8 +207,8 @@ void NotConnected(){
     CHECK(first.job_ran && first.kind==LiveJobKind::full && first.accept==LiveAcceptKind::kept_previous && !first.rebaked);
     status=rig.runtime->Status();
     CHECK(status.placement.outcome==LivePlacementOutcomeKind::not_decided && status.placement.activity==LivePlacementActivity::idle);
-    CHECK(Contains(status.state_text,"位置を決められませんでした") && Contains(status.state_text,"未接続") && Contains(status.state_text,"条件の位置"));
-    CHECK(Contains(status.state_text,"「自動調整」") && !Contains(status.state_text,"自動位置合わせ"));
+    CHECK(Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && Contains(status.state_text,"未接続") && Contains(status.state_text,"条件の位置"));
+    CHECK(Contains(status.state_text,"［自動調整］") && !Contains(status.state_text,"自動位置合わせ"));
     CHECK(Contains(status.orientation.b_short,"B: 向きを測れていません"));
     CHECK(Contains(status.orientation.a_short,"A（校正時）: 回転なし") || Contains(status.orientation.a_short,"A（校正時）: 右回りに") || Contains(status.orientation.a_short,"A（校正時）: 左回りに"));
     CHECK(Contains(status.orientation_line,"Aに対する今の値") && Contains(status.orientation_line,"A（校正時）") && Contains(status.orientation_line,"B: 向きを測れていません"));
@@ -369,6 +369,24 @@ void SeamAndWhole(){
     REJECT(LiveSeamMappingDifferenceOutputPx(rig.plan,zero,ex::RegisteredMapping{Pose{std::numeric_limits<double>::quiet_NaN(),0,0,0,0,0},{},std::nullopt}));
 }
 
+// The sentence of an undecided position says what the shot does after the capture: a position corrected from the photos only where the condition has
+// the lower limit of that correction, which the runtime is told by its configuration (#445).
+void NotDecidedSaysWhatTheShotDoesAfterTheCapture(){
+    for(const bool offered:{false,true}){
+        Rig rig(true,Pose{},ex::MountOrientation::normal,std::nullopt,kSha,offered);
+        if(!Usable(rig)){Check(false,"plan");return;}
+        rig.PlaceFirst(Pose{0.3,-0.2,0.5,1.5,-1.0,0.0});
+        rig.script={Unusable("too-dark")};
+        CHECK(rig.runtime->RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted);
+        (void)rig.Pass();
+        const auto text=rig.runtime->Status().state_text;
+        CHECK(Contains(text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）"));
+        CHECK(Contains(text,"写真から位置を直します")==offered);
+        CHECK(Contains(text,"写真でつなぎ目のずれを測って結果に出します")==!offered);
+        CHECK(Contains(text,"［自動調整］を押すと、もう一度合わせます"));
+    }
+}
+
 // An estimate that decides nothing: P and the plan stay, the sentence says why, nothing is asked for again, and the next press is a new try.
 void NotDecided(){
     Rig rig;
@@ -384,7 +402,7 @@ void NotDecided(){
     CHECK(pass.job_ran && pass.accept==LiveAcceptKind::kept_previous && !pass.rebaked);
     auto status=rig.runtime->Status();
     CHECK(rig.runtime->CurrentPlan()==held && SameNine(status.placement.mapping,before.placement.mapping) && status.placement.serial==before.placement.serial);
-    CHECK(Contains(status.state_text,"位置を決められませんでした（理由: 暗すぎます）") && Contains(status.state_text,"前の位置のままです（出どころ: 開始時の自動）"));
+    CHECK(Contains(status.state_text,"映像からは位置を合わせ直せませんでした（理由: 暗すぎます）") && Contains(status.state_text,"いまの位置のまま撮影できます（出どころ: 開始時の自動）"));
     CHECK(Contains(rig.LogText(),"accept=kept-previous failure=too-dark"));
     for(int k=0;k<100;++k)CHECK(!rig.Pass().job_ran);
     CHECK(rig.jobs.size()==2);
@@ -421,7 +439,7 @@ void BakeFails(){
     const auto bad=rig.Pass();
     CHECK(bad.job_ran && bad.accept==LiveAcceptKind::applied && !bad.rebaked && bad.rebake_failed);
     auto status=rig.runtime->Status();
-    CHECK(status.rebake_failures==1 && Contains(status.state_text,"位置を決められませんでした") && Contains(status.state_text,"描けませんでした") && Contains(status.state_text,"前の位置のまま"));
+    CHECK(status.rebake_failures==1 && Contains(status.state_text,"映像からは位置を合わせ直せませんでした") && Contains(status.state_text,"描けませんでした") && Contains(status.state_text,"いまの位置のまま"));
     CHECK(status.placement.serial==before.placement.serial && SameNine(status.placement.mapping,before.placement.mapping) && status.placement.last_failure==std::vector<std::string>{"bake-failed"});
     CHECK(rig.runtime->CurrentPlan()==held && !status.bake_failed);
     CHECK(Contains(rig.LogText(),"ok=0"));
@@ -461,7 +479,7 @@ void Frames(){
     const auto thrown=rig.Pass();
     CHECK(thrown.job_ran && thrown.accept==LiveAcceptKind::kept_previous);
     CHECK(Contains(rig.LogText(),"estimator-exception") && Contains(rig.LogText(),"scripted failure"));
-    CHECK(Contains(rig.runtime->Status().state_text,"位置を決められませんでした（理由: 推定の処理が途中で失敗しました）"));
+    CHECK(Contains(rig.runtime->Status().state_text,"映像からは位置を合わせ直せませんでした（理由: 推定の処理が途中で失敗しました）"));
     for(int k=0;k<20;++k)CHECK(!rig.Pass().job_ran);
 }
 
@@ -1746,6 +1764,108 @@ void PhotoCorrectionIsDropped(){
     }
 }
 
+// The connection of the worker that every host makes (MakeRuntimeLiveEstimator, LiveRegistrationRangesOfSource; #437): the development preview's own
+// connection of before (MakeLiveEstimator on the runtime's base plan, with the condition's ranges) moved without a change, so that the operator app's
+// camera agent connects the estimate in the same way. Both are given the same job and frames, and what each entrance is given is the same; after P was
+// placed and baked, the plan that is estimated on is still the base plan, not the plan baked for P.
+struct SeenInputs {
+    bool called{false};
+    double left_mm{},top_mm{},pitch_mm{};
+    unsigned grid_width{},grid_height{};
+    std::uint32_t raster_width{},seam_column{},grid_seam_column{},grid_mixing_width_px{};
+    bool limits{false},ranges{false},apply_beyond{false},surface_envelope{false};
+    double envelope_position_mm{},envelope_rotation_deg{},envelope_tilt_deg{},envelope_height_percent{};
+    std::uint32_t omega_margin_px{},guard_px{},band_half_width_px{};
+    const cr::PoseModel* model_b{};
+    std::uint64_t job_id{};
+    bool job_stop{false};
+    unsigned frame_a_width{},frame_b_height{};
+};
+SeenInputs SeenOf(const LiveEstimatorInputs& in){
+    SeenInputs seen;
+    seen.called=true;
+    seen.left_mm=in.grid.left_mm;seen.top_mm=in.grid.top_mm;seen.pitch_mm=in.grid.pitch_mm;seen.grid_width=in.grid.width;seen.grid_height=in.grid.height;
+    seen.raster_width=in.raster.width_pixels;seen.seam_column=in.seam_column;seen.grid_seam_column=in.grid_seam_column;seen.grid_mixing_width_px=in.grid_mixing_width_px;
+    seen.limits=in.limits.has_value();
+    seen.ranges=in.ranges.has_value();
+    if(in.ranges){
+        seen.apply_beyond=in.ranges->apply_beyond_envelope;seen.surface_envelope=in.ranges->surface_envelope.has_value();
+        seen.envelope_position_mm=in.ranges->envelope.position_mm;seen.envelope_rotation_deg=in.ranges->envelope.rotation_deg;
+        seen.envelope_tilt_deg=in.ranges->envelope.tilt_deg;seen.envelope_height_percent=in.ranges->envelope.height_percent;
+        seen.omega_margin_px=in.ranges->omega_margin_px;seen.guard_px=in.ranges->guard_px;seen.band_half_width_px=in.ranges->band_half_width_px;
+    }
+    seen.model_b=in.model_b;
+    seen.job_id=in.job?in.job->id:0;seen.job_stop=in.job && static_cast<bool>(in.job->stop);
+    seen.frame_a_width=in.camera_a?in.camera_a->width:0;seen.frame_b_height=in.camera_b?in.camera_b->height:0;
+    return seen;
+}
+bool SameSeen(const SeenInputs& a,const SeenInputs& b){
+    return a.called && b.called && a.left_mm==b.left_mm && a.top_mm==b.top_mm && a.pitch_mm==b.pitch_mm && a.grid_width==b.grid_width && a.grid_height==b.grid_height &&
+        a.raster_width==b.raster_width && a.seam_column==b.seam_column && a.grid_seam_column==b.grid_seam_column && a.grid_mixing_width_px==b.grid_mixing_width_px &&
+        a.limits==b.limits && a.ranges==b.ranges && a.apply_beyond==b.apply_beyond && a.surface_envelope==b.surface_envelope &&
+        a.envelope_position_mm==b.envelope_position_mm && a.envelope_rotation_deg==b.envelope_rotation_deg && a.envelope_tilt_deg==b.envelope_tilt_deg &&
+        a.envelope_height_percent==b.envelope_height_percent && a.omega_margin_px==b.omega_margin_px && a.guard_px==b.guard_px &&
+        a.band_half_width_px==b.band_half_width_px && a.model_b==b.model_b && a.job_id==b.job_id && a.job_stop==b.job_stop &&
+        a.frame_a_width==b.frame_a_width && a.frame_b_height==b.frame_b_height;
+}
+void RuntimeEstimatorConnection(){
+    const auto condition=MakeCondition(true,Pose{},ex::MountOrientation::normal);
+    LiveRegistrationRuntime::Config config;
+    config.base_pose=Pose{};config.live_enabled=true;config.mount=ex::MountOrientation::normal;config.condition_sha256=kSha;
+    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+    const auto runtime=std::make_shared<LiveRegistrationRuntime>(config,condition.profile.parameters);
+    const auto plan=PlanFixedPreviewV3(condition,ex::MountOrientation::normal,kW,kH);
+    if(plan.skip || !plan.live){Check(false,"plan");return;}
+    runtime->PublishBase(plan);
+    // The ranges of the source: none without a condition v3, the condition's own with one.
+    FixedPreviewSource source;
+    CHECK(!LiveRegistrationRangesOfSource(source));
+    source.loaded_v3=condition;
+    const auto ranges=LiveRegistrationRangesOfSource(source);
+    const auto direct=LiveRegistrationRangesOf(condition.condition.registration);
+    CHECK(ranges.has_value() && ranges->envelope.position_mm==direct.envelope.position_mm && ranges->envelope.rotation_deg==direct.envelope.rotation_deg &&
+        ranges->envelope.tilt_deg==direct.envelope.tilt_deg && ranges->envelope.height_percent==direct.envelope.height_percent &&
+        ranges->surface_envelope.has_value()==direct.surface_envelope.has_value() && ranges->omega_margin_px==direct.omega_margin_px &&
+        ranges->guard_px==direct.guard_px && ranges->band_half_width_px==direct.band_half_width_px && ranges->apply_beyond_envelope==direct.apply_beyond_envelope);
+    CHECK(ranges && ranges->apply_beyond_envelope && ranges->band_half_width_px==256);   // what MakeCondition says
+    // The shared connection and the window's connection of before, side by side.
+    SeenInputs shared_seen,window_seen;
+    const auto shared=MakeRuntimeLiveEstimator(runtime,[&](const LiveEstimatorInputs& in){shared_seen=SeenOf(in);return LiveEstimatorNotConnected(in);},
+        LiveRegistrationRangesOfSource(source));
+    const auto window=MakeLiveEstimator([runtime]{return runtime->BasePlan();},runtime->Design(),[&](const LiveEstimatorInputs& in){window_seen=SeenOf(in);return LiveEstimatorNotConnected(in);},
+        source.loaded_v3?std::optional<LiveRegistrationRanges>(LiveRegistrationRangesOf(source.loaded_v3->condition.registration)):std::nullopt);
+    const auto a=Textured(kW,kH,1),b=Textured(kW,kH,2);
+    LiveJob job;job.id=7;job.kind=LiveJobKind::full;job.full_reason=LiveFullReason::button;job.stop=[]{return false;};
+    const auto shared_outcome=shared(job,a,b),window_outcome=window(job,a,b);
+    CHECK(SameSeen(shared_seen,window_seen));
+    CHECK(shared_seen.ranges && shared_seen.limits && shared_seen.job_id==7 && shared_seen.job_stop && shared_seen.frame_a_width==kW && shared_seen.frame_b_height==kH);
+    CHECK(shared_seen.model_b==&runtime->BasePlan()->live->model_b);
+    CHECK(!shared_outcome.usable && shared_outcome.reasons==window_outcome.reasons);
+    // Without ranges (a source with no condition v3) the entrance is given none, as the window's was.
+    SeenInputs bare_seen;
+    const auto bare=MakeRuntimeLiveEstimator(runtime,[&](const LiveEstimatorInputs& in){bare_seen=SeenOf(in);return LiveEstimatorNotConnected(in);});
+    (void)bare(job,a,b);
+    CHECK(bare_seen.called && !bare_seen.ranges);
+    // P is placed and baked: the plan baked for P is in force for C, and the estimate is still made on the base plan.
+    LiveFrameSource frames;
+    frames.ready=[]{return true;};
+    frames.snapshot=[&](render::BgrImage& x,render::BgrImage& y){x=a;y=b;return true;};
+    const LiveEstimator place=[](const LiveJob&,const render::BgrImage&,const render::BgrImage&){return Estimate(Pose{0.2,-0.1,0.3,1.0,-0.5,0.0});};
+    (void)runtime->RunPass(frames,place);
+    (void)runtime->RunPass(frames,place);
+    const auto base=runtime->BasePlan(),current=runtime->CurrentPlan();
+    CHECK(base && current && current!=base);
+    shared_seen={};window_seen={};
+    (void)shared(job,a,b);(void)window(job,a,b);
+    CHECK(SameSeen(shared_seen,window_seen) && shared_seen.model_b==&base->live->model_b);
+    if(current && base && current->live!=base->live)CHECK(shared_seen.model_b!=&current->live->model_b);
+    // What it refuses: no runtime, no entrance.
+    REJECT(MakeRuntimeLiveEstimator(nullptr,ConnectedLiveEstimatorEntrance()));
+    REJECT(MakeRuntimeLiveEstimator(runtime,LiveEstimatorEntrance{}));
+    // The worker's priority: one value for every host, the development preview's as it has always run (as started).
+    CHECK(kLiveRegistrationWorkerPriority==LiveWorkerPriority::as_started);
+}
+
 int main(){
     try{
         LogSafeText();
@@ -1756,6 +1876,7 @@ int main(){
         PlacesAfterTheDraw();
         SeamAndWhole();
         NotDecided();
+        NotDecidedSaysWhatTheShotDoesAfterTheCapture();
         BakeFails();
         Frames();
         Stopped();
@@ -1784,6 +1905,7 @@ int main(){
         Rejects();
         PhotoCorrectionIsDrawnInTheSessionAfterTheShot();
         PhotoCorrectionIsDropped();
+        RuntimeEstimatorConnection();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     try{AppliedSurfaceAtTheSeam();}
     catch(const std::exception& e){++failures;std::cerr<<"unexpected exception in AppliedSurfaceAtTheSeam: "<<e.what()<<'\n';}

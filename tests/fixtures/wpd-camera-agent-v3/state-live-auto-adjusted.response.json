@@ -1,0 +1,222 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "live",
+        "frameCount": 30,
+        "frameAgeMs": 45,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "live",
+        "frameCount": 29,
+        "frameAgeMs": 60,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブは動いています"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "CapturePair",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "手で直した位置はありません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "ライブを止めてから押してください"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "承認する撮影の設定はありません"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "FocusNear",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "FocusFar",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": true,
+        "reason": ""
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": true,
+          "reason": ""
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": true,
+          "reason": ""
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": true,
+          "reason": ""
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": true,
+          "reason": ""
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": true,
+          "reason": ""
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": true,
+          "reason": ""
+        },
+        "status": "idle",
+        "text": ""
+      }
+    ],
+    "composite": {
+      "status": "drawn",
+      "unconfirmed": true,
+      "frameNumber": 13,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません"
+        },
+        {
+          "kind": "position",
+          "text": "位置: ボタンの自動"
+        },
+        {
+          "kind": "placementNote",
+          "text": "位置を確定しました（自動・ボタン）。紙を替えた時は「自動調整」を押してください"
+        },
+        {
+          "kind": "seamVideo",
+          "text": "継ぎ目のずれ（映像）: この画面では測りません"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        }
+      ]
+    },
+    "placement": {
+      "source": "auto-button",
+      "serial": 1
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "rows": [],
+      "allowed": {
+        "allowed": true,
+        "code": "",
+        "reason": ""
+      },
+      "result": null
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "approved",
+      "settingsSerial": 73519,
+      "rows": [
+        {
+          "kind": "settingsRead",
+          "text": "撮影の設定: 両方のカメラで同じです（ISO 100・シャッター 1/125・絞り f/8）"
+        },
+        {
+          "kind": "settingsNotice",
+          "text": "この設定で承認済みです。"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    }
+  }
+}
