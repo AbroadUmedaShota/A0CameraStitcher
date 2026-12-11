@@ -355,6 +355,16 @@ internal static partial class WpdCaptureStageContracts
             var third = AdjustRemade(root.FullName, first, 3, three, wrong);
             client.Answer = AdjustAnswerFor(third.Capture.Result!, serial: 3, entered: "entered-3");
             var decodedAfterTwo = decoded.Count;
+            // The check of a new version is tried at the first read and at the two reads after it (#453). Until the third one fails the
+            // version is only late: nothing of it is taken and nothing is said yet.
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, third);
+            Check.Equal(decodedAfterTwo, decoded.Count);
+            Check.True(ReferenceEquals(shownTwo, stage.ResultImage), "The version on the screen stays whole at the first failed check.");
+            Check.Equal(string.Empty, stage.Notice);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, third);
+            Check.Equal(decodedAfterTwo, decoded.Count);
+            Check.True(ReferenceEquals(shownTwo, stage.ResultImage), "The version on the screen stays whole at the second failed check.");
+            Check.Equal(string.Empty, stage.Notice);
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, third);
             Check.Equal(decodedAfterTwo, decoded.Count);
             Check.True(ReferenceEquals(shownTwo, stage.ResultImage), "The version on the screen stays whole.");
@@ -362,7 +372,7 @@ internal static partial class WpdCaptureStageContracts
             Check.False(stage.IsAdjustVisible, "The answer of a version that is not on the screen is not shown with the one that is.");
             Check.True(stage.OutputCommand.CanExecute(null), "The version on the screen can still be written.");
 
-            // The file is mended. The version that was refused is not tried again by the poll.
+            // The file is mended. The version that was refused after its three checks is not tried again by the poll.
             File.WriteAllBytes(Path.Combine(root.FullName, "A0CameraStitcher", "operator-wpd", "pairs", first.Capture.Result!.RunId,
                 "review-r0003", "uncalibrated-review.jpg"), three);
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, third);

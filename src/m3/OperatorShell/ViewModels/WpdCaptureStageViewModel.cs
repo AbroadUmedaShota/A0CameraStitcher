@@ -15,7 +15,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
     private const string UnconfirmedOperation = "操作の結果を確かめられませんでした";
     private const string OperationRefused = "この操作は受け付けられませんでした";
-    private const string ReviewUnavailable = "合成画像を確かめられませんでした";
+    internal const string ReviewUnavailable = "合成画像を確かめられませんでした";
     internal const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
     private const string UpdatingDisplay = "表示を更新しています";
@@ -171,6 +171,23 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     // The version that the Agent shows and the screen could not check; it is not tried again until another version comes.
     private (string RunId, int Revision)? _rejectedVersion;
+
+    // How many times a version of the result was checked. The check reads files the screen already holds and sends nothing: the first check
+    // and two more, each at the next state read. A version that came from a remake counts failed checks the same way, and is refused for good
+    // only when the last of them fails.
+    private const int MaxReviewAttempts = 3;
+    private (string RunId, int Revision)? _reviewAttemptsOf;
+    private int _reviewAttempts;
+    private bool _verifying;
+    private (string RunId, int Revision)? _versionAttemptsOf;
+    private int _versionAttempts;
+
+    // The state of the hand adjustment for which the folded part was opened by the screen. The part is opened again only when the answer's
+    // state changes, so a part that a person folded stays folded while the Agent keeps saying the same.
+    private (string? RunId, WpdV3ResultAdjustStatus Status)? _adjustOpenedFor;
+
+    // True while a window that asks a person is open. Only one is open at a time.
+    private bool _confirmOpen;
 
     // True while a version that the Agent made again is being checked (#445). The output, the export and the retake wait for it.
     private bool _takingVersion;
@@ -1027,14 +1044,35 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _adjustRows = rows;
         if (!detail.SequenceEqual(_adjustDetailRows, StringComparer.Ordinal))
             _adjustDetailRows = detail;
-        if (answer is { Available: true, Status: not WpdV3ResultAdjustStatus.Idle })
+        // The folded part is opened when the answer's state changes to one that is not idle, not at every read of the same state: a part that a
+        // person folded stays folded. A read that gave no answer leaves the mark as it is, so the same state read again does not open it.
+        if (answer is { Available: true, Status: not WpdV3ResultAdjustStatus.Idle } &&
+            _adjustOpenedFor != (answer.RunId, answer.Status))
+        {
             _adjustExpanded = true;
+            _adjustOpenedFor = (answer.RunId, answer.Status);
+        }
+        else if (answer is { Status: WpdV3ResultAdjustStatus.Idle })
+        {
+            _adjustOpenedFor = null;
+        }
+    }
+
+    // The counts of the checks belong to the result they were made for.
+    private void ForgetReviewAttempts()
+    {
+        _reviewAttemptsOf = null;
+        _reviewAttempts = 0;
+        _versionAttemptsOf = null;
+        _versionAttempts = 0;
     }
 
     private void ClearResultAdjust()
     {
         SetAdjustAnswer(null);
         _adjustExpanded = false;
+        _adjustOpenedFor = null;
+        ForgetReviewAttempts();
         _adjustReadWanted = true;
         _rejectedVersion = null;
         _stepClicks.Clear();
@@ -1200,7 +1238,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         try
         {
             review = await _reviews.OpenAsync(ended, _lifetime.Token).ConfigureAwait(true);
-            image = TryDecode(review.CompositeJpeg);
+            image = await DecodeResultAsync(review.CompositeJpeg).ConfigureAwait(true);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -1219,8 +1257,20 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return;
         if (image is null || review is null)
         {
-            _rejectedVersion = key;
-            _notice = ReviewUnavailable;
+            // Not refused yet: the check is made again at the next state read, and until then the version on the screen is the one that is
+            // written (the output and the retake wait, as they do while a version is being checked). The last failed check refuses it.
+            if (_versionAttemptsOf != key)
+            {
+                _versionAttemptsOf = key;
+                _versionAttempts = 0;
+            }
+
+            if (++_versionAttempts >= MaxReviewAttempts)
+            {
+                _rejectedVersion = key;
+                _notice = ReviewUnavailable;
+            }
+
             return;
         }
 
@@ -1230,6 +1280,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _exportedToFolder = false;
         _exportedByDialog = false;
         _rejectedVersion = null;
+        ForgetReviewAttempts();
         _notice = string.Empty;
         _adjustReadWanted = true;
         // The steps kept for the version that was on the screen are not sent for this one (#446).
@@ -1425,7 +1476,31 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public bool CanExport => !_closed && !_busy && !_stepPump && HasAcceptedReview && !ShownVersionBehind;
     public string LiveAction => LivePress == WpdV3Press.StopLive ? "ライブを止める" : "ライブを始める";
     public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
-    public string Notice => _notice;
+    public string Notice => _notice.Length > 0 ? _notice : ReviewProblem;
+
+    /// <summary>The notice is shown under the buttons of the result's controls, while the result is on the screen.</summary>
+    public bool ShowNoticeInResult => IsResultPanelVisible && Notice.Length > 0;
+
+    /// <summary>The notice is shown in its place at the bottom of the controls, while no result is on the screen.</summary>
+    public bool ShowNoticeBelow => !IsResultPanelVisible && Notice.Length > 0;
+
+    // The reason why the composite on the screen is not written, said for as long as it holds: the notice above is cleared by the next press,
+    // and this one is not, because the composite is still not checked. It is the screen's existing sentence, and it is empty while a check is
+    // under way, while the composite is checked, and for a version that is not the one on the screen.
+    internal string ReviewProblem =>
+        _result is { Kind: WpdV3ResultKind.Composite } shown && ShowOutput && _verifiedReview is null && !_verifying &&
+        _reviewAttemptsOf == (shown.RunId, VersionOf(shown)) && _reviewAttempts > 0 ? ReviewUnavailable : string.Empty;
+
+    // While a capture runs the joined picture is gone; its place shows the Agent's own progress row (the same row as in the capture rows),
+    // or the screen's existing sentence for the state when the Agent gives no such row.
+    public string LivePlaceholderText =>
+        IsJoinedView && _liveImage is null &&
+        (_state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing)
+            ? CaptureRows.FirstOrDefault(row => row.Kind == "progress")?.Text ?? OverallStateText
+            : string.Empty;
+
+    public bool HasLivePlaceholder => LivePlaceholderText.Length > 0;
+
     public string CaptureReason
     {
         get
@@ -1549,11 +1624,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _recordingDestinationPreparation = null;
         _recordingDestinationPreparationRequested = false;
         _waitingForRecordingDestinationPreparation = false;
-        _settingsPanel.Reset();
-        _calibrationPage.Reset();
+        // Whether the old Agent had the calibration and the settings screen is a fact of that Agent: the new one is asked about both.
+        _settingsPanel.ForgetAgent();
+        _calibrationPage.ForgetAgent();
         SetAdjustAnswer(null);
         _adjustReadWanted = true;
         _adjustExpanded = false;
+        _adjustOpenedFor = null;
         _stepClicks.Clear();
         _stepClicksOf = null;
         ClearSeamReview();
@@ -1631,7 +1708,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         // Cleared before the first read, so that an Agent found ended again by that read is not hidden by this.
         _agentEnded = false;
         _agentEndedText = string.Empty;
-        await PollOnceAsync(token).ConfigureAwait(true);
+        await PollGuardedAsync(token).ConfigureAwait(true);
         if (_options.RunPollLoop && !_trustLost && !_closed && !_closing)
         {
             _pollLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -1648,6 +1725,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         var checkpoint = "read state";
         try
         {
+            // The loop's token ends the wait for the lock and the wait between reads. A read that has gone out is not taken back by it: the
+            // Agent's answer to it is always taken, and only Close() ends the requests. A connection that was let go while this read waited
+            // for the lock (the Agent was started again) is not read by this loop.
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_client, client))
+                return;
+            var requests = _lifetime.Token;
             if (!CurrentAgentIsRunning() || _closing)
             {
                 _lastStateCommunicationIssue = "agent unavailable";
@@ -1656,7 +1739,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 return;
             }
 
-            var reply = await client.GetStateAsync(token).ConfigureAwait(true);
+            var reply = await client.GetStateAsync(requests).ConfigureAwait(true);
             var state = reply.Value;
             if (state is not null && TrustedStage && CurrentAgentIsRunning() && !_closing)
                 _lastConfirmedCapture = state.Capture;
@@ -1665,19 +1748,19 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (state is not null && (IsSettingsVisible || RecordingDestinationPreparationActive))
             {
                 checkpoint = "read recording destination preparation";
-                await ReadRecordingDestinationPreparationAsync(client, token).ConfigureAwait(true);
+                await ReadRecordingDestinationPreparationAsync(client, requests).ConfigureAwait(true);
             }
             if (state is not null && IsSettingsVisible)
             {
                 checkpoint = "read camera settings";
-                await ReadCameraSettingsAsync(client, token).ConfigureAwait(true);
+                await ReadCameraSettingsAsync(client, requests).ConfigureAwait(true);
             }
             // The calibration is read once after connecting, once after an answer to a press (by the page), and here at every
             // state read while its page is open. An Agent that has none is asked once and not again.
             if (state is not null && TrustedStage && _calibrationPage.WantsRead && CurrentAgentIsRunning() && !_closing)
             {
                 checkpoint = "read calibration";
-                await _calibrationPage.ReadAsync(token).ConfigureAwait(true);
+                await _calibrationPage.ReadAsync(requests).ConfigureAwait(true);
             }
             WpdV3CompositeFrameResult? frame = null;
             if (state is not null && IsPreparationVisible)
@@ -1687,7 +1770,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     _liveFrame?.FrameNumber != state.Composite.FrameNumber)
                 {
                     checkpoint = "read composite frame";
-                    var compositeReply = await client.GetCompositeFrameAsync(token).ConfigureAwait(true);
+                    var compositeReply = await client.GetCompositeFrameAsync(requests).ConfigureAwait(true);
                     if (!compositeReply.Succeeded)
                         ClearLiveImages();
                     frame = compositeReply.Value;
@@ -1695,39 +1778,39 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 else if (IsPerCameraView)
                 {
                     checkpoint = "read camera frame";
-                    await ReadCameraPanesAsync(client, state, token).ConfigureAwait(true);
+                    await ReadCameraPanesAsync(client, state, requests).ConfigureAwait(true);
                 }
                 if (!_trustLost)
                 {
                     checkpoint = "read AF area";
-                    await ReadAfAreaAsync(client, token).ConfigureAwait(true);
+                    await ReadAfAreaAsync(client, requests).ConfigureAwait(true);
                 }
                 if (!_trustLost)
                 {
                     checkpoint = "read AF area marks";
-                    await ReadAfAreaMarksAsync(client, token).ConfigureAwait(true);
+                    await ReadAfAreaMarksAsync(client, requests).ConfigureAwait(true);
                 }
                 if (!_trustLost)
                 {
                     checkpoint = "read AF area joined";
-                    await ReadAfAreaJoinedAsync(client, token).ConfigureAwait(true);
+                    await ReadAfAreaJoinedAsync(client, requests).ConfigureAwait(true);
                 }
                 if (!_trustLost)
                 {
                     checkpoint = "read one camera capture";
-                    await ReadOneCameraAsync(client, token).ConfigureAwait(true);
+                    await ReadOneCameraAsync(client, requests).ConfigureAwait(true);
                 }
             }
             if (state is not null && !_trustLost && WantsResultAdjustRead(state) && ResultAdjustReadIsDue())
             {
                 checkpoint = "read result adjust";
-                await ReadResultAdjustAsync(client, token).ConfigureAwait(true);
+                await ReadResultAdjustAsync(client, requests).ConfigureAwait(true);
             }
             // The preview is read once a state pass while the adjustment is open; its crops only when a new one is shown (#446).
             if (state is not null && !_trustLost && WantsResultPreviewRead(state))
             {
                 checkpoint = "read result preview";
-                await ReadResultPreviewAsync(client, token).ConfigureAwait(true);
+                await ReadResultPreviewAsync(client, requests).ConfigureAwait(true);
             }
             if (!CurrentAgentIsRunning() || _closing)
             {
@@ -1773,6 +1856,44 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _agentIo.Release();
         }
     }
+
+    // A read that fails in a way nobody foresaw counts as a failed read, as a read that could not be completed does: the loop goes on, the
+    // screen reads again, and it says the Agent cannot be reached once the failures in a row reach the limit. Without it such a read ends
+    // the loop for good and no sentence is shown. Only the end of the loop itself (its token cancelled) passes through.
+    private async Task PollGuardedAsync(CancellationToken token)
+    {
+        try
+        {
+            await PollOnceAsync(token).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException &&
+                                          !(exception is OperationCanceledException && token.IsCancellationRequested))
+        {
+            _lastStateCommunicationIssue = $"unexpected {exception.GetType().Name}";
+            try
+            {
+                await ApplyStateAsync(null).ConfigureAwait(true);
+            }
+            catch (Exception again) when (again is not OutOfMemoryException)
+            {
+                // The state is already let go; what is left of the failure is the count below.
+            }
+
+            _failedReads++;
+            if (_failedReads >= _options.MaxConsecutiveFailures)
+                _notice = WpdLiveStageText.AlertAgentGone;
+            NotifyControls();
+        }
+    }
+
+    // The wait before the next read: short while something the person watches changes with the Agent's answers (the live stop is offered,
+    // the settings panel or the calibration flow works, a hand adjustment is open or its remake is under way on the result screen), and
+    // long otherwise. Only the interval of the reads; nothing is sent.
+    internal TimeSpan NextPollInterval =>
+        _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true ||
+        _settingsPanel.Busy || _calibrationPage.IsFlowOpen ||
+        (ResultOnScreen && (IsAdjustRemaking || (_adjustExpanded && IsAdjustOffered)))
+            ? _options.ActivePollInterval : _options.IdlePollInterval;
 
     private bool CurrentAgentIsRunning() => _options.AgentIsRunning?.Invoke() ?? (_host is null ||
         _host.Snapshot is { Phase: WpdAgentLifecyclePhase.Running } snapshot && snapshot.Generation == _generation);
@@ -1969,11 +2090,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             while (!token.IsCancellationRequested && !_trustLost && !_closing && CurrentAgentIsRunning())
             {
-                var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true ||
-                    _settingsPanel.Busy || _calibrationPage.IsFlowOpen
-                    ? _options.ActivePollInterval : _options.IdlePollInterval;
-                await _delay(interval, token).ConfigureAwait(true);
-                await PollOnceAsync(token).ConfigureAwait(true);
+                await _delay(NextPollInterval, token).ConfigureAwait(true);
+                await PollGuardedAsync(token).ConfigureAwait(true);
             }
             // A loop that was let go (the stage closes, or the Agent was started again) leaves the screen to the one that replaced it.
             if (token.IsCancellationRequested)
@@ -2101,10 +2219,18 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             // put away is never taken again.
             if (VersionOf(ended!) != VersionOf(_result))
                 await TakeNewVersionAsync(ended!).ConfigureAwait(true);
+            else if (ReviewRetryDue)
+                await VerifyResultAsync(_result!).ConfigureAwait(true);
         }
         SetFocusLines();
         NotifyControls();
     }
+
+    // The composite on the screen could not be checked and has been checked fewer than MaxReviewAttempts times: it is checked again at this
+    // state read. Reading the files sends nothing to the Agent, and nothing here is a press. A press that is under way keeps the screen as it is.
+    private bool ReviewRetryDue => !_closing && !_closed && !_busy && !_verifying &&
+        _result is { Kind: WpdV3ResultKind.Composite } shown && ShowOutput && _verifiedReview is null &&
+        _reviewAttemptsOf == (shown.RunId, VersionOf(shown)) && _reviewAttempts < MaxReviewAttempts;
 
     // A result of one camera has no composite and nothing to review or accept. Its one original, when it was saved, is shown only after its
     // length and SHA-256 match the Agent's facts; an original that cannot be read or checked is shown as no picture, with the existing
@@ -2124,7 +2250,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             }, _lifetime.Token).ConfigureAwait(true);
             if (_closed || !ReferenceEquals(_result, ended))
                 return;
-            _oneCameraImage = TryDecodeOriginal(jpeg);
+            var image = await DecodeOriginalAsync(jpeg).ConfigureAwait(true);
+            // The screen may have moved on while the picture was opened off the screen's thread.
+            if (_closed || !ReferenceEquals(_result, ended))
+                return;
+            _oneCameraImage = image;
             _notice = _oneCameraImage is null ? UnconfirmedOperation : string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -2135,23 +2265,43 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
+    // The composite of the result is checked (its files, its length and SHA-256, its record) and opened. It is tried at most MaxReviewAttempts
+    // times for one version, the first at the result's arrival and the others at the next state reads. A check that fails leaves no sentence
+    // in the notice: ReviewProblem says it for as long as the composite is not checked, so that the next press does not clear it.
     private async Task VerifyResultAsync(WpdV3CaptureResult ended)
     {
+        var key = (ended.RunId, VersionOf(ended));
+        if (_reviewAttemptsOf != key)
+        {
+            _reviewAttemptsOf = key;
+            _reviewAttempts = 0;
+        }
+
+        _reviewAttempts++;
+        _verifying = true;
         try
         {
             var review = await _reviews.OpenAsync(ended, _lifetime.Token).ConfigureAwait(true);
             if (_closed || !ReferenceEquals(_result, ended))
                 return;
-            _resultImage = TryDecode(review.CompositeJpeg);
-            _verifiedReview = _resultImage is null ? null : review;
+            var image = await DecodeResultAsync(review.CompositeJpeg).ConfigureAwait(true);
+            // The screen may have moved on while the picture was opened off the screen's thread.
+            if (_closed || !ReferenceEquals(_result, ended))
+                return;
+            _resultImage = image;
+            _verifiedReview = image is null ? null : review;
             _exportedToFolder = false;
             _exportedByDialog = false;
-            _notice = _verifiedReview is null ? ReviewUnavailable : string.Empty;
+            if (_verifiedReview is not null)
+                _notice = string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            if (!_closed && ReferenceEquals(_result, ended))
-                _notice = ReviewUnavailable;
+            // Not checked, or the window is closing: the composite stays unchecked and ReviewProblem says so.
+        }
+        finally
+        {
+            _verifying = false;
         }
 
         await ReadSeamViewAsync(ended).ConfigureAwait(true);
@@ -2290,14 +2440,31 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private Task ReleaseAsync(WpdV3Hold hold)
     {
-        if (!CanRelease(hold) || Confirm?.Invoke(hold.Confirm) != true || !CanRelease(hold))
+        if (!CanRelease(hold) || !AskOnce(hold.Confirm) || !CanRelease(hold))
             return Task.CompletedTask;
         return SendAsync((client, token) => client.ReleaseCameraHoldAsync(hold.HoldSerial, token));
     }
 
+    // One asking window at a time. The window that asks is modal, but the screen goes on reading meanwhile and a second ask can come (the
+    // window's close, tried again). A second ask while one is open is answered "go back": nothing is put away and nothing is sent.
+    private bool AskOnce(WpdV3Confirm confirm)
+    {
+        if (_confirmOpen || Confirm is not { } ask)
+            return false;
+        _confirmOpen = true;
+        try
+        {
+            return ask(confirm);
+        }
+        finally
+        {
+            _confirmOpen = false;
+        }
+    }
+
     private Task ApproveAsync()
     {
-        if (!CanApprove || _state?.Settings is not { } shown || Confirm?.Invoke(shown.Confirm) != true ||
+        if (!CanApprove || _state?.Settings is not { } shown || !AskOnce(shown.Confirm) ||
             !CanApprove || _state?.Settings is not { } current ||
             current.SettingsSerial != shown.SettingsSerial || current.Confirm != shown.Confirm)
             return Task.CompletedTask;
@@ -2307,7 +2474,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private Task PrepareRecordingDestinationAsync()
     {
         if (!CanPrepareRecordingDestination || _client is not IWpdRecordingDestinationPreparationClient preparation ||
-            Confirm?.Invoke(RecordingDestinationConfirmation) != true || !CanPrepareRecordingDestination ||
+            !AskOnce(RecordingDestinationConfirmation) || !CanPrepareRecordingDestination ||
             !ReferenceEquals(preparation, _client) || !CurrentAgentIsRunning())
             return Task.CompletedTask;
         return SendAsync((_, token) => preparation.PrepareRecordingDestinationAsync(token), recordingDestinationPreparation: true);
@@ -2424,7 +2591,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         var asked = ShownKey;
         if (asked is not null && asked == _closeConfirmedVersion)
             return true;
-        if (Confirm?.Invoke(CloseConfirmation) != true)
+        if (!AskOnce(CloseConfirmation))
             return false;
         _closeConfirmedVersion = asked;
         return true;
@@ -2440,7 +2607,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (HasUnoutputResult)
         {
             var asked = ShownKey;
-            if (Confirm?.Invoke(RetakeConfirmation) != true)
+            if (!AskOnce(RetakeConfirmation))
                 return;
             if (!RetakeAllowed || _result is null || ShownKey != asked)
                 return;
@@ -2495,8 +2662,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return;
         }
 
+        // The notice has two places (ShowNoticeInResult, ShowNoticeBelow): all of them are told, not the text alone.
         _notice = CalibrationText;
-        OnPropertyChanged(nameof(Notice));
+        NotifyControls();
     }
 
     // The flow and the result are one path, and the screen puts nothing away before the Agent does. While the flow is open the result that
@@ -2811,9 +2979,26 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         catch (Exception exception) when (exception is not OutOfMemoryException) { return null; }
     }
 
+    // A picture of the result that is opened from a file is opened off the screen's thread, so that the window keeps drawing and taking
+    // input meanwhile. What comes back is frozen, so the screen's thread may use it at once. The size is the file's own: the composite is
+    // never decoded smaller (the seam review and the crops of the result screen cut the same pixels). A decoder that a test supplies is
+    // called on the screen's thread as it was, so that a test's picture is made as it was.
+    internal static Task<ImageSource?> DecodeOffThreadAsync(byte[] jpeg, Func<byte[], ImageSource> decode) =>
+        Task.Run<ImageSource?>(() =>
+        {
+            try { return decode(jpeg); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { return null; }
+        });
+
+    private Task<ImageSource?> DecodeResultAsync(byte[] jpeg) =>
+        _options.FrameDecoder is null ? DecodeOffThreadAsync(jpeg, DecodeJpeg) : Task.FromResult(TryDecode(jpeg));
+
+    private Task<ImageSource?> DecodeOriginalAsync(byte[] jpeg) =>
+        _options.FrameDecoder is null ? DecodeOffThreadAsync(jpeg, DecodeBoundedJpeg) : Task.FromResult(TryDecodeOriginal(jpeg));
+
     // The header is read first; only a file wider than the limit is decoded smaller, so a small picture is never enlarged and an original
     // is never expanded at full size for the screen. The same rule as the calibration page's pictures.
-    private static ImageSource DecodeBoundedJpeg(byte[] jpeg)
+    internal static ImageSource DecodeBoundedJpeg(byte[] jpeg)
     {
         int width;
         using (var probe = new MemoryStream(jpeg, writable: false))
@@ -2833,7 +3018,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         return image;
     }
 
-    private static ImageSource DecodeJpeg(byte[] jpeg)
+    internal static ImageSource DecodeJpeg(byte[] jpeg)
     {
         using var stream = new MemoryStream(jpeg, writable: false);
         var image = new BitmapImage();

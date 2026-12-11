@@ -13,8 +13,32 @@ using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 internal static partial class WpdCaptureStageContracts
 {
+    // Groups of the window run that could not be run because the screen gave too little room for the window. The checks of such a group are
+    // not loosened: the group is reported as not run, the groups after it still run, and the run ends with GroupsNotRunException (exit code 2),
+    // which is neither a pass nor a failure.
+    internal sealed class GroupsNotRunException(IReadOnlyList<string> groups) : Exception("Not run: " + string.Join("; ", groups))
+    {
+        public IReadOnlyList<string> Groups { get; } = groups;
+    }
+
+    private static readonly List<string> NotRun = [];
+
+    private static async Task RunUnlessRoomIsShortAsync(string group, Func<Task> run)
+    {
+        try
+        {
+            await run();
+        }
+        catch (WindowRoomUnavailableException room)
+        {
+            NotRun.Add($"{group}: {room.Message}");
+            Console.WriteLine($"  NOT RUN {group}: {room.Message}");
+        }
+    }
+
     public static async Task RunWindowAsync()
     {
+        NotRun.Clear();
         PhotoTiltFigureContracts.RunGeometry();
         PhotoTiltFigureContracts.RunRender();
         await ShutdownWaitsForCaptureAsync();
@@ -55,7 +79,11 @@ internal static partial class WpdCaptureStageContracts
         await ResultLiveHoldAllAsync();
         await ResultPutAwayAllAsync();
         await AgentRestartAllAsync();
+        await RunCloseWhenSendsEndedAsync();
         await MagnifierAllAsync();
+        await ReadGuardAllAsync();
+        await ResultVerifyAllAsync();
+        await ReviewWindowAllAsync();
         await WindowFillAllAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
@@ -333,6 +361,10 @@ internal static partial class WpdCaptureStageContracts
             stage.Close();
             root.Delete(recursive: true);
         }
+
+        // Every group has been run by now; the ones that could not be run for want of room are named, and the run is not a pass.
+        if (NotRun.Count > 0)
+            throw new GroupsNotRunException(NotRun.ToArray());
     }
 
     private static async Task RecordingDestinationPreparationWindowAsync()

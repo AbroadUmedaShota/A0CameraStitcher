@@ -147,6 +147,17 @@ public sealed class WpdCameraSettingsPanelViewModel : ObservableObject
         NotifyAll();
     }
 
+    /// <summary>
+    /// The Agent that was connected has ended and another one is connected: what was read is forgotten, and so is whether the Agent had the
+    /// settings screen, which was a fact of the Agent that ended. The new Agent is asked once.
+    /// </summary>
+    internal void ForgetAgent()
+    {
+        Reset();
+        _supported = null;
+        NotifyAll();
+    }
+
     /// <summary>The stage's gate changed (a press began or ended, consent changed): the commands and drop-downs are asked again.</summary>
     internal void NotifyHostChanged()
     {

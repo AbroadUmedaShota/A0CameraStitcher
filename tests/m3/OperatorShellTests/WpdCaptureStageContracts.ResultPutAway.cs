@@ -23,6 +23,7 @@ internal static partial class WpdCaptureStageContracts
         await ResultPutAwayAVersionThatChangedWhileAskingIsKeptAsync();
         await ResultPutAwayWithoutTheAskingScreenNothingIsPutAwayAsync();
         await ResultPutAwayCloseAsksOncePerVersionAsync();
+        await ResultPutAwayOneAskingWindowAtATimeAsync();
     }
 
     private sealed class PutAwayRig : IDisposable
@@ -318,5 +319,42 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(3, rig.Asked.Count);
 
         Console.WriteLine("  wpd-result-put-away the close asks once per version, only for a result that was not output");
+    }
+
+    // The question is asked in one window at a time. A close that is tried while the question of the retake (or of an earlier close) is open
+    // is not asked as a second window: it is answered no, and the question that is open is the one that is answered.
+    private static async Task ResultPutAwayOneAskingWindowAtATimeAsync()
+    {
+        using var rig = await PutAwayRigAsync("run-111-10");
+        var stage = rig.Stage;
+        var inner = new List<bool>();
+        var asked = 0;
+        stage.Confirm = confirm =>
+        {
+            asked++;
+            rig.Asked.Add(confirm);
+            inner.Add(stage.ConfirmCloseWithResult());
+            return true;
+        };
+
+        stage.RetakeCommand.Execute(null);
+        await OneSettleAsync();
+
+        Check.Equal(1, asked);
+        Check.Equal(1, rig.Asked.Count);
+        Check.True(inner.Count == 1 && !inner[0], "A close tried inside the question is answered no and asks nothing.");
+        Check.False(stage.IsResultPanelVisible, "The question that was open was answered yes, and the result is put away.");
+        Check.Equal(1, rig.Client.Dismiss.Presses.Count);
+        Check.Equal(0, rig.Client.Calls.Count);
+
+        // Once a question is answered the next one can be asked, here with the answer no, for a version that was not let go.
+        using var other = await PutAwayRigAsync("run-111-11");
+        other.Answer = false;
+        Check.False(other.Stage.ConfirmCloseWithResult(), "Going back keeps the window open.");
+        Check.Equal(1, other.Asked.Count);
+        Check.False(other.Stage.ConfirmCloseWithResult(), "A close that was answered no is asked again.");
+        Check.Equal(2, other.Asked.Count);
+
+        Console.WriteLine("  wpd-result-put-away only one asking window is open at a time");
     }
 }

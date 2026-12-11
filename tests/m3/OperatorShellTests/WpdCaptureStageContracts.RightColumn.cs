@@ -23,6 +23,7 @@ internal static partial class WpdCaptureStageContracts
         await RightColumnWindowAsync();
         await RightColumnOrdinaryMaterialsWindowAsync();
         await RightColumnOtherRouteWindowAsync();
+        await RightColumnSingleCameraRouteWindowAsync();
     }
 
     private static async Task RightColumnWindowlessAsync()
@@ -266,6 +267,22 @@ internal static partial class WpdCaptureStageContracts
                 RightColumnAttribute(restart, "AutomationProperties.AutomationId") == "WpdRestartAgent" &&
                 RightColumnAttribute(restart, "Visibility") == "{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}",
             "The button that starts the Agent again is in the band, with its command, its id and its flag.");
+
+        // The arrow buttons of the other two screens (the composite stage and the integration slot) keep the label of each arrow as it was:
+        // the symbol is in the label, on the side that the arrow points to.
+        foreach (var prefix in new[] { "WpdCompositeStage_", "IntegrationSlot_" })
+        {
+            foreach (var (suffix, label) in new[]
+            {
+                ("StepLeft", "← 左へ"), ("StepRight", "右へ →"), ("StepUp", "↑ 上へ"), ("StepDown", "下へ ↓"),
+                ("RotateLeft", "↺ 左に回す"), ("RotateRight", "右に回す ↻"),
+            })
+            {
+                var arrow = RightColumnNamed(markup, prefix + suffix);
+                Check.True(arrow.Name.LocalName == "Button" && RightColumnAttribute(arrow, "Content") == label,
+                    $"{prefix}{suffix} keeps its label {label}.");
+            }
+        }
 
         Console.WriteLine("  wpd-right-column the markup puts the position card in the right column and leaves the level beside the picture");
     }
@@ -599,5 +616,47 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-right-column another route keeps the setup judgement and shows no position card");
+    }
+
+    // The ordinary route (one camera at a time, which is the window without the two-camera capture screen) keeps the camera choice and the
+    // sentence of the operating mode that the capture screen collapses: the list is shown, its label is shown, and the sentence is not empty.
+    private static async Task RightColumnSingleCameraRouteWindowAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-right-column-single-");
+        var window = new MainWindow(root.FullName)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            window.UpdateLayout();
+            Check.False(shell.IsWpdCaptureStageVisible, "The ordinary composition is not the two-camera capture screen.");
+
+            var choice = VisualDescendants<ListBox>(window).Single(list => AutomationProperties.GetName(list) == "運用対象カメラの選択");
+            Check.True(choice.IsVisible, "The camera choice is shown on the route of one camera.");
+            Check.True(shell.CameraSelectionLabel.Length > 0 &&
+                    VisualDescendants<TextBlock>(window).Any(text => text.IsVisible && text.Text == shell.CameraSelectionLabel),
+                "The label of the camera choice is shown.");
+            Check.True(shell.OperatingModeDescription.Length > 0, "The sentence of the operating mode is not empty.");
+            Check.True(VisualDescendants<TextBlock>(window).Count(text => text.IsVisible && text.Text == shell.OperatingModeDescription) == 1,
+                "The sentence of the operating mode is shown once.");
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-right-column the route of one camera keeps the camera choice and the sentence of the operating mode");
     }
 }

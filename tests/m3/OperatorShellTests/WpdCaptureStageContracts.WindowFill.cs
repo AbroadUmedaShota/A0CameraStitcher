@@ -20,10 +20,14 @@ internal static partial class WpdCaptureStageContracts
         RootCanvasSizingHoldsOnUnusableAndExtremeInput();
     }
 
+    // The screen gave the window less room than a check asks for. The window checks of this group are then not run (reported by
+    // RunUnlessRoomIsShortAsync and the exit code of the entry); the pure checks and the source checks are run in any case.
+    internal sealed class WindowRoomUnavailableException(string message) : Exception(message);
+
     private static async Task WindowFillAllAsync()
     {
         RunRootCanvasSizing();
-        await WindowFillWindowAsync();
+        await RunUnlessRoomIsShortAsync("window fill (window)", WindowFillWindowAsync);
         WindowFillSources();
     }
 
@@ -162,7 +166,7 @@ internal static partial class WpdCaptureStageContracts
                 return;
         }
 
-        throw new InvalidOperationException($"The window could not be given {width}x{height} of room; it has {host.ActualWidth}x{host.ActualHeight}.");
+        throw new WindowRoomUnavailableException($"The window could not be given {width}x{height} of room; it has {host.ActualWidth}x{host.ActualHeight}.");
     }
 
     // The canvas is the size the function gives for the room, and, scaled into the host, it fills the host: no band on any side.
@@ -246,6 +250,14 @@ internal static partial class WpdCaptureStageContracts
         Check.True(rows[0] == 40 && rows[1] == 30 && rows[3] == 28, "The title bar, the menu bar and the status bar keep their heights.");
         var baseline = WindowFillMeasureOf(window, picture);
         Check.True(baseline.SideWidth > 0, "The right column of the stage is there to be compared.");
+
+        // #452: at 16:9 the column beside the live picture is 176 wide (it was 226 before the position card moved to the right column), and the
+        // cell of the live picture is the rest of the width of its grid.
+        var pictureGrid = (Grid)((ScrollViewer)window.FindName("WpdCaptureStage_LevelColumn")).Parent;
+        Check.True(Math.Abs(pictureGrid.ColumnDefinitions[1].ActualWidth - 176) <= 0.5,
+            $"16:9: the column beside the live picture is 176 wide, got {pictureGrid.ColumnDefinitions[1].ActualWidth}.");
+        Check.True(Math.Abs(baseline.PictureCellWidth - (pictureGrid.ActualWidth - 176)) <= 0.5,
+            $"16:9: the cell of the live picture is the width of its grid minus 176 ({pictureGrid.ActualWidth - 176}), got {baseline.PictureCellWidth}.");
 
         // The smallest window is the same canvas.
         await WindowFillSetHostSizeAsync(window, 1280, 720);

@@ -310,6 +310,26 @@ public sealed class WpdCalibrationViewModel : ObservableObject
     }
 
     /// <summary>
+    /// The Agent that was connected has ended and another one is connected: what the screen holds of the calibration is dropped as in
+    /// <see cref="Reset"/>, and so is whether the Agent had the calibration, because that was a fact of the Agent that ended. The new Agent is
+    /// asked once, as an Agent is when it is first connected.
+    /// </summary>
+    internal void ForgetAgent()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        // Dropped first, while the flow that was shown is still known, so that the choices and the pictures of it are let go too.
+        Reset();
+        _supported = null;
+        _firstReadFailures = 0;
+        _readOwed = false;
+        Notify();
+    }
+
+    /// <summary>
     /// The Agent is gone and nothing will be read from it again, so a flow that was open when its state was lost can no longer be taken as
     /// open. What the screen holds of the calibration was already dropped by <see cref="Reset"/>; this only forgets that the last answer was
     /// not idle. A state that is merely missed while the Agent runs is not this.

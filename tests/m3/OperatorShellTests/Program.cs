@@ -149,6 +149,15 @@ if (args is ["--wpd-capture-screen"])
         Console.WriteLine("PASS the Stage 3 capture, review, export and camera hold surface; hardwareOperations=0");
         return 0;
     }
+    catch (WpdCaptureStageContracts.GroupsNotRunException notRun)
+    {
+        // Neither a pass nor a failure: a group could not be run because the screen gave the window too little room. Run it again on a
+        // larger screen. Every other group ran and passed.
+        Console.Error.WriteLine($"NOT RUN the Stage 3 capture surface, {notRun.Groups.Count} group(s) could not be run for want of room; the other groups passed:");
+        foreach (var group in notRun.Groups)
+            Console.Error.WriteLine($"  NOT RUN {group}");
+        return 2;
+    }
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the Stage 3 capture surface: {error}");
@@ -208,6 +217,34 @@ if (args is ["--wpd-agent-restart"])
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the restart of the Agent: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-read-guard"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunReadGuardAsync);
+        Console.WriteLine("PASS a read of the Agent that fails in an unforeseen way keeps the read loop, and a closing screen does not cancel a read in flight (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the guard of the read loop: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-result-verify"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultVerifyAsync);
+        Console.WriteLine("PASS the check of the result is tried again, the composite is opened off the screen thread at its own size, and the notices follow the screen (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the check of the result: {error}");
         return 1;
     }
 }

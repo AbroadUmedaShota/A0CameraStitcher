@@ -1379,6 +1379,14 @@
                                                             </Canvas>
                                                         </Grid>
                                                     </Viewbox>
+                                                    <!-- 撮影の間は、つないだ映像が無い。その場所に、カメラ用プログラムの進みの行（撮影の欄にある行と同じ文）を出す。
+                                                         Viewbox の中には入れない（拡大されず、映像のセルの大きさも変えない）。文が無い時は何も出ない。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Grid.Row="1" Text="{Binding LivePlaceholderText}"
+                                                               TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                                                               IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                               Visibility="{Binding HasLivePlaceholder, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
                                                                   Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <ItemsControl.ItemsPanel>
@@ -2919,6 +2927,12 @@
                                                                 <Button Content="校正" Command="{Binding CalibrationCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdCalibration"
                                                                         Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 知らせ（出力・書き出し・押しの結果など）。結果の欄の間は、押したボタンのすぐ下に出す。同じ文は下の行とは同時に出ない。
+                                                                     束縛先が無い時は、下の行に出る今までの形のまま（FallbackValue）。 -->
+                                                                <TextBlock x:Name="WpdCaptureStage_ResultNotice" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                                                           AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                           Visibility="{Binding ShowNoticeInResult, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                                                                 <!-- 位置の手直し（Issue #445）。見出し・入れた量・断り・進みの文と、押せるかどうかはカメラ用プログラムの物。
                                                                      ふだんは折りたたんだまま、結果の下に静かに置く。持たないカメラ用プログラムでは何も出ない。 -->
                                                                 <StackPanel x:Name="WpdCaptureStage_ResultAdjust" Margin="0,16,0,0"
@@ -2998,9 +3012,11 @@
                                                                     </Expander>
                                                                 </StackPanel>
                                                             </StackPanel>
-                                                            <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                            <!-- 結果の欄が出ている間は、同じ知らせを［出力する］のすぐ下（WpdCaptureStage_ResultNotice）に出すので、ここでは隠す。 -->
+                                                            <TextBlock x:Name="WpdCaptureStage_Notice" Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                        Foreground="{StaticResource TextPrimaryBrush}"
-                                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                                       AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                       Visibility="{Binding ShowNoticeBelow, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Visible}" />
                                                         </StackPanel>
                                                     </DataTemplate>
                                                 </ContentControl.ContentTemplate>
