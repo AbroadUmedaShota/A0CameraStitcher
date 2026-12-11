@@ -414,6 +414,82 @@ bool WaitUntil(const std::function<bool()>& condition, std::chrono::milliseconds
     return condition();
 }
 
+// The dispatcher of the first stage with the lost-answer hook added. The pipe loop asks the hook only when the dispatcher has it, so a
+// wrapper that forwards everything else lets the loop and the ending sequence run as they do for the dispatcher itself. The hook says
+// yes for the first kTolerated lost answers in a row (the rule of the v3 dispatcher for reads) and remembers every number it was asked.
+class LostAnswerHookDispatcher final {
+public:
+    static constexpr unsigned kTolerated = 4;
+
+    explicit LostAnswerHookDispatcher(Dispatcher& inner) : inner_(inner) {}
+
+    [[nodiscard]] std::string Handle(std::string_view request) noexcept { return inner_.Handle(request); }
+    void OnIdle() noexcept { inner_.OnIdle(); }
+    [[nodiscard]] bool ShouldStop() const noexcept { return inner_.ShouldStop(); }
+    [[nodiscard]] bool PeerAllowed(std::uint32_t process_id) const noexcept { return inner_.PeerAllowed(process_id); }
+    void PeerRefused() noexcept { inner_.PeerRefused(); }
+    void Tick() noexcept { inner_.Tick(); }
+    bool Shutdown() noexcept { return inner_.Shutdown(); }
+    [[nodiscard]] bool ParentEnded() const noexcept { return inner_.ParentEnded(); }
+    [[nodiscard]] bool SessionFaulted() const noexcept { return inner_.SessionFaulted(); }
+
+    [[nodiscard]] bool KeepServingAfterLostAnswer(unsigned lost_in_a_row) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        asked_.push_back(lost_in_a_row);
+        return lost_in_a_row <= kTolerated;
+    }
+    std::vector<unsigned> Asked() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return asked_;
+    }
+
+private:
+    Dispatcher& inner_;
+    std::mutex mutex_;
+    std::vector<unsigned> asked_;
+};
+
+// A server whose loop is fed through the lost-answer hook. The session and the first-stage dispatcher are the ones of Server.
+struct HookedServer {
+    explicit HookedServer(std::string_view label, std::chrono::milliseconds lifetime = 60000ms)
+        : name(UniquePipeName(label)),
+          dispatcher(session, GetCurrentProcessId(), [this] { return parent_alive.load(); }, {}),
+          hooked(dispatcher) {
+        thread = std::thread([this, lifetime] {
+            try {
+                result = wpd_agent_serve_detail::ServeWithLifetime(name, hooked, lifetime);
+            } catch (...) {
+                threw = true;
+            }
+            finished = true;
+        });
+    }
+    ~HookedServer() {
+        parent_alive = false;
+        session.release_stop_and_close = true;
+        session.release_start = true;
+        if (thread.joinable()) thread.join();
+    }
+    bool WaitFinished(std::chrono::milliseconds timeout) {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (!finished && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
+        return finished;
+    }
+    void Join() {
+        if (thread.joinable()) thread.join();
+    }
+
+    std::string name;
+    FakeSession session;
+    std::atomic<bool> parent_alive{true};
+    Dispatcher dispatcher;
+    LostAnswerHookDispatcher hooked;
+    std::thread thread;
+    WpdAgentServeResult result;
+    std::atomic<bool> threw{false};
+    std::atomic<bool> finished{false};
+};
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -659,6 +735,55 @@ void TestPipeCutAfterDispatch() {
     Check(server.result.session_closed, "closed before returning");
     Check(server.session.Count("StopAndClose") == 1, "closed once");
     Check(server.session.OpenedCount() == 0, "nothing opened");
+}
+
+// A client sends a Hello and goes away without reading the answer or acknowledging it: the answer was written and not taken.
+void CutAfterHello(const std::string& name, int number) {
+    const HANDLE pipe = ConnectClient(name, 5000ms);
+    Check(pipe != INVALID_HANDLE_VALUE, "connect for a cut");
+    if (pipe == INVALID_HANDLE_VALUE) return;
+    (void)SendFrame(pipe, HelloRequest(number));
+    CloseHandle(pipe);
+}
+
+// With the hook, answers that were not taken do not end the Agent until the fifth in a row, and an answer that was taken starts the count
+// again. The hook is asked with the number of lost answers in a row: 1, 2, 3, 4, then 1 again after an answer that was taken.
+void TestLostReadAnswersKeepServingWithTheHook() {
+    HookedServer server("lostreads");
+    for (int round = 0; round < 2; ++round) {
+        const std::size_t before = server.hooked.Asked().size();
+        for (unsigned cut = 1; cut <= LostAnswerHookDispatcher::kTolerated; ++cut) {
+            CutAfterHello(server.name, static_cast<int>(round * 10U + cut));
+            Check(WaitUntil([&] { return server.hooked.Asked().size() == before + cut; }, 6000ms), "the hook was asked after a cut");
+        }
+        const auto asked = server.hooked.Asked();
+        const std::vector<unsigned> expected{1U, 2U, 3U, 4U};
+        Check(asked.size() == before + 4U && std::equal(expected.begin(), expected.end(), asked.begin() + static_cast<std::ptrdiff_t>(before)),
+              "the hook is asked 1, 2, 3, 4 (round " + std::to_string(round) + ")");
+        const auto hello = Exchange(server.name, HelloRequest(100 + round));
+        Check(hello.has_value() && ResultCodeOf(*hello) == "AgentHello", "the Agent still answers after four lost answers in a row");
+        Check(!server.finished, "the server is still running after four lost answers");
+    }
+    Check(server.session.Count("StopAndClose") == 0, "the session was not closed");
+}
+
+// The fifth lost answer in a row ends the Agent as before: reported as a cut pipe, closed once before returning.
+void TestFifthLostAnswerInARowEnds() {
+    HookedServer server("fifthlost");
+    for (int cut = 1; cut <= 5; ++cut) {
+        CutAfterHello(server.name, cut);
+        if (cut < 5) {
+            Check(WaitUntil([&] { return server.hooked.Asked().size() == static_cast<std::size_t>(cut); }, 6000ms),
+                  "the hook was asked after a cut");
+            Check(!server.finished, "the Agent goes on before the fifth lost answer");
+        }
+    }
+    Check(server.WaitFinished(8000ms), "the Agent ends at the fifth lost answer in a row");
+    server.Join();
+    const std::vector<unsigned> expected{1U, 2U, 3U, 4U, 5U};
+    Check(server.hooked.Asked() == expected, "the hook was asked 1 to 5");
+    Check(server.result.end == WpdAgentServeEnd::PipeCut, "reported as a cut pipe");
+    Check(server.result.session_closed && server.session.Count("StopAndClose") == 1, "closed once before returning");
 }
 
 // A client that goes away before sending a whole request does not end the Agent.
@@ -1341,6 +1466,8 @@ int main(int argc, char** argv) {
     TestPressJudgedByTheSessionAndIdsRemembered();
     TestPipeCutBeforeDispatchKeepsServing();
     TestPipeCutAfterDispatch();
+    TestLostReadAnswersKeepServingWithTheHook();
+    TestFifthLostAnswerInARowEnds();
     TestUnknownPeerIsDroppedAndServingContinues();
     TestRequestDuringClosing();
     TestLifetimeEnd();

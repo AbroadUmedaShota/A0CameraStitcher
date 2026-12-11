@@ -17,6 +17,10 @@
 
 namespace a0::phase0::experimental {
 
+// How many answers to reads (anything but a press) the pipe loop may lose in a row before the Agent ends: the fifth in a row ends it. The
+// number is the one at which the screen says that the Agent ended after reading failed that many times in a row (provisional).
+inline constexpr unsigned kWpdAgentV3LostReadAnswersTolerated = 4;
+
 // The v3 codec, press ledger, and host lock. The log function (optional) gets the same fixed lines as the stage 2 dispatcher: the count of
 // refused peers, a session fault in the tick, the beginning and the end of the shutdown, and a full table of control presses (the optional
 // Recalibration press is a control press: its ids go to the control table, WpdAgentV3PressLedger).
@@ -47,6 +51,9 @@ public:
     [[nodiscard]] unsigned PeerRefusedCount() const noexcept { return peer_refused_.load(); }
 
     [[nodiscard]] std::string Handle(std::string_view request) {
+        // An answer counts as the answer to a press only when the request was read as a press; a request that cannot be read is answered
+        // with a refusal and does nothing. Before the request is read, the safe side holds: it is taken for a press.
+        last_answer_was_press_.store(true);
         try {
             std::lock_guard lock(host_mutex_);
             const bool stopping = ObserveParent() || closing_;
@@ -67,6 +74,7 @@ public:
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
+            last_answer_was_press_.store(parsed.ok && parsed.request.operation == WpdAgentV3Operation::Press);
             if (!parsed.ok) return BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id);
             if (stopping) return Failure(parsed.request.request_id);
             try {
@@ -120,6 +128,18 @@ public:
 
     [[nodiscard]] bool ParentEnded() const noexcept { return parent_ended_.load(); }
     [[nodiscard]] bool SessionFaulted() const noexcept { return session_faulted_.load(); }
+
+    // The pipe loop asks this when an answer was written and not taken (the client went away or did not acknowledge it). The answer to a
+    // press ends the Agent as before: the client cannot know whether the press was done. Any other answer is a read, which can be asked
+    // again: the Agent goes on serving, up to kWpdAgentV3LostReadAnswersTolerated lost answers in a row.
+    [[nodiscard]] bool KeepServingAfterLostAnswer(unsigned lost_in_a_row) noexcept {
+        const bool keep = !last_answer_was_press_.load() && lost_in_a_row <= kWpdAgentV3LostReadAnswersTolerated;
+        try {
+            Log("agent_answer_lost=" + std::to_string(lost_in_a_row) + " serving=" + (keep ? "1" : "0"));
+        } catch (...) {
+        }
+        return keep;
+    }
 
 private:
     static constexpr bool kSessionSupportsPreparation = requires(Session& session) {
@@ -454,6 +474,7 @@ private:
     std::atomic_bool stop_{false};
     std::atomic_bool parent_ended_{false};
     std::atomic_bool session_faulted_{false};
+    std::atomic_bool last_answer_was_press_{true};
     bool closing_{false};
     bool shutdown_done_{false};
     bool session_closed_{false};
@@ -469,6 +490,11 @@ template<class Session>
         { checked.PeerAllowed(std::uint32_t{}) } -> std::same_as<bool>;
         checked.PeerRefused();
     }, "the pipe loop must be able to ask the dispatcher which peer is allowed and to tell it that a peer was refused");
+    // The loop asks for the lost-answer hook the same way: a dispatcher that lost it or changed its type would silently go back to ending
+    // the Agent at the first answer that was not taken.
+    static_assert(requires(WpdCameraAgentV3Dispatcher<Session>& checked) {
+        { checked.KeepServingAfterLostAnswer(0U) } -> std::same_as<bool>;
+    }, "the pipe loop must be able to ask the dispatcher whether to go on serving after an answer that was not taken");
     return wpd_agent_serve_detail::ServeWithLifetime(pipe_name, dispatcher,
         std::chrono::duration_cast<std::chrono::milliseconds>(kWpdAgentServeLifetime), &lifetime);
 }

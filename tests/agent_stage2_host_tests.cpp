@@ -1130,7 +1130,8 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     runtime.reset();
     press = AgentHandEstimatePress(lane, serial, serial, nullptr);
     CHECK(press && press->kind == LiveEstimatePressResult::no_session);
-    // The changes of P that the lane is told of: an estimate's (not the way back of a press, not an older serial), never a hand step's or a shot's.
+    // The changes of P that the lane is told of: an estimate's or the correction from the photographs of a capture (not the way back of a press,
+    // not an older serial), never a hand step's.
     LiveHandLane marks{LiveHandHost{}};
     LivePlacementView placed;
     placed.source = LivePlacementSource::auto_button;
@@ -1149,11 +1150,16 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     shot.serial = 9;
     shot.source = LivePlacementSource::after_capture;
     AgentHandNotePlacement(marks, shot);
+    CHECK(marks.last_non_hand_serial == 9);
+    auto shot_returned = shot;
+    shot_returned.serial = 11;
+    shot_returned.hand_returned = true;
+    AgentHandNotePlacement(marks, shot_returned);
     auto older = placed;
     older.serial = 4;
     older.source = LivePlacementSource::auto_start;
     AgentHandNotePlacement(marks, older);
-    CHECK(marks.last_non_hand_serial == 5);
+    CHECK(marks.last_non_hand_serial == 9);
     auto start = placed;
     start.serial = 10;
     start.source = LivePlacementSource::auto_start;

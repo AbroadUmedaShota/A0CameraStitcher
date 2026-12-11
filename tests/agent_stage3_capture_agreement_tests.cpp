@@ -1425,6 +1425,18 @@ void PhotoCorrectionAfterAnEstimatedPosition() {
         Expect(scenes_expecting_a_correction == expected_before + 1 && scenes_that_corrected == corrected_before + 1,
             "photo, the estimated position: the scene expected a correction and got it");
         Expect(CalledOnly(agent, *script, 1), "photo, estimated: the photo correction asks for no estimate of the Live View");
+        // A press on the picture before the correction (the screen still showed serial 2): the photos changed P, no hand did, so the press is
+        // taken, adds nothing and says that the picture is old. P stays as the photos made it, which is where the development preview leaves it
+        // (it has no press that carries the serial of a picture).
+        if (one.after.has_value()) {
+            Expect(Step(agent, WpdAgentV2Direction::Right, 2, kCoarse) == "PressAccepted", "photo, estimated: a press on the picture before the correction is taken");
+            const auto stale_noted = PumpUntil(agent, [&] { return !agent.session.HandBusy() && HandNotice(State(agent)) == LiveHandSeenSerialStaleText(); }, 10000);
+            Expect(stale_noted, "photo, estimated: a press on the picture before the correction says that the picture is old");
+            const auto runtime_after_stale = agent.session.PositionRuntime();
+            Expect(runtime_after_stale != nullptr && SameSnapshot(SnapshotOf(*runtime_after_stale), *one.after),
+                "photo, estimated: a press on the picture before the correction leaves P (after-capture, serial 3, no hand amounts) as the photos made it");
+            Expect(CalledOnly(agent, *script, 1), "photo, estimated: the press on the old picture asks for no estimate");
+        }
         // A hand step from the corrected position: the photos keep it.
         MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}}, "photo, estimated, a hand step");
         CaptureOptions by_hand;

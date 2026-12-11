@@ -106,6 +106,8 @@ struct RestartCounts {
     WpdAgentCameraState camera{WpdAgentCameraState::Stopped};
     bool start_allowed{true};
     unsigned starts{}, stops{}, restart_logs{};
+    // The stage 1 session's block (a Live session that was not confirmed closed): read by a stage that can say it (AdjustStage).
+    bool stage1_blocked{false};
 };
 class RestartStage final {
 public:
@@ -2210,7 +2212,7 @@ void ResultRootFollowsTheCapturesPosition() {
 // test may change or take away.
 class AdjustStage final {
 public:
-    AdjustStage(RestartCounts& counts, const std::optional<AgentCondition>& condition) : live_(counts), condition_(condition) {}
+    AdjustStage(RestartCounts& counts, const std::optional<AgentCondition>& condition) : live_(counts), counts_(counts), condition_(condition) {}
     std::vector<std::string> RegisteredAliases() { return live_.RegisteredAliases(); }
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return live_.StepSizes(); }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return live_.State(); }
@@ -2221,9 +2223,13 @@ public:
     void RequestStop() { live_.RequestStop(); }
     void StopAndClose() { live_.StopAndClose(); }
     std::optional<AgentCondition> ConditionInForce() const { return condition_; }
+    // What the session reads to answer readSendsEnded (#451): the block of the stage 1 session is the test's, and no Live worker is ever busy.
+    bool LiveBlocked() const { return counts_.stage1_blocked; }
+    bool LiveWorkersIdle() const { return true; }
 
 private:
     RestartStage live_;
+    RestartCounts& counts_;
     const std::optional<AgentCondition>& condition_;
 };
 
@@ -2314,6 +2320,12 @@ struct AdjustRig {
     bool may_restart{true};
     bool offer_retake{true};
     std::size_t pad_rows{0};
+    // Rows the capture adds after its composite (a mark of the calibration, a notice of the hold, of the hand and of the settings): they
+    // are in the result of the capture and not in the result of a remake, which is made from the copy taken before them (M-7).
+    RowList extra_rows;
+    // The rows a remake is padded to with rows that the limit of the rows may drop (0: not padded).
+    std::size_t pad_remake_rows{0};
+    std::optional<WpdAgentV3Result> before_composite;          // the result of the last capture before its composite was added
     RowList made_rows;                                        // the rows of the result the last capture made
     // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
     std::int32_t step_limit{3};
@@ -2421,7 +2433,9 @@ struct AdjustRig {
         result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
             {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
         const auto before = result;
+        before_composite = before;
         wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}));
+        for (const auto& [kind, text] : extra_rows) result.rows.push_back({kind, text});
         while (pad_rows != 0U && result.rows.size() < pad_rows) result.rows.push_back({"result", "テスト用の行"});
         made_rows = RowsOfResult(result);
         // The seam view of the composite: its three crops are where the preview draws (#446).
@@ -2471,6 +2485,7 @@ struct AdjustRig {
             WriteTestText(records::RevisionReviewPath(run, revision) / "uncalibrated-review.json", "version " + std::to_string(revision.Value()));
             auto result = before;
             wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}), false, revision.Value());
+            while (pad_remake_rows != 0U && result.rows.size() < pad_remake_rows) result.rows.push_back({"warningNote", "テスト用の行"});
             outcome.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), before.run_id, false);
             outcome.end = WpdAgentRemakeEnd::saved;
             outcome.result = std::move(result);
@@ -2478,6 +2493,14 @@ struct AdjustRig {
             outcome = {};
         }
         return outcome;
+    }
+
+    // The rows that the remake of `revision` makes by itself (the capture's own rows are not among them), padded as the rig pads them.
+    RowList RemadeRows(std::uint32_t revision) const {
+        auto result = before_composite.value();
+        wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}), false, revision);
+        while (pad_remake_rows != 0U && result.rows.size() < pad_remake_rows) result.rows.push_back({"warningNote", "テスト用の行"});
+        return RowsOfResult(result);
     }
 
     // The load of the preview's photos: reads nothing. The photos cannot be made by a test (the type is opaque), so a counted stand-in is
@@ -3676,6 +3699,172 @@ void ResultHoldAddsNoRowToAFullResult() {
     Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "and only once");
 }
 
+// The rows that a remake of version `revision` gets: its own rows (`remade`), the mark of the calibration right after the row of the version,
+// then the notices of the capture at the end, in their order.
+RowList RemadeWithCaptureRows(RowList remade, const RowList& capture_rows) {
+    for (const auto& row : capture_rows) {
+        if (row.first != "calibrationMark") continue;
+        const auto version = std::ranges::find_if(remade, [](const auto& other) { return other.first == "revision"; });
+        Check(version != remade.end(), "a remade version has the row of its number");
+        remade.insert(std::next(version), row);
+    }
+    for (const auto& row : capture_rows) {
+        if (row.first != "calibrationMark") remade.push_back(row);
+    }
+    return remade;
+}
+
+// M-7: the rows that a capture adds after its composite (the mark of the calibration, the notice of the hold, the notice of the hand and the
+// warning of the settings) are not in the result of a remake, which is made from the copy taken before them. The version remade carries them
+// from the version shown: the mark right after the row of the version, the others at the end, in their order, and never twice, however many
+// times it is remade.
+void ResultRemakeKeepsTheCaptureRows() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    rig.extra_rows = {{"calibrationMark", "テスト用の校正の印"}, {"holdNotice", "テスト用の止めの知らせ"},
+        {"handNotice", "テスト用の手の知らせ"}, {"settingsWarning", "テスト用の設定の警告"}};
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto first = rig.ShownResult();
+    Check(first && RowsOfResult(*first) == rig.made_rows && HasAllRows(RowsOfResult(*first), rig.extra_rows),
+        "version 1 has the rows that its capture added");
+    for (std::uint32_t revision = 2; revision <= 3; ++revision) {
+        Check(!rig.Adjust(Action::Step), "a step is taken");
+        (void)rig.Settle();
+        Check(!rig.Adjust(Action::Remake), "a remake starts");
+        const auto answer = rig.Settle();
+        const auto shown = rig.ShownResult();
+        Check(answer.revision == revision && shown && shown->revision == revision, "the version made is the one shown");
+        const auto expected = RemadeWithCaptureRows(rig.RemadeRows(revision), rig.extra_rows);
+        Check(expected.size() < kWpdAgentV3MaxRows, "the rows of the test fit the limit");
+        const auto rows = RowsOfResult(*shown);
+        Check(rows == expected, "the version remade has its own rows, the mark after the row of the version and the notices at the end");
+        for (const auto& row : rig.extra_rows)
+            Check(std::ranges::count(rows, row) == 1, "a row that the capture added is on the version once");
+    }
+}
+
+// M-7 with the rows at the limit: the mark of the calibration still comes, and takes the place of the last row that the limit may drop; the
+// row of the result, the unconfirmed row and the row of the version stay; the notices that do not fit are left out.
+void ResultRemakeKeepsTheCaptureRowsWhenFull() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    rig.extra_rows = {{"calibrationMark", "テスト用の校正の印"}, {"holdNotice", "テスト用の止めの知らせ"},
+        {"handNotice", "テスト用の手の知らせ"}, {"settingsWarning", "テスト用の設定の警告"}};
+    rig.pad_remake_rows = kWpdAgentV3MaxRows;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    Check(!rig.Adjust(Action::Remake), "a remake starts");
+    (void)rig.Settle();
+    const auto shown = rig.ShownResult();
+    Check(shown && shown->revision == 2U, "version 2 is shown");
+    auto expected = rig.RemadeRows(2);
+    Check(expected.size() == kWpdAgentV3MaxRows && expected.back().first == "warningNote", "the remake made a full list that ends in a row that may be dropped");
+    expected.pop_back();
+    const auto version = std::ranges::find_if(expected, [](const auto& row) { return row.first == "revision"; });
+    Check(version != expected.end(), "the remade version has the row of its number");
+    expected.insert(std::next(version), rig.extra_rows.front());
+    const auto rows = RowsOfResult(*shown);
+    Check(rows == expected && rows.size() == kWpdAgentV3MaxRows, "the mark of the calibration took the place of the last row that may be dropped");
+    for (const char* kept : {"result", "unconfirmed", "revision", "calibrationMark"})
+        Check(std::ranges::any_of(rows, [kept](const auto& row) { return row.first == kept; }), "a row that is never dropped is still there");
+    for (const char* left_out : {"holdNotice", "handNotice", "settingsWarning"})
+        Check(std::ranges::none_of(rows, [left_out](const auto& row) { return row.first == left_out; }), "a notice that does not fit is left out");
+}
+
+// L-9: "what is on the screen is the preview before this one" is said only while the screen holds the three crops of a preview. When no
+// preview is asked for any more (the amount is the shown version's) or a preview failed, the screen lets its crops go, so the Agent forgets the
+// amount of those crops too, and the sentence of the next drawing is the one of a first drawing.
+void ResultPreviewDrawingSaysPreviousOnlyWhenShown() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    Check(rig.SettlePreview().status == Status::Shown, "the first step is shown");
+
+    // A preview is shown and the amount moves: the crops of the one before are on the screen while the next is drawn.
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a second step is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing of the second step did not start");
+    auto preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.rows == std::vector{show::DrawingText(true)},
+        "while the crops of a preview are on the screen the drawing says that they are of the one before");
+    rig.HoldPreview(false);
+    Check(rig.SettlePreview().status == Status::Shown, "the second step is shown");
+
+    // The amount comes back to the shown version's: no preview is asked for, the crops go, and the next drawing is a first one.
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::None && preview.rows == std::vector{show::SavedText(1)}, "with the shown version's amount nothing is previewed");
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step after reset is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing after reset did not start");
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.rows == std::vector{show::DrawingText(false)},
+        "the next drawing does not name a preview that is no longer on the screen");
+    rig.HoldPreview(false);
+    Check(rig.SettlePreview().status == Status::Shown, "the step after reset is shown");
+
+    // A preview that failed: the crops go too.
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.draw_out_of_memory = true;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    Check(rig.SettlePreview().status == Status::Failed, "a drawing out of memory fails");
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step after the failure is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing after the failure did not start");
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.rows == std::vector{show::DrawingText(false)},
+        "the drawing after a failure does not name a preview that is no longer on the screen");
+    rig.HoldPreview(false);
+    Check(rig.SettlePreview().status == Status::Shown, "the step after the failure is shown");
+}
+
+// #451: a remake is work that sends nothing to a camera but that readSendsEnded waits for: while it runs, the Agent has not said that it sends
+// nothing more, even when the stage 1 session's Live block is on; once it has ended the answer is true.
+void ResultRemakeHoldsReadSendsEnded() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    Check(rig.session->SupportsSendsEnded(), "the session offers readSendsEnded");
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.Settle();
+    Check(!rig.session->CameraSendsEnded(), "without the block the answer is false");
+    rig.Hold(true);
+    Check(!rig.Adjust(Action::Remake), "a remake starts");
+    rig.TickUntil([&rig] { return rig.remaking; }, "the remake did not start");
+    rig.counts.stage1_blocked = true;
+    rig.session->Tick();
+    Check(!rig.session->CameraSendsEnded(), "a remake that runs is not an end, whatever the block");
+    rig.Hold(false);
+    (void)rig.Settle();
+    Check(rig.session->CameraSendsEnded(), "the block with no remake under way is an end");
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -3720,6 +3909,10 @@ int main() {
         ResultHoldIsOffWithoutItsBoundaryOrItsRetake();
         ResultHoldDropsTheKeptStart();
         ResultHoldAddsNoRowToAFullResult();
+        ResultRemakeKeepsTheCaptureRows();
+        ResultRemakeKeepsTheCaptureRowsWhenFull();
+        ResultPreviewDrawingSaysPreviousOnlyWhenShown();
+        ResultRemakeHoldsReadSendsEnded();
         ResultDismissIsAnOptionalPart();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

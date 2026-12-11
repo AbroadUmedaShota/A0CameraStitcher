@@ -2774,6 +2774,88 @@ void TestRecalibrationSession() {
         "a failed calibration shot shows no result of a capture, and Live is not started but on the calibration's word");
 }
 
+// L-6: a throw after the view is frozen and before the capture holds its job ends the freeze through the finish of the job as it was frozen.
+// Nothing was sent to a camera and Live was not asked to stop, so the press is refused (compositeNotReady), the next press can freeze again,
+// and the Agent has not said that it closed anything it could not confirm: it does not send nothing more, and StartLive keeps its answer.
+void TestCaptureBeginThatThrowsEndsTheFreeze() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    RecalibrationProbe probe;
+    std::vector<std::string> diagnostics;
+    unsigned freezes{}, finishes{}, marks{};
+    std::atomic<unsigned> runs{};
+    bool throw_once = true;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.capture_log = [&](std::string_view line) { diagnostics.emplace_back(line); };
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](FakeStage2&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.before_capture_restart = [] {};
+    boundaries.freeze_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t) {
+        ++freezes;
+        WpdAgentStillCaptureJob job;
+        job.run = [&runs, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            ++runs;
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.run_id = run;
+            completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+            completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+            completion.result.choices = {WpdAgentV3Choice::Retake};
+            completion.result.rows = {{"result", "originals saved"}};
+            completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+            completion.may_restart = false;
+            return completion;
+        };
+        job.finish = [&finishes](const WpdAgentStillCaptureCompletion&) { ++finishes; };
+        return std::optional{std::move(job)};
+    };
+    auto boundary = probe.Boundary();
+    boundary.mark_pair_job = [&](WpdAgentStillCaptureJob job, std::string_view) {
+        ++marks;
+        if (std::exchange(throw_once, false)) throw std::runtime_error("test: the mark of the pair cannot be made");
+        return job;
+    };
+    boundaries.recalibration = std::move(boundary);
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, State(dispatcher).holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before the capture");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    const auto start_row = [](const WpdAgentV3StatePayload& state) {
+        const auto row = std::ranges::find(state.presses, Press::StartLive, &WpdAgentV3PressStatus::press);
+        Check(row != state.presses.end(), "the table of presses has StartLive");
+        return std::pair{row->allowed, row->reason};
+    };
+    const auto start_before = start_row(State(dispatcher));
+
+    Refused(SendPress(dispatcher, Press::CapturePair, 0, 2), Code::CompositeNotReady);
+    Check(freezes == 1U && marks == 1U && finishes == 1U && runs.load() == 0U && live.stop_count == 0U,
+        "the freeze was ended once through its finish; no job ran and Live was not asked to stop");
+    Check(std::ranges::find(diagnostics, std::string("capture_pair stage=request outcome=refused reason=begin_failed")) != diagnostics.end(),
+        "the log says that the capture could not begin");
+    for (int round = 0; round < 3; ++round) dispatcher.Tick();
+    const auto after = State(dispatcher);
+    Check(after.capture.status == WpdAgentV3CaptureStatus::None && !after.capture.result && start_row(after) == start_before,
+        "no capture is on, no result is shown and StartLive keeps its answer");
+    Check(session.SupportsSendsEnded() && !session.CameraSendsEnded(), "the Agent has not said that it sends nothing more");
+    Check(live.camera == WpdAgentCameraState::Live && live.start_count == 0U, "Live was left as it was");
+
+    // The press that follows freezes again and the job runs.
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 3).success && freezes == 2U && marks == 2U, "the next capture is taken");
+    live.finish_live_close = true;
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; finishes < 2U && WpdAgentStillClock::now() < end;) {
+        dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(finishes == 2U && runs.load() == 1U && State(dispatcher).capture.status == WpdAgentV3CaptureStatus::Ended,
+        "the next capture ran its job and ended with a result");
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The move of the AF frame (#351, #426): the entrance of the product Agent (InstallProductLiveAfArea) on cameras without a body, the part of
 // the session that answers afArea and takes the press MoveAfArea, and the flag of the dispatcher. The camera's own turn is run in
@@ -3333,6 +3415,7 @@ struct SendsEndedOptions {
     bool focus{};
     bool preparation{};
     bool calibration{};
+    bool settings{};
 };
 
 struct SendsEndedRig {
@@ -3404,7 +3487,27 @@ struct SendsEndedRig {
             auto boundary = probe.Boundary();
             boundary.advancing = [this] { return calibration_advancing; };
             boundaries.recalibration = std::move(boundary);
+            // The capture of a calibration shot: its worker waits while the test holds it and then ends as a shot that did not say how.
+            boundaries.freeze_calibration_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&,
+                std::string_view, WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose) {
+                frozen = true;
+                WpdAgentStillCaptureJob job;
+                job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+                    ++workers;
+                    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{3};
+                         hold_worker.load() && WpdAgentStillClock::now() < end;)
+                        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                    WpdAgentStillCaptureCompletion completion;
+                    completion.result.run_id = run;
+                    completion.result.camera_side = WpdAgentV3CameraSide::Failed;
+                    completion.result.choices = {WpdAgentV3Choice::Retake};
+                    return completion;
+                };
+                job.finish = [this](const WpdAgentStillCaptureCompletion&) { finished = true; };
+                return std::optional{std::move(job)};
+            };
         }
+        if (options.settings) boundaries.settings_write = settings_probe.Boundary();
         session.emplace(boundaries, live);
         dispatcher.emplace(*session, 1, [] { return true; });
         const auto root = records::TrustedRecordRoot::ForKnownFolder();
@@ -3467,6 +3570,7 @@ struct SendsEndedRig {
     FakeLive live;
     WpdAgentCaptureSettingsValues settings_left, settings_right;
     RecalibrationProbe probe;
+    SettingsProbe settings_probe;
     bool close_unconfirmed{true};
     bool preparation_offered{};
     bool finished{}, frozen{}, focus_reserved{}, calibration_advancing{};
@@ -3573,6 +3677,7 @@ void TestSendsEndedWaitsForEveryKindOfWork() {
         {"the stage 1 session's workers", {}, [](SendsEndedRig& rig, bool on) { rig.live.stage1_working = on; }},
         {"a focus press", {.focus = true}, [](SendsEndedRig& rig, bool on) { rig.focus_reserved = on; }},
         {"the calibration's flow", {.calibration = true}, [](SendsEndedRig& rig, bool on) { rig.calibration_advancing = on; }},
+        {"a read or a write of the settings screen", {.settings = true}, [](SendsEndedRig& rig, bool on) { rig.settings_probe.busy = on; }},
     };
     for (const auto& term : terms) {
         const std::string name = term.name;
@@ -3592,6 +3697,33 @@ void TestSendsEndedWaitsForEveryKindOfWork() {
         answer = ReadSendsEnded(dispatcher);
         Check(answer.answered && answer.ended, name + ": the answer does not turn back to false");
     }
+}
+
+// #451: a calibration shot is work that sends to a camera: while the capture of the shot runs, the answer is false, even with the stage 1
+// session's block on; once the shot has ended and reached the calibration, the answer is true. (The shot is begun first: with the block on,
+// the capture's request to stop Live is refused.)
+void TestSendsEndedWaitsForACalibrationShot() {
+    SendsEndedOptions options;
+    options.calibration = true;
+    SendsEndedRig rig(options);
+    auto& dispatcher = *rig.dispatcher;
+    rig.live.camera = WpdAgentCameraState::Live;
+    rig.live.start_allowed = false;
+    Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::Open, 0, rig.Next()).success && rig.probe.open,
+        "the calibration opens");
+    rig.hold_worker = true;
+    Check(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, rig.Next()).success && rig.frozen,
+        "the shot of the mat is begun through the capture path");
+    rig.live.finish_live_close = true;
+    Check(rig.TickUntil([&] { return rig.workers.load() >= 1U; }), "the worker of the shot starts after Live is closed");
+    rig.live.stage1_blocked = true;
+    dispatcher.Tick();
+    auto answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a calibration shot that runs is not an end, whatever the block");
+    rig.hold_worker = false;
+    Check(rig.TickUntil([&] { return rig.probe.ended.has_value(); }), "the shot ends and reaches the calibration");
+    answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && answer.ended, "the block with the shot over is an end");
 }
 
 // C-5, C-6: the stage 1 session's block alone (no capture, no preparation): an end when the workers are idle, and then no press reaches a
@@ -3655,6 +3787,30 @@ void TestSendsEndedDispatch(const fs::path& source) {
             "the operation is refused as unknown, as the sample says");
     }
 }
+// M-2 (the Agent's side): what the pipe loop asks when an answer was written and not taken. The answer to a press ends the Agent as before;
+// the answer to any other request, or to a request that could not be read, lets it go on, up to kWpdAgentV3LostReadAnswersTolerated in a row.
+void TestV3DispatcherToleratesLostReadAnswers() {
+    static_assert(kWpdAgentV3LostReadAnswersTolerated == 4U, "the Agent goes on after four lost answers in a row and ends at the fifth");
+    static_assert(std::is_same_v<decltype(std::declval<Dispatcher&>().KeepServingAfterLostAnswer(1U)), bool> &&
+            noexcept(std::declval<Dispatcher&>().KeepServingAfterLostAnswer(1U)),
+        "the hook of the pipe loop answers a bool and does not throw");
+    SendsEndedRig rig;
+    auto& dispatcher = *rig.dispatcher;
+    (void)State(dispatcher);
+    Check(dispatcher.KeepServingAfterLostAnswer(1U) && dispatcher.KeepServingAfterLostAnswer(kWpdAgentV3LostReadAnswersTolerated),
+        "the answer to a read that is lost up to the tolerated number in a row keeps the Agent serving");
+    Check(!dispatcher.KeepServingAfterLostAnswer(kWpdAgentV3LostReadAnswersTolerated + 1U), "the next lost answer in a row ends the Agent");
+    (void)ReadSendsEnded(dispatcher);
+    Check(dispatcher.KeepServingAfterLostAnswer(1U), "an optional read is a read as well");
+    (void)SendPress(dispatcher, Press::StartLive, 0, rig.Next());
+    Check(!dispatcher.KeepServingAfterLostAnswer(1U) && !dispatcher.KeepServingAfterLostAnswer(kWpdAgentV3LostReadAnswersTolerated),
+        "the answer to a press that is lost ends the Agent, whatever its answer was");
+    (void)dispatcher.Handle("{");
+    Check(dispatcher.KeepServingAfterLostAnswer(1U), "a request that could not be read is not a press");
+    (void)State(dispatcher);
+    Check(dispatcher.KeepServingAfterLostAnswer(1U), "a read after a press is a read");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3683,6 +3839,7 @@ int main(int argc, char** argv) {
         TestOneCameraCapture();
         TestRecalibrationOff();
         TestRecalibrationSession();
+        TestCaptureBeginThatThrowsEndsTheFreeze();
         TestProductAfAreaEntrance(argv[1]);
         TestProductAfAreaRefusals(argv[1]);
         TestProductAfAreaHolds(argv[1]);
@@ -3691,8 +3848,10 @@ int main(int argc, char** argv) {
         TestSendsEndedAfterCapture();
         TestSendsEndedAfterPreparation();
         TestSendsEndedWaitsForEveryKindOfWork();
+        TestSendsEndedWaitsForACalibrationShot();
         TestSendsEndedAfterStageOneBlock();
         TestSendsEndedDispatch(argv[1]);
+        TestV3DispatcherToleratesLostReadAnswers();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

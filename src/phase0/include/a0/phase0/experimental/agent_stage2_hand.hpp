@@ -10,7 +10,7 @@
 //    the new runtime's serial is not the one before (the first session, or a condition other than the one P belonged to put P back to the
 //    condition's), that change was not a hand step, and the lane is told so. Before that (and before the condition is read), whatever waited
 //    of the session before is dropped and the sentence of the lane is said again, as in the development preview. An estimate that replaces P
-//    is not a hand step either (AgentHandNotePlacement).
+//    and a position corrected from the photographs of a capture are not hand steps either (AgentHandNotePlacement).
 //  - The button "自動調整" is the development preview's (LiveHandLane::PressEstimate), behind the same judgement of the seen serial.
 //
 // What this header does not hold: a window, a pipe, a camera, a file, a thread or an environment variable.
@@ -64,12 +64,13 @@ inline std::optional<LiveEstimatePress> AgentHandEstimatePress(LiveHandLane& lan
     return lane.PressEstimate(drawn);
 }
 
-// P as the machine says it now (before every press and on every tick): when an estimate replaced P (its source is an estimate's, and the change is
-// not the way back of a press), that change was not a hand step, and the lane is told, so that a press made against a picture before it is refused
-// as stale, as after a new condition.
+// P as the machine says it now (before every press and on every tick): when an estimate or the correction from the photographs of a capture
+// replaced P (its source is an estimate's or after_capture, and the change is not the way back of a press), that change was not a hand step,
+// and the lane is told, so that a press made against a picture before it is refused as stale, as after a new condition.
 inline void AgentHandNotePlacement(LiveHandLane& lane, const LivePlacementView& view) {
-    const bool estimate = view.source == LivePlacementSource::auto_start || view.source == LivePlacementSource::auto_button;
-    if (estimate && !view.hand_returned && view.serial > lane.last_non_hand_serial) lane.NoteNonHandPlacementChange(view.serial);
+    const bool not_by_hand = view.source == LivePlacementSource::auto_start || view.source == LivePlacementSource::auto_button ||
+        view.source == LivePlacementSource::after_capture;
+    if (not_by_hand && !view.hand_returned && view.serial > lane.last_non_hand_serial) lane.NoteNonHandPlacementChange(view.serial);
 }
 
 // The session before is over and the next one is about to begin (every allowed StartLive, whether or not its condition can be read), as the

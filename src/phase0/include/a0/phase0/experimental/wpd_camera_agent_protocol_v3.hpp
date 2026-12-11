@@ -83,7 +83,7 @@ inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 // table of the control presses, but the three focus presses, which have a
 // table of their own: a press of focus that is refused keeps its id, and many
 // of them must not fill the table that a capture and a start need.
-inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 1024;
+inline constexpr std::size_t kWpdAgentV3ControlLedgerCapacity = 65'536;
 inline constexpr std::size_t kWpdAgentV3StepLedgerCapacity = 65'536;
 inline constexpr std::size_t kWpdAgentV3FocusLedgerCapacity = 65'536;
 // The optional camera settings press has a table of its own as well (provisional): the picks of the panel are many.

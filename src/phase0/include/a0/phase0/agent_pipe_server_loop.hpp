@@ -19,6 +19,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -334,6 +335,10 @@ ProcessOneConnectionOutcome ProcessOneConnection(
 
 // Shared named-pipe accept/serve loop. Dispatcher is duck-typed exactly like
 // ProcessOneConnection above (only Handle/OnIdle/ShouldStop are required).
+// A dispatcher may also offer KeepServingAfterLostAnswer(unsigned) -> bool: when an
+// answer was written and not acknowledged, the loop asks it, with the number of such
+// answers in a row, whether to go on instead of ending with
+// kDispatchedDeliveryFailureExitCode. Without it the loop ends as it always did.
 //
 // The monotonic host budget is initialized once and is never replenished
 // by requests (including rejected ones). Dual binding and capture reuse the
@@ -367,6 +372,8 @@ int RunNamedPipeServerLoop(
     const std::wstring full_name =
         L"\\\\.\\pipe\\" + std::wstring(pipe_name.begin(), pipe_name.end());
     CurrentLogonPipeSecurity security;
+    // Answers written and not taken, in a row. Used only with a dispatcher that offers KeepServingAfterLostAnswer.
+    [[maybe_unused]] unsigned lost_in_a_row = 0;
     for (;;) {
         if (budget.Remaining() == 0) return 0;
         dispatcher.OnIdle();
@@ -439,8 +446,16 @@ int RunNamedPipeServerLoop(
             }
         }
         if (outcome == ProcessOneConnectionOutcome::dispatched_delivery_failed) {
+            // A dispatcher may let the loop go on when the answer that was not taken was to a request that can be asked again (see
+            // KeepServingAfterLostAnswer). Back at the top the loop looks at the budget, OnIdle and ShouldStop, so a stop still ends it.
+            if constexpr (requires { { dispatcher.KeepServingAfterLostAnswer(0U) } -> std::same_as<bool>; }) {
+                if (lost_in_a_row < std::numeric_limits<unsigned>::max()) ++lost_in_a_row;
+                if (!serve_once && dispatcher.KeepServingAfterLostAnswer(lost_in_a_row)) continue;
+            }
             return kDispatchedDeliveryFailureExitCode;
         }
+        // An answer that was taken ends the run of lost ones. A request that was not read to the end (failed_before_dispatch) leaves it as it is.
+        if (outcome == ProcessOneConnectionOutcome::complete_delivery) lost_in_a_row = 0;
         if (serve_once) {
             return outcome == ProcessOneConnectionOutcome::complete_delivery
                 ? 0

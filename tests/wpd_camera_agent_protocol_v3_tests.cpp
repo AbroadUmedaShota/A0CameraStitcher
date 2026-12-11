@@ -749,7 +749,7 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
     for (std::uint32_t i = 0; i + 1 < kWpdAgentV3StepLedgerCapacity; ++i) {
         Check(ledger.Remember(Press::StepPosition, PressId(70000U + i)) == Outcome::Fresh, "fill step ledger");
     }
-    Check(ledger.ControlSize() == 1024U && ledger.StepSize() == 65536U, "ledger capacities");
+    Check(ledger.ControlSize() == 65536U && ledger.StepSize() == 65536U, "ledger capacities");
     press.press_id = PressId(3);
     Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
         "full step ledger rejects new steps");
@@ -780,13 +780,13 @@ void CheckFocusPressLedger(const std::vector<std::string>& aliases) {
     const auto busy = []() -> std::optional<Code> { return Code::FocusUnavailable; };
     const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
     std::uint32_t refused = 0;
-    for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+    for (std::uint32_t i = 0; i < 1032U; ++i) {
         press.press = i % 3 == 0 ? Press::AutoFocus : i % 3 == 1 ? Press::FocusNear : Press::FocusFar;
         press.press_id = PressId(0x100000U + i);
         const auto judged = WpdAgentV3JudgePress(press, ledger, aliases, busy);
         if (judged.rejection == Rejection::PressNotAllowed && judged.IdRemembered()) ++refused;
     }
-    Check(refused == kWpdAgentV3ControlLedgerCapacity + 8U && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
+    Check(refused == 1032U && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
         "refused focus presses are remembered in the focus table only");
     press.press = Press::CapturePair;
     press.press_id = PressId(1);
@@ -1083,11 +1083,11 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         WpdAgentV3PressLedger ledger;
         WpdAgentV3Request press = pick_request.request;
         const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
-        for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+        for (std::uint32_t i = 0; i < 1032U; ++i) {
             press.press_id = PressId(0x600000U + i);
             Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "fill with picks");
         }
-        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == kWpdAgentV3ControlLedgerCapacity + 8U,
+        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == 1032U,
             "the picks are in the settings table only");
         WpdAgentV3Request capture;
         capture.operation = Operation::Press;
@@ -1794,13 +1794,15 @@ void CheckRecalibrationLedger(const std::vector<std::string>& aliases) {
         ledger.Remember(Press::Recalibration, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
     Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh &&
         ledger.Remember(Press::Recalibration, PressId(2)) == Outcome::AlreadySeen, "an id of another table is not reused");
+    // The ids that follow the filled range (the control table holds 65,536 ids, so a fixed small id would already be in it).
+    const std::uint32_t after_filled_ids = 1000U + static_cast<std::uint32_t>(kWpdAgentV3ControlLedgerCapacity) + 1U;
     for (std::uint32_t i = 0; ledger.ControlSize() < kWpdAgentV3ControlLedgerCapacity; ++i) {
         if (ledger.Remember(Press::Recalibration, PressId(1000U + i)) != Outcome::Fresh) break;
     }
     Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity &&
-        ledger.Remember(Press::Recalibration, PressId(5000)) == Outcome::TableFull,
+        ledger.Remember(Press::Recalibration, PressId(after_filled_ids)) == Outcome::TableFull,
         "a full control table refuses a Recalibration press");
-    Check(ledger.Remember(Press::StopLive, PressId(5001)) == Outcome::FreshNotRemembered,
+    Check(ledger.Remember(Press::StopLive, PressId(after_filled_ids + 1U)) == Outcome::FreshNotRemembered,
         "a full control table still lets a StopLive through");
 
     // The judgement: a refusal of the press is one of its seven codes, and another code is a failure that is never sent.
@@ -4160,12 +4162,14 @@ void CheckOneCameraPress(const std::vector<std::string>& aliases) {
         "an id is single-use across the presses");
     Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh && ledger.Remember(Press::CaptureOne, PressId(2)) == Outcome::AlreadySeen,
         "an id of another table is not reused");
+    // The ids that follow the filled range (the control table holds 65,536 ids, so a fixed small id would already be in it).
+    const std::uint32_t after_filled_ids = 1000U + static_cast<std::uint32_t>(kWpdAgentV3ControlLedgerCapacity) + 1U;
     for (std::uint32_t i = 0; ledger.ControlSize() < kWpdAgentV3ControlLedgerCapacity; ++i) {
         if (ledger.Remember(Press::CaptureOne, PressId(1000U + i)) != Outcome::Fresh) break;
     }
-    Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity && ledger.Remember(Press::CaptureOne, PressId(5000)) == Outcome::TableFull &&
-        ledger.Remember(Press::CapturePair, PressId(5001)) == Outcome::TableFull, "a full control table refuses the press and the control presses");
-    Check(ledger.Remember(Press::StepPosition, PressId(5002)) == Outcome::Fresh, "a full control table leaves the step table alone");
+    Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity && ledger.Remember(Press::CaptureOne, PressId(after_filled_ids)) == Outcome::TableFull &&
+        ledger.Remember(Press::CapturePair, PressId(after_filled_ids + 1U)) == Outcome::TableFull, "a full control table refuses the press and the control presses");
+    Check(ledger.Remember(Press::StepPosition, PressId(after_filled_ids + 2U)) == Outcome::Fresh, "a full control table leaves the step table alone");
 
     // The judgement: the alias is registered, a refusal is one of the seven codes, and another code is a failure that is never sent.
     WpdAgentV3PressLedger fresh;
