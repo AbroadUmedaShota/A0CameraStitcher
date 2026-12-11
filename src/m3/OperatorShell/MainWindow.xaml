@@ -2336,10 +2336,10 @@
                                          外側の要素で IsWpdCaptureStageVisible を見て、内側の要素で WpdCaptureStage を DataContext にする。同じ要素に両方を書くと、
                                          WpdCaptureStage が null の道では Visibility のバインドが外れて「見える」になる。操作の欄の DataTemplate の外に置く（試験が FindName で探す）。
                                          設置判定のカードは、この画面では隠れているので、同じ行に重ねて置く。 -->
-                                    <Grid x:Name="WpdCaptureStage_PositionHost" Grid.Row="1" Margin="0,8,0,0"
+                                    <Grid x:Name="WpdCaptureStage_PositionHost" Grid.Row="1"
                                           Visibility="{Binding IsWpdCaptureStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                         <Grid DataContext="{Binding WpdCaptureStage}">
-                                            <Border x:Name="WpdCaptureStage_PositionCard" Style="{StaticResource CardStyle}"
+                                            <Border x:Name="WpdCaptureStage_PositionCard" Style="{StaticResource CardStyle}" Margin="0,8,0,0"
                                                     Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                 <StackPanel>
                                                     <TextBlock Text="位置合わせ" Style="{StaticResource SectionTitleStyle}" />
@@ -2410,7 +2410,7 @@
                                                                     ToolTip="下へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="下へ" AutomationProperties.HelpText="{Binding StepReason}" />
                                                         </Grid>
-                                                        <Button Grid.Column="1" Margin="8,0,0,4" VerticalAlignment="Center" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
+                                                        <Button Grid.Column="1" Margin="8,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Center" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
                                                                 Visibility="{Binding ShowReturnToAutomatic, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     </Grid>
                                                     <!-- 手で動かせない理由（押せない時だけ）。 -->
@@ -2658,7 +2658,7 @@
                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding SavedFileCountText}" VerticalAlignment="Center"
                                                                Style="{StaticResource MonoTextStyle}" />
                                                 </DockPanel>
-                                                <ScrollViewer x:Name="WpdCaptureStage_SavedFilesScroll" Margin="0,5,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                <ScrollViewer x:Name="WpdCaptureStage_SavedFilesScroll" Margin="0,5,0,0" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                                     <ScrollViewer.Style>
                                                         <Style TargetType="ScrollViewer">
                                                             <Style.Triggers>
@@ -2668,7 +2668,7 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </ScrollViewer.Style>
-                                                    <ItemsControl ItemsSource="{Binding SavedFiles}" Margin="0,5,0,0"
+                                                    <ItemsControl ItemsSource="{Binding SavedFiles}"
                                                                   AutomationProperties.Name="保存したファイルの一覧 保存操作を行ったときだけ増えます">
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate>
@@ -2709,6 +2709,22 @@
                                                 <ContentControl.ContentTemplate>
                                                     <DataTemplate>
                                                         <StackPanel>
+                                                            <!-- The camera program ended or could not be started (#451): the lifecycle's own sentence and, only
+                                                                 where it can start another one, the button for it. It is the first thing in the scrolled content,
+                                                                 so that it is in view without scrolling whatever else the column holds. -->
+                                                            <Border x:Name="WpdCaptureStage_AgentEndedBand" Margin="0,0,0,6" Padding="8"
+                                                                    BorderBrush="{StaticResource CautionBrush}" BorderThickness="1"
+                                                                    Visibility="{Binding ShowAgentEnded, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <StackPanel>
+                                                                    <TextBlock x:Name="WpdCaptureStage_AgentEndedText" Text="{Binding AgentEndedText}" TextWrapping="Wrap"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Assertive" controls:LiveRegion.Announce="True" />
+                                                                    <Button x:Name="WpdCaptureStage_RestartAgent" Content="{Binding RestartAgentLabel}"
+                                                                            Command="{Binding RestartAgentCommand}" Margin="0,6,0,0"
+                                                                            Visibility="{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                            AutomationProperties.AutomationId="WpdRestartAgent" />
+                                                                </StackPanel>
+                                                            </Border>
                                                             <StackPanel Visibility="{Binding IsPreparationVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                 <!-- 校正が終わって idle に戻った後にカメラ用プログラムが残した行（更新・やめた・中止・撮影の失敗・
                                                                      押しが断られた理由）。次の校正が始まるまで返し続けるので、そのまま写す。 -->
@@ -2982,21 +2998,6 @@
                                                                     </Expander>
                                                                 </StackPanel>
                                                             </StackPanel>
-                                                            <!-- The camera program ended or could not be started (#451): the lifecycle's own sentence and, only
-                                                                 where it can start another one, the button for it. -->
-                                                            <Border x:Name="WpdCaptureStage_AgentEndedBand" Margin="0,6,0,0" Padding="8"
-                                                                    BorderBrush="{StaticResource CautionBrush}" BorderThickness="1"
-                                                                    Visibility="{Binding ShowAgentEnded, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                <StackPanel>
-                                                                    <TextBlock x:Name="WpdCaptureStage_AgentEndedText" Text="{Binding AgentEndedText}" TextWrapping="Wrap"
-                                                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                                                               AutomationProperties.LiveSetting="Assertive" controls:LiveRegion.Announce="True" />
-                                                                    <Button x:Name="WpdCaptureStage_RestartAgent" Content="{Binding RestartAgentLabel}"
-                                                                            Command="{Binding RestartAgentCommand}" Margin="0,6,0,0"
-                                                                            Visibility="{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                                            AutomationProperties.AutomationId="WpdRestartAgent" />
-                                                                </StackPanel>
-                                                            </Border>
                                                             <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                        Foreground="{StaticResource TextPrimaryBrush}"
                                                                        AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />

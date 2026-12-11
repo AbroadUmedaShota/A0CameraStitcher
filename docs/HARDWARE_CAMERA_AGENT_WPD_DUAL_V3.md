@@ -35,7 +35,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `afAreaMarks` | v3 で増えた任意の操作。AF 枠の移動を組み込んだ Agent が一緒に持つ（下の「枠の色と、カメラごとの合焦の印」）。持たない Agent は `UnsupportedOperation` |
 | `resultAdjust` | v3 で増えた任意の操作。結果の画面の手直しを持つ Agent だけが受ける（下の「結果の画面の手直し」）。持たない Agent は `UnsupportedOperation` |
 | `resultPreview` | v3 で増えた任意の操作（#446。書いて組み立ては通った。試験は一部が未了、実機は※要確認）。結果の画面の手直しの下見を持つ Agent だけが受ける（下の「結果の画面の手直しの下見」）。持たない Agent は `UnsupportedOperation` |
-| `readSendsEnded`（※仮称） | v3 で増えた任意の操作（#451。書いている最中で※未実装。組み立て・試験・実機は未確認）。Agent が「どのカメラにももう何も送らない」状態かを答える。持つ Agent だけが受ける（下の「撮影の画面の Agent の終わりと閉じ方」）。持たない Agent は `UnsupportedOperation` |
+| `readSendsEnded` | v3 で増えた任意の操作（#451。実装済み。試験と実機の状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。答えは `{ "ended": bool }`、結果の印は `SendsEnded`。Agent が「どのカメラにももう何も送らない」状態かを答える。持つ Agent だけが受ける（下の「撮影の画面の Agent の終わりと閉じ方」）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。例外は `resultPreview` の切り抜き（下見の JPEG 1 枚）で、これは保存しない画像なので置き場が無く、答えに載せて運ぶ（`frame`・`compositeFrame` と同じ base64 の欄）。
 
@@ -1039,8 +1039,8 @@ Agent は `state` を作る時、残した 1 回がその結果の物である�
 - 1 回目に `UnknownPress` が返ったら（部品の無い Agent）、その接続では以後送らない。文は出さない
 - 結果から［校正］を開いた時は、今どおり `open` だけを送り、`DismissResult` は送らない。撮らずに戻って同じ run の結果を出し直す時は、結果の行だけを Agent の今の行に取り替える（`liveHeld` が残らないように）。ほかの欄（記録・画像・選び・版）は替えない
 - 片付けた後、ライブが上がるまでは、準備の画面に今の文（「ライブを開始しています。しばらくお待ちください」など）が出る。新しい文は無い
-- 出力していない結果を［撮り直す］で片付ける時は、片付ける前に確かめの窓を 1 回出す（#451。書いている最中で※未実装）。「戻る」を選ぶか窓を閉じた時は、結果を片付けず `DismissResult` も送らない。確かめの間に画面の結果の版が変わった時も片付けない。結果を片付けて `DismissResult` を 1 回送る順は変えない（下の「撮影の画面の Agent の終わりと閉じ方」）
-- Agent を［カメラ用のプログラムを起動する］で起動し直した後、前の Agent が作った結果を［撮り直す］で片付ける時は、`DismissResult` を送らない（#451。書いている最中で※未実装）。残した 1 回は前の Agent と一緒に消えていて、新しい Agent はその run を知らないため。ライブは人が［ライブを始める］で始める
+- 出力していない結果を［撮り直す］で片付ける時は、片付ける前に確かめの窓を 1 回出す（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。「戻る」を選ぶか窓を閉じた時は、結果を片付けず `DismissResult` も送らない。確かめの間に画面の結果の版が変わった時も片付けない。結果を片付けて `DismissResult` を 1 回送る順は変えない（下の「撮影の画面の Agent の終わりと閉じ方」）
+- Agent を［カメラ用のプログラムを起動する］で起動し直した後、前の Agent が作った結果を［撮り直す］で片付ける時は、`DismissResult` を送らない（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。残した 1 回は前の Agent と一緒に消えていて、新しい Agent はその run を知らないため。ライブは人が［ライブを始める］で始める
 
 #### 古い相手との組み合わせ
 
@@ -1069,9 +1069,9 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（押下 `WpdAgentV3Press::DismissRes
 
 ### 撮影の画面の Agent の終わりと閉じ方（任意の操作。#451）
 
-状態（2026-12-11）: 書いている最中（※未実装）。組み立て・試験・実機は未確認。この節は、実装の前に固めた取り決め（操作・答えの欄・古い相手の扱い）を先に書いた物。操作の名前・旗の名前・見本の名前は※仮称で、実装で決まったら直す。
+状態（2026-12-11）: 実装済み（`450666ec`）。試験: 2026-12-11に、変えた所に当たる試験だけを1回流した。C#は `A0CameraStitcher.M3.FoundationTests.exe` が `Foundation tests: 250/250 passed.`、`A0CameraStitcher.M3.OperatorShellTests.exe` の `--wpd-result-put-away`・`--wpd-agent-restart`・`--wpd-close-when-sends-ended`・`--wpd-result-live-hold`・`--wpd-agent-lifecycle` がどれも `PASS`（`hardwareOperations=0`）。C++は `ctest -C Release -R` で1本ずつ流した14本（`wpd_camera_agent_protocol_v3_contracts`・`agent_stage3_session_contracts`・`wpd_camera_agent_source_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_session_behavior_contracts`・`wpd_camera_agent_dispatcher_contracts`・`wpd_camera_agent_fixes_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_capture_agreement_contracts`・`agent_stage4_session_contracts`・`agent_stage4_recalibration_contracts`・`agent_stage4_live_agreement_contracts`・`capture_stage_text_contracts`）がどれも `Passed`。窓を開く試験（`--wpd-capture-screen`）は※未検証。実機は※未検証（所有者が確かめる）。［カメラ用のプログラムを起動する］と確かめの窓の［撮り直す］は人が押す操作で、担当は実機に対して押さない（`AGENTS.md` の ADR-0050 の項の操作の列）。この節は、実装の前に固めた取り決め（操作・答えの欄・古い相手の扱い）を先に書き、実装をそれに合わせた。操作の名前は `readSendsEnded`、答えは `{ "ended": bool }`、結果の印は `SendsEnded`、任意の部品の旗は `sends_ended`、見本は `sends-ended-*` で確定。
 
-点検（#450）で HIGH とした 4 件を直す（所有者の言葉は「HIGHの4件から直していって」）。パイプの取り決めが増えるのは H-4 の任意の読み 1 つだけで、H-1〜H-3 は撮影用アプリの画面と寿命の文だけを変える。`state` の欄・`hello` の押下の表（11 個）・断りの符号の表（17 個）・`index.json` の `cases` の数は変えない。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 20 と、`AGENTS.md` の ADR-0050 の項（どちらも所有者に見せてから入れる。この節を書いた時点では入っていない）。
+点検（#450）で HIGH とした 4 件を直す（所有者の言葉は「HIGHの4件から直していって」）。パイプの取り決めが増えるのは H-4 の任意の読み 1 つだけで、H-1〜H-3 は撮影用アプリの画面と寿命の文だけを変える。`state` の欄・`hello` の押下の表（11 個）・断りの符号の表（17 個）・`index.json` の `cases` の数は変えない。決まりは `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」の 20 と、`AGENTS.md` の ADR-0050 の項の (a)・(c) と操作の列（どちらも所有者に見せてから入れた）。
 
 | 件 | 何が起きていたか | 直し方 | 取り決め |
 | --- | --- | --- | --- |
@@ -1080,7 +1080,7 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（押下 `WpdAgentV3Press::DismissRes
 | H-3 | 起動から 12 時間で Agent が終了コード 0 で終わると、画面の文が連絡を勧めていた | 12 時間は変えない。終了コード 0 の文を「決まった時間で終わった」に直し、H-2 の道で続ける | 変えない |
 | H-4 | Agent が「撮影用のアプリを閉じてください」と言う状態で、撮影用アプリが閉じられなかった | Agent に「どのカメラにももう何も送らない」かを聞く任意の読みを足し、はいなら閉じる。強制終了はしない | 任意の読みを 1 つ足す |
 
-#### `readSendsEnded`（読む。※仮称。H-4）
+#### `readSendsEnded`（読む。H-4）
 
 撮影用アプリが窓を閉じる時に、Agent の答えだけで「この Agent はもうカメラに何も送らない」と判断するための読み。判断を画面で推さず Agent に置く（ADR-0050 決定 2）。
 
@@ -1103,7 +1103,7 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（押下 `WpdAgentV3Press::DismissRes
   - 閉じを確かめられなかった印が立っている: 撮影の閉じ、設定の閉じ、記録先の準備の閉じのどれか。または 1 段目（ライブの係）が StartLive と StopLive をどちらも断る状態
   - 何も動いていない: 撮影、記録先の準備の仕事、設定の読み書き、作り直し（#445）、ピント合わせ、校正の計算と書き込み、1 段目のライブの仕事のどれも動いていない
 - 「何も動いていない」を条件に入れるのは、印があると Agent の閉じる処理が校正の書き込みなどを待たずに例外で止まり、書いている最中に閉じると書き込みが切れるため
-- 断り: 部品を持たない Agent は `UnsupportedOperation`。持つ Agent も、止めている最中（閉じる処理に入った後）は、ほかの任意の部品と同じく `UnsupportedOperation` で断る。要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `AgentFailure` はほかの読みと同じ（※要確認。実装で決まる）
+- 断り: 部品を持たない Agent は `UnsupportedOperation`。持つ Agent も、止めている最中（閉じる処理に入った後）は、ほかの任意の部品と同じく `UnsupportedOperation` で断る。要求の形の符号（`RequestTooLarge`・`MalformedEnvelope`・`UnexpectedField`・`InvalidFieldType`・`WpdDualProtocolRequired`・`InvalidRequestId`）と `AgentFailure` はほかの読みと同じ共通の読み取りで返る（C# の読み手が受ける断りも共通の符号だけ。欄を付けた問いの見本 `sends-ended-extra-field` は `UnexpectedField`）。結果の印は `SendsEnded`
 - 読むだけで、押下ではない。`pressId` を持たず、押下の印の表に入れない。撮影用アプリの閉じる係（`PressTrackingClient`）は、これを押下に数えずに通す
 
 Agent が守ること:
@@ -1114,7 +1114,7 @@ Agent が守ること:
 
 #### 撮影用アプリが閉じる時（H-4）
 
-閉じる係（`WpdAgentLifetimeV3.StopAndWaitAsync`）は、今の 3 つの条件（撮影が無いか終わっている・カメラがすべて止まっている・StartLive が許されているか校正が結果の頁で待っている）がそろえば今のまま閉じる。そろわなかった時だけ、次を足す。
+閉じる係（`WpdCameraAgentLifecycleV3.cs` の `WpdAgentTalkV3.StopAndWaitAsync`）は、今の 3 つの条件（撮影が無いか終わっている・カメラがすべて止まっている・StartLive が許されているか校正が結果の頁で待っている）がそろえば今のまま閉じる。そろわなかった時だけ、次を足す。
 
 - 撮影が無いか終わっていて（`capture.status` が `none` か `ended`）、カメラがすべて止まっているか失敗している時に、`readSendsEnded` を読む
 - `ended` が真なら閉じる。偽なら今のまま待ち、閉じられなければ今の「閉じられません」の扱い（Blocked）になる
@@ -1151,7 +1151,7 @@ Agent が守ること:
 - つなぎ直した後は、任意の部品の有無をもう一度聞く。前の Agent が `UnsupportedOperation`・`UnknownPress` で断った部品も、新しい Agent には聞き直す
 - 前の Agent の結果は、出力のために画面に残す。出力と［書き出す］はできる。手直し・作り直し・下見・継ぎ目の窓は、新しい Agent がその run を知らないので出ない
 - 前の Agent の結果を［撮り直す］で片付けても、`DismissResult` は送らない（上の「結果の画面の間のライブ」の「撮影用アプリの側」）
-- 寿命（起動から 12 時間）で終わった時の終了コードは 0。撮影用アプリが生きている間の 0 は寿命の終わりとして、文を「起動してから決まった時間がたったため、決まりどおり終わりました（終了コード 0）。」「続けるには、[カメラ用のプログラムを起動する] を押してください。」にする（文は※候補。所有者の「はい」待ち）。12 時間の数は Agent の定数 1 か所にだけ置き、文には入れない
+- 寿命（起動から 12 時間）で終わった時の終了コードは 0。撮影用アプリが生きている間の 0 は寿命の終わりとして、文を「起動してから決まった時間がたったため、決まりどおり終わりました（終了コード 0）。」「続けるには、[カメラ用のプログラムを起動する] を押してください。」にする（所有者が 2026-12-11 に認めた文。`WpdCameraAgentLifecycle.cs` の定数 `LifetimeEndedCause`・`LifetimeEndedAction`）。12 時間の数は Agent の定数 1 か所にだけ置き、文には入れない
 - 寿命の終わりの予告（`state.capture.rows` に行を足す案）は、この票では入れない
 
 #### 結果を片付ける前の確かめ（H-1。取り決めは変えない）
@@ -1163,17 +1163,17 @@ Agent が守ること:
 
 #### 分かっている限り・※要確認
 
-- 印の後に `capture.status` が `ended` になるか（ならないと新しい条件に入らない）。Agent の試験で固定する予定（※要確認）
+- 印の後に `capture.status` が `ended` になるか（ならないと新しい条件に入らない）。Agent の試験 `tests/agent_stage3_session_tests.cpp` の `TestSendsEndedAfterCapture` で固定した（試験の結果は上の状態の行）。実機は※未検証
 - 撮影の途中（シャッター・転送）に USB を抜いた時、閉じを確かめられなかった印が立つか（抜いた機器でカメラを閉じる呼び出しが何を返すか）。Live だけの最中に抜いた時は、読んだ範囲では印は立たない（どちらも※要確認・実機）
 - 設定の閉じの印だけが立っている時に、記録先の準備がまだ受けられるか（※要確認）
 - 終了コード 10 で終わった後に次に起動すると、預かりの印が残っていて終了コード 6 で起動に失敗し、「カメラを別のアプリが使っている可能性があります」という合わない文が出る見込み（※要確認）。H-2 の［カメラ用のプログラムを起動する］を押した時も同じ。害は無い（起動しないだけ）
-- 起動し直した後の最初の Live でも、カメラの位置の推定（`AGENTS.md` の ADR-0050 の項の (c)）がもう一度走る見込み。(c) の文との合わせ方は所有者の「はい／いいえ」待ち
+- 起動し直した後は、アプリを開き直した時と同じ扱い（所有者が認めた）。最初の［ライブを始める］で、カメラの位置の推定（`AGENTS.md` の ADR-0050 の項の (c)）が 1 回走る。(c) の文はこの扱いを含む形で入った
 - 起動し直した後も、撮影の設定の承認は、記録と照らしてカメラの設定が同じなら承認のまま残る見込み（※要確認）
-- 確かめた位置・手で合わせた位置は Agent の中にあるので、起動し直すと消える（アプリを開き直した時と同じ。※要確認）
+- 確かめた位置・手で合わせた位置は Agent の中にあるので、起動し直すと消え、位置は校正の位置に戻る（アプリを開き直した時と同じ扱い。所有者が認めた。実機は※未検証）
 
-#### 書く所と読む所（予定。#451）
+#### 書く所と読む所（#451）
 
-C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品の旗 `sends_ended`・答えの書き手）、`wpd_camera_agent_v3_dispatcher.hpp`（受け口）、`wpd_camera_agent_session.hpp`・`wpd_camera_agent_v2_session.hpp`（1 段目の `LiveBlocked()`・`LiveWorkersIdle()`）、`wpd_camera_agent_v3_session.hpp`（`CameraSendsEnded()`）。C# は新 `WpdCameraAgentProtocolV3SendsEnded.cs`（`WpdV3SendsEnded`・答えの読み手・問いの書き手）、`WpdCameraAgentClientV3.cs`（`IWpdSendsEndedClient.ReadSendsEndedAsync`。道は※要確認）、撮影用アプリの `WpdCameraAgentLifecycleV3.cs`（`StopAndWaitAsync`・`PressTrackingClient`）、`WpdCameraAgentLifecycle.cs`（`ExitParts` の終了コード 0 の文）、`WpdCaptureStageViewModel.cs`・`MainWindow.xaml`・`MainWindow.xaml.cs`（確かめの窓・終わりの帯・起動のボタン）。見本は `tests/fixtures/wpd-camera-agent-v3/` の `sends-ended-*`（※仮称）と `index.json` の別の節（`cases` の数と固定の表は変えない）。
+C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品の旗 `sends_ended`・答えの書き手）、`wpd_camera_agent_v3_dispatcher.hpp`（受け口）、`wpd_camera_agent_v3_response_reader.hpp`（答えの読み取り）、`wpd_camera_agent_session.hpp`・`wpd_camera_agent_v2_session.hpp`（1 段目の `LiveBlocked()`・`LiveWorkersIdle()`）、`wpd_camera_agent_v3_session.hpp`（`CameraSendsEnded()`）。C# は新 `WpdCameraAgentProtocolV3SendsEnded.cs`（`WpdV3SendsEnded`・答えの読み手・問いの書き手）、`WpdCameraAgentClientV3.cs`（`IWpdSendsEndedClient.ReadSendsEndedAsync`）、撮影用アプリの `WpdCameraAgentLifecycleV3.cs`（`WpdAgentTalkV3.StopAndWaitAsync`・`PressTrackingClient`）、`WpdCameraAgentLifecycle.cs`（`ExitParts` の終了コード 0 の文）、`WpdCaptureStageViewModel.cs`・`MainWindow.xaml`・`MainWindow.xaml.cs`（確かめの窓・終わりの帯・起動のボタン）。見本は `tests/fixtures/wpd-camera-agent-v3/` の `sends-ended-*` と `index.json` の別の節 `sendsEnded`（`cases` の数と固定の表は変えない）。
 
 ### `PressNotAllowed` の `code`
 
@@ -1480,7 +1480,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
   - 続けて押した矢印の待ちの上限 10（Agent と画面の両方）は所有者の決定の数で、実機で押して足りるかは見ていない
   - 見本の節の名前は `index.json` の `resultPreview`。`width`・`height` が JPEG の大きさと同じかを codec は検査しない（JPEG を開かないため）。Agent は描いた矩形の大きさを確かめてから JPEG にし、画面は JPEG を開いた大きさが `crops` と違えばその組を使わない
 - 結果の画面の間のライブ（任意、#449）: 実装・組み立て・カメラなしの試験は済んだ（上の「結果の画面の間のライブ」の状態の行）。窓を開く試験と実機は※未検証。片付けた後に映像が出るまでの秒数と、熱がどれだけ下がるかは測っていない。結果の行が 16 行ある時の `liveHeld` の扱い、撮影用アプリが同じ出力の Agent だけを起動する事、結果の画面の間にほかの頁の映像と水準器が止まって見えるかは※要確認
-- 撮影の画面の Agent の終わりと閉じ方（任意の `readSendsEnded`、#451）: 書いている最中（※未実装）。組み立て・試験・実機は未確認。操作の名前は※仮称。印の後に `capture.status` が `ended` になるか、USB を抜いた時に印が立つか、終了コード 10 の後の次の起動が終了コード 6 になるかは※要確認（上の「撮影の画面の Agent の終わりと閉じ方」の「分かっている限り・※要確認」）
+- 撮影の画面の Agent の終わりと閉じ方（任意の `readSendsEnded`、#451）: 実装済み。試験と実機の状態は上の「撮影の画面の Agent の終わりと閉じ方」の状態の行。USB を抜いた時に印が立つか、終了コード 10 の後の次の起動が終了コード 6 になるかは※要確認（上の「撮影の画面の Agent の終わりと閉じ方」の「分かっている限り・※要確認」）
 - `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。#444 から撮影用アプリはこの押下を送らないので、撮影用アプリのために決め直す事は今は無い。Ctrl+F の 2 台目を送る 1 秒（WPF の側）も※仮定の値で、実機で 1 台目の AF の答えから次の `state` までの時間を見て決め直す
 
 ## この schema に無い物

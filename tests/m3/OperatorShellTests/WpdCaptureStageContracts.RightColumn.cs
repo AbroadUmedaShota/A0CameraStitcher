@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Xml.Linq;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
@@ -20,6 +21,7 @@ internal static partial class WpdCaptureStageContracts
     {
         await RightColumnWindowlessAsync();
         await RightColumnWindowAsync();
+        await RightColumnOrdinaryMaterialsWindowAsync();
         await RightColumnOtherRouteWindowAsync();
     }
 
@@ -226,6 +228,44 @@ internal static partial class WpdCaptureStageContracts
                 RightColumnChildren(cap, "Setter").Any(setter => RightColumnAttribute(setter, "Property") == "MaxHeight" && RightColumnAttribute(setter, "Value") == "78") &&
                 saved.Descendants().Any(element => RightColumnAttribute(element, "ItemsSource") == "{Binding SavedFiles}"),
             "The saved files scroll inside a fixed height on the two-camera capture screen.");
+        var savedItems = saved.Descendants().Single(element => RightColumnAttribute(element, "ItemsSource") == "{Binding SavedFiles}");
+        Check.True(RightColumnAttribute(saved, "Margin") == "0,5,0,0" && savedItems.Attribute("Margin") is null,
+            "The space above the saved files is given once, by the scrolling area.");
+        Check.Equal("False", RightColumnAttribute(saved, "Focusable"));
+
+        // The host takes no room of its own (the card carries the space above it), so that a route or a screen without the card has none.
+        Check.True(host.Attribute("Margin") is null && RightColumnAttribute(card, "Margin") == "0,8,0,0",
+            "The space above the position card is the card's, not the host's.");
+        var returnToAutomatic = card.Descendants().Single(element => RightColumnAttribute(element, "Command") == "{Binding AutomaticCommand}");
+        Check.True(RightColumnAttribute(returnToAutomatic, "HorizontalAlignment") == "Left" &&
+                RightColumnAttribute(returnToAutomatic, "VerticalAlignment") == "Center",
+            "The button that returns to the automatic position keeps its own width, at the left of its cell.");
+
+        // The band of the Agent that ended (#451) is the first thing of the scrolled content of the action column, so that it is in view
+        // without scrolling whatever the column holds above the action zone. It is not inside the preparation layer, so it also stays while a
+        // result is on the screen. Its parts are the ones #451 gave it.
+        var band = RightColumnNamed(markup, "WpdCaptureStage_AgentEndedBand");
+        var bandRoot = band.Parent!;
+        Check.True(bandRoot.Name.LocalName == "StackPanel" && ReferenceEquals(bandRoot.Elements().First(), band) &&
+                bandRoot.Parent!.Name.LocalName == "DataTemplate",
+            "The band is the first child of the root of the template of the stage's content.");
+        var stageContent = band.Ancestors().First(element => element.Name.LocalName == "ContentControl");
+        Check.True(RightColumnAttribute(stageContent, "Content") == "{Binding WpdCaptureStage}" &&
+                ReferenceEquals(stageContent.Parent!.Elements().First(), stageContent),
+            "The content of the stage is the first thing in the content of the action column.");
+        Check.True(stageContent.Ancestors().TakeWhile(element => element.Name.LocalName != "ScrollViewer").Select(element => element.Name.LocalName)
+                .SequenceEqual(new[] { "StackPanel", "Border" }) &&
+                RightColumnAttribute(stageContent.Ancestors().First(element => element.Name.LocalName == "ScrollViewer"), "Grid.Row") == "3",
+            "Nothing but the card and its panel is between the content of the stage and the scrolling area of the action column.");
+        Check.True(RightColumnAttribute(band, "Visibility") == "{Binding ShowAgentEnded, Converter={StaticResource BoolToVisibilityConverter}}" &&
+                RightColumnAttribute(RightColumnNamed(markup, "WpdCaptureStage_AgentEndedText"), "Text") == "{Binding AgentEndedText}",
+            "The band is shown by the stage's flag and says the lifecycle's sentence.");
+        var restart = RightColumnNamed(markup, "WpdCaptureStage_RestartAgent");
+        Check.True(ReferenceEquals(restart.Ancestors().First(element => element.Name.LocalName == "Border"), band) &&
+                RightColumnAttribute(restart, "Command") == "{Binding RestartAgentCommand}" &&
+                RightColumnAttribute(restart, "AutomationProperties.AutomationId") == "WpdRestartAgent" &&
+                RightColumnAttribute(restart, "Visibility") == "{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}",
+            "The button that starts the Agent again is in the band, with its command, its id and its flag.");
 
         Console.WriteLine("  wpd-right-column the markup puts the position card in the right column and leaves the level beside the picture");
     }
@@ -310,6 +350,37 @@ internal static partial class WpdCaptureStageContracts
             bounds.Right <= canvas.ActualWidth + 0.5 && bounds.Bottom <= canvas.ActualHeight + 0.5;
     }
 
+    // True when the element is inside the canvas and inside the visible part of every scrolling area above it, at the offset the area has
+    // now, so that a person sees it without scrolling. The canvas alone is not enough: the area that scrolls ends above the bottom of the
+    // canvas (the margin under the right column and the status bar), and its content is cut at that edge.
+    private static bool RightColumnShownWithoutScrolling(Grid canvas, FrameworkElement element)
+    {
+        if (!RightColumnInsideCanvas(canvas, element))
+            return false;
+        for (var node = VisualTreeHelper.GetParent(element); node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not ScrollViewer scroll)
+                continue;
+            var viewport = scroll.Template?.FindName("PART_ScrollContentPresenter", scroll) as FrameworkElement ?? scroll;
+            var bounds = element.TransformToAncestor(viewport).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+            if (bounds.Left < -0.5 || bounds.Top < -0.5 || bounds.Right > viewport.ActualWidth + 0.5 || bounds.Bottom > viewport.ActualHeight + 0.5)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static string RightColumnWhereIs(Grid canvas, FrameworkElement element)
+    {
+        var inCanvas = element.TransformToAncestor(canvas).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        var text = $"{element.GetType().Name} at {inCanvas} of a canvas {canvas.ActualWidth}x{canvas.ActualHeight}";
+        for (var node = VisualTreeHelper.GetParent(element); node is not null; node = VisualTreeHelper.GetParent(node))
+            if (node is ScrollViewer scroll)
+                return $"{text}; a scrolling area above it shows {scroll.ViewportHeight} of {scroll.ExtentHeight} from {scroll.VerticalOffset}";
+
+        return text;
+    }
+
     // The window on the two-camera capture screen: the card is in the right column and the controls are in it, the setup judgement is
     // gone, the arrows are symbols with the words in the tooltip and the name, and the level column is the narrow one.
     private static async Task RightColumnWindowAsync()
@@ -358,14 +429,17 @@ internal static partial class WpdCaptureStageContracts
                 Check.Equal(expected.Words, arrow.ToolTip as string ?? string.Empty);
                 Check.Equal(expected.Words, AutomationProperties.GetName(arrow));
                 Check.True(arrow.Command.CanExecute(arrow.CommandParameter) == arrow.IsEnabled, $"{expected.Symbol} is enabled as the step command allows.");
-                Check.True(RightColumnInsideCanvas(canvas, arrow), $"{expected.Symbol} is on the canvas without scrolling.");
+                Check.True(RightColumnShownWithoutScrolling(canvas, arrow),
+                    $"{expected.Symbol} is in view without scrolling ({RightColumnWhereIs(canvas, arrow)}).");
             }
 
-            Check.True(RightColumnInsideCanvas(canvas, autoAdjust), "AutoAdjust is on the canvas without scrolling.");
+            Check.True(RightColumnShownWithoutScrolling(canvas, autoAdjust),
+                $"AutoAdjust is in view without scrolling ({RightColumnWhereIs(canvas, autoAdjust)}).");
             var capture = VisualDescendants<Button>(window).SingleOrDefault(button =>
                 AutomationProperties.GetAutomationId(button) == "WpdCapturePair" && button.IsVisible);
-            Check.True(capture is not null && RightColumnInsideCanvas(canvas, capture),
-                "The capture button is on the canvas without scrolling, below the position card.");
+            Check.True(capture is not null && RightColumnShownWithoutScrolling(canvas, capture),
+                "The capture button is in view without scrolling, below the position card" +
+                (capture is null ? "." : $" ({RightColumnWhereIs(canvas, capture)})."));
 
             // The lines of the card follow the stage's flags.
             Check.True(afBlock.IsVisible == stage.HasAfSection && afBlock.IsVisible, "The AF block is shown while there is an AF sentence.");
@@ -405,6 +479,89 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-right-column the window has the position card in the right column and the words in the tooltip");
+    }
+
+    // The right column with what an ordinary session puts in it: the Agent's sentence for each camera's AF, the AF sentences of the joined
+    // picture and of each camera, the reason the capture is not offered, and five saved files. The capture button, with the reason under it,
+    // and the position controls are in view without scrolling the area of the action column. The band of the Agent that ended is in the
+    // markup test above (the first thing of that area), because a window on the real lifecycle starts its own Agent.
+    private static async Task RightColumnOrdinaryMaterialsWindowAsync()
+    {
+        var client = new JoinedFake();
+        client.CameraAnswer = AfAnswer("af-area-ready");
+        var (window, stage, _, root) = await FocusWindowAsync(client);
+        try
+        {
+            var shell = (OperatorShellViewModel)window.DataContext;
+            var canvas = (Grid)window.FindName("RootCanvas");
+            var autoAdjust = (Button)window.FindName("WpdCaptureStage_AutoAdjust");
+
+            async Task ShowAsync(WpdV3StateResult state)
+            {
+                client.Answer = JoinedAnswer(state);
+                await stage.ApplyStateAsync(state, RightColumnFrame(state));
+                client.States.Enqueue(state);
+                await stage.PollOnceAsync();
+                await System.Windows.Threading.Dispatcher.Yield();
+                window.UpdateLayout();
+            }
+
+            var ready = FocusState(textA: "focus sentence of the first camera, a little longer than the others",
+                textB: "focus sentence of the second camera, a little longer than the others");
+            await ShowAsync(ready);
+            for (var index = 0; index < 5; index++)
+                stage.FileSaved?.Invoke(Path.Combine(root.FullName, $"saved-file-{index}.jpg"));
+            window.UpdateLayout();
+
+            Check.True(stage.FocusLines.Count == 2 && stage.JoinedAfLines.Count > 0 && stage.JoinedAfCameraRows.Count == 2,
+                "The Agent's AF sentences are on the screen: two for the cameras, the joined picture's and the ones of each camera.");
+            Check.Equal(5, shell.SavedFiles.Count);
+
+            const string reason = "the pair capture is not offered yet while the joined picture is drawn again, wait for it to be shown";
+            var refused = ready with
+            {
+                Capture = ready.Capture with
+                {
+                    Allowed = new WpdV3CaptureAllowed { Allowed = false, Code = "compositeNotReady", Reason = reason },
+                },
+            };
+
+            foreach (var (name, state, expectedReason) in new[] { ("a capture that is offered", ready, string.Empty), ("a capture with a reason", refused, reason) })
+            {
+                await ShowAsync(state);
+                if (expectedReason.Length > 0)
+                    Check.Equal(expectedReason, stage.CaptureReason);
+                Check.True(stage.FocusLines.Count == 2 && stage.JoinedAfCameraRows.Count == 2 && shell.SavedFiles.Count == 5,
+                    $"{name}: the materials are still all there.");
+
+                var capture = VisualDescendants<Button>(window).SingleOrDefault(button =>
+                    AutomationProperties.GetAutomationId(button) == "WpdCapturePair" && button.IsVisible);
+                Check.True(capture is not null, $"{name}: the capture button is shown.");
+                Check.True(RightColumnShownWithoutScrolling(canvas, capture!),
+                    $"{name}: the capture button is in view without scrolling ({RightColumnWhereIs(canvas, capture!)}).");
+                if (expectedReason.Length > 0)
+                {
+                    var reasonText = VisualDescendants<TextBlock>(AncestorOf<StackPanel>(capture!)).SingleOrDefault(text => text.Text == expectedReason);
+                    Check.True(reasonText is not null && reasonText.IsVisible && RightColumnShownWithoutScrolling(canvas, reasonText),
+                        $"{name}: the reason under the capture button is in view without scrolling" +
+                        (reasonText is null ? "." : $" ({RightColumnWhereIs(canvas, reasonText)})."));
+                }
+
+                Check.True(RightColumnShownWithoutScrolling(canvas, autoAdjust),
+                    $"{name}: AutoAdjust is in view without scrolling ({RightColumnWhereIs(canvas, autoAdjust)}).");
+                foreach (var arrow in VisualDescendants<Button>(window).Where(button => ReferenceEquals(button.Command, stage.StepCommand)))
+                {
+                    Check.True(RightColumnShownWithoutScrolling(canvas, arrow),
+                        $"{name}: {arrow.Content} is in view without scrolling ({RightColumnWhereIs(canvas, arrow)}).");
+                }
+            }
+        }
+        finally
+        {
+            await FocusWindowDoneAsync(window, stage, root);
+        }
+
+        Console.WriteLine("  wpd-right-column the capture button and the position controls are in view with the ordinary sentences and files");
     }
 
     // A route that is not the two-camera capture screen keeps the setup judgement and has no position card.
