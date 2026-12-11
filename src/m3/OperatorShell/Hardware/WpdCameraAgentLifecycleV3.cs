@@ -240,13 +240,14 @@ internal sealed class WpdAgentTalkV3(
         exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
 
     // Every shape also carries the AF area move (#351, #426), the AF frame move of both cameras from the joined picture (#442), the capture
-    // of one camera (#351) and the hand adjustment of the result (#445), each as one part held here and not as
+    // of one camera (#351), the hand adjustment of the result (#445) and its preview (#446), each as one part held here and not as
     // further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
     // UnsupportedOperation without sending anything, which is what an Agent built without it answers. The press goes through the
     // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
-        : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient
+        : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
+            IWpdResultPreviewClient
     {
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
         public WpdV3HelloResult? AcceptedHello => inner.AcceptedHello;
@@ -359,6 +360,17 @@ internal sealed class WpdAgentTalkV3(
             inner is IWpdResultAdjustClient adjust
                 ? SendAsync(WpdV3Press.AdjustResult, () => adjust.AdjustResultAsync(press, cancellationToken))
                 : throw new InvalidOperationException("The Agent's client has no hand adjustment of the result; nothing is pressed on it.");
+
+        // A read and not a press (#446): it is passed through without the tracking, like the read of the adjustment above.
+        public Task<WpdV3Reply<WpdV3ResultPreview>> ReadResultPreviewAsync(WpdV3SeamCropSlot? slot, int previewSerial,
+            CancellationToken cancellationToken = default) =>
+            inner is IWpdResultPreviewClient preview
+                ? preview.ReadResultPreviewAsync(slot, previewSerial, cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3ResultPreview>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
 
         protected async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
         {

@@ -202,7 +202,7 @@ void WindowConversionIsStillTheCopy(const fs::path& root_of_repository) {
 // the outcome "kept-not-enabled" on a condition that has the lower limit); this says it before any scene runs.
 void AgentPassesItsDeclaration(const fs::path& root_of_repository) {
     const auto flat = WithoutSpaces(Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"));
-    Expect(Count(flat, WithoutSpaces("ComposePairWithSelection(request.setup.selection, parameters, std::nullopt, request.setup.position, true, agent_live_takes_photo_correction)")) == 1,
+    Expect(Count(flat, WithoutSpaces("ComposePairWithSelection(request.setup.selection, parameters, std::nullopt, request.setup.position, true, agent_live_takes_photo_correction, assembled_only)")) == 1,
         "the Agent's capture gives ComposePairWithSelection its declaration, the constant agent_live_takes_photo_correction");
     Expect(Count(flat, WithoutSpaces("inline constexpr bool agent_live_takes_photo_correction = true;")) == 1, "the Agent's declaration is true");
 }

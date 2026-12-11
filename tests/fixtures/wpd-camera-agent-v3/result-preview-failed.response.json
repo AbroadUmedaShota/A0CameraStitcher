@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8601",
+  "success": true,
+  "resultCode": "ResultPreview",
+  "payload": {
+    "runId": "run-111-1",
+    "revision": 1,
+    "previewSerial": 5,
+    "status": "failed",
+    "rows": [
+      "下見を描けませんでした（理由: 保存した写真が撮影の時と違います）。保存した合成はそのままです"
+    ],
+    "crop": null
+  }
+}

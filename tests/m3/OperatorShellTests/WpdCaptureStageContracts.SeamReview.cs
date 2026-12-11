@@ -180,12 +180,13 @@ internal static partial class WpdCaptureStageContracts
         Check.True(Near(0, WpdSeamReviewScale.DraggedOffset(10, 0, 90, 500)) && Near(500, WpdSeamReviewScale.DraggedOffset(400, 90, -30, 500)),
             "A drag cannot go past an end.");
 
-        // The window owns no sentence: its sources carry no Japanese text.
+        // The window owns no sentence: its sources carry no Japanese text, nor does the crop template it shares with the result screen.
         foreach (var source in new[]
         {
             RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdSeamReviewViewModel.cs"),
             RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"),
             RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml.cs"),
+            RepositoryFile("src", "m3", "OperatorShell", "Themes", "SeamCrops.xaml"),
         })
         {
             Check.False(File.ReadAllText(source).Any(character => character >= '　'), $"{Path.GetFileName(source)} carries no sentence of its own.");
@@ -442,22 +443,37 @@ internal static partial class WpdCaptureStageContracts
         Check.True(!plain.IsSeamLineVisible && plain.SeamLineLabel == unavailable.Labels!.SeamShow && plain.Notice == unavailable.Notices!.Initial,
             "An off command shows no line and says nothing.");
 
-        // The button's own words are the Agent's, and the window carries the line only on the screen.
-        var xaml = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"));
-        Check.True(xaml.Contains("Content=\"{Binding SeamLineLabel}\"", StringComparison.Ordinal) &&
-                   xaml.Contains("Command=\"{Binding ToggleSeamLineCommand}\"", StringComparison.Ordinal) &&
-                   xaml.Contains("AutomationProperties.AutomationId=\"SeamReviewSeamLine\"", StringComparison.Ordinal),
+        // The button's own words are the Agent's, and the window carries the line only on the screen. The crop's cell is the template the
+        // window shares with the result screen (#446): the picture's line is in the window and the crop's line in the template, one each.
+        var windowXaml = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"));
+        var cropXaml = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "Themes", "SeamCrops.xaml"));
+        Check.True(windowXaml.Contains("Content=\"{Binding SeamLineLabel}\"", StringComparison.Ordinal) &&
+                   windowXaml.Contains("Command=\"{Binding ToggleSeamLineCommand}\"", StringComparison.Ordinal) &&
+                   windowXaml.Contains("AutomationProperties.AutomationId=\"SeamReviewSeamLine\"", StringComparison.Ordinal),
             "The button takes its word and its command from the model and has an automation id like the other buttons.");
-        Check.Equal(2, CountOf(xaml, "Visibility=\"{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}\""));
-        Check.Equal(2, CountOf(xaml, "Stroke=\"#FF00FF\""));
-        Check.Equal(2, CountOf(xaml, "IsHitTestVisible=\"False\""));
-        Check.True(xaml.Contains("<Grid.LayoutTransform>", StringComparison.Ordinal) && !xaml.Contains("<Image.LayoutTransform>", StringComparison.Ordinal),
-            "The scale is on the layer that holds the picture and the line, so they scale together.");
+        Check.True(windowXaml.Contains("ItemTemplate=\"{StaticResource SeamCropCellTemplate}\"", StringComparison.Ordinal) &&
+                   windowXaml.Contains("Source=\"Themes/SeamCrops.xaml\"", StringComparison.Ordinal),
+            "The window shows the crops through the shared template.");
+        foreach (var (literal, inWindow, inCrop) in new[]
+        {
+            ("Visibility=\"{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}\"", 1, 1),
+            ("Stroke=\"#FF00FF\"", 1, 1),
+            ("IsHitTestVisible=\"False\"", 1, 1),
+        })
+        {
+            Check.Equal(inWindow, CountOf(windowXaml, literal));
+            Check.Equal(inCrop, CountOf(cropXaml, literal));
+        }
+        Check.True(windowXaml.Contains("<Grid.LayoutTransform>", StringComparison.Ordinal) &&
+                   !windowXaml.Contains("<Image.LayoutTransform>", StringComparison.Ordinal) &&
+                   !cropXaml.Contains("LayoutTransform", StringComparison.Ordinal) && !cropXaml.Contains("RenderTransform", StringComparison.Ordinal),
+            "The scale is on the layer that holds the picture and the line, so they scale together; a crop has no scale of its own.");
         foreach (var source in new[]
         {
             RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdSeamReviewViewModel.cs"),
             RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml"),
             RepositoryFile("src", "m3", "OperatorShell", "WpdSeamReviewWindow.xaml.cs"),
+            RepositoryFile("src", "m3", "OperatorShell", "Themes", "SeamCrops.xaml"),
         })
         {
             var text = File.ReadAllText(source);
@@ -610,7 +626,12 @@ internal static partial class WpdCaptureStageContracts
             "Neither the picture nor the line has a scale of its own.");
         Check.True((string?)line.Attribute("X1") == "{Binding SeamLineX}" && (string?)line.Attribute("X2") == "{Binding SeamLineX}",
             "The line's x is the model's.");
-        var cropLine = window.Descendants(presentation + "Line").Single(element => !ReferenceEquals(element, line));
+        Check.True(window.Descendants(presentation + "Line").All(element => ReferenceEquals(element, line)),
+            "The window's only line of its own is the picture's; the crop's line is in the shared template.");
+        var crops = XDocument.Load(RepositoryFile("src", "m3", "OperatorShell", "Themes", "SeamCrops.xaml"));
+        var cropTemplate = crops.Descendants(presentation + "DataTemplate")
+            .Single(element => (string?)element.Attribute(xaml + "Key") == "SeamCropCellTemplate");
+        var cropLine = cropTemplate.Descendants(presentation + "Line").Single();
         Check.True(cropLine.Parent is { } cell && cell.Name == presentation + "Grid" && (string?)cell.Attribute("Width") == "{Binding WidthUnits}" &&
                    cell.Element(presentation + "Grid.LayoutTransform") is null && (string?)cropLine.Attribute("X1") == "{Binding SeamLineX}",
             "The line of a crop is in the grid of the crop's own width, at native size.");

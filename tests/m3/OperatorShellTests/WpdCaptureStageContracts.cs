@@ -50,6 +50,7 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
         await ResultAdjustAllAsync();
+        await ResultPreviewAllAsync();
         await MagnifierAllAsync();
         await WindowFillAllAsync();
         await CalibrationClientShapesAsync();

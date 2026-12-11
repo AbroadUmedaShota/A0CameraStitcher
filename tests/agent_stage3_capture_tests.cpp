@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -2248,11 +2249,11 @@ std::vector<std::string> NamesIn(const fs::path& folder) {
     return names;
 }
 
-// The check of a hand step on the result screen: a total of at most 3 counts along the seam is taken (0.25 mm and 0.05 degree a count), a
-// larger one is outside the envelope.
-LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) {
+// The check of a hand step on the result screen: a total of at most `limit` counts along the seam is taken (0.25 mm and 0.05 degree a count),
+// a larger one is outside the envelope.
+LiveHandCheck StepsWithin(std::int32_t limit, const m2::RegisteredMapping& base, const m2::HandCounts& total) {
     LiveHandCheck check;
-    if (total.seam_dx > 3 || total.seam_dx < -3) {
+    if (total.seam_dx > limit || total.seam_dx < -limit) {
         check.status = LiveHandCheck::Status::refused_envelope;
         check.exceeded = {"position"};
         return check;
@@ -2262,6 +2263,26 @@ LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCo
     check.mapping.pose.tx_mm += 0.25 * total.seam_dx;
     check.mapping.pose.rz_deg += 0.05 * total.rotation;
     return check;
+}
+LiveHandCheck SmallStepsOnly(const m2::RegisteredMapping& base, const m2::HandCounts& total) { return StepsWithin(3, base, total); }
+
+// The shade a fake preview draws for a position (#446): 1 for the root's own position, 2 + the total along the seam otherwise, so that the
+// picture of a crop tells which Δ it was drawn for.
+std::uint8_t PreviewShade(const m2::ConfirmedPosition& position) {
+    if (!position.manual_entered) return 1U;
+    return static_cast<std::uint8_t>(2 + (position.manual_entered->seam_dx & 0x3F));
+}
+
+// The encoder the tests give the session: a JPEG of SOI, the first pixel and EOI, so that a crop's picture names the shade it was drawn with.
+std::vector<std::uint8_t> ShadeJpeg(const WpdAgentPreviewCropPixels& frame) {
+    if (frame.bytes.size() < 4U) return {};
+    return {0xFFU, 0xD8U, frame.bytes[0], frame.bytes[1], frame.bytes[2], 0xFFU, 0xD9U};
+}
+
+// The shade in the picture of a crop made by ShadeJpeg (0: none).
+std::uint8_t ShadeOf(const std::optional<WpdAgentV3ResultPreviewCrop>& crop) {
+    if (!crop || crop->jpeg.size() != 7U) return 0U;
+    return static_cast<std::uint8_t>(crop->jpeg[2]);
 }
 
 // A stage 3 session whose pair capture is a fake that makes a real run folder (its two originals and its version 1 report) and the basis of
@@ -2288,9 +2309,23 @@ struct AdjustRig {
     std::atomic<unsigned> checkers{0};
     std::string last_run_id;                                  // written by the capture's worker before `captures` is counted
     std::optional<records::RecordRun> last_run;
+    // The check of a step (#446): the largest total it takes, whether a check waits, and the totals checked, in order.
+    std::int32_t step_limit{3};
+    bool check_hold{false};                                   // a check waits while this is set
+    bool checking{false};                                     // a check waits now
+    std::vector<m2::HandCounts> checked;
+    // The preview of a remake (#446): fakes of the load and the drawing that read and write nothing.
+    bool preview_hold{false};                                 // a drawing waits while this is set
+    bool drawing{false};                                      // a drawing waits now
+    std::optional<m2::RemakePreviewFailure> load_failure;     // the next load fails so
+    bool draw_out_of_memory{false};                           // the next drawing runs out of memory
+    std::atomic<unsigned> loads{0};
+    std::atomic<unsigned> draws{0};                           // counted when a drawing ends
+    std::vector<m2::ConfirmedPosition> drawn;                 // the positions the drawings were given, in order
+    std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
     std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
 
-    explicit AdjustRig(bool with_checker = true) {
+    explicit AdjustRig(bool with_checker = true, bool with_preview = true) {
         const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
         const auto profile = synthetic::ReadText(fixture);
         Check(!profile.empty(), "the synthetic rig profile fixture is available");
@@ -2315,9 +2350,22 @@ struct AdjustRig {
         if (with_checker) {
             boundaries.result_hand_checker = [this](const m2::LoadedFixedCompositeConditionV3&) {
                 ++checkers;
-                return LiveHandChecker{SmallStepsOnly};
+                return LiveHandChecker{[this](const m2::RegisteredMapping& base, const m2::HandCounts& total) {
+                    std::int32_t limit = 3;
+                    {
+                        std::unique_lock lock(mutex);
+                        checked.push_back(total);
+                        checking = true;
+                        changed.notify_all();
+                        (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !check_hold; });
+                        checking = false;
+                        limit = step_limit;
+                    }
+                    return StepsWithin(limit, base, total);
+                }};
             };
         }
+        if (with_preview) boundaries.result_preview_encoder = ShadeJpeg;
         boundaries.freeze_capture = [this](AdjustStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
             WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
             WpdAgentStillCaptureJob job;
@@ -2342,6 +2390,8 @@ struct AdjustRig {
         {
             const std::lock_guard lock(mutex);
             hold = false;
+            check_hold = false;
+            preview_hold = false;
         }
         changed.notify_all();
     }
@@ -2364,6 +2414,8 @@ struct AdjustRig {
             {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
         const auto before = result;
         wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}));
+        // The seam view of the composite: its three crops are where the preview draws (#446).
+        completion.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), id.Str(), false);
         completion.may_restart = true;
         WpdAgentRemakeBasis basis;
         basis.run_id = id.Str();
@@ -2377,6 +2429,9 @@ struct AdjustRig {
         };
         basis.compose = [this, run, before](records::ReviewRevisionNumber revision, const m2::ConfirmedPosition& position,
             WpdAgentStillClock::time_point) { return Remade(run, before, revision, position); };
+        basis.load_preview = [this](const m2::ConfirmedPosition&) { return LoadedPreview(); };
+        basis.draw_preview = [this](const WpdAgentPreviewSource& photos, const m2::ConfirmedPosition& position,
+            std::span<const m2::RasterRect> rects, unsigned threads) { return DrawnPreview(photos, position, rects, threads); };
         completion.remake = std::move(basis);
         last_run_id = id.Str();
         last_run = run;
@@ -2406,12 +2461,56 @@ struct AdjustRig {
             WriteTestText(records::RevisionReviewPath(run, revision) / "uncalibrated-review.json", "version " + std::to_string(revision.Value()));
             auto result = before;
             wpd_agent_still_capture_detail::AddComposite(result, SavedReview(GateCase::under_tolerance, {}), false, revision.Value());
+            outcome.seam_view = wpd_agent_still_capture_detail::MakeSeamViewAnswer(SavedReviewWithSeam({}), before.run_id, false);
             outcome.end = WpdAgentRemakeEnd::saved;
             outcome.result = std::move(result);
         } catch (...) {
             outcome = {};
         }
         return outcome;
+    }
+
+    // The load of the preview's photos: reads nothing. The photos cannot be made by a test (the type is opaque), so a counted stand-in is
+    // given whose pointer is never read; the rig keeps a weak reference to see when the session lets it go.
+    WpdAgentPreviewSource LoadedPreview() {
+        ++loads;
+        std::optional<m2::RemakePreviewFailure> failure;
+        {
+            const std::lock_guard lock(mutex);
+            failure = std::exchange(load_failure, std::nullopt);
+        }
+        if (failure) throw m2::RemakePreviewUnavailable(*failure, "test: the load fails");
+        const auto owner = std::make_shared<int>(0);
+        WpdAgentPreviewSource photos(owner, reinterpret_cast<const m2::RemakePreviewSource*>(owner.get()));
+        const std::lock_guard lock(mutex);
+        source = photos;
+        return photos;
+    }
+
+    // The drawing of the preview: waits while the test holds it, then gives each rectangle in the shade of its position. Writes nothing.
+    WpdAgentPreviewDrawing DrawnPreview(const WpdAgentPreviewSource& photos, const m2::ConfirmedPosition& position,
+        std::span<const m2::RasterRect> rects, unsigned threads) {
+        bool out_of_memory = false;
+        {
+            std::unique_lock lock(mutex);
+            drawn.push_back(position);
+            drawing = true;
+            changed.notify_all();
+            (void)changed.wait_for(lock, std::chrono::seconds{10}, [this] { return !preview_hold; });
+            drawing = false;
+            out_of_memory = std::exchange(draw_out_of_memory, false);
+        }
+        ++draws;
+        if (out_of_memory) throw std::bad_alloc();
+        if (!photos || threads < 1U || threads > 256U)
+            throw m2::RemakePreviewUnavailable(m2::RemakePreviewFailure::internal, "test: not the photos or not the threads");
+        WpdAgentPreviewDrawing drawing_made;
+        for (const auto& rect : rects) {
+            drawing_made.regions.push_back(a0::m2::render::BgrImage{rect.width, rect.height,
+                std::vector<std::uint8_t>(static_cast<std::size_t>(rect.width) * rect.height * 3U, PreviewShade(position))});
+        }
+        drawing_made.held_bytes = 3U * 1024U * 1024U;
+        return drawing_made;
     }
 
     // Takes a pair capture and waits until its result is shown and Live runs again.
@@ -2459,11 +2558,85 @@ struct AdjustRig {
             auto answer = session->ResultAdjust();
             const char* broken = CheckWpdAgentV3ResultAdjust(answer);
             Require(broken == nullptr, "the answer to resultAdjust keeps its rules", broken ? broken : "");
-            const bool checking = std::ranges::find(answer.rows, result_adjust_text::CheckingText()) != answer.rows.end();
+            // The sentence of a check, with or without the steps that wait behind it (#446).
+            const bool checking = std::ranges::any_of(answer.rows, [](const std::string& row) {
+                return row.starts_with(result_adjust_text::CheckingText());
+            });
             if (answer.status != WpdAgentV3ResultAdjustStatus::Remaking && !checking) return answer;
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
         throw std::runtime_error("the result screen did not settle");
+    }
+
+    // A step pressed on the answer whose adjustSerial is `seen` (the screen presses on before it has read the answer of its last press).
+    std::optional<WpdAgentV3PressCode> StepOn(std::uint32_t seen, WpdAgentV2Direction direction = WpdAgentV2Direction::Right,
+        WpdAgentV2StepSize size = WpdAgentV2StepSize::Fine, WpdAgentV3ResultAdjustAction action = WpdAgentV3ResultAdjustAction::Step) {
+        WpdAgentV3Request request;
+        request.press = WpdAgentV3Press::AdjustResult;
+        request.adjust_action = action;
+        request.adjust_run_id = last_run_id;
+        request.seen_adjust_serial = seen;
+        request.direction = direction;
+        request.size = size;
+        return session->Press(request);
+    }
+
+    // The answer to resultPreview, held to the rules of the client.
+    WpdAgentV3ResultPreview Preview(std::optional<WpdAgentV3SeamCropSlot> slot = std::nullopt, std::uint32_t serial = 0) {
+        auto answer = session->ResultPreviewAnswer(slot, serial);
+        const char* broken = CheckWpdAgentV3ResultPreview(answer);
+        Require(broken == nullptr, "the answer to resultPreview keeps its rules", broken ? broken : "");
+        return answer;
+    }
+
+    // Ticks until the result screen settles and the preview neither loads nor draws, and gives the preview's answer. Every answer on the
+    // way that carries a crop carries the one of the Δ entered then (`shade_now` gives its shade; 0: not looked at).
+    WpdAgentV3ResultPreview SettlePreview(const std::function<std::uint8_t()>& shade_now = {}) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            (void)Settle();
+            const auto state = Preview();
+            if (shade_now) {
+                const auto top = Preview(WpdAgentV3SeamCropSlot::Top, state.preview_serial);
+                Check(!top.crop || ShadeOf(top.crop) == shade_now(), "a crop is never one of another Δ than the one entered");
+            }
+            if (state.status != WpdAgentV3ResultPreviewStatus::Loading && state.status != WpdAgentV3ResultPreviewStatus::Drawing) return state;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the preview did not settle");
+    }
+
+    // Ticks until `ready` holds (read under the rig's lock).
+    void TickUntil(const std::function<bool()>& ready, const char* what) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{10}; WpdAgentStillClock::now() < end;) {
+            session->Tick();
+            {
+                const std::lock_guard lock(mutex);
+                if (ready()) return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error(what);
+    }
+
+    void HoldCheck(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            check_hold = value;
+        }
+        changed.notify_all();
+    }
+
+    void HoldPreview(bool value) {
+        {
+            const std::lock_guard lock(mutex);
+            preview_hold = value;
+        }
+        changed.notify_all();
+    }
+
+    bool SourceHeld() {
+        const std::lock_guard lock(mutex);
+        return !source.expired();
     }
 
     void Hold(bool value) {
@@ -2494,8 +2667,8 @@ bool HasRow(const WpdAgentV3ResultAdjust& answer, const std::string& row) {
 }
 
 // A step of the result screen is checked as a live hand step is; one that the check refuses, and one whose sum leaves the range of the counts,
-// leave the entered amount as it was. Reset takes the amount off, and a remake with nothing new to make does nothing. An old answer and another
-// run are refused.
+// leave the entered amount as it was. Reset takes the amount off, and a remake with nothing new to make does nothing. An answer the Agent has
+// not given and another run are refused (an older answer from the basis on is taken for a step since #446: ResultStepsPressedQuicklyAllEnter).
 void ResultStepKeepsTheAmountWhenRefused() {
     using Action = WpdAgentV3ResultAdjustAction;
     using Code = WpdAgentV3PressCode;
@@ -2812,6 +2985,440 @@ void ResultAdjustIsAnOptionalPart() {
     }
 }
 
+// ---- The preview of a remake and the steps pressed faster than the check (#446, T-P6 and the session's part of T-P4) ----
+
+// The shade the rig's preview draws for Δ on the rig's own root (a position not set by hand, count 0): the total is Δ.
+std::uint8_t ShadeOfDelta(const m2::HandCounts& delta) {
+    if (delta.IsZero()) return 1U;
+    return static_cast<std::uint8_t>(2 + (delta.seam_dx & 0x3F));
+}
+
+// T-P6 1, 3 and 4: steps pressed faster than the check wait behind it and all enter, in the order pressed, each checked on the amount entered
+// before it. A step or a reset is taken on any answer from the basis on (a reset moves the basis), a remake only on the newest answer. While
+// ten steps wait the eleventh is refused with captureRunning, and reset and remake wait for the check and the steps.
+void ResultStepsPressedQuicklyAllEnter() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Code = WpdAgentV3PressCode;
+    using Direction = WpdAgentV2Direction;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto right = LiveHandCountsOf(LiveHandButton::right, true);
+    const auto left = LiveHandCountsOf(LiveHandButton::left, true);
+    const std::array directions{Direction::Right, Direction::Right, Direction::Left, Direction::Right, Direction::Right};
+
+    // Five steps on the answer before the first one: the first is checked, the four behind it wait.
+    const auto seen = answer.adjust_serial;
+    rig.HoldCheck(true);
+    for (const auto direction : directions) Check(!rig.StepOn(seen, direction), "a step pressed on the answer before the first press is taken");
+    answer = rig.session->ResultAdjust();
+    Check(HasRow(answer, LiveHandBusyText(4)) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false} && answer.adjust_serial > seen,
+        "the first step is checked, four wait behind it, and only a step can be pressed");
+    Check(rig.Adjust(Action::Reset) == Code::CaptureRunning && rig.Adjust(Action::Remake) == Code::CaptureRunning,
+        "reset and remake wait for the check and the steps");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    std::vector<m2::HandCounts> expected;
+    m2::HandCounts sum;
+    for (const auto direction : directions) {
+        sum = m2::AddHandCounts(sum, direction == Direction::Right ? right : left);
+        expected.push_back(sum);
+    }
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked == expected, "each step is checked once, in the order pressed, on the amount entered before it");
+    }
+    Check(answer.entered == say::EnteredText(sum) && answer.rows == std::vector{say::HeadingText()} &&
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true}, "all five steps are entered");
+
+    // The basis: a reset moves it; a step on an answer from before it is refused, a step on any answer from it on is taken.
+    const auto before_reset = answer.adjust_serial;
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    const auto after_reset = rig.Settle().adjust_serial;
+    Check(rig.StepOn(before_reset) == Code::SeenSerialChanged, "a step on an answer from before the reset is refused");
+    Check(!rig.StepOn(after_reset), "a step on the answer after the reset is taken");
+    (void)rig.Settle();
+    Check(!rig.StepOn(after_reset), "a step on an older answer from after the reset is taken");
+    answer = rig.Settle();
+    const auto two = m2::AddHandCounts(right, right);
+    Check(answer.entered == say::EnteredText(two), "both steps are entered");
+    Check(rig.StepOn(answer.adjust_serial + 1U) == Code::SeenSerialChanged, "a step on an answer not given yet is refused");
+
+    // A remake makes the Δ the screen showed: only on the newest answer.
+    Check(rig.StepOn(answer.adjust_serial - 1U, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake) == Code::SeenSerialChanged &&
+        rig.StepOn(answer.adjust_serial + 1U, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake) == Code::SeenSerialChanged,
+        "a remake on another answer than the newest is refused");
+    Check(!rig.StepOn(answer.adjust_serial, Direction::Right, WpdAgentV2StepSize::Fine, Action::Remake), "a remake on the newest answer is taken");
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(answer.revision == 2U && rig.positions.size() == 1U && rig.positions.back().manual_entered == two,
+            "version 2 is made with the amount the screen showed");
+    }
+
+    // Ten steps wait at most.
+    const auto now = answer.adjust_serial;
+    rig.HoldCheck(true);
+    Check(!rig.StepOn(now), "the first step is checked");
+    for (int i = 0; i < 10; ++i) Check(!rig.StepOn(now), "a step waits behind the check");
+    answer = rig.session->ResultAdjust();
+    Check(!answer.allowed.step && HasRow(answer, LiveHandBusyText(10)), "with ten steps waiting no step is offered");
+    Check(rig.StepOn(now) == Code::CaptureRunning, "the eleventh step while ten wait is refused with captureRunning");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    m2::HandCounts eleven = two;
+    for (int i = 0; i < 11; ++i) eleven = m2::AddHandCounts(eleven, right);
+    Check(answer.entered == say::EnteredText(eleven), "the eleven steps that were taken are entered, the refused one is not");
+}
+
+// T-P6 2: a step that the check refuses, or whose sum leaves the range of the counts, drops every step that waits behind it, says how many,
+// and moves nothing to the end of the range.
+void ResultStepRefusedDropsTheStepsBehindIt() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    const auto two = m2::AddHandCounts(fine, fine);
+    const auto three = m2::AddHandCounts(two, fine);
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = two.seam_dx < 0 ? -two.seam_dx : two.seam_dx;
+    }
+    // The sentence a refusal gets for the steps dropped behind it, taken from the shared sentences (the one place that words it).
+    const LiveHandResult any;
+    const auto dropped_two = say::StepsDroppedText(any, 2).substr(say::StepRefusedText(any).size());
+    Check(!dropped_two.empty() && say::StepsDroppedText(any, 0) == say::StepRefusedText(any), "the sentence of dropped steps is added to the refusal");
+
+    // The check refuses the third of five: the fourth and the fifth are never checked.
+    const auto seen = answer.adjust_serial;
+    rig.HoldCheck(true);
+    for (int i = 0; i < 5; ++i) Check(!rig.StepOn(seen), "a step is taken");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked == std::vector<m2::HandCounts>{fine, two, three}, "the steps behind the refused one are not checked");
+    }
+    Check(answer.entered == say::EnteredText(two) && std::ranges::any_of(answer.rows, [&](const std::string& row) {
+        return row.starts_with("範囲の端です") && row.ends_with(dropped_two);
+    }), "the amount stays at the last step taken, and the refusal says two steps behind it were not entered");
+    Check(!rig.Adjust(Action::Step), "a step after the refusal is taken");
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText(two) && std::ranges::any_of(answer.rows, [&](const std::string& row) {
+        return row.starts_with("範囲の端です") && !row.ends_with(dropped_two);
+    }), "the next refusal with nothing behind it says no dropped step; nothing is moved to the end of the range");
+
+    // A capture given a position set by hand at the end of the range: back one step (checked), then forward to the end (no check, the amount is
+    // 0) and past it: the step past the end is refused before any check and the two behind it are dropped.
+    m2::HandCounts edge;
+    edge.seam_dx = fine.seam_dx > 0 ? std::numeric_limits<std::int32_t>::max() : std::numeric_limits<std::int32_t>::min();
+    rig.next_root = WpdAgentResultRoot{WpdAgentResultRootKind::hand, rig.base, edge, m2::ConfirmedPositionSource::fixed_condition};
+    m2::ConfirmedPosition given;
+    given.mapping = rig.base;
+    given.source = m2::ConfirmedPositionSource::manual;
+    given.base_source = m2::ConfirmedPositionSource::fixed_condition;
+    given.manual_entered = edge;
+    given.serial = 4;
+    given.condition_sha256 = rig.condition.sha256;
+    rig.next_given = given;
+    (void)rig.Capture();
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = std::numeric_limits<std::int32_t>::max();
+        rig.checked.clear();
+    }
+    rig.HoldCheck(true);
+    const auto edge_seen = answer.adjust_serial;
+    Check(!rig.StepOn(edge_seen, WpdAgentV2Direction::Left), "a step back from the end is taken to the check");
+    for (int i = 0; i < 4; ++i) Check(!rig.StepOn(edge_seen, WpdAgentV2Direction::Right), "a step waits");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    LiveHandResult range;
+    range.outcome = LiveHandOutcome::refused_range;
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked.size() == 1U, "only the step back was checked");
+    }
+    Check(answer.entered == say::EnteredText({}) && HasRow(answer, say::StepsDroppedText(range, 2)),
+        "the step past the end is refused before the check, the two behind it are dropped, and the amount is the last one taken");
+}
+
+// T-P6 5: the preview is drawn for the newest Δ: one job at a time, a Δ entered while a drawing runs makes that drawing old (dropped when it
+// ends) and the newest is drawn once more; a crop is given only for the number it was drawn for and never one of another Δ. Reading answers
+// reads nothing, and a preview that is shown does not move adjustSerial.
+void ResultPreviewDrawsTheNewestDelta() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    using Slot = WpdAgentV3SeamCropSlot;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    for (std::uint32_t i = 0; i < 5U; ++i) {
+        rig.session->Tick();
+        (void)rig.session->State();
+        (void)rig.session->ResultAdjust();
+        (void)rig.Preview(Slot::Top, i);
+    }
+    auto preview = rig.Preview();
+    Check(preview.status == Status::None && preview.rows == std::vector{show::SavedText(1)} && !preview.crop && rig.loads.load() == 0U,
+        "before a press the saved version's crops are shown and nothing is read");
+
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    m2::HandCounts entered = fine;
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a step is taken");
+    const auto adjusted = rig.Settle();
+    preview = rig.SettlePreview([&] { return ShadeOfDelta(entered); });
+    Check(preview.status == Status::Shown && preview.rows == std::vector{show::ShownText(1)} && rig.loads.load() == 1U && rig.draws.load() == 1U,
+        "the first step reads the photos once and draws the crops");
+    Check(rig.session->ResultAdjust().adjust_serial == adjusted.adjust_serial, "a preview that is shown does not move adjustSerial");
+    const auto first = preview.preview_serial;
+    const auto seam = rig.session->SeamView();
+    for (const auto slot : {Slot::Top, Slot::Middle, Slot::Bottom}) {
+        const auto crop = rig.Preview(slot, first).crop;
+        const auto place = std::ranges::find(seam.seam.crops, slot, &WpdAgentV3SeamViewCrop::slot);
+        Check(crop && place != seam.seam.crops.end() && crop->place.slot == slot && crop->place.top == place->top &&
+            crop->place.left == place->left && crop->place.width == place->width && crop->place.height == place->height &&
+            ShadeOf(crop) == ShadeOfDelta(entered), "each crop is the seam view's crop of the shown version, drawn for the Δ entered");
+    }
+    Check(!rig.Preview(Slot::Top, first - 1U).crop && !rig.Preview(Slot::Top, first + 1U).crop && !rig.Preview(std::nullopt, first).crop,
+        "no crop for another number, or when no slot is asked for");
+
+    // A step while the drawing of the one before runs.
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a second step is taken");
+    entered = m2::AddHandCounts(entered, fine);
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing of the second step did not start");
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.rows == std::vector{show::DrawingText(true)} && preview.preview_serial == first + 1U,
+        "the second step's preview is drawn while the first one stays on the screen");
+    Check(!rig.Preview(Slot::Top, first).crop && !rig.Preview(Slot::Top, first + 1U).crop, "no crop is given while the newest is drawn");
+    Check(!rig.Adjust(Action::Step, WpdAgentV2Direction::Right, WpdAgentV2StepSize::Fine), "a third step is taken while the second one is drawn");
+    entered = m2::AddHandCounts(entered, fine);
+    (void)rig.Settle();
+    preview = rig.Preview();
+    Check(preview.status == Status::Drawing && preview.preview_serial == first + 2U && !rig.Preview(Slot::Top, first + 2U).crop,
+        "the third step asks for its own preview while the second one's drawing still runs");
+    rig.HoldPreview(false);
+    preview = rig.SettlePreview([&] { return ShadeOfDelta(entered); });
+    Check(preview.status == Status::Shown && preview.preview_serial == first + 2U &&
+        ShadeOf(rig.Preview(Slot::Bottom, first + 2U).crop) == ShadeOfDelta(entered), "the newest Δ is shown");
+    Check(!rig.Preview(Slot::Top, first + 1U).crop, "the number of the dropped drawing never gives a crop");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.drawn.size() == 3U && rig.drawn.back().manual_entered == entered,
+            "the second step's drawing was dropped and the newest Δ was drawn once more");
+    }
+    Check(rig.loads.load() == 1U, "the photos are read once for every drawing");
+
+    // Back to the shown version's amount: nothing to preview, the saved crops.
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::None && preview.rows == std::vector{show::SavedText(1)} &&
+        !rig.Preview(Slot::Top, preview.preview_serial).crop, "with the shown version's amount the saved crops are shown");
+}
+
+// T-P6 6: the decoded photos are let go when a capture starts (without waiting for a drawing that runs), when a remake starts, when the
+// condition in force is not the capture's (the hand adjustment is then not offered), and when the session stops.
+void ResultPreviewLetsThePhotosGo() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held while the preview is shown");
+    (void)rig.Capture();
+    Check(!rig.SourceHeld() && rig.Preview().status == Status::None, "a capture lets the photos go");
+
+    // A capture while a drawing runs does not wait for it; the drawing is dropped when it ends and the photos go with it.
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step on the new result is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing did not start");
+    const auto before = rig.captures.load();
+    const auto run = rig.Capture();
+    Check(rig.captures.load() == before + 1U && rig.Preview().run_id == run, "the capture ends while the drawing still waits");
+    rig.HoldPreview(false);
+    rig.TickUntil([&rig] { return rig.source.expired(); }, "the photos of the dropped drawing were not let go");
+    Check(rig.Preview().status == Status::None && rig.loads.load() == 2U, "nothing of the dropped drawing is shown on the new result");
+
+    // A remake reads the photos itself: the preview's go when it starts.
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held again after a press");
+    Check(!rig.Adjust(Action::Remake) && !rig.SourceHeld(), "a remake that starts lets the photos go");
+    auto answer = rig.Settle();
+    auto preview = rig.SettlePreview();
+    Check(answer.revision == 2U && preview.status == Status::None && preview.rows == std::vector{show::SavedText(2)},
+        "the version made is shown with its own crops");
+
+    // The condition in force changed: found before the next drawing; the photos go and nothing more is offered.
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    (void)rig.SettlePreview();
+    Check(rig.SourceHeld(), "the photos are held");
+    const auto loads = rig.loads.load();
+    auto other = rig.condition;
+    other.sha256 = std::string(64, 'f');
+    rig.in_force = other;
+    Check(!rig.Adjust(Action::Step), "a step is taken while another condition is drawn");
+    (void)rig.Settle();
+    rig.TickUntil([&rig] { return rig.source.expired(); }, "the photos were not let go when the condition changed");
+    preview = rig.Preview();
+    Check(preview.status == Status::None && preview.rows == std::vector{result_adjust_text::ConditionChangedText()} &&
+        !rig.session->ResultAdjust().available && rig.loads.load() == loads && rig.Logged("reason=condition_changed"),
+        "the preview says the calibration changed, offers nothing and reads nothing");
+    rig.in_force = rig.condition;
+
+    // The session stops: the photos go.
+    AdjustRig stopping;
+    (void)stopping.Capture();
+    (void)stopping.Settle();
+    Check(!stopping.Adjust(Action::Step), "a step is taken");
+    (void)stopping.SettlePreview();
+    Check(stopping.SourceHeld(), "the photos are held");
+    stopping.session->RequestStop();
+    Check(!stopping.SourceHeld(), "RequestStop lets the photos go");
+    stopping.session->StopAndClose();
+}
+
+// T-P6 7: StopAndClose returns only after the drawing of the preview that runs has ended (after the cameras are closed).
+void StopAndCloseWaitsForThePreview() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    rig.HoldPreview(true);
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    rig.TickUntil([&rig] { return rig.drawing; }, "the drawing did not start");
+    const auto draws = rig.draws.load();
+    std::thread release([&rig] {
+        std::this_thread::sleep_for(std::chrono::milliseconds{200});
+        rig.HoldPreview(false);
+    });
+    rig.session->RequestStop();
+    rig.session->StopAndClose();
+    const bool ended = rig.draws.load() == draws + 1U;
+    release.join();
+    Check(ended, "StopAndClose returns only after the drawing of the preview ended");
+    rig.session.reset();
+    Check(!rig.SourceHeld(), "nothing holds the photos once the session is gone");
+}
+
+// What a failed preview says: the reason of the load or the drawing in the three words of the screen (never the exception's own), a drawing
+// out of memory included; the Agent goes on, and the next press tries again.
+void ResultPreviewSaysWhyItFailed() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    using Status = WpdAgentV3ResultPreviewStatus;
+    namespace show = result_preview_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+        rig.load_failure = m2::RemakePreviewFailure::photos_changed;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    auto preview = rig.SettlePreview();
+    Check(preview.status == Status::Failed && preview.rows == std::vector{show::FailedText(show::Failure::photos_changed)} &&
+        !rig.SourceHeld() && rig.Logged("reason=photos_changed"), "photos that are not the capture's say so");
+    Check(!rig.Adjust(Action::Step), "the next step is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Shown && rig.loads.load() == 2U, "the next press reads the photos again");
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.draw_out_of_memory = true;
+    }
+    Check(!rig.Adjust(Action::Step), "a step is taken");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Failed && preview.rows == std::vector{show::FailedText(show::Failure::memory)} && !preview.crop,
+        "a drawing out of memory says so");
+    Check(rig.ShownResult().has_value() && !rig.Adjust(Action::Step), "the session goes on");
+    preview = rig.SettlePreview();
+    Check(preview.status == Status::Shown, "the next press draws again");
+}
+
+// T-P4 (the session's part): the preview's load and drawings make or change no file or folder (the runs and the condition compared before and
+// after), use no camera (Live is neither stopped nor started, nothing is captured) and log one line of numbers for each drawing.
+void ResultPreviewWritesNothingAndUsesNoCamera() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    AdjustRig rig;
+    (void)rig.Capture();
+    (void)rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = 1000;
+    }
+    const auto runs = rig.RunPath().parent_path();
+    const auto records_before = TreeOf(runs);
+    const auto settings_before = TreeOf(rig.settings_folder);
+    const auto starts = rig.counts.starts;
+    const auto stops = rig.counts.stops;
+    const auto captures = rig.captures.load();
+    std::size_t lines = 0;
+    {
+        const std::lock_guard lock(rig.mutex);
+        lines = rig.log.size();
+    }
+    for (int i = 0; i < 3; ++i) {
+        Check(!rig.Adjust(Action::Step), "a step is taken");
+        (void)rig.SettlePreview();
+    }
+    Check(rig.loads.load() == 1U && rig.draws.load() == 3U, "the photos were read once and three previews drawn");
+    Check(TreeOf(runs) == records_before && TreeOf(rig.settings_folder) == settings_before, "no file or folder is made or changed");
+    Check(rig.counts.starts == starts && rig.counts.stops == stops && rig.captures.load() == captures, "no camera is used");
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.log.size() == lines + 3U, "one log line for each drawing");
+        for (std::size_t i = lines; i < rig.log.size(); ++i) {
+            const auto& line = rig.log[i];
+            Check(line.starts_with("result_preview_ms load_ms=") && line.find(" encode_ms=") != std::string::npos &&
+                line.find(" threads=") != std::string::npos && line.find(" held_mb=3") != std::string::npos &&
+                line.find("run-") == std::string::npos && line.find('/') == std::string::npos && line.find('\\') == std::string::npos,
+                "the log line of a drawing has numbers only");
+        }
+    }
+}
+
+// resultPreview is an optional part: answered when the session was given the encoder of the crops (and has resultAdjust), an unknown
+// operation otherwise.
+void ResultPreviewIsAnOptionalPart() {
+    for (const bool with_preview : {true, false}) {
+        AdjustRig rig(true, with_preview);
+        WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<AdjustStage>> dispatcher(*rig.session, 1, [] { return true; });
+        WpdAgentV3Request request;
+        request.request_id = "test-result-preview";
+        request.operation = WpdAgentV3Operation::ResultPreview;
+        const auto response = dispatcher.Handle(BuildWpdAgentV3Request(request));
+        if (with_preview) {
+            Check(rig.session->SupportsResultPreview() && response.find("\"ResultPreview\"") != std::string::npos &&
+                response.find("\"status\":\"none\"") != std::string::npos, "resultPreview is answered with the encoder");
+        } else {
+            Check(!rig.session->SupportsResultPreview() && rig.session->SupportsResultAdjust() &&
+                response.find("UnsupportedOperation") != std::string::npos && response.find("\"previewSerial\"") == std::string::npos,
+                "resultPreview is an unknown operation without it");
+        }
+    }
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -2844,6 +3451,14 @@ int main() {
         ResultRemakeRefusesAnotherCondition();
         NextCaptureReplacesTheHandAdjustment();
         ResultAdjustIsAnOptionalPart();
+        ResultStepsPressedQuicklyAllEnter();
+        ResultStepRefusedDropsTheStepsBehindIt();
+        ResultPreviewDrawsTheNewestDelta();
+        ResultPreviewLetsThePhotosGo();
+        StopAndCloseWaitsForThePreview();
+        ResultPreviewSaysWhyItFailed();
+        ResultPreviewWritesNothingAndUsesNoCamera();
+        ResultPreviewIsAnOptionalPart();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

@@ -55,6 +55,7 @@ namespace a0::m2::still_review_hooks {
 std::atomic<review_io::TestHook> after_review_jpeg_hook{};
 std::atomic<review_io::TestHook> before_review_return_hook{};
 std::atomic<unsigned> review_deadline_expires_at_check{};
+std::atomic<RasterTestHook> before_review_jpeg_raster_hook{};
 
 } // namespace a0::m2::still_review_hooks
 

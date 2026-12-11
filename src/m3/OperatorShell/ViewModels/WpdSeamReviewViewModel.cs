@@ -61,7 +61,10 @@ internal static class WpdSeamReviewScale
         Math.Clamp(startOffset - (current - start), 0, Math.Max(0, scrollable));
 }
 
-/// <summary>One crop of the seam, cut from the picture the result screen already holds. Its label is the Agent's.</summary>
+/// <summary>
+/// One crop of the seam: cut from the picture the result screen already holds, or a picture of the crop that the Agent drew as it is
+/// (the preview of the result screen, #446). Its label is the Agent's.
+/// </summary>
 public sealed class WpdSeamReviewCropViewModel : ObservableObject
 {
     private readonly WpdV3SeamViewCrop _crop;
@@ -73,16 +76,46 @@ public sealed class WpdSeamReviewCropViewModel : ObservableObject
     private bool _seamLineVisible;
 
     internal WpdSeamReviewCropViewModel(WpdV3SeamViewCrop crop, WpdV3SeamViewCell cell, int index, BitmapSource source)
+        : this(crop, cell, index, Cut(crop, source))
+    {
+    }
+
+    /// <summary>
+    /// A crop whose picture is already the crop: nothing is cut and nothing is drawn at another scale. The picture is the size the
+    /// crop names, pixel for pixel; one of another size is refused, so that a picture is never shown in the place of another one.
+    /// </summary>
+    internal WpdSeamReviewCropViewModel(WpdV3SeamViewCrop crop, WpdV3SeamViewCell cell, int index, BitmapSource readyCrop, bool ready)
+        : this(crop, cell, index, Ready(crop, readyCrop, ready))
+    {
+    }
+
+    private WpdSeamReviewCropViewModel(WpdV3SeamViewCrop crop, WpdV3SeamViewCell cell, int index, ImageSource image)
     {
         _crop = crop;
         _gapPixels = cell.Gap;
         _cellWidthPixels = Math.Max(cell.Width, crop.Width);
         _index = index;
-        // A view of the same picture: no pixel is copied, and none is drawn at another scale.
+        Image = image;
+    }
+
+    // A view of the same picture: no pixel is copied, and none is drawn at another scale.
+    private static ImageSource Cut(WpdV3SeamViewCrop crop, BitmapSource source)
+    {
         var cut = new CroppedBitmap(source, new Int32Rect(crop.Left, crop.Top, crop.Width, crop.Height));
         if (cut.CanFreeze)
             cut.Freeze();
-        Image = cut;
+        return cut;
+    }
+
+    private static ImageSource Ready(WpdV3SeamViewCrop crop, BitmapSource readyCrop, bool ready)
+    {
+        if (!ready)
+            throw new ArgumentException("The picture is not a finished crop.", nameof(ready));
+        if (readyCrop.PixelWidth != crop.Width || readyCrop.PixelHeight != crop.Height)
+            throw new ArgumentException("The picture is not the size of the crop it is given for.", nameof(readyCrop));
+        if (readyCrop.CanFreeze && !readyCrop.IsFrozen)
+            readyCrop.Freeze();
+        return readyCrop;
     }
 
     public string Label => _crop.Label;
@@ -222,6 +255,23 @@ public sealed class WpdSeamReviewViewModel : ObservableObject
 
     public ImageSource Image => _image;
     public IReadOnlyList<WpdSeamReviewCropViewModel> Crops => _crops;
+
+    /// <summary>The Agent's cell of a crop and the gap between cells, for crops shown outside this window.</summary>
+    internal WpdV3SeamViewCell Cell => _view.Cell;
+
+    /// <summary>
+    /// The same three crops again, cut from the same picture, for the result screen (#446): a set of its own, so that what the window does
+    /// with its crops (the DPI, the seam line) does not change what the result screen shows. Empty when the seam cannot be looked at.
+    /// </summary>
+    internal IReadOnlyList<WpdSeamReviewCropViewModel> MakeCrops()
+    {
+        if (!_view.Seam.Available)
+            return [];
+        var crops = new WpdSeamReviewCropViewModel[_view.Seam.Crops.Count];
+        for (var index = 0; index < crops.Length; index++)
+            crops[index] = new WpdSeamReviewCropViewModel(_view.Seam.Crops[index], _view.Cell, index, _image);
+        return crops;
+    }
 
     public WpdSeamReviewMode Mode => _cropsShown ? WpdSeamReviewMode.Crops : _zoomMode;
     public bool IsFit => Mode == WpdSeamReviewMode.Fit;

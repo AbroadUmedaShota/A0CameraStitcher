@@ -1,7 +1,7 @@
 # The seam view is made once, in shared C++, and every window only shows it (#351, #418; ADR-0050 (f)). Read from the sources (runs nothing):
 #   1. Every sentence held in seam_view_text.hpp (a constant of 3 or more characters) is in no other place that shows the seam view: not in the
-#      inspector's main unit, not in the camera agent's capture answer, not in the files of the operator app's seam window (they show what the
-#      answer carries).
+#      inspector's main unit, not in the camera agent's capture answer, not in the files of the operator app's seam window nor in the cells of
+#      the crops that the seam window and the result screen share (#446, Themes/SeamCrops.xaml): they show what the answer carries.
 #   2. The words and numbers are made by the shared functions: the Agent's capture answer calls MakeSeamView once and does not plan the crops, find
 #      the seam column or write a crop label itself; the inspector's main unit takes its title, summary line and numbers from the shared functions.
 #   3. The shared headers (seam_view.hpp, seam_view_text.hpp, seam_crops.hpp) have no #if, no Windows header, no library loading and no file API.
@@ -19,6 +19,7 @@ set(a0_files
     inspector_cpp=src/phase0/experimental/still_review_main.cpp
     shell_model=src/m3/OperatorShell/ViewModels/WpdSeamReviewViewModel.cs
     shell_xaml=src/m3/OperatorShell/WpdSeamReviewWindow.xaml
+    shell_crops=src/m3/OperatorShell/Themes/SeamCrops.xaml
     shell_code=src/m3/OperatorShell/WpdSeamReviewWindow.xaml.cs)
 foreach(a0_entry IN LISTS a0_files)
     string(REPLACE "=" ";" a0_pair "${a0_entry}")
@@ -33,7 +34,7 @@ foreach(a0_entry IN LISTS a0_files)
 endforeach()
 
 # Where a sentence of the shared text must not be written again: the keys of the files above.
-set(a0_no_sentence_keys capture_hpp inspector_cpp shell_model shell_xaml shell_code)
+set(a0_no_sentence_keys capture_hpp inspector_cpp shell_model shell_xaml shell_crops shell_code)
 set(a0_shared_header_keys text_hpp view_hpp crops_hpp)
 set(a0_header_words "#[ \t]*if|#[ \t]*ifdef|#[ \t]*ifndef|<windows.h>|<Windows.h>|LoadLibrary|GetProcAddress|ofstream|ifstream|fopen|_wfopen|CreateFile|<filesystem>|<fstream>|std::filesystem")
 # What the Agent's capture answer must leave to MakeSeamView.
@@ -127,7 +128,7 @@ function(a0_check prefix out)
 endfunction()
 
 # The copies as they are: every check passes.
-foreach(a0_key text_hpp view_hpp crops_hpp capture_hpp inspector_cpp shell_model shell_xaml shell_code)
+foreach(a0_key text_hpp view_hpp crops_hpp capture_hpp inspector_cpp shell_model shell_xaml shell_crops shell_code)
     set("plain_${a0_key}" "${orig_${a0_key}}")
 endforeach()
 a0_check(plain a0_plain_failures)
@@ -137,7 +138,7 @@ endif()
 
 # The checks are not blind: each copy below has one thing added, and the check has to fail on it.
 function(a0_must_fail name key addition)
-    foreach(a0_other text_hpp view_hpp crops_hpp capture_hpp inspector_cpp shell_model shell_xaml shell_code)
+    foreach(a0_other text_hpp view_hpp crops_hpp capture_hpp inspector_cpp shell_model shell_xaml shell_crops shell_code)
         set("bad_${a0_other}" "${orig_${a0_other}}")
     endforeach()
     string(APPEND bad_${key} "\n${addition}\n")
@@ -150,6 +151,7 @@ a0_must_fail("a button label written in the inspector" inspector_cpp "const wcha
 a0_must_fail("a button label written in the Agent" capture_hpp "const char* label=\"全体表示に戻る\";")
 a0_must_fail("a notice written in the model" shell_model "// \"画像をドラッグして移動できます。\"")
 a0_must_fail("the title written in the window" shell_xaml "<Window Title=\"A0 保存JPEGの確認（継ぎ目・原寸）\"/>")
+a0_must_fail("a notice written in the shared cells of the crops" shell_crops "<TextBlock Text=\"画像をドラッグして移動できます。\"/>")
 a0_must_fail("a second MakeSeamView in the Agent" capture_hpp "const auto again = MakeSeamView(saved, true);")
 a0_must_fail("the Agent plans the crops itself" capture_hpp "const auto plan = PlanSeamCrops(saved, 1, 1, 481, 640);")
 a0_must_fail("a crop label written in the Agent" capture_hpp "const auto label = seam_view_text::CropLabel(0, 0, 1, 1);")

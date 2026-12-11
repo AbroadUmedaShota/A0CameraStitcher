@@ -48,7 +48,7 @@ set(a0_folder_words "create_director|CreateDirectory")
 set(a0_write_words "ofstream|fopen|_wfopen|CreateFileW|CreateFile2|MoveFileEx|MoveFileW|ReplaceFile|CopyFile|CreateDirectory|create_director|fs::rename|filesystem::rename|fs::remove|filesystem::remove|remove_all|DeleteFile|RemoveDirectory|WriteFile|SetFileInformationByHandle")
 set(a0_delete_words "fs::remove|filesystem::remove|remove_all|DeleteFile|RemoveDirectory")
 set(a0_reserve_functions ValidateReviewDirectoryBeforeRead ReserveNewReviewDirectory ReserveSessionParentDirectories ReserveNewSessionDirectory)
-set(a0_setters SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook)
+set(a0_setters SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook SetBeforeReviewJpegRasterTestHook)
 set(a0_moved_definitions "class LockedReadFile" "class V2PathPins" "class NewJpegStream" "class ComApartment" "struct JpegSnapshot"
     "struct EncodedJpegIdentity" "struct JpegDimensions" "void InvokeTestHook(" "bool SameFileIdentity(" "void CheckHresult("
     "ComPtr<IWICImagingFactory> CreateFactory(" "ComPtr<IWICBitmapFrameDecode> OpenJpegFrame(" "Image DecodeJpegSnapshot("

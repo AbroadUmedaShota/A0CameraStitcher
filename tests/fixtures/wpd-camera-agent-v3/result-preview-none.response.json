@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8601",
+  "success": true,
+  "resultCode": "ResultPreview",
+  "payload": {
+    "runId": null,
+    "revision": null,
+    "previewSerial": 0,
+    "status": "none",
+    "rows": [],
+    "crop": null
+  }
+}

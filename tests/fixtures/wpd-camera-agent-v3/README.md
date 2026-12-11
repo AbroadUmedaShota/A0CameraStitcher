@@ -280,3 +280,27 @@
 - 値は作り物（run、通し番号 3〜7）。`adjustSerial` は 0 から 2^31 - 1 まで、`revision` は 1 から 999 まで。状態の結果の `revision` は 2 以上の時だけ書く。版 1 と合成の無い結果には欄そのものが無い
 - 押下の欄の順は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`、矢印だけ続けて `direction`・`size`。量（px・度）は線に載せない
 - 答えの `allowed` が全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間
+
+## 結果の画面の下見（任意。#446）
+
+操作 `resultPreview` の見本。結果の画面で手直しの量を入れるたびに、Agent が保存した 2 枚の写真から継ぎ目の上・中・下を描き直し、画面はその状態と、出来上がった 1 つの範囲の画像を読む。下見は保存も出力もしない（保存するのは `resultAdjust` の作り直しだけ）。`index.json` の `cases` には入れず、別の節 `resultPreview` に一覧と表（`statuses`・`slots`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `result-preview` で始める。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。
+
+要求の欄は `slot`（`top`・`middle`・`bottom`・`null`）と `previewSerial`（0 から 2^31 - 1）の 2 つだけ。`slot` が `null` の時は状態だけを読む。答えの欄は `runId`・`revision`・`previewSerial`・`status`・`rows`・`crop` の順で、`crop` は下見が出ていて（`shown`）、問われた番号が今の番号と同じで、`slot` を問われた時だけ入る。それ以外は `null`。
+
+| 見本 | 状態 |
+| --- | --- |
+| `result-preview-none` | 結果が無い。`runId` と `revision` が null、番号 0、`none`、`rows` は空、`crop` は null |
+| `result-preview-saved` | 結果はあるが下見はまだ無い（`none`）。行は「保存した合成のつなぎ目です」 |
+| `result-preview-loading` | 保存した 2 枚の写真を読んでいる（初めの 1 回だけ）。`crop` は null |
+| `result-preview-drawing`・`-drawing-again` | 描いている間。2 つめは前の位置の下見が画面に出ている間の文。どちらも `crop` は null |
+| `result-preview-shown` | 下見が出ている。範囲は問われていないので `crop` は null。行は「下見です。まだ保存していません」と、写真からの直しで少し違うことがある旨 |
+| `result-preview-shown-crop` | 下見が出ていて、問われた番号が今の番号と同じ。中の範囲が小さな作り物の JPEG で返る |
+| `result-preview-shown-other-serial` | 古い番号の範囲を問われた。答えは今の番号の状態で、画像は付けない |
+| `result-preview-failed` | 下見を描けなかった。行に理由があり、保存した合成はそのまま |
+| `result-preview-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
+| `result-preview-extra-field` | `slot` と `previewSerial` 以外の欄を足した時の `UnexpectedField` |
+| `result-preview-refuse-invalid-field-type-*`（`slot`・`serial`・`serial-limit`） | 表に無い `slot`、負の番号、2^31 - 1 を超える番号（`InvalidFieldType`） |
+
+- 文は `result_preview_text` の文と同じ字。見本の画像は `frame.response.json` と同じ 32×16 の作り物の JPEG で、写真ではない
+- 値は作り物（run、番号 0〜5、範囲の場所）。画像は 256 KiB 以下・1 辺 1024 以下・先頭が SOI で末尾が EOI。範囲の場所と継ぎ目の列は、継ぎ目の窓の範囲と同じ決まりで読む
+- 画像を持つ答えは 1 つの範囲だけ。3 つ分を 1 つの答えに入れると 1 MiB に収まらない

@@ -1,0 +1,26 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The three crops of the seam, side by side: the Agent's label over each crop, the crop at native size, and the seam line over it
+         on the screen only. The seam review window and the result screen show the crops through these two resources, so that both show
+         them the same way (#418, #446). Nothing here makes a sentence or a picture. -->
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+    <ItemsPanelTemplate x:Key="SeamCropRowPanel">
+        <StackPanel Orientation="Horizontal" />
+    </ItemsPanelTemplate>
+    <DataTemplate x:Key="SeamCropCellTemplate">
+        <StackPanel Width="{Binding CellWidthUnits}" Margin="{Binding CellMargin}">
+            <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,0,0,4" />
+            <Grid HorizontalAlignment="Left" Width="{Binding WidthUnits}" Height="{Binding HeightUnits}">
+                <Image Source="{Binding Image}" Stretch="Fill"
+                       UseLayoutRounding="True" SnapsToDevicePixels="True"
+                       RenderOptions.BitmapScalingMode="NearestNeighbor"
+                       AutomationProperties.Name="{Binding Label}" />
+                <Line X1="{Binding SeamLineX}" X2="{Binding SeamLineX}"
+                      Y1="0" Y2="{Binding HeightUnits}" Stroke="#FF00FF" StrokeThickness="{Binding SeamLineThickness}"
+                      HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                      SnapsToDevicePixels="True" UseLayoutRounding="False"
+                      Visibility="{Binding IsSeamLineVisible, Converter={StaticResource BoolToVisibility}}" />
+            </Grid>
+        </StackPanel>
+    </DataTemplate>
+</ResourceDictionary>

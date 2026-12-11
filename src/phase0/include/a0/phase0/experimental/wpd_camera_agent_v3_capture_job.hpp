@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -265,6 +266,26 @@ struct WpdAgentRemakeOutcome {
 // What the making of the folder of a version and of its intent record came to. exists: the folder was there already and nothing was written.
 enum class WpdAgentRemakePrepared { created, exists, failed };
 
+// The originals of a shown composite, decoded once for the preview of a remake (#446); released with the last reference.
+using WpdAgentPreviewSource = std::shared_ptr<const a0::m2::experimental::RemakePreviewSource>;
+
+// The pixels of one crop of a preview as the session hands them to its JPEG encoder: four bytes per pixel in the order blue, green, red and
+// one byte that is not read, rows one after the other (the layout of the live composite picture's frame). A type of its own, so that the
+// session does not read the header of the live composite picture and, through it, the map of the live view.
+struct WpdAgentPreviewCropPixels {
+    std::uint32_t width{}, height{};
+    std::vector<std::uint8_t> bytes;
+};
+// What the preview of one position drew: the rectangles asked for, in their order, before any encoding, and the numbers of the log.
+struct WpdAgentPreviewDrawing {
+    std::vector<a0::m2::render::BgrImage> regions;
+    bool photo_correction_may_differ{false};
+    a0::m2::experimental::RemakePreviewTimes times;
+    std::uint32_t width{0};                            // the output raster of the source
+    std::uint32_t height{0};
+    std::uint64_t held_bytes{0};                       // the bytes the source's decoded originals hold
+};
+
 // What a pair capture leaves for remaking its composite from the two saved photos (#445). Set by the capture when it saved and verified its
 // composite; empty for every other end and every other purpose. The session keeps it while the capture's result is shown. Nothing in it reads
 // or sends anything to a camera.
@@ -284,6 +305,14 @@ struct WpdAgentRemakeBasis {
     // of the session, after `prepare` gave created. Never throws.
     std::function<WpdAgentRemakeOutcome(record_store::ReviewRevisionNumber, const a0::m2::experimental::ConfirmedPosition& position,
         WpdAgentStillClock::time_point deadline)> compose;
+    // The preview of a remake (#446): the same request the remake of `position` is composed with, with no output folder. Neither writes a
+    // file, a folder or a record, and neither uses a camera. Called by a worker of the session; throw RemakePreviewUnavailable for a failure
+    // of the preview and std::bad_alloc when memory ran out.
+    // Reads, checks and decodes the two saved photos once.
+    std::function<WpdAgentPreviewSource(const a0::m2::experimental::ConfirmedPosition& position)> load_preview;
+    // Draws `rects` of the remake of `position` from `source` on `threads` threads (1..256).
+    std::function<WpdAgentPreviewDrawing(const WpdAgentPreviewSource& source, const a0::m2::experimental::ConfirmedPosition& position,
+        std::span<const a0::m2::experimental::RasterRect> rects, unsigned threads)> draw_preview;
 };
 
 // The position version `revision` is composed with (design 3): the total is the root's count and `delta`. A total of 0 is the root's base with

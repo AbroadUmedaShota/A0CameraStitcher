@@ -13,6 +13,7 @@
 #include <optional>
 #include <regex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -328,6 +329,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
         return Expectation::ForAfAreaMarks(request.request_id, aliases);
     case Operation::ResultAdjust:
         return Expectation::ForResultAdjust(request.request_id);
+    case Operation::ResultPreview:
+        return Expectation::ForResultPreview(request.request_id);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -372,6 +375,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* adjust = std::get_if<WpdAgentV3ResultAdjust>(&response.payload)) {
         return BuildWpdAgentV3ResultAdjustResponse(response.request_id, *adjust);
+    }
+    if (const auto* preview = std::get_if<WpdAgentV3ResultPreview>(&response.payload)) {
+        return BuildWpdAgentV3ResultPreviewResponse(response.request_id, *preview);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -3759,7 +3765,7 @@ void CheckAfAreaMarksOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::AfAreaMarks) == "afAreaMarks" && WpdAgentV3OperationFromName("afAreaMarks") == Operation::AfAreaMarks &&
         WpdAgentV3SuccessCode(Operation::AfAreaMarks) == "AfAreaMarks" && kWpdAgentV3ResultAfAreaMarks == "AfAreaMarks" &&
         !WpdAgentV3OperationFromName("AfAreaMarks") && !WpdAgentV3OperationFromName("afareamarks"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 14U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
+    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
         static_cast<std::size_t>(Operation::AfAreaMarks) == static_cast<std::size_t>(Operation::AfAreaJoined) + 1U,
         "the new operation follows afAreaJoined and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4764,7 +4770,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultAdjust) == "resultAdjust" && WpdAgentV3OperationFromName("resultAdjust") == Operation::ResultAdjust &&
         WpdAgentV3SuccessCode(Operation::ResultAdjust) == "ResultAdjust" && kWpdAgentV3ResultResultAdjust == "ResultAdjust" &&
         !WpdAgentV3OperationFromName("ResultAdjust") && !WpdAgentV3OperationFromName("AdjustResult"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 14U && kWpdAgentV3OperationNames.back() == "resultAdjust" &&
+    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
         static_cast<std::size_t>(Operation::ResultAdjust) == static_cast<std::size_t>(Operation::AfAreaMarks) + 1U,
         "the new operation follows afAreaMarks and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
@@ -5448,6 +5454,537 @@ void CheckResultAdjustSentences() {
     Check(reasons.size() == 4U, "the four reasons of a failed remake are different");
 }
 
+// ---------------------------------------------------------------------------
+// The preview of the seam crops of the result screen (optional, #446): the operation `resultPreview`
+// ---------------------------------------------------------------------------
+
+constexpr WpdAgentV3OptionalParts kPreviewParts{.result_preview = true};
+
+using PreviewStatus = WpdAgentV3ResultPreviewStatus;
+using PreviewSlot = WpdAgentV3SeamCropSlot;
+
+// A fake JPEG of `size` bytes: SOI, filler, EOI. It is never decoded.
+std::string PreviewFakeJpeg(std::size_t size) {
+    std::string jpeg(size, '\x11');
+    jpeg[0] = static_cast<char>(0xFF);
+    jpeg[1] = static_cast<char>(0xD8);
+    jpeg[size - 2U] = static_cast<char>(0xFF);
+    jpeg[size - 1U] = static_cast<char>(0xD9);
+    return jpeg;
+}
+
+std::string PreviewBase64(const std::string& jpeg) {
+    return EncodeWpdAgentBase64(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(jpeg.data()), jpeg.size()));
+}
+
+// The answer to `resultPreview` the way the Agent makes it for a preview that is shown and a crop that was asked for.
+WpdAgentV3ResultPreview PreviewAnswer(bool with_crop = true) {
+    WpdAgentV3ResultPreview answer;
+    answer.run_id = "run-111-1";
+    answer.revision = 1U;
+    answer.preview_serial = 5U;
+    answer.status = PreviewStatus::Shown;
+    answer.rows = {result_preview_text::ShownText(1U), result_preview_text::PhotoCorrectionMayDifferText()};
+    if (with_crop) {
+        WpdAgentV3ResultPreviewCrop crop;
+        crop.place.slot = PreviewSlot::Middle;
+        crop.place.left = 480U;
+        crop.place.top = 300U;
+        crop.place.width = 32U;
+        crop.place.height = 16U;
+        crop.place.seam_index = 16U;
+        crop.place.label = "中 行 300〜315 / 中央の列 496";
+        crop.jpeg = PreviewFakeJpeg(64U);
+        answer.crop = std::move(crop);
+    }
+    return answer;
+}
+
+bool PreviewWriterRefuses(const WpdAgentV3ResultPreview& answer) {
+    return CalThrows([&] { static_cast<void>(BuildWpdAgentV3ResultPreviewResponse("wd-8601", answer)); });
+}
+
+void CheckResultPreviewOperation(const std::vector<std::string>& aliases) {
+    // The names and the tables: the operation is outside the fixed tables, which keep their size, and it has no press.
+    Check(WpdAgentV3OperationName(Operation::ResultPreview) == "resultPreview" && WpdAgentV3OperationFromName("resultPreview") == Operation::ResultPreview &&
+        WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" && kWpdAgentV3ResultResultPreview == "ResultPreview" &&
+        !WpdAgentV3OperationFromName("ResultPreview") && !WpdAgentV3OperationFromName("resultpreview"), "the names of the operation and of its answer");
+    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames.back() == "resultPreview" &&
+        static_cast<std::size_t>(Operation::ResultPreview) == static_cast<std::size_t>(Operation::ResultAdjust) + 1U,
+        "the new operation follows resultAdjust and the others keep their numbers");
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
+        "the preview is outside the fixed tables");
+    for (const auto operation : {Operation::Hello, Operation::AfArea, Operation::AfAreaJoined, Operation::AfAreaMarks, Operation::Calibration,
+             Operation::ResultAdjust}) {
+        Check(WpdAgentV3SuccessCode(operation) != WpdAgentV3SuccessCode(Operation::ResultPreview), "the answer has a name of its own");
+    }
+    Check(kWpdAgentV3ResultPreviewStatusNames.size() == 5U && WpdAgentV3ResultPreviewStatusName(PreviewStatus::None) == "none" &&
+        WpdAgentV3ResultPreviewStatusName(PreviewStatus::Loading) == "loading" && WpdAgentV3ResultPreviewStatusName(PreviewStatus::Drawing) == "drawing" &&
+        WpdAgentV3ResultPreviewStatusName(PreviewStatus::Shown) == "shown" && WpdAgentV3ResultPreviewStatusName(PreviewStatus::Failed) == "failed" &&
+        WpdAgentV3ResultPreviewStatusFromName("shown") == PreviewStatus::Shown && !WpdAgentV3ResultPreviewStatusFromName("Shown") &&
+        !WpdAgentV3ResultPreviewStatusFromName("ready"), "the status names are exact");
+
+    // The two fields: the slot (a crop of the table or null) and the number, read, and written back to the same bytes.
+    const std::string id = "wd-8601";
+    const auto payload = [](std::string_view slot, std::string_view serial) {
+        return "{\"slot\":" + std::string(slot) + ",\"previewSerial\":" + std::string(serial) + "}";
+    };
+    const std::array<std::pair<std::string_view, std::optional<PreviewSlot>>, 4> slots{{
+        {"null", std::nullopt}, {"\"top\"", PreviewSlot::Top}, {"\"middle\"", PreviewSlot::Middle}, {"\"bottom\"", PreviewSlot::Bottom}}};
+    for (const auto& [slot_text, slot] : slots) {
+        const auto text = RecalOperationRequest("resultPreview", payload(slot_text, "5"), id);
+        const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kPreviewParts);
+        Check(read.ok && read.request.operation == Operation::ResultPreview && read.request.preview_slot == slot && read.request.preview_serial == 5U &&
+            BuildWpdAgentV3Request(read.request) == text, "the request is read and round trips to the same bytes", slot_text);
+    }
+    for (const std::string_view serial : {"0", "2147483647"}) {
+        const auto text = RecalOperationRequest("resultPreview", payload("null", serial), id);
+        const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kPreviewParts);
+        Check(read.ok && BuildWpdAgentV3Request(read.request) == text, "the smallest and the largest serial are read", serial);
+    }
+
+    // Refused by form: a field that is not part of the operation, one that is missing, a slot that is not in the table, a number out of range.
+    const auto refused_with = [&](const std::string& text, Rejection expected) {
+        const auto read = ParseWpdAgentV3Request(text, aliases, false, false, false, kPreviewParts);
+        return !read.ok && read.rejection == expected;
+    };
+    const auto op = [&](const std::string& body) { return RecalOperationRequest("resultPreview", body, id); };
+    Check(refused_with(op("{\"slot\":null,\"previewSerial\":5,\"extra\":1}"), Rejection::UnexpectedField), "a field that is not part of the operation");
+    Check(refused_with(op("{\"slot\":null}"), Rejection::UnexpectedField), "the serial is missing");
+    Check(refused_with(op("{\"previewSerial\":5}"), Rejection::UnexpectedField), "the slot is missing");
+    Check(refused_with(op("{}"), Rejection::UnexpectedField), "no field at all");
+    Check(refused_with(op("{\"slot\":null,\"previewSerial\":5,\"runId\":\"run-111-1\"}"), Rejection::UnexpectedField), "a run selector is refused");
+    for (const std::string_view slot : {"\"left\"", "\"Top\"", "\"\"", "\"top \"", "0", "true", "[]"}) {
+        Check(refused_with(op(payload(slot, "5")), Rejection::InvalidFieldType), "a slot that is not top, middle, bottom or null", slot);
+    }
+    for (const std::string_view serial : {"-1", "2147483648", "1.5", "\"5\"", "null", "true"}) {
+        Check(refused_with(op(payload("null", serial)), Rejection::InvalidFieldType), "a serial that is not a whole number from 0 to 2^31 - 1", serial);
+    }
+
+    // The operation is opened by its own part only, and its part opens no other operation.
+    const auto text = op(payload("\"middle\"", "5"));
+    const auto no_part = ParseWpdAgentV3Request(text, aliases);
+    Check(!no_part.ok && no_part.rejection == Rejection::UnsupportedOperation, "an Agent without the preview does not know the operation");
+    Check(!ParseWpdAgentV3Request(text, aliases, true, true, true).ok, "the three flags do not open the operation");
+    for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
+             WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true}, WpdAgentV3OptionalParts{.af_area_marks = true},
+             WpdAgentV3OptionalParts{.result_adjust = true}}) {
+        const auto wrong = ParseWpdAgentV3Request(text, aliases, false, false, false, other);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "another part does not open the operation");
+    }
+    for (const std::string_view other : {"afArea", "afAreaJoined", "afAreaMarks", "calibration", "oneCameraCapture", "resultAdjust"}) {
+        Check(!ParseWpdAgentV3Request(RecalOperationRequest(other, "{}"), aliases, false, false, false, kPreviewParts).ok,
+            "the preview does not open another operation", other);
+    }
+
+    // The writer refuses a value that the reader would refuse.
+    WpdAgentV3Request built;
+    built.request_id = "wd-8001";
+    built.operation = Operation::ResultPreview;
+    built.preview_slot = PreviewSlot::Middle;
+    built.preview_serial = 5U;
+    Check(!CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a complete request is written");
+    const auto broken = [&](const std::function<void(WpdAgentV3Request&)>& change) {
+        auto copy = built;
+        change(copy);
+        return CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(copy)); });
+    };
+    Check(broken([](auto& r) { r.preview_serial = kWpdAgentV3MaxCounter + 1U; }), "a serial past the limit is not written");
+    Check(broken([](auto& r) { r.preview_slot = static_cast<PreviewSlot>(9); }), "a slot that is not in the table is not written");
+    Check(broken([](auto& r) { r.request_id = "bad id"; }), "a request id of the wrong shape is not written");
+    auto state_only = built;
+    state_only.preview_slot.reset();
+    Check(BuildWpdAgentV3Request(state_only) == RecalOperationRequest("resultPreview", payload("null", "5"), "wd-8001"), "a request for the state only has a null slot");
+
+    // The refusals the client reads: the common ones; the operation names no camera and has no press.
+    const auto expectation = Expectation::ForResultPreview("wd-8001");
+    for (const auto code : {Rejection::UnexpectedField, Rejection::InvalidFieldType, Rejection::UnsupportedOperation}) {
+        Check(ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok, "a refusal of the operation is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownCameraAlias, Rejection::UnknownPress, Rejection::UnknownDirection}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, "wd-8001"), expectation).ok, "a refusal the operation does not have is refused",
+            WpdAgentV3RejectionCode(code));
+    }
+}
+
+void CheckResultPreviewAnswer(const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const std::string id = "wd-8601";
+    const auto expectation = Expectation::ForResultPreview(id);
+    const auto answer = PreviewAnswer();
+    Check(CheckWpdAgentV3ResultPreview(answer) == nullptr, "the answer of the Agent keeps the rules");
+    Check(!PreviewWriterRefuses(answer), "an answer that keeps the rules is written");
+    const auto bytes = BuildWpdAgentV3ResultPreviewResponse(id, answer);
+    Check(bytes.find("\"payload\":{\"runId\":\"run-111-1\",\"revision\":1,\"previewSerial\":5,\"status\":\"shown\",\"rows\":[") != std::string::npos &&
+        bytes.find("],\"crop\":{\"slot\":\"middle\",\"left\":480,\"top\":300,\"width\":32,\"height\":16,\"seamIndex\":16,\"label\":") != std::string::npos &&
+        bytes.find(",\"frameBytes\":64,\"frameBase64\":\"") != std::string::npos, "the fields are written in the order of the document");
+
+    // The reader reads what the writer wrote, picture included, and writes it back to the same bytes (the C# reader reads the same files).
+    const auto read = ParseWpdAgentV3Response(bytes, expectation);
+    Check(read.ok && read.response.success && read.response.result_code == "ResultPreview", "the answer is read", read.violation);
+    const auto* payload = read.ok ? std::get_if<WpdAgentV3ResultPreview>(&read.response.payload) : nullptr;
+    Check(payload != nullptr && payload->crop.has_value() && payload->crop->jpeg == answer.crop->jpeg && payload->status == PreviewStatus::Shown &&
+        payload->preview_serial == 5U && payload->crop->place.slot == PreviewSlot::Middle && payload->crop->place.seam_index == 16U &&
+        BuildWpdAgentV3ResultPreviewResponse(id, *payload) == bytes, "the answer is read back as it was written");
+    Check(!ParseWpdAgentV3Response(bytes, Expectation::ForResultAdjust(id)).ok && !ParseWpdAgentV3Response(bytes, Expectation::ForAfAreaMarks(id, aliases)).ok &&
+        !ParseWpdAgentV3Response(bytes, Expectation::ForResultPreview("wd-8602")).ok, "the answer is not the answer of another operation or request");
+
+    // The sentences of the samples are the ones of result_preview_text.
+    const auto row_of = [&](const char* file, std::size_t index) {
+        const auto root = Parse(ReadFile(fixtures / file));
+        return root.object.at("payload").object.at("rows").array.at(index).string;
+    };
+    using Failure = result_preview_text::Failure;
+    Check(row_of("result-preview-saved.response.json", 0) == result_preview_text::SavedText(1U), "the row of a result without a preview");
+    Check(row_of("result-preview-loading.response.json", 0) == result_preview_text::LoadingText(), "the row of the photos that are read");
+    Check(row_of("result-preview-drawing.response.json", 0) == result_preview_text::DrawingText(false), "the row of a preview that is drawn");
+    Check(row_of("result-preview-drawing-again.response.json", 0) == result_preview_text::DrawingText(true), "the row of a preview that is drawn again");
+    for (const char* file : {"result-preview-shown.response.json", "result-preview-shown-crop.response.json", "result-preview-shown-other-serial.response.json"}) {
+        Check(row_of(file, 0) == result_preview_text::ShownText(1U) && row_of(file, 1) == result_preview_text::PhotoCorrectionMayDifferText(), file,
+            "the rows of a preview that is shown");
+    }
+    Check(row_of("result-preview-failed.response.json", 0) == result_preview_text::FailedText(Failure::photos_changed), "the row of a preview that failed");
+
+    // The rules that the answer decides alone: the writer refuses what the check refuses.
+    const auto refuses = [&](const std::function<void(WpdAgentV3ResultPreview&)>& change) {
+        auto copy = answer;
+        change(copy);
+        return PreviewWriterRefuses(copy) && CheckWpdAgentV3ResultPreview(copy) != nullptr;
+    };
+    const auto accepts = [&](const std::function<void(WpdAgentV3ResultPreview&)>& change) {
+        auto copy = answer;
+        change(copy);
+        return !PreviewWriterRefuses(copy) && CheckWpdAgentV3ResultPreview(copy) == nullptr;
+    };
+    Check(refuses([](auto& a) { a.revision.reset(); }), "a run without a version");
+    Check(refuses([](auto& a) { a.run_id.reset(); }), "a version without a run");
+    Check(refuses([](auto& a) { a.run_id = "latest"; }), "a run that is not a run id");
+    Check(refuses([](auto& a) { a.revision = 0U; }), "a version of 0");
+    Check(refuses([](auto& a) { a.revision = kWpdAgentV3MaxResultRevision + 1U; }), "a version past the limit");
+    Check(accepts([](auto& a) { a.revision = kWpdAgentV3MaxResultRevision; }), "the largest version");
+    Check(refuses([](auto& a) { a.preview_serial = kWpdAgentV3MaxCounter + 1U; }), "a serial past the limit");
+    Check(accepts([](auto& a) { a.preview_serial = kWpdAgentV3MaxCounter; }), "the largest serial");
+    Check(accepts([](auto& a) { a.preview_serial = 0U; }), "the smallest serial");
+    Check(refuses([](auto& a) { a.status = static_cast<PreviewStatus>(9); }), "a status that is not in the table");
+    Check(refuses([](auto& a) { a.run_id.reset(); a.revision.reset(); }), "a shown preview without a result");
+    Check(refuses([](auto& a) { a.run_id.reset(); a.revision.reset(); a.status = PreviewStatus::None; a.crop.reset(); }), "an answer without a result has rows");
+    Check(accepts([](auto& a) { a.run_id.reset(); a.revision.reset(); a.status = PreviewStatus::None; a.rows.clear(); a.crop.reset(); a.preview_serial = 0U; }),
+        "an answer without a result that says nothing");
+    Check(refuses([](auto& a) { a.rows.assign(kWpdAgentV3MaxRows + 1U, "x"); }), "more rows than the limit");
+    Check(accepts([](auto& a) { a.rows.assign(kWpdAgentV3MaxRows, "x"); }), "as many rows as the limit");
+    Check(refuses([](auto& a) { a.rows = {std::string(kWpdAgentMaxTextBytes + 1U, 'x')}; }), "a row longer than the limit");
+    Check(refuses([](auto& a) { a.rows = {std::string()}; }), "an empty row");
+    Check(refuses([](auto& a) { a.rows = {"line\nbreak"}; }), "a row with a control character");
+    Check(accepts([](auto& a) { a.crop.reset(); }), "a shown preview without a crop (no crop was asked for)");
+    Check(!CalThrows([&] { static_cast<void>(BuildWpdAgentV3ResultPreviewResponse("wd-0001", answer)); }), "the request id of the answer is a request id");
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3ResultPreviewResponse("bad id", answer)); }), "a request id of the wrong shape is not written");
+
+    // A crop is there only while the preview is shown (T-P8): none of the other four statuses may carry one.
+    for (const auto status : {PreviewStatus::None, PreviewStatus::Loading, PreviewStatus::Drawing, PreviewStatus::Failed}) {
+        Check(refuses([status](auto& a) { a.status = status; }), "a crop on a status that is not shown", WpdAgentV3ResultPreviewStatusName(status));
+        Check(accepts([status](auto& a) { a.status = status; a.crop.reset(); }), "a status that is not shown without a crop", WpdAgentV3ResultPreviewStatusName(status));
+    }
+
+    // The picture of the crop (T-P8): a JPEG of at most 256 KiB, SOI first and EOI last, a side of at most 1024.
+    Check(accepts([](auto& a) { a.crop->jpeg = PreviewFakeJpeg(kWpdAgentMaxFrameBytes); }), "a picture of the largest size");
+    Check(refuses([](auto& a) { a.crop->jpeg = PreviewFakeJpeg(kWpdAgentMaxFrameBytes + 1U); }), "a picture past 256 KiB");
+    Check(accepts([](auto& a) { a.crop->jpeg = PreviewFakeJpeg(4U); }), "the smallest picture");
+    Check(refuses([](auto& a) { a.crop->jpeg = std::string("\xFF\xD8\xFF", 3U); }), "a picture of 3 bytes");
+    Check(refuses([](auto& a) { a.crop->jpeg.clear(); }), "an empty picture");
+    Check(refuses([](auto& a) { a.crop->jpeg[0] = '\x00'; }), "a picture that does not start with SOI");
+    Check(refuses([](auto& a) { a.crop->jpeg[1] = '\xD9'; }), "a picture whose second byte is not D8");
+    Check(refuses([](auto& a) { a.crop->jpeg.back() = '\x00'; }), "a picture that does not end with EOI");
+    Check(accepts([](auto& a) { a.crop->place.width = kWpdAgentMaxFrameDimension; a.crop->place.seam_index = 0U; }), "a width of 1024");
+    Check(refuses([](auto& a) { a.crop->place.width = kWpdAgentMaxFrameDimension + 1U; }), "a width past 1024");
+    Check(accepts([](auto& a) { a.crop->place.height = kWpdAgentMaxFrameDimension; }), "a height of 1024");
+    Check(refuses([](auto& a) { a.crop->place.height = kWpdAgentMaxFrameDimension + 1U; }), "a height past 1024");
+    Check(refuses([](auto& a) { a.crop->place.width = 0U; a.crop->place.seam_index = 0U; }), "a width of 0");
+    Check(refuses([](auto& a) { a.crop->place.height = 0U; }), "a height of 0");
+    Check(refuses([](auto& a) { a.crop->place.seam_index = a.crop->place.width; }), "a seam column outside the crop");
+    Check(accepts([](auto& a) { a.crop->place.seam_index = a.crop->place.width - 1U; }), "a seam column at the edge of the crop");
+    Check(refuses([](auto& a) { a.crop->place.left = kWpdAgentV3SeamViewMaxDimension; }), "a crop that leaves the picture on the right");
+    Check(accepts([](auto& a) { a.crop->place.left = kWpdAgentV3SeamViewMaxDimension - a.crop->place.width; }), "a crop at the right edge of the picture");
+    Check(refuses([](auto& a) { a.crop->place.top = kWpdAgentV3SeamViewMaxDimension; }), "a crop that leaves the picture at the bottom");
+    Check(refuses([](auto& a) { a.crop->place.slot = static_cast<PreviewSlot>(9); }), "a slot that is not in the table");
+    Check(refuses([](auto& a) { a.crop->place.label.clear(); }), "an empty label");
+    Check(refuses([](auto& a) { a.crop->place.label = "line\nbreak"; }), "a label with a control character");
+    Check(accepts([](auto& a) { a.crop->place.slot = PreviewSlot::Top; }), "a crop of the slot top");
+    Check(accepts([](auto& a) { a.crop->place.slot = PreviewSlot::Bottom; }), "a crop of the slot bottom");
+
+    // The response stays inside the limit of the pipe, whatever the picture: the largest picture fits.
+    {
+        auto largest = answer;
+        largest.crop->jpeg = PreviewFakeJpeg(kWpdAgentMaxFrameBytes);
+        const auto text = BuildWpdAgentV3ResultPreviewResponse(id, largest);
+        Check(text.size() <= kWpdAgentMaxResponseBytes, "the answer with the largest picture is inside the limit of a response", std::to_string(text.size()));
+        const auto largest_read = ParseWpdAgentV3Response(text, expectation);
+        Check(largest_read.ok, "the answer with the largest picture is read", largest_read.violation);
+    }
+
+    // The reader: the six fields only, each of its type and range, and the same rules as the writer.
+    const char* const sample = "result-preview-shown-crop.response.json";
+    const char* const state_sample = "result-preview-shown.response.json";
+    CheckMutation(fixtures, sample, expectation, "an extra field of the answer",
+        [](JsonValue& root) { At(root, {"payload"}).object["extra"] = Value(JsonKind::number, "1"); });
+    for (const char* field : {"runId", "revision", "previewSerial", "status", "rows", "crop"}) {
+        CheckMutation(fixtures, sample, expectation, field, [field](JsonValue& root) { At(root, {"payload"}).object.erase(field); });
+    }
+    CheckMutation(fixtures, sample, expectation, "an extra field of the crop",
+        [](JsonValue& root) { At(root, {"payload", "crop"}).object["extra"] = Value(JsonKind::number, "1"); });
+    for (const char* field : {"slot", "left", "top", "width", "height", "seamIndex", "label", "frameBytes", "frameBase64"}) {
+        CheckMutation(fixtures, sample, expectation, field, [field](JsonValue& root) { At(root, {"payload", "crop"}).object.erase(field); });
+    }
+    CheckMutation(fixtures, sample, expectation, "a status that is not in the table",
+        [](JsonValue& root) { At(root, {"payload", "status"}) = Value(JsonKind::string, "ready"); });
+    CheckMutation(fixtures, sample, expectation, "a status spelled in capitals",
+        [](JsonValue& root) { At(root, {"payload", "status"}) = Value(JsonKind::string, "Shown"); });
+    for (const char* status : {"none", "loading", "drawing", "failed"}) {
+        // A crop on a status that is not shown.
+        CheckMutation(fixtures, sample, expectation, status,
+            [status](JsonValue& root) { At(root, {"payload", "status"}) = Value(JsonKind::string, status); });
+    }
+    CheckMutation(fixtures, sample, expectation, "a negative serial",
+        [](JsonValue& root) { At(root, {"payload", "previewSerial"}) = Value(JsonKind::number, "-1"); });
+    CheckMutation(fixtures, sample, expectation, "a serial past the limit",
+        [](JsonValue& root) { At(root, {"payload", "previewSerial"}) = Value(JsonKind::number, "2147483648"); });
+    CheckMutation(fixtures, sample, expectation, "a serial that is not whole",
+        [](JsonValue& root) { At(root, {"payload", "previewSerial"}) = Value(JsonKind::number, "1.5"); });
+    CheckMutation(fixtures, sample, expectation, "a version of 0",
+        [](JsonValue& root) { At(root, {"payload", "revision"}) = Value(JsonKind::number, "0"); });
+    CheckMutation(fixtures, sample, expectation, "a version past the limit",
+        [](JsonValue& root) { At(root, {"payload", "revision"}) = Value(JsonKind::number, "1000"); });
+    CheckMutation(fixtures, sample, expectation, "a version without a run",
+        [](JsonValue& root) { At(root, {"payload", "runId"}) = Value(JsonKind::null_value); });
+    CheckMutation(fixtures, sample, expectation, "a run that is not a run id",
+        [](JsonValue& root) { At(root, {"payload", "runId"}) = Value(JsonKind::string, "latest"); });
+    CheckMutation(fixtures, "result-preview-none.response.json", expectation, "a run without a version",
+        [](JsonValue& root) { At(root, {"payload", "runId"}) = Value(JsonKind::string, "run-111-1"); });
+    CheckMutation(fixtures, "result-preview-none.response.json", expectation, "an answer without a result that is not none",
+        [](JsonValue& root) { At(root, {"payload", "status"}) = Value(JsonKind::string, "failed"); });
+    CheckMutation(fixtures, "result-preview-none.response.json", expectation, "an answer without a result that says a row",
+        [](JsonValue& root) { At(root, {"payload", "rows"}).array.push_back(Value(JsonKind::string, "text")); });
+    CheckMutation(fixtures, state_sample, expectation, "a row that is not a string",
+        [](JsonValue& root) { At(root, {"payload", "rows"}).array.push_back(Value(JsonKind::number, "1")); });
+    CheckMutation(fixtures, state_sample, expectation, "more rows than the limit", [](JsonValue& root) {
+        for (std::size_t index = 0; index <= kWpdAgentV3MaxRows; ++index) At(root, {"payload", "rows"}).array.push_back(Value(JsonKind::string, "x"));
+    });
+    CheckMutation(fixtures, state_sample, expectation, "a crop that is not an object",
+        [](JsonValue& root) { At(root, {"payload", "crop"}) = Value(JsonKind::string, "none"); });
+    CheckMutation(fixtures, sample, expectation, "a crop of a slot that is not in the table",
+        [](JsonValue& root) { At(root, {"payload", "crop", "slot"}) = Value(JsonKind::string, "left"); });
+    CheckMutation(fixtures, sample, expectation, "a crop of a slot spelled in capitals",
+        [](JsonValue& root) { At(root, {"payload", "crop", "slot"}) = Value(JsonKind::string, "Middle"); });
+    CheckMutation(fixtures, sample, expectation, "a width past 1024",
+        [](JsonValue& root) { At(root, {"payload", "crop", "width"}) = Value(JsonKind::number, "1025"); });
+    CheckMutation(fixtures, sample, expectation, "a height past 1024",
+        [](JsonValue& root) { At(root, {"payload", "crop", "height"}) = Value(JsonKind::number, "1025"); });
+    CheckMutation(fixtures, sample, expectation, "a width of 0",
+        [](JsonValue& root) { At(root, {"payload", "crop", "width"}) = Value(JsonKind::number, "0"); });
+    CheckMutation(fixtures, sample, expectation, "a seam column outside the crop",
+        [](JsonValue& root) { At(root, {"payload", "crop", "seamIndex"}) = Value(JsonKind::number, "32"); });
+    CheckMutation(fixtures, sample, expectation, "a crop that leaves the picture",
+        [](JsonValue& root) { At(root, {"payload", "crop", "left"}) = Value(JsonKind::number, "65535"); });
+    CheckMutation(fixtures, sample, expectation, "a negative left",
+        [](JsonValue& root) { At(root, {"payload", "crop", "left"}) = Value(JsonKind::number, "-1"); });
+    CheckMutation(fixtures, sample, expectation, "a label that is empty",
+        [](JsonValue& root) { At(root, {"payload", "crop", "label"}) = Value(JsonKind::string, ""); });
+    CheckMutation(fixtures, sample, expectation, "a label that is not a string",
+        [](JsonValue& root) { At(root, {"payload", "crop", "label"}) = Value(JsonKind::null_value); });
+    CheckMutation(fixtures, sample, expectation, "a byte count that is not the picture's",
+        [](JsonValue& root) { At(root, {"payload", "crop", "frameBytes"}) = Value(JsonKind::number, "645"); });
+    CheckMutation(fixtures, sample, expectation, "a byte count of 3",
+        [](JsonValue& root) { At(root, {"payload", "crop", "frameBytes"}) = Value(JsonKind::number, "3"); });
+    CheckMutation(fixtures, sample, expectation, "a picture that is not base64",
+        [](JsonValue& root) { At(root, {"payload", "crop", "frameBase64"}) = Value(JsonKind::string, "!!!!"); });
+    CheckMutation(fixtures, sample, expectation, "a picture that is a number",
+        [](JsonValue& root) { At(root, {"payload", "crop", "frameBase64"}) = Value(JsonKind::number, "1"); });
+    const auto set_picture = [](JsonValue& root, const std::string& jpeg) {
+        At(root, {"payload", "crop", "frameBytes"}) = Value(JsonKind::number, std::to_string(jpeg.size()));
+        At(root, {"payload", "crop", "frameBase64"}) = Value(JsonKind::string, PreviewBase64(jpeg));
+    };
+    CheckMutation(fixtures, sample, expectation, "a picture past 256 KiB",
+        [&](JsonValue& root) { set_picture(root, PreviewFakeJpeg(kWpdAgentMaxFrameBytes + 1U)); });
+    CheckMutation(fixtures, sample, expectation, "a picture that does not start with SOI", [&](JsonValue& root) {
+        auto jpeg = PreviewFakeJpeg(64U);
+        jpeg[0] = '\x00';
+        set_picture(root, jpeg);
+    });
+    CheckMutation(fixtures, sample, expectation, "a picture that does not end with EOI", [&](JsonValue& root) {
+        auto jpeg = PreviewFakeJpeg(64U);
+        jpeg.back() = '\x00';
+        set_picture(root, jpeg);
+    });
+    {
+        // The picture at the largest size is read, so that the limit is a limit and not a wall below it.
+        auto root = Parse(ReadFile(fixtures / sample));
+        set_picture(root, PreviewFakeJpeg(kWpdAgentMaxFrameBytes));
+        const auto largest = ParseWpdAgentV3Response(Write(root), expectation);
+        Check(largest.ok, "a picture of 256 KiB is read", largest.violation);
+    }
+    for (const char* file : {"result-preview-none.response.json", "result-preview-saved.response.json", "result-preview-loading.response.json",
+             "result-preview-drawing.response.json", "result-preview-drawing-again.response.json", "result-preview-shown.response.json",
+             "result-preview-shown-crop.response.json", "result-preview-shown-other-serial.response.json", "result-preview-failed.response.json"}) {
+        const auto sample_read = ParseWpdAgentV3Response(ReadFile(fixtures / file), expectation);
+        Check(sample_read.ok, file, sample_read.violation);
+        const auto* sample_payload = sample_read.ok ? std::get_if<WpdAgentV3ResultPreview>(&sample_read.response.payload) : nullptr;
+        Check(sample_payload != nullptr && !PreviewWriterRefuses(*sample_payload) &&
+            BuildWpdAgentV3ResultPreviewResponse(id, *sample_payload) == Compact(ReadFile(fixtures / file)), file, "the sample round trips to the same bytes");
+    }
+}
+
+// The samples of the section `resultPreview` of the index (#446): the tables against the codec's, then every sample read and written back
+// the way the Agent and the client do. They are not among the cases, so that the counts and the fixed tables of v3 stay as they were.
+void CheckResultPreviewSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("resultPreview").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::ResultPreview) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::ResultPreview), "resultPreview index names");
+    Check(std::ranges::equal(Strings(section.at("statuses")), kWpdAgentV3ResultPreviewStatusNames), "resultPreview index statuses");
+    Check(Strings(section.at("slots")) == std::vector<std::string>{"top", "middle", "bottom"} &&
+        WpdAgentV3SeamCropSlotName(PreviewSlot::Top) == "top" && WpdAgentV3SeamCropSlotName(PreviewSlot::Middle) == "middle" &&
+        WpdAgentV3SeamCropSlotName(PreviewSlot::Bottom) == "bottom", "resultPreview index slots");
+    const auto& limits = section.at("limits").object;
+    const auto limit = [&](const char* key, std::uint64_t expected) {
+        Check(limits.at(key).string == std::to_string(expected), "resultPreview index limit", key);
+    };
+    limit("maxCounter", kWpdAgentV3MaxCounter);
+    limit("maxRevision", kWpdAgentV3MaxResultRevision);
+    limit("maxRows", kWpdAgentV3MaxRows);
+    limit("maxTextBytes", kWpdAgentMaxTextBytes);
+    limit("maxFrameBytes", kWpdAgentMaxFrameBytes);
+    limit("maxFrameDimension", kWpdAgentMaxFrameDimension);
+
+    // The fixed tables and the counts of the cases are the ones before, and hello does not name the part.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the preview is outside the fixed tables");
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("result-preview", 0) != 0U, "the resultPreview samples are not among the cases", item.object.at("id").string);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("resultPreview") == std::string::npos && hello.find("ResultPreview") == std::string::npos, "hello does not name the preview");
+
+    // Every result-preview file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        for (const char* key : {"request", "response"}) {
+            const auto& name = item.object.at(key).string;
+            if (name.starts_with("result-preview")) listed.insert(name);
+            Check(fs::exists(fixtures / name), "a listed file is there", name);
+        }
+    }
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("result-preview")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the result-preview files of the folder are the files of the section", std::to_string(listed.size()) + " listed, " +
+        std::to_string(in_folder.size()) + " in the folder");
+
+    std::set<std::string> ids;
+    std::set<std::string> refused_results;
+    std::set<std::string> statuses;
+    std::size_t answers = 0, refusals = 0, crops = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "resultPreview sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const bool offered = fields.at("offered").boolean;
+            const WpdAgentV3OptionalParts parts{.result_preview = offered};
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            const std::string result_code = fields.at("resultCode").string;
+            Check(fields.at("operation").string == "resultPreview", id, "the operation of the sample");
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, parts);
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it.
+                Check(kind == "refuse", id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto received = ParseWpdAgentV3Response(answer, Expectation::ForResultPreview(parsed.request_id));
+                Check(received.ok && !received.response.success && received.response.result_code == result_code, id, "the refusal is read: " + received.violation);
+                ++refusals;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            Check(kind == "accept" && parsed.request.operation == Operation::ResultPreview, id, "an accepted request is the operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.success && received.response.result_code == result_code, id, "response code");
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            ++answers;
+            const auto* preview = std::get_if<WpdAgentV3ResultPreview>(&received.response.payload);
+            Check(preview != nullptr && CheckWpdAgentV3ResultPreview(*preview) == nullptr, id, "the answer passes the check");
+            Check(!ParseWpdAgentV3Response(answer, Expectation::ForResultAdjust(parsed.request.request_id)).ok &&
+                !ParseWpdAgentV3Response(answer, Expectation::ForSeamView(parsed.request.request_id)).ok, id, "the answer is not the answer of another operation");
+            if (preview == nullptr) continue;
+            statuses.insert(std::string(WpdAgentV3ResultPreviewStatusName(preview->status)));
+
+            // A crop is there only when the preview is shown, a slot was asked for, and the number asked for is the number of the answer.
+            const bool crop_due = preview->status == PreviewStatus::Shown && parsed.request.preview_slot.has_value() &&
+                                  parsed.request.preview_serial == preview->preview_serial;
+            Check(preview->crop.has_value() == crop_due, id, "the crop is there exactly when it is due");
+            if (preview->crop.has_value()) {
+                ++crops;
+                Check(parsed.request.preview_slot.has_value() && preview->crop->place.slot == *parsed.request.preview_slot, id, "the crop is the crop that was asked for");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(answers == 9U && refusals == 5U && crops == 1U, "resultPreview sample counts",
+        std::to_string(answers) + "/" + std::to_string(refusals) + "/" + std::to_string(crops));
+    Check(statuses == std::set<std::string>{"none", "loading", "drawing", "shown", "failed"}, "every status has a sample");
+    for (const char* needed : {"UnexpectedField", "InvalidFieldType", "UnsupportedOperation"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+}
+
+// The sentences of the preview of the result screen (#446), pinned as written: the Agent makes them with result_preview_text and the
+// screen shows what it is given, so a change of a sentence is a change of these lines. Each is a displayed sentence of the pipe.
+void CheckResultPreviewSentences() {
+    using Failure = result_preview_text::Failure;
+    const auto sentence = [](const std::string& actual, const std::string& expected, const char* what) {
+        Check(actual == expected, "a sentence of the preview is the sentence of the document", what);
+        Check(IsWpdAgentV3DisplayText(actual), "a sentence of the preview is a displayed sentence of the pipe", what);
+    };
+    sentence(result_preview_text::ShownText(1U),
+        "下見です。まだ保存していません（出力されるのは版 1 のままです）。［作り直す］を押すと、この位置で合成を作って保存します", "shown, version 1");
+    sentence(result_preview_text::ShownText(999U),
+        "下見です。まだ保存していません（出力されるのは版 999 のままです）。［作り直す］を押すと、この位置で合成を作って保存します", "shown, version 999");
+    sentence(result_preview_text::DrawingText(false), "下見を描いています…", "drawing");
+    sentence(result_preview_text::DrawingText(true), "下見を描き直しています。いま見えているのは前の位置の下見です", "drawing again");
+    sentence(result_preview_text::LoadingText(), "保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）…", "loading");
+    sentence(result_preview_text::FailureReasonText(Failure::photos_changed), "保存した写真が撮影の時と違います", "failure: photos changed");
+    sentence(result_preview_text::FailureReasonText(Failure::memory), "メモリが足りません", "failure: memory");
+    sentence(result_preview_text::FailureReasonText(Failure::internal), "内部のエラーです（詳細はログ）", "failure: internal");
+    sentence(result_preview_text::FailedText(Failure::memory), "下見を描けませんでした（理由: メモリが足りません）。保存した合成はそのままです", "failed");
+    sentence(result_preview_text::SavedText(1U), "保存した合成（版 1）のつなぎ目です", "saved, version 1");
+    sentence(result_preview_text::SavedText(12U), "保存した合成（版 12）のつなぎ目です", "saved, version 12");
+    sentence(result_preview_text::PhotoCorrectionMayDifferText(),
+        "この位置で作り直すと写真からの直しが働くため、下見と少し違う合成になることがあります", "photo correction may differ");
+
+    // The three reasons of a failed preview are three different words.
+    std::set<std::string> reasons;
+    for (const auto failure : {Failure::photos_changed, Failure::memory, Failure::internal}) reasons.insert(result_preview_text::FailureReasonText(failure));
+    Check(reasons.size() == 3U, "the three reasons of a failed preview are different");
+
+    // The steps that were pressed behind a refused one: with none dropped the sentence is the one of the refused step, else it says how many.
+    LiveHandResult refused;
+    refused.outcome = LiveHandOutcome::refused_zero;
+    Check(result_adjust_text::StepsDroppedText(refused, 0U) == result_adjust_text::StepRefusedText(refused), "no step dropped says the sentence of the refused step");
+    sentence(result_adjust_text::StepsDroppedText(refused, 0U), "動かす量が 0 です。位置は変えていません", "no step dropped");
+    sentence(result_adjust_text::StepsDroppedText(refused, 3U),
+        "動かす量が 0 です。位置は変えていません（続けて押した残りの 3 回は入れていません）", "three steps dropped");
+    Check(result_adjust_text::StepsDroppedText(refused, 3U).starts_with(result_adjust_text::StepRefusedText(refused)), "the sentence of the refused step comes first");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "usage: protocol_v3_tests <v3 fixtures> <v2 fixtures>\n";
@@ -5490,6 +6027,10 @@ int main(int argc, char** argv) {
         CheckResultRevision(fixtures, aliases);
         CheckResultAdjustSamples(index, fixtures, aliases);
         CheckResultAdjustSentences();
+        CheckResultPreviewOperation(aliases);
+        CheckResultPreviewAnswer(fixtures, aliases);
+        CheckResultPreviewSamples(index, fixtures, aliases);
+        CheckResultPreviewSentences();
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

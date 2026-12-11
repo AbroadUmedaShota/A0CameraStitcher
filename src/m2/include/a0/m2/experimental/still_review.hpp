@@ -3,6 +3,8 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <span>
 #include <string>
 #include <cmath>
 #include <stdexcept>
@@ -460,6 +462,55 @@ struct StillReviewResult {
 // Exists only in the explicitly enabled development preview build. A separate
 // uncalibrated review report, never a successful product StitchJob manifest.
 StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& request);
+
+// ---- The preview of a remake from the saved photos (the result screen) ----
+// What a remake (a request with prior_stages) would draw, in a few rectangles of its raster, without writing anything: no file or folder is
+// created, changed or kept locked, no record is written, and no camera is used. The preview is never an output and never evidence of quality.
+// The originals, decoded once (stored pixel order), with the first composite's registration (stages 1 to 3), the identity they were checked
+// against, and the raster and seam the condition fixes. Opaque; shared by the caller between drawings and released with its last reference.
+struct RemakePreviewSource;
+enum class RemakePreviewFailure {
+    photos_changed,   // an original or the first composite's report is missing, cannot be read, or is not the one the request names
+    memory,           // std::bad_alloc
+    internal          // the request is not one the remake writer takes, or is not the request the source was loaded for
+};
+class RemakePreviewUnavailable : public std::runtime_error {
+public:
+    RemakePreviewUnavailable(RemakePreviewFailure failure,const std::string& detail):std::runtime_error(detail),failure_(failure){}
+    RemakePreviewFailure Failure() const noexcept {return failure_;}
+private:
+    RemakePreviewFailure failure_;
+};
+// Milliseconds, for the log only: the load (read, check and decode), stage 4, the plan of the mixing, and the rectangles together.
+struct RemakePreviewTimes {std::uint32_t load_ms{0},level_ms{0},plan_ms{0},region_ms{0};};
+struct RemakePreviewDrawing {
+    std::vector<render::BgrImage> regions;          // in the order of the rectangles asked for; each exactly width x height
+    // True when the remake of this request may draw another position than the preview: the position given is not set by hand and the
+    // photo correction has a lower limit to work with, so the remake may decide to draw again with the estimate's mapping (the preview
+    // never runs the gate or the photo correction). Otherwise the preview's pixels are the remake's.
+    bool photo_correction_may_differ{false};
+    RemakePreviewTimes times;
+    // The level stage 4 chose and its mapping: the remake of the same request records the same (before its photo correction).
+    GeometryLevel level{GeometryLevel::g4};
+    RegisteredMapping mapping;
+};
+// The checks and the decoding of WriteUncalibratedStillReview for a remake from the saved photos (`request` with prior_stages and the
+// registered fixed composite): the request's own checks, the originals read under a lock and checked against their SHA-256, the first
+// composite's report loaded, matched against the request and checked against its SHA-256. The output folder is not looked at. Throws
+// RemakePreviewUnavailable (never another exception).
+[[nodiscard]] std::shared_ptr<const RemakePreviewSource> LoadRemakePreviewSource(const StillReviewRequest& request);
+// The output raster and the seam column of a source, and the bytes its decoded originals hold.
+struct RemakePreviewSourceShape {std::uint32_t width{},height{},seam_column{};std::uint64_t held_bytes{};};
+[[nodiscard]] RemakePreviewSourceShape DescribeRemakePreviewSource(const RemakePreviewSource& source);
+// Draws `rects` of the remake of `request` from `source`: stage 4 from the copied stages 1 to 3 (the function the remake calls), the
+// mixing measured on the whole raster, then each rectangle. The request is the remake's request for the position to preview; its originals,
+// hashes, pair, first composite and condition must be the source's (else internal). No seam gate, no photo correction, no file, no record.
+// thread_count 1..256 (else internal); the pixels do not depend on it. With a position set by hand (and whenever photo_correction_may_differ
+// is false) each rectangle has the bytes of the same rectangle of the composite the remake of `request` writes, before its JPEG encoding.
+// Throws RemakePreviewUnavailable (never another exception): internal also for a rectangle outside the raster and for a position the level
+// cannot draw.
+[[nodiscard]] RemakePreviewDrawing DrawRemakePreview(const RemakePreviewSource& source,const StillReviewRequest& request,
+    std::span<const RasterRect> rects,unsigned thread_count);
 // The cheap check of a candidate mapping that the capture's registration makes (design 11.23.4): the seam with
 // half the blend width inside the overlap on every row, and the outer edge of the output covered. Exported for the tests, which hold it against
 // CheckRegisteredMappingCover (fixed_composite_creation_v3.hpp) for the same mapping: it calls it, on `threads` threads. The frames are not read.

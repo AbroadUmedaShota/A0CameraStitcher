@@ -335,6 +335,9 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
         {lease, start + budget, parent_alive, read_identity,
             [](std::string_view line) { Log(line); }},
         ReadCaptureRegistrationSnapshot);
+    // The JPEG of a crop of the preview of a remake (#446): the encoder of the live composite picture, with COM started once on the worker's
+    // thread. Without it the operation resultPreview is not offered.
+    boundaries.result_preview_encoder = [](const WpdAgentPreviewCropPixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };
     boundaries.prepare_recording_destination = MakeWpdAgentRecordingDestinationPreparation(
         lease, start + budget, parent_alive, read_identity, [root](std::string_view digest) -> std::optional<std::array<std::string, 2>> {
             try {

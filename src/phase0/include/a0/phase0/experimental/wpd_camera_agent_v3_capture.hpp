@@ -14,8 +14,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -572,12 +575,14 @@ inline ResultReason CompositionRefusal(const std::optional<m2::FixedCompositeSki
     return ResultReason::CoverageShort;
 }
 
-// The Agent's one call of the composite writer: the capture and the remake (#445) both come here, so that the wide call stays one.
+// The Agent's one call of the composite writer: the capture, the remake (#445) and the preview of a remake (#446) all come here, so that the
+// wide call stays one. `assembled_only`: the request the writer would be given is stored there and nothing is written (the preview); it points
+// into the condition of `request`, which must outlive it.
 [[nodiscard]] inline PairCompositeOutcome ComposeAgentPair(const WpdAgentStillCaptureRequest& request,
-    const m2::StillReviewRequest& parameters) {
+    const m2::StillReviewRequest& parameters, m2::StillReviewRequest* assembled_only = nullptr) {
     // Held in a name before it is returned: the caller source test tells a call from a definition by the character before the name.
     PairCompositeOutcome outcome = ComposePairWithSelection(request.setup.selection, parameters, std::nullopt,
-        request.setup.position, true, agent_live_takes_photo_correction);
+        request.setup.position, true, agent_live_takes_photo_correction, assembled_only);
     return outcome;
 }
 
@@ -684,11 +689,45 @@ struct RemakeFirst {
         " gate_ms=" + RemakeMilliseconds(gate);
 }
 
-// Version `revision` of the capture's composite, made again from the two saved photos with `position` (#445): the capture's request and the
-// writer's parameters with the position, the version's folder, the deadline and the capture's own report as the stages to copy (the estimate is
-// never run again). No camera, no hold and no live view is touched, the capture's report is not given to the live view, and only the version's
-// folder is written (by the writer). The saved composite is verified as the capture's is, and the result is the capture's result before its
-// composite with this composite and its version. Never throws.
+// The capture's request and the writer's parameters of a remake with `position` (#445): the position, the deadline, the output folder and the
+// capture's own report as the stages to copy (the estimate is never run again). The one place where the request of a remake is made: the
+// remake and its preview (#446) both take it from here.
+struct RemakeCall {
+    WpdAgentStillCaptureRequest request;
+    m2::StillReviewRequest parameters;
+};
+[[nodiscard]] inline RemakeCall RemakeCallOf(const RemakeFirst& first, const m2::ConfirmedPosition& position,
+    WpdAgentStillClock::time_point deadline, const std::filesystem::path& directory) {
+    RemakeCall call{first.request, first.parameters};
+    call.request.setup.position = position;
+    call.request.deadline = deadline;
+    call.parameters.output_directory = directory;
+    call.parameters.deadline = deadline;
+    call.parameters.prior_stages = first.prior;
+    return call;
+}
+
+// The request the remake with `position` gives the writer, for its preview (#446): the remake's own call with no output folder (the preview
+// does not look at it), made by the Agent's one call of the writer with nothing written. Held with its call, into whose condition it points;
+// never moved. Throws RemakePreviewUnavailable (internal) when no registered composite would be made.
+struct RemakePreviewCall {
+    RemakeCall call;
+    m2::StillReviewRequest assembled;
+};
+[[nodiscard]] inline std::unique_ptr<const RemakePreviewCall> RemakePreviewCallOf(const RemakeFirst& first,
+    const m2::ConfirmedPosition& position) {
+    auto preview = std::make_unique<RemakePreviewCall>(RemakePreviewCall{
+        RemakeCallOf(first, position, WpdAgentStillClock::now() + std::chrono::seconds{180}, std::filesystem::path{}), {}});
+    const auto outcome = ComposeAgentPair(preview->call.request, preview->call.parameters, &preview->assembled);
+    if (outcome.skip || !preview->assembled.fixed_composite_registration || !preview->assembled.prior_stages)
+        throw m2::RemakePreviewUnavailable(m2::RemakePreviewFailure::internal, "remake preview: the remake's request cannot be made");
+    return preview;
+}
+
+// Version `revision` of the capture's composite, made again from the two saved photos with `position` (#445): the request of RemakeCallOf for
+// the version's folder and the deadline. No camera, no hold and no live view is touched, the capture's report is not given to the live view,
+// and only the version's folder is written (by the writer). The saved composite is verified as the capture's is, and the result is the
+// capture's result before its composite with this composite and its version. Never throws.
 [[nodiscard]] inline WpdAgentRemakeOutcome RemakeAgentPair(const RemakeFirst& first, records::ReviewRevisionNumber revision,
     const m2::ConfirmedPosition& position, WpdAgentStillClock::time_point deadline) noexcept {
     WpdAgentRemakeOutcome outcome;
@@ -702,16 +741,11 @@ struct RemakeFirst {
     std::filesystem::path directory;
     try {
         directory = records::RevisionReviewPath(first.run, revision);
-        auto request = first.request;
-        request.setup.position = position;
-        request.deadline = deadline;
-        auto parameters = first.parameters;
-        parameters.output_directory = directory;
-        parameters.deadline = deadline;
-        parameters.prior_stages = first.prior;
+        const auto call = RemakeCallOf(first, position, deadline, directory);
+        const auto& request = call.request;
         PairCompositeOutcome review;
         try {
-            review = ComposeAgentPair(request, parameters);
+            review = ComposeAgentPair(request, call.parameters);
         } catch (...) {
             outcome.end = PriorReportIntact(first) ? WpdAgentRemakeEnd::composite_unavailable : WpdAgentRemakeEnd::prior_changed;
             say("failed", outcome.end == WpdAgentRemakeEnd::prior_changed ? "prior_changed" : "composite_unavailable");
@@ -777,6 +811,27 @@ struct RemakeFirst {
         };
         basis.compose = [first](records::ReviewRevisionNumber revision, const m2::ConfirmedPosition& position,
             WpdAgentStillClock::time_point deadline) { return RemakeAgentPair(*first, revision, position, deadline); };
+        // The preview (#446): the remake's request for the position, with nothing written; the photos are read only by the load.
+        basis.load_preview = [first](const m2::ConfirmedPosition& position) -> WpdAgentPreviewSource {
+            const auto preview = RemakePreviewCallOf(*first, position);
+            return m2::LoadRemakePreviewSource(preview->assembled);
+        };
+        basis.draw_preview = [first](const WpdAgentPreviewSource& source, const m2::ConfirmedPosition& position,
+            std::span<const m2::RasterRect> rects, unsigned threads) -> WpdAgentPreviewDrawing {
+            if (!source)
+                throw m2::RemakePreviewUnavailable(m2::RemakePreviewFailure::internal, "remake preview: no source is held");
+            const auto preview = RemakePreviewCallOf(*first, position);
+            auto drawn = m2::DrawRemakePreview(*source, preview->assembled, rects, threads);
+            const auto shape = m2::DescribeRemakePreviewSource(*source);
+            WpdAgentPreviewDrawing drawing;
+            drawing.regions = std::move(drawn.regions);
+            drawing.photo_correction_may_differ = drawn.photo_correction_may_differ;
+            drawing.times = drawn.times;
+            drawing.width = shape.width;
+            drawing.height = shape.height;
+            drawing.held_bytes = shape.held_bytes;
+            return drawing;
+        };
         return basis;
     } catch (...) {
         return std::nullopt;

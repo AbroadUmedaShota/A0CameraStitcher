@@ -13,18 +13,24 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <ranges>
+#include <span>
 #include <stop_token>
+#include <thread>
 #include <type_traits>
 #include <unordered_set>
 #include <variant>
@@ -451,6 +457,10 @@ struct WpdAgentStage3Boundaries {
     // step, through a cover gate of its own (not the live view's). Empty in an Agent that does not offer the hand adjustment of the result:
     // the operation resultAdjust and the press AdjustResult are then not offered either. Nothing here reads or sends to a camera.
     std::function<LiveHandChecker(const a0::m2::experimental::LoadedFixedCompositeConditionV3&)> result_hand_checker;
+    // The JPEG of a crop of the preview of a remake (#446): the encoder of the live composite picture (BGRA in, the bytes of a JPEG out,
+    // empty when there is none). Empty, or no result_hand_checker: the operation resultPreview is not offered. Called by a worker of the
+    // session; nothing here reads or sends to a camera.
+    std::function<std::vector<std::uint8_t>(const WpdAgentPreviewCropPixels&)> result_preview_encoder;
 };
 
 template<class Stage2Session>
@@ -477,6 +487,7 @@ public:
         if (FocusConnected()) HoldEstimateForFocus(boundaries_.focus_busy(stage2_));
         AdvanceCapture();
         AdvanceResultAdjust();
+        AdvanceResultPreview();
         AdvancePreparation();
         AdvanceSettingsWrite();
         AdvanceMatTilt();
@@ -484,6 +495,9 @@ public:
     }
     void RequestStop() {
         settings_stopping_ = true;
+        // The preview of a remake starts nothing more and lets the saved photos go (a running job ends on its own and is waited for).
+        preview_stopping_ = true;
+        ReleaseResultPreview();
         if (capture_) capture_->control->ending.store(true);
         if (preparation_worker_.valid()) preparation_stop_.request_stop();
         if (boundaries_.settings_write.supported()) boundaries_.settings_write.stop();
@@ -544,6 +558,10 @@ public:
         // folder only, and never use a camera: they are waited for after the cameras are closed, with no budget of a camera (#445).
         if (adjust_check_ && adjust_check_->worker.valid()) adjust_check_->worker.wait();
         if (remake_ && remake_->worker.valid()) remake_->worker.wait();
+        // The load and the drawing of the preview of a remake (#446) read the saved photos only and write nothing: waited for the same way.
+        preview_stopping_ = true;
+        if (preview_job_ && preview_job_->worker.valid()) preview_job_->worker.wait();
+        ReleaseResultPreview();
     }
 
     std::variant<WpdAgentV3StatePayload, WpdAgentV3Rejection> State() {
@@ -808,14 +826,85 @@ public:
         if (remake_) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(WpdAgentStillClock::now() - remake_->started).count();
             answer.rows.push_back(say::RemakingText(static_cast<std::uint32_t>(std::clamp<long long>(elapsed, 0, 999999))));
-        } else if (adjust_check_) {
-            answer.rows.push_back(say::CheckingText());
+        } else if (ResultStepChecking()) {
+            // The sentence of the live view's check, with the steps that wait behind it (#446).
+            answer.rows.push_back(LiveHandBusyText(static_cast<unsigned>(pending_steps_.size())));
         } else if (adjust.status == WpdAgentV3ResultAdjustStatus::Failed && adjust.failure) {
             answer.rows.push_back(say::RemakeFailedText(*adjust.failure));
         } else if (adjust.step_refusal) {
-            answer.rows.push_back(say::StepRefusedText(*adjust.step_refusal));
+            answer.rows.push_back(say::StepsDroppedText(*adjust.step_refusal, adjust.steps_dropped));
         }
         answer.allowed = AdjustAllowed();
+        return answer;
+    }
+
+    // The optional resultPreview (#446): on with resultAdjust when the session was given the encoder of the crops.
+    bool SupportsResultPreview() const noexcept {
+        return SupportsResultAdjust() && static_cast<bool>(boundaries_.result_preview_encoder);
+    }
+
+    // The answer to resultPreview for the result that State shows: the number of the preview, what is being done for it and its sentences,
+    // and the crop `slot` of the preview only when it is shown and `asked_serial` is its number. Reads no file and no camera, starts
+    // nothing and changes nothing (the saved photos are read only after a press, by Tick).
+    WpdAgentV3ResultPreview ResultPreviewAnswer(std::optional<WpdAgentV3SeamCropSlot> slot, std::uint32_t asked_serial) const {
+        if (!SupportsResultPreview()) throw std::runtime_error("the preview of the result is unavailable");
+        namespace say = result_preview_text;
+        using Status = WpdAgentV3ResultPreviewStatus;
+        WpdAgentV3ResultPreview answer;
+        answer.preview_serial = preview_.serial;
+        if (capture_ || !capture_result_) return answer;
+        answer.run_id = capture_result_->run_id;
+        const auto revision = capture_result_->revision.value_or(1U);
+        answer.revision = revision;
+        switch (AdjustOffer()) {
+        case AdjustOffered::no_composite: return answer;
+        case AdjustOffered::not_offered:
+            answer.rows.push_back(say::SavedText(revision));
+            return answer;
+        case AdjustOffered::condition_changed:
+            answer.rows.push_back(result_adjust_text::ConditionChangedText());
+            return answer;
+        case AdjustOffered::offered: break;
+        }
+        // No preview is wanted for what the screen holds now (Δ is the shown version's, a remake runs, or no press asked for one yet).
+        const auto wanted = PreviewTarget();
+        if (!wanted) {
+            answer.rows.push_back(say::SavedText(revision));
+            return answer;
+        }
+        // Δ moved since the last tick: the preview of the new Δ is not asked for yet, and the pictures held are not of it.
+        if (wanted != preview_.target) {
+            answer.status = preview_source_ ? Status::Drawing : Status::Loading;
+            answer.rows.push_back(preview_source_ ? say::DrawingText(preview_.shown_delta.has_value()) : say::LoadingText());
+            return answer;
+        }
+        answer.status = preview_.status;
+        switch (preview_.status) {
+        case Status::None:
+            answer.rows.push_back(say::SavedText(revision));
+            break;
+        case Status::Loading:
+            answer.rows.push_back(say::LoadingText());
+            break;
+        case Status::Drawing:
+            answer.rows.push_back(say::DrawingText(preview_.shown_delta.has_value()));
+            break;
+        case Status::Shown:
+            answer.rows.push_back(say::ShownText(revision));
+            if (preview_.photo_correction_may_differ) answer.rows.push_back(say::PhotoCorrectionMayDifferText());
+            break;
+        case Status::Failed:
+            answer.rows.push_back(say::FailedText(preview_.failure.value_or(say::Failure::internal)));
+            break;
+        }
+        // A picture is given for the number it was drawn for only: never one of another Δ.
+        if (preview_.status == Status::Shown && slot && asked_serial == preview_.serial) {
+            for (std::size_t i = 0; i < preview_.places.size(); ++i) {
+                if (preview_.places[i].slot != *slot || preview_.jpeg[i].empty()) continue;
+                answer.crop = WpdAgentV3ResultPreviewCrop{preview_.places[i], preview_.jpeg[i]};
+                break;
+            }
+        }
         return answer;
     }
 
@@ -2095,6 +2184,7 @@ private:
         WpdAgentV3ResultAdjustStatus status{WpdAgentV3ResultAdjustStatus::Idle};
         std::optional<result_adjust_text::RemakeFailure> failure;
         std::optional<LiveHandResult> step_refusal;       // the last step that the check refused, until the next press is taken
+        std::uint32_t steps_dropped{0};                   // the waiting steps dropped with `step_refusal` (#446)
         bool condition_changed{false};                    // the condition in force was found not to be the capture's
         LiveHandChecker checker;                          // made on the first step
     };
@@ -2114,15 +2204,49 @@ private:
 
     bool RemakeRunning() const noexcept { return remake_.has_value(); }
 
-    // Bumps adjustSerial (Δ, the version, the status, whether it is offered, or the result changed; a check ended). It stays at the largest
-    // value the pipe carries once there, as the placement serial does.
+    // Bumps adjustSerial (Δ, the version, the status, whether it is offered, or the result changed; a check ended; a step waits). It stays at
+    // the largest value the pipe carries once there, as the placement serial does.
     void BumpAdjustSerial() noexcept {
         if (adjust_serial_ < kWpdAgentV3MaxCounter) ++adjust_serial_;
     }
 
+    // Bumps adjustSerial and makes it the basis (design 4.3 of #446): a step or a reset made on an answer older than the basis is refused
+    // with seenSerialChanged. Moved when the result changes (ReplaceResultAdjust), when the version changes (a remake that was saved), when
+    // the offer changes (the condition changed, in BeginRemake and before a preview), on a reset, and when a remake starts and ends.
+    void MoveAdjustBasis() noexcept {
+        BumpAdjustSerial();
+        adjust_basis_serial_ = adjust_serial_;
+    }
+
     void ReplaceResultAdjust(std::optional<ResultAdjustState> next) {
         result_adjust_ = std::move(next);
-        BumpAdjustSerial();
+        pending_steps_.clear();
+        ReleaseResultPreview();
+        MoveAdjustBasis();
+    }
+
+    // A check of a step runs or steps wait for it (#446).
+    bool ResultStepChecking() const noexcept { return adjust_check_.has_value() || !pending_steps_.empty(); }
+
+    // The steps that wait behind a step that was refused are not entered (they were pressed on the amount that was refused): dropped, and
+    // counted for the sentence of the refusal. A step is never moved to the end of the range instead.
+    void DropPendingSteps(ResultAdjustState& adjust) noexcept {
+        adjust.steps_dropped = static_cast<std::uint32_t>(pending_steps_.size());
+        pending_steps_.clear();
+    }
+
+    // After a check ended: the steps that wait start in their order, each on the amount entered so far, until one is being checked or none
+    // waits. A step that is taken without a check (a total of 0) or refused before one is done here too.
+    void RunPendingSteps() {
+        while (!adjust_check_ && !pending_steps_.empty()) {
+            if (!result_adjust_ || AdjustOffer() != AdjustOffered::offered || remake_) {
+                pending_steps_.clear();
+                return;
+            }
+            const auto press = std::move(pending_steps_.front());
+            pending_steps_.pop_front();
+            (void)BeginResultStep(press);
+        }
     }
 
     // What the session keeps of a pair capture's result for its hand adjustment: empty when the capture left no remake basis for this result
@@ -2156,23 +2280,33 @@ private:
     }
 
     // Why an AdjustResult press cannot be taken now whatever it asks (seams 5.1 rows 1 and 2): the cameras are held by something else, or a
-    // remake or a check runs. Every one of them is captureRunning, the one code of the press for it.
+    // remake runs. Every one of them is captureRunning, the one code of the press for it. A check of a step that runs does not refuse a step
+    // (it waits, #446); it refuses a reset and a remake (PressAdjustResult).
     std::optional<Code> AdjustBlocked() {
         if (PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) || SettingsBusy())
             return Code::CaptureRunning;
-        if (remake_ || adjust_check_) return Code::CaptureRunning;
+        if (remake_) return Code::CaptureRunning;
         return std::nullopt;
     }
 
-    // The buttons of the result screen, by the rules of the press (one function for the answer and the press).
+    // The buttons of the result screen, by the rules of the press (one function for the answer and the press). A step can be pressed while
+    // fewer than kResultStepQueueMax steps wait, also while one is checked; reset and remake only when no check runs and no step waits.
     WpdAgentV3ResultAdjustAllowed AdjustAllowed() {
         WpdAgentV3ResultAdjustAllowed allowed;
         if (AdjustOffer() != AdjustOffered::offered || AdjustBlocked()) return allowed;
         const auto& adjust = *result_adjust_;
-        allowed.step = true;
-        allowed.reset = !adjust.delta.IsZero();
-        allowed.remake = adjust.delta != adjust.delta_shown && adjust.next_revision <= kWpdAgentV3MaxResultRevision;
+        const bool checking = ResultStepChecking();
+        allowed.step = pending_steps_.size() < kResultStepQueueMax;
+        allowed.reset = !checking && !adjust.delta.IsZero();
+        allowed.remake = !checking && adjust.delta != adjust.delta_shown && adjust.next_revision <= kWpdAgentV3MaxResultRevision;
         return allowed;
+    }
+
+    // Whether the screen's answer is new enough for the press (#446): a step and a reset take any answer from the basis on (the screen
+    // presses on before it has read the answer of its last press), a remake only the newest answer (it makes the Δ the screen showed).
+    bool SeenAdjustSerialTaken(const WpdAgentV3AdjustResultPress& press) const noexcept {
+        if (press.action == WpdAgentV3ResultAdjustAction::Remake) return press.seen_adjust_serial == adjust_serial_;
+        return press.seen_adjust_serial >= adjust_basis_serial_ && press.seen_adjust_serial <= adjust_serial_;
     }
 
     // An AdjustResult press (seams 5.1), judged in this order: the cameras are held or something of the result screen runs, the result is not
@@ -2181,20 +2315,31 @@ private:
         if (!SupportsResultAdjust()) throw std::runtime_error("the hand adjustment of the result is unavailable");
         const auto press = WpdAgentV3AdjustResultPressOf(request);
         if (const auto blocked = AdjustBlocked()) return blocked;
+        // A step waits behind a check up to the length of the queue; a reset and a remake wait for no check.
+        if (press.action == WpdAgentV3ResultAdjustAction::Step ? pending_steps_.size() >= kResultStepQueueMax : ResultStepChecking())
+            return Code::CaptureRunning;
         if (!capture_result_ || press.run_id != capture_result_->run_id || AdjustOffer() != AdjustOffered::offered)
             return Code::CompositeNotReady;
-        if (press.seen_adjust_serial != adjust_serial_) return Code::SeenSerialChanged;
+        if (!SeenAdjustSerialTaken(press)) return Code::SeenSerialChanged;
         switch (press.action) {
-        case WpdAgentV3ResultAdjustAction::Step: return BeginResultStep(press);
+        case WpdAgentV3ResultAdjustAction::Step:
+            if (ResultStepChecking()) {
+                pending_steps_.push_back(press);
+                BumpAdjustSerial();
+                return std::nullopt;
+            }
+            return BeginResultStep(press);
         case WpdAgentV3ResultAdjustAction::Reset: {
             auto& adjust = *result_adjust_;
             if (adjust.delta.IsZero()) return std::nullopt;
             adjust.delta = {};
             adjust.solved = adjust.capture_solved;
             adjust.step_refusal.reset();
+            adjust.steps_dropped = 0;
             adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
             adjust.failure.reset();
-            BumpAdjustSerial();
+            preview_wanted_ = true;
+            MoveAdjustBasis();
             return std::nullopt;
         }
         case WpdAgentV3ResultAdjustAction::Remake: return BeginRemake();
@@ -2211,6 +2356,7 @@ private:
         adjust.status = WpdAgentV3ResultAdjustStatus::Idle;
         adjust.failure.reset();
         adjust.step_refusal.reset();
+        adjust.steps_dropped = 0;
         const auto step = LiveHandCountsOf(wpd_agent_v3_session_detail::ResultHandButtonOf(press.direction),
             press.size == WpdAgentV2StepSize::Fine);
         m2::HandCounts delta, total;
@@ -2222,12 +2368,14 @@ private:
             refused.outcome = LiveHandOutcome::refused_range;
             refused.total = adjust.delta;
             adjust.step_refusal = std::move(refused);
+            DropPendingSteps(adjust);
             BumpAdjustSerial();
             return std::nullopt;
         }
         if (delta.IsZero() || total.IsZero()) {
             adjust.delta = delta;
             adjust.solved = delta.IsZero() ? adjust.capture_solved : root.base;
+            preview_wanted_ = true;
             BumpAdjustSerial();
             return std::nullopt;
         }
@@ -2247,6 +2395,7 @@ private:
             LiveHandCheck failed;
             failed.detail = "the check of the step could not start";
             adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(failed, total);
+            DropPendingSteps(adjust);
         }
         BumpAdjustSerial();
         return std::nullopt;
@@ -2262,10 +2411,7 @@ private:
         if (!revision) return Code::CompositeNotReady;
         const auto drawn = DrawnConditionSha256();
         if (drawn.empty() || drawn != adjust.basis.condition_sha256) {
-            if (!drawn.empty()) {
-                adjust.condition_changed = true;
-                BumpAdjustSerial();
-            }
+            if (!drawn.empty()) NoteResultConditionChanged();
             LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
             return Code::CompositeNotReady;
         }
@@ -2293,7 +2439,7 @@ private:
             LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "failed"}, {"reason", "write_failed"}});
             adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
             adjust.failure = result_adjust_text::RemakeFailure::write_failed;
-            BumpAdjustSerial();
+            MoveAdjustBasis();
             return std::nullopt;
         case WpdAgentRemakePrepared::created: break;
         }
@@ -2305,13 +2451,25 @@ private:
             adjust.status = WpdAgentV3ResultAdjustStatus::Remaking;
             adjust.failure.reset();
             LogWpdCapture(boundaries_.capture_log, {{"stage", "revision"}, {"outcome", "started"}});
+            // The remake reads the photos itself: the preview's decoded originals are let go so that the two are not held at once (#446).
+            ReleaseResultPreview();
         } catch (...) {
             remake_.reset();
             adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
             adjust.failure = result_adjust_text::RemakeFailure::internal;
         }
-        BumpAdjustSerial();
+        MoveAdjustBasis();
         return std::nullopt;
+    }
+
+    // The condition in force is not the capture's (found by a remake or before a preview): the hand adjustment of this result is no longer
+    // offered, the steps that wait are dropped and the preview lets the saved photos go.
+    void NoteResultConditionChanged() {
+        if (!result_adjust_) return;
+        result_adjust_->condition_changed = true;
+        pending_steps_.clear();
+        ReleaseResultPreview();
+        MoveAdjustBasis();
     }
 
     // From Tick: the answer of a step's check and the end of a remake. An answer for a result that is no longer shown is dropped. A version
@@ -2332,13 +2490,18 @@ private:
                     adjust.delta = ended.delta;
                     adjust.solved = a0::m2::experimental::RegisteredMapping{check.mapping.pose, check.mapping.surface, std::nullopt};
                     adjust.step_refusal.reset();
+                    adjust.steps_dropped = 0;
+                    preview_wanted_ = true;
                 } else {
                     adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(check, ended.total);
+                    DropPendingSteps(adjust);
                     LogWpdCapture(boundaries_.capture_log, {{"stage", "result_step"}, {"outcome", "refused"},
                         {"reason", LiveHandOutcomeCode(adjust.step_refusal->outcome)}});
                 }
             }
             BumpAdjustSerial();
+            // The steps pressed meanwhile start now, one after the other (#446).
+            RunPendingSteps();
         }
         if (remake_ && ready(remake_->worker)) {
             auto ended = std::move(*remake_);
@@ -2359,8 +2522,291 @@ private:
                     adjust.failure = wpd_agent_v3_session_detail::RemakeFailureOf(outcome.end);
                 }
             }
-            BumpAdjustSerial();
+            MoveAdjustBasis();
         }
+    }
+
+    // ---- The preview of a remake (#446) ----
+    // The three crops of the seam of the shown version's seam view, drawn again from the two saved photos for the Δ entered, before the remake
+    // is pressed. Display only: nothing is written (no record, no output, no report, no setting) and nothing is sent to a camera. The photos are
+    // read once, after the first press that wants a preview (never by reading state, resultAdjust or resultPreview), and let go when a capture
+    // starts, the result or its version changes, a remake starts, the condition changes, the session stops, and five minutes after their last
+    // use. One job runs at a time; the newest Δ wins: a job that ends for an older Δ is dropped and the newest is drawn once more.
+    struct ResultPreviewState {
+        std::uint32_t serial{0};                          // previewSerial: one more for each Δ a preview is asked for
+        WpdAgentV3ResultPreviewStatus status{WpdAgentV3ResultPreviewStatus::None};
+        std::optional<a0::m2::experimental::HandCounts> target;       // the Δ of `serial` (empty: no preview is asked for)
+        std::optional<a0::m2::experimental::HandCounts> shown_delta;  // the Δ whose crops are held below (empty: none)
+        std::array<std::string, 3> jpeg;                  // the crops, in the order of `places`
+        std::array<WpdAgentV3SeamViewCrop, 3> places;     // where they are in the shown version's picture
+        std::optional<result_preview_text::Failure> failure;
+        bool photo_correction_may_differ{false};
+    };
+    // What a job of the preview ended with: the photos read (a load) or the three crops (a drawing), or why it failed.
+    struct ResultPreviewEnd {
+        std::optional<result_preview_text::Failure> failure;
+        WpdAgentPreviewSource source;
+        std::array<std::string, 3> jpeg;
+        bool photo_correction_may_differ{false};
+        a0::m2::experimental::RemakePreviewTimes times;
+        std::uint32_t encode_ms{0};
+        std::uint64_t held_bytes{0};
+    };
+    struct ResultPreviewJob {
+        std::future<ResultPreviewEnd> worker;
+        bool load{false};
+        std::uint64_t generation{0};                      // preview_generation_ when it started: a job of photos let go is dropped
+        std::uint32_t serial{0};
+        a0::m2::experimental::HandCounts delta;
+        std::array<WpdAgentV3SeamViewCrop, 3> places;
+        unsigned threads{1};
+    };
+    static constexpr std::size_t kResultStepQueueMax = 10;
+    static constexpr std::chrono::minutes kResultPreviewIdleRelease{5};
+
+    // The Δ a preview is wanted for now: the hand adjustment is offered, no remake runs, a press asked for a preview since the photos were
+    // last let go, and Δ is not the shown version's.
+    std::optional<a0::m2::experimental::HandCounts> PreviewTarget() const {
+        if (!preview_wanted_ || preview_stopping_ || remake_ || AdjustOffer() != AdjustOffered::offered) return std::nullopt;
+        const auto& adjust = *result_adjust_;
+        if (adjust.delta == adjust.delta_shown) return std::nullopt;
+        return adjust.delta;
+    }
+
+    // Lets the decoded photos go and forgets the preview (its number stays, so that an old number never names a new picture). A job that
+    // runs is not waited for: it ends on its own, is dropped, and its reference to the photos goes with it.
+    void ReleaseResultPreview() noexcept {
+        preview_source_.reset();
+        preview_wanted_ = false;
+        ++preview_generation_;
+        const auto serial = preview_.serial;
+        preview_ = ResultPreviewState{};
+        preview_.serial = serial;
+    }
+
+    // The threads of a drawing: all logical processors but two (the live view keeps its own), at least one. The pixels do not depend on it.
+    static unsigned ResultPreviewThreads() noexcept {
+        const unsigned logical = std::thread::hardware_concurrency();
+        return std::clamp(logical > 2U ? logical - 2U : 1U, 1U, 256U);
+    }
+
+    // Why a job of the preview failed, in the three reasons of the screen; never the exception's own words.
+    static result_preview_text::Failure ResultPreviewFailureOf(const std::exception_ptr& error) noexcept {
+        using Failure = result_preview_text::Failure;
+        using Unavailable = a0::m2::experimental::RemakePreviewFailure;
+        auto failure = Failure::internal;
+        try {
+            std::rethrow_exception(error);
+        } catch (const a0::m2::experimental::RemakePreviewUnavailable& unavailable) {
+            if (unavailable.Failure() == Unavailable::photos_changed) failure = Failure::photos_changed;
+            else if (unavailable.Failure() == Unavailable::memory) failure = Failure::memory;
+        } catch (const std::bad_alloc&) {
+            failure = Failure::memory;
+        } catch (...) {
+        }
+        return failure;
+    }
+
+    static std::string_view ResultPreviewFailureCode(result_preview_text::Failure failure) noexcept {
+        switch (failure) {
+        case result_preview_text::Failure::photos_changed: return "photos_changed";
+        case result_preview_text::Failure::memory: return "memory";
+        case result_preview_text::Failure::internal: return "internal";
+        }
+        return "internal";
+    }
+
+    // One crop of a drawing as the JPEG the pipe carries: BGR to BGRA, the encoder of the live composite picture, and the checks of the
+    // answer (the size of the place, SOI and EOI, at most kWpdAgentMaxFrameBytes). Throws when the crop cannot be carried.
+    static std::string ResultPreviewCropJpeg(const std::function<std::vector<std::uint8_t>(const WpdAgentPreviewCropPixels&)>& encode,
+        const a0::m2::render::BgrImage& region, const WpdAgentV3SeamViewCrop& place) {
+        if (region.width != place.width || region.height != place.height ||
+            region.bgr.size() != static_cast<std::size_t>(region.width) * region.height * 3U)
+            throw std::runtime_error("a crop of the preview is not the size of its place");
+        WpdAgentPreviewCropPixels pixels;
+        pixels.width = region.width;
+        pixels.height = region.height;
+        pixels.bytes.resize(static_cast<std::size_t>(region.width) * region.height * 4U);
+        for (std::size_t pixel = 0, count = static_cast<std::size_t>(region.width) * region.height; pixel < count; ++pixel) {
+            pixels.bytes[pixel * 4U] = region.bgr[pixel * 3U];
+            pixels.bytes[pixel * 4U + 1U] = region.bgr[pixel * 3U + 1U];
+            pixels.bytes[pixel * 4U + 2U] = region.bgr[pixel * 3U + 2U];
+            pixels.bytes[pixel * 4U + 3U] = 255U;
+        }
+        const auto bytes = encode(pixels);
+        WpdAgentV3ResultPreviewCrop crop{place, std::string(bytes.begin(), bytes.end())};
+        if (wpd_agent_v3_detail::CheckResultPreviewCrop(crop) != nullptr) throw std::runtime_error("a crop of the preview cannot be carried");
+        return std::move(crop.jpeg);
+    }
+
+    // The places of the three crops of the shown version's seam view, top, middle and bottom. Empty when the seam view has none for this run.
+    std::optional<std::array<WpdAgentV3SeamViewCrop, 3>> ResultPreviewPlaces(const std::string& run_id) const {
+        if (!seam_view_ || !seam_view_->present || seam_view_->run_id != run_id || !seam_view_->seam.available) return std::nullopt;
+        std::array<WpdAgentV3SeamViewCrop, 3> places;
+        constexpr std::array slots{WpdAgentV3SeamCropSlot::Top, WpdAgentV3SeamCropSlot::Middle, WpdAgentV3SeamCropSlot::Bottom};
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            const auto found = std::ranges::find(seam_view_->seam.crops, slots[i], &WpdAgentV3SeamViewCrop::slot);
+            if (found == seam_view_->seam.crops.end()) return std::nullopt;
+            places[i] = *found;
+        }
+        return places;
+    }
+
+    // A job of the preview does not start while the cameras are held by something else (the preparation, a capture, a calibration, the
+    // settings screen), while a remake runs, or while the session stops. Capture never waits for a job that runs.
+    bool ResultPreviewHeldBack() {
+        return PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) || SettingsBusy() ||
+            remake_ || preview_stopping_;
+    }
+
+    void FailResultPreview(result_preview_text::Failure failure) {
+        preview_.status = WpdAgentV3ResultPreviewStatus::Failed;
+        preview_.failure = failure;
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "result_preview"}, {"outcome", "failed"}, {"reason", ResultPreviewFailureCode(failure)}});
+    }
+
+    // From Tick, after AdvanceResultAdjust: takes the end of a job, follows Δ, starts a load or a drawing, and lets the photos go when unused.
+    void AdvanceResultPreview() {
+        FinishResultPreviewJob();
+        const auto target = PreviewTarget();
+        if (target != preview_.target) {
+            preview_.target = target;
+            preview_.failure.reset();
+            preview_.photo_correction_may_differ = false;
+            if (target) {
+                if (preview_.serial < kWpdAgentV3MaxCounter) ++preview_.serial;
+                preview_.status = preview_source_ ? WpdAgentV3ResultPreviewStatus::Drawing : WpdAgentV3ResultPreviewStatus::Loading;
+            } else {
+                preview_.status = WpdAgentV3ResultPreviewStatus::None;
+            }
+        }
+        const bool waiting = preview_.status == WpdAgentV3ResultPreviewStatus::Loading ||
+            preview_.status == WpdAgentV3ResultPreviewStatus::Drawing;
+        if (target && waiting && !preview_job_ && !ResultPreviewHeldBack()) StartResultPreviewJob(*target);
+        if (preview_source_ && !preview_job_ && std::chrono::steady_clock::now() - preview_last_used_ >= kResultPreviewIdleRelease)
+            preview_source_.reset();
+    }
+
+    // Starts the load of the photos (none held) or the drawing of `delta`, after the check that the condition in force is the capture's.
+    void StartResultPreviewJob(const a0::m2::experimental::HandCounts& delta) {
+        auto& adjust = *result_adjust_;
+        const auto drawn = DrawnConditionSha256();
+        if (!drawn.empty() && drawn != adjust.basis.condition_sha256) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "result_preview"}, {"outcome", "refused"}, {"reason", "condition_changed"}});
+            NoteResultConditionChanged();
+            return;
+        }
+        if (drawn.empty() || !adjust.basis.load_preview || !adjust.basis.draw_preview || !boundaries_.result_preview_encoder) {
+            FailResultPreview(result_preview_text::Failure::internal);
+            return;
+        }
+        ResultPreviewJob job;
+        job.generation = preview_generation_;
+        job.serial = preview_.serial;
+        job.delta = delta;
+        job.threads = ResultPreviewThreads();
+        a0::m2::experimental::ConfirmedPosition position;
+        try {
+            position = WpdAgentRemakePositionOf(adjust.basis, *adjust.basis.root, delta, adjust.solved);
+            if (!preview_source_) {
+                job.load = true;
+                job.worker = std::async(std::launch::async, [load = adjust.basis.load_preview, position] {
+                    ResultPreviewEnd end;
+                    try {
+                        end.source = load(position);
+                        if (!end.source) end.failure = result_preview_text::Failure::internal;
+                    } catch (...) {
+                        end.failure = ResultPreviewFailureOf(std::current_exception());
+                    }
+                    return end;
+                });
+            } else {
+                const auto places = ResultPreviewPlaces(adjust.run_id);
+                if (!places) {
+                    FailResultPreview(result_preview_text::Failure::internal);
+                    return;
+                }
+                job.places = *places;
+                std::array<a0::m2::experimental::RasterRect, 3> rects{};
+                for (std::size_t i = 0; i < rects.size(); ++i)
+                    rects[i] = a0::m2::experimental::RasterRect{job.places[i].left, job.places[i].top, job.places[i].width, job.places[i].height};
+                job.worker = std::async(std::launch::async, [draw = adjust.basis.draw_preview, encode = boundaries_.result_preview_encoder,
+                    source = preview_source_, position, rects, places = job.places, threads = job.threads] {
+                    ResultPreviewEnd end;
+                    try {
+                        auto drawing = draw(source, position, std::span<const a0::m2::experimental::RasterRect>(rects), threads);
+                        if (drawing.regions.size() != places.size()) throw std::runtime_error("the preview drew another number of crops");
+                        end.times = drawing.times;
+                        end.held_bytes = drawing.held_bytes;
+                        end.photo_correction_may_differ = drawing.photo_correction_may_differ;
+                        const auto encode_started = std::chrono::steady_clock::now();
+                        for (std::size_t i = 0; i < places.size(); ++i) end.jpeg[i] = ResultPreviewCropJpeg(encode, drawing.regions[i], places[i]);
+                        const auto encode_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - encode_started).count();
+                        end.encode_ms = static_cast<std::uint32_t>(std::clamp<long long>(encode_ms, 0, 999999));
+                    } catch (...) {
+                        end = ResultPreviewEnd{};
+                        end.failure = ResultPreviewFailureOf(std::current_exception());
+                    }
+                    return end;
+                });
+            }
+        } catch (...) {
+            // The position cannot be made or the worker cannot start (no thread, no memory): the preview says so, and the Agent goes on.
+            FailResultPreview(ResultPreviewFailureOf(std::current_exception()));
+            return;
+        }
+        preview_last_used_ = std::chrono::steady_clock::now();
+        preview_job_ = std::move(job);
+    }
+
+    // The end of a job: one for photos that were let go is dropped; a load keeps the photos for the drawings that follow; a drawing for
+    // another number than the newest is dropped (the newest is drawn next), one for the newest is shown, with the log line of its times.
+    void FinishResultPreviewJob() {
+        if (!preview_job_ || !preview_job_->worker.valid() ||
+            preview_job_->worker.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+            return;
+        auto ended = std::move(*preview_job_);
+        preview_job_.reset();
+        ResultPreviewEnd end;
+        try {
+            end = ended.worker.get();
+        } catch (...) {
+            end = ResultPreviewEnd{};
+            end.failure = ResultPreviewFailureOf(std::current_exception());
+        }
+        preview_last_used_ = std::chrono::steady_clock::now();
+        if (ended.generation != preview_generation_) return;
+        const bool newest = ended.serial == preview_.serial && preview_.target == ended.delta;
+        if (end.failure) {
+            if (newest) FailResultPreview(*end.failure);
+            return;
+        }
+        if (ended.load) {
+            preview_source_ = std::move(end.source);
+            if (preview_.status == WpdAgentV3ResultPreviewStatus::Loading) preview_.status = WpdAgentV3ResultPreviewStatus::Drawing;
+            return;
+        }
+        LogResultPreviewTimes(end, ended.threads);
+        if (!newest) return;
+        preview_.jpeg = std::move(end.jpeg);
+        preview_.places = ended.places;
+        preview_.shown_delta = ended.delta;
+        preview_.photo_correction_may_differ = end.photo_correction_may_differ;
+        preview_.failure.reset();
+        preview_.status = WpdAgentV3ResultPreviewStatus::Shown;
+    }
+
+    // The one log line of a drawing: numbers only (no run, no path, no hash, no position).
+    void LogResultPreviewTimes(const ResultPreviewEnd& end, unsigned threads) {
+        if (!boundaries_.capture_log) return;
+        try {
+            const auto held_mb = end.held_bytes / (1024U * 1024U);
+            boundaries_.capture_log("result_preview_ms load_ms=" + std::to_string(end.times.load_ms) + " level_ms=" +
+                std::to_string(end.times.level_ms) + " plan_ms=" + std::to_string(end.times.plan_ms) + " region_ms=" +
+                std::to_string(end.times.region_ms) + " encode_ms=" + std::to_string(end.encode_ms) + " threads=" + std::to_string(threads) +
+                " held_mb=" + std::to_string(held_mb));
+        } catch (...) {}
     }
 
     // The tilt against the mat of a camera, for its level row. Display only.
@@ -2427,6 +2873,18 @@ private:
     std::optional<ResultStepCheck> adjust_check_;
     std::optional<ResultRemake> remake_;
     std::uint32_t adjust_serial_{0};
+    // The steps pressed while a check runs, in their order (#446), and the oldest adjustSerial that a step or a reset may be pressed on.
+    std::deque<WpdAgentV3AdjustResultPress> pending_steps_;
+    std::uint32_t adjust_basis_serial_{0};
+    // The preview of a remake (#446): its state, the decoded photos, the one job that runs, when the photos were last used, whether a press
+    // asked for a preview since they were last let go, the count of the times they were let go, and whether the session stops.
+    ResultPreviewState preview_;
+    WpdAgentPreviewSource preview_source_;
+    std::optional<ResultPreviewJob> preview_job_;
+    std::chrono::steady_clock::time_point preview_last_used_{};
+    bool preview_wanted_{false};
+    std::uint64_t preview_generation_{0};
+    bool preview_stopping_{false};
 };
 
 } // namespace a0::phase0::experimental
