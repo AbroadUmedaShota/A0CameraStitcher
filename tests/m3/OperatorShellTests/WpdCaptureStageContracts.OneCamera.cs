@@ -778,13 +778,14 @@ internal static partial class WpdCaptureStageContracts
                 Check.Equal(pane.Alias, (string)button.CommandParameter);
                 Check.True(button.IsEnabled, "The button is enabled while the Agent allows a capture.");
 
-                // Clear of every sentence of the AF area in the same pane.
-                var bounds = new Rect(button.TranslatePoint(new Point(0, 0), window), new Size(button.ActualWidth, button.ActualHeight));
+                // Clear of every sentence of the AF area in the same pane. Both boxes are taken in the window's own units: the window draws its
+                // canvas smaller than it is laid out, so a corner in the window's units with a size in the canvas's units is not the box on the screen.
+                var bounds = button.TransformToAncestor(window).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
                 foreach (var text in VisualDescendants<TextBlock>(window).Where(candidate => candidate.IsVisible && Equals(candidate.DataContext, pane) &&
                              candidate.Text.Length > 0 && (candidate.Text == pane.AfStatusText || candidate.Text == pane.AfLineText ||
                                                           candidate.Text == pane.AfClickReasonText)))
                 {
-                    var box = new Rect(text.TranslatePoint(new Point(0, 0), window), new Size(text.ActualWidth, text.ActualHeight));
+                    var box = text.TransformToAncestor(window).TransformBounds(new Rect(0, 0, text.ActualWidth, text.ActualHeight));
                     var overlap = Rect.Intersect(bounds, box);
                     Check.True(overlap.IsEmpty || overlap.Width * overlap.Height < 1, "The button does not cover an AF sentence.");
                 }
