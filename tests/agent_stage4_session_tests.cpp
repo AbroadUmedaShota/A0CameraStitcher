@@ -1500,8 +1500,9 @@ struct FlowRig {
     V3Session session;
     V3Dispatcher dispatcher;
 
-    explicit FlowRig(bool holding_presses = false)
-        : session(Boundaries(holding_presses), live),
+    // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449).
+    explicit FlowRig(bool holding_presses = false, bool hold_live = false)
+        : session(Boundaries(holding_presses, hold_live), live),
           dispatcher(session, 1, [] { return true; }) {
         live.condition = ConditionOf(kCondition, 3);
         ReleaseFirstHoldAndStart(dispatcher, live);
@@ -1511,8 +1512,9 @@ struct FlowRig {
     FlowRig(const FlowRig&) = delete;
     FlowRig& operator=(const FlowRig&) = delete;
 
-    WpdAgentStage3Boundaries<FakeStage2> Boundaries(bool holding_presses) {
+    WpdAgentStage3Boundaries<FakeStage2> Boundaries(bool holding_presses, bool hold_live) {
         auto boundaries = WithDesk(Stage3Boundaries(root, script, shots, blocked), DeskBoundaries(fakes, sandbox.Path() / "settings"));
+        boundaries.hold_live_for_result = hold_live;
         auto asked = boundaries.recalibration.other_press;
         boundaries.recalibration.other_press = [this, asked](WpdAgentRecalibrationPressKind kind) {
             auto refusal = asked(kind);
@@ -1706,6 +1708,72 @@ void TestFlowThroughTheSession() {
         "leaving goes to idle and does not touch Live");
 }
 
+// The decided composite of a calibration is a result on the screen: with the part on, the start of Live View that follows it is kept for the
+// person who puts that result away (#449). A result that is not a composite (a failed shot, the retake of an unusable result) starts Live as
+// before. Opening the calibration from the result uses the kept start (the guide needs Live), once; the press that follows sends nothing.
+void TestCalibrationResultKeepsLive() {
+    FlowRig rig(false, true);
+    const auto to_result = [&] {
+        Check(!rig.Do(RecalibrationOf(Action::Open)), "the calibration opens");
+        Check(!rig.Do(RecalibrationOf(Action::ShootMat, rig.Calibration().flow_serial)), "the mat's shot is accepted");
+        rig.Until(Phase::AwaitingDrawing, "the mat's shot ends");
+        Check(!rig.Do(RecalibrationOf(Action::ShootDrawing, rig.Calibration().flow_serial)), "the drawing's shot is accepted");
+        rig.Until(Phase::Result, "the drawing's shot ends in a result");
+    };
+    const auto dismiss = [&](const std::string& run) {
+        auto request = PressOf(Press::DismissResult);
+        request.dismiss_run_id = run;
+        return rig.Do(std::move(request));
+    };
+    const auto liveHeldRows = [](const WpdAgentV3StatePayload& state) {
+        return state.capture.result ? std::ranges::count_if(state.capture.result->rows, [](const WpdAgentV3Row& row) {
+            return row.kind == capture_stage_text::kLiveHeldRowKind; }) : 0;
+    };
+
+    // A retake of an unusable result: no composite, so Live View starts at once, as before.
+    to_result();
+    const auto before_retake = rig.live.start_count;
+    auto calibration = rig.Calibration();
+    Check(!rig.Do(RecalibrationOf(Action::Retake, calibration.flow_serial, calibration.outcome->outcome_id)), "retake is accepted");
+    Check(rig.live.start_count == before_retake + 1 && liveHeldRows(rig.Now()) == 0, "a retake starts Live View at once and keeps nothing");
+
+    // The decided composite: no start is sent, the result says that the camera is stopped.
+    Check(!rig.Do(RecalibrationOf(Action::ShootMat, rig.Calibration().flow_serial)), "the mat's shot again");
+    rig.Until(Phase::AwaitingDrawing, "the second mat's shot ends");
+    Check(!rig.Do(RecalibrationOf(Action::ShootDrawing, rig.Calibration().flow_serial)), "the drawing's shot again");
+    rig.Until(Phase::Result, "the second result");
+    calibration = rig.Calibration();
+    const auto lives = rig.live.start_count;
+    Check(!rig.Do(RecalibrationOf(Action::Quit, calibration.flow_serial, calibration.outcome->outcome_id)), "quit is accepted");
+    rig.Until(Phase::Idle, "the decided pair is composed");
+    auto state = rig.Now();
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && state.capture.result &&
+        std::ranges::find(state.capture.result->choices, WpdAgentV3Choice::Retake) != state.capture.result->choices.end(),
+        "the decided composite is shown and offers a retake");
+    Check(rig.live.start_count == lives && liveHeldRows(state) == 1 && state.capture.result->rows.back().text == capture_stage_text::kLiveHeldRowText,
+        "no start is sent for the decided composite and its last row says that the camera is stopped");
+    const auto run = state.capture.result->run_id;
+
+    // The press of another run sends nothing; the press of this run sends one start; a second sends nothing.
+    Check(!dismiss("run-1-1") && rig.live.start_count == lives && liveHeldRows(rig.Now()) == 1, "the press of another run sends nothing");
+    Check(!dismiss(run) && rig.live.start_count == lives + 1 && liveHeldRows(rig.Now()) == 0, "the press of this run sends one start");
+    Check(!dismiss(run) && rig.live.start_count == lives + 1, "a second press sends nothing");
+
+    // Again to the decided composite (Live View runs again after the press), then the calibration is opened from it: the kept start is used
+    // for the guide, once.
+    to_result();
+    calibration = rig.Calibration();
+    Check(!rig.Do(RecalibrationOf(Action::Quit, calibration.flow_serial, calibration.outcome->outcome_id)), "quit is accepted again");
+    rig.Until(Phase::Idle, "the second decided pair is composed");
+    state = rig.Now();
+    const auto second_run = state.capture.result->run_id;
+    const auto before_open = rig.live.start_count;
+    Check(liveHeldRows(state) == 1 && rig.live.camera == WpdAgentCameraState::Stopped, "the second decided composite keeps Live View stopped");
+    Check(!rig.Do(RecalibrationOf(Action::Open)), "the calibration is opened from the result");
+    Check(rig.Calibration().phase == Phase::Guide && rig.live.start_count == before_open + 1, "the open used the kept start, once");
+    Check(!dismiss(second_run) && rig.live.start_count == before_open + 1, "the press after the open sends nothing more");
+}
+
 // ---- the two presses that hold the cameras, through the session with the desk of the product (R0 §3.3, M1 of the reading of K6b) ----
 // In the guide and while the flow waits for the drawing, the presses of the table follow their own rules, but CameraSettings and
 // PrepareRecordingDestination, which hold both cameras, are refused with captureRunning and the calibration's sentence (the table of R0 §3.3:
@@ -1824,7 +1892,8 @@ int main() {
         TestPairCaptureWithAndWithoutCalibration();
         TestEmptyDeskNeverOpens();
         TestPairCompositeCarriesTheMark();
-        TestFlowThroughTheSession();
+        TestFlowThroughTheSession();
+        TestCalibrationResultKeepsLive();
         TestFlowRefusesThePressesThatHoldTheCameras();
         TestEntryRowsByPosition();
     } catch (const std::exception& error) {

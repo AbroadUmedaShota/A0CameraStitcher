@@ -429,6 +429,9 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
         return [gate, check = std::move(check)](const a0::m2::experimental::RegisteredMapping& hand_base,
             const a0::m2::experimental::HandCounts& total) { return check(hand_base, total); };
     };
+    // Live View is kept stopped while a result is on the screen (#449): the one start that a capture sends when it ends is kept and sent
+    // when a person puts the result away (the press DismissResult) or opens the calibration from it. Only the operator app's Agent has it.
+    boundaries.hold_live_for_result = true;
     AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;
 }

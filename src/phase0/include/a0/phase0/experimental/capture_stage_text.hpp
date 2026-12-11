@@ -442,6 +442,12 @@ enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain };
 // space, the sentence). A result of one camera has it exactly when it holds the saved photograph.
 inline constexpr std::string_view kNoCompositeRowKind = "noComposite";
 
+// The row of the kind "liveHeld" (#449): the camera agent keeps Live View stopped while a result is on the screen, and says so in the state
+// as the last row of that result for as long as the one start of Live View that it owes is kept. The screen shows the row as it is and
+// draws no sentence of its own for it.
+inline constexpr std::string_view kLiveHeldRowKind = "liveHeld";
+inline constexpr std::string_view kLiveHeldRowText = "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。";
+
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
 // that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed

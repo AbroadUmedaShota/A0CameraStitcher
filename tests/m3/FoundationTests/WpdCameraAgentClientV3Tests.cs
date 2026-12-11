@@ -136,6 +136,7 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.MoveAfAreaJoined => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(JoinedAfAreaPressForCalls, cancellationToken),
             WpdV3Press.FocusAfterJoinedMove => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(cancellationToken),
             WpdV3Press.AdjustResult => ((IWpdResultAdjustClient)client).AdjustResultAsync(AdjustResultPressForCalls, cancellationToken),
+            WpdV3Press.DismissResult => ((IWpdResultDismissClient)client).DismissResultAsync(DismissResultPressForCalls, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 
@@ -212,6 +213,7 @@ static partial class WpdCameraAgentClientV3Tests
         yield return ("MoveAfArea", client => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls));
         yield return ("oneCameraCapture", client => ((IWpdOneCameraClient)client).ReadOneCameraCaptureAsync());
         yield return ("CaptureOne", client => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0));
+        yield return ("DismissResult", client => ((IWpdResultDismissClient)client).DismissResultAsync(DismissResultPressForCalls));
     }
 
     // ---- the samples ------------------------------------------------------------------------------
@@ -927,7 +929,7 @@ static partial class WpdCameraAgentClientV3Tests
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea", "oneCameraCapture"]);
+                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea", "oneCameraCapture", "DismissResult"]);
         await CheckWaitsAsync(
             "start and stop",
             requestTimeout: long5,
@@ -1012,6 +1014,7 @@ static partial class WpdCameraAgentClientV3Tests
         "MoveAfArea" => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, token),
         "oneCameraCapture" => ((IWpdOneCameraClient)client).ReadOneCameraCaptureAsync(token),
         "CaptureOne" => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, token),
+        "DismissResult" => ((IWpdResultDismissClient)client).DismissResultAsync(DismissResultPressForCalls, token),
         _ => throw new InvalidOperationException("No such call."),
     };
 

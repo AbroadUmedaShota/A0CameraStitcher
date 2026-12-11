@@ -406,6 +406,9 @@ struct RigOptions {
     bool focus_offered{};
     // Runs the recording destination preparation until the gate opens.
     bool preparation{};
+    // The Agent keeps Live View stopped for a result that offers a retake (#449): the host lets the capture restart Live, and the session
+    // holds that one start for the person who puts the result away.
+    bool hold_live_for_result{};
 };
 
 // What a fake capture does after its shutters: the holds it records and the result and settings it hands back.
@@ -418,7 +421,7 @@ struct CaptureEnd {
 class Rig final {
 public:
     explicit Rig(RigOptions options = {})
-        : root_(records::TrustedRecordRoot::ForKnownFolder()), digest_(options.digest) {
+        : root_(records::TrustedRecordRoot::ForKnownFolder()), digest_(options.digest), hold_live_(options.hold_live_for_result) {
         WpdAgentStage3Boundaries<FixtureStage2> boundaries{root_, [this] { return digest_; }};
         boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
         boundaries.return_to_automatic = [](FixtureStage2&, std::uint32_t) { return true; };
@@ -442,6 +445,10 @@ public:
             };
             boundaries.reserve_focus = [](FixtureStage2&, const std::string&, Press) { return false; };
             boundaries.focus_busy = [](FixtureStage2&) { return false; };
+        }
+        if (options.hold_live_for_result) {
+            boundaries.before_capture_restart = [] {};
+            boundaries.hold_live_for_result = true;
         }
         if (options.preparation) {
             boundaries.prepare_recording_destination = [this](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
@@ -608,6 +615,7 @@ private:
             WpdAgentStillCaptureCompletion completion;
             completion.result = end_.result;
             completion.result.run_id = run;
+            completion.may_restart = hold_live_;
             if (end_.settings) completion.settings = WpdAgentStillSettingsObservation{digest_, *end_.settings};
             return completion;
         };
@@ -618,6 +626,7 @@ private:
     Sandbox sandbox_;
     records::TrustedRecordRoot root_;
     std::string digest_;
+    bool hold_live_{};
     Stage2View view_;
     WpdAgentCaptureCloseProgress close_{WpdAgentCaptureCloseProgress::Waiting};
     StepGate gate_;
@@ -717,6 +726,8 @@ struct CaptureCase {
     std::optional<std::array<WpdAgentCaptureSettingsValues, 2>> settings{std::array{SameSettings(), SameSettings()}};
     // The power cycle holds the operator releases after the end, before the state is compared.
     std::vector<std::string> released;
+    // The Agent keeps Live View stopped for the result (#449): the last row of the state's result is the liveHeld row the session adds.
+    bool hold_live{};
 };
 
 void AgreeCaptures() {
@@ -752,15 +763,27 @@ void AgreeCaptures() {
         {"state-hold-power-cycle.response.json", {ConfirmedBody("CAM-A"), uncertain}},
         {"state-hold-both.response.json", {card_a, import_incomplete}, true, std::array{SameSettings(), SameSettings()}, {"CAM-A"}},
         {"state-hold-card-check.response.json", {ConfirmedBody("CAM-A"), card_b}, true, std::array{SameSettings(), SameSettings()}, {"CAM-B"}},
+        // A result on the screen while the Agent keeps the live stopped for it (#449): the cameras are stopped and the session adds the
+        // liveHeld row to the state's copy of the result.
+        {"state-capture-composite-live-held.response.json", cleared, true, std::array{SameSettings(), SameSettings()}, {}, true},
     };
     bool first = true;
     for (const auto& item : cases) {
-        Rig rig;
+        RigOptions options;
+        options.hold_live_for_result = item.hold_live;
+        Rig rig(options);
         rig.ReleaseHolds();
         if (item.approve) rig.Approve(SameSettings());
         const auto ended = Fixture(item.fixture);
         Check(ended.capture.result.has_value(), std::string(item.fixture) + ": the fixture has a result");
-        rig.Capture({item.signals, *ended.capture.result, item.settings}, first);
+        // The row that says the live is held is the session's own: the capture hands its result back without it.
+        auto result = *ended.capture.result;
+        if (item.hold_live) {
+            Check(!result.rows.empty() && result.rows.back().kind == text::kLiveHeldRowKind && result.rows.back().text == text::kLiveHeldRowText,
+                std::string(item.fixture) + ": the last row of the result is the liveHeld row");
+            result.rows.pop_back();
+        }
+        rig.Capture({item.signals, std::move(result), item.settings}, first);
         if (!item.released.empty()) {
             rig.Show(item.fixture);
             for (const auto& alias : item.released) rig.ReleasePowerCycle(alias);

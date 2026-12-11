@@ -461,6 +461,12 @@ struct WpdAgentStage3Boundaries {
     // empty when there is none). Empty, or no result_hand_checker: the operation resultPreview is not offered. Called by a worker of the
     // session; nothing here reads or sends to a camera.
     std::function<std::vector<std::uint8_t>(const WpdAgentPreviewCropPixels&)> result_preview_encoder;
+    // Live View is kept stopped while a result is on the screen (#449). True only in the operator app's Agent (wpd_agent_product_still.hpp).
+    // With it, a capture whose result is shown and a recalibration composite shown as a result do not start Live View when they end: the one
+    // start that they would send is kept (live_owed_run_) and sent once, when a person puts that result away with the press DismissResult
+    // or opens the recalibration from it. With it false the session behaves exactly as before, the press DismissResult is not offered, and
+    // nothing is kept.
+    bool hold_live_for_result{false};
 };
 
 template<class Stage2Session>
@@ -494,6 +500,8 @@ public:
         AdvanceCalibration();
     }
     void RequestStop() {
+        // The start of Live View that was kept for the result on the screen is never sent once the Agent stops (#449).
+        DropLiveOwed("stopping");
         settings_stopping_ = true;
         // The preview of a remake starts nothing more and lets the saved photos go (a running job ends on its own and is waited for).
         preview_stopping_ = true;
@@ -505,6 +513,7 @@ public:
         stage2_.RequestStop();
     }
     void StopAndClose() {
+        DropLiveOwed("stopping");
         // The calibration's worker is asked to stop first and waited for last: it reads saved files and writes through its sinks and never
         // uses a camera, so a long job must not delay the close of the cameras.
         if (CalibrationConnected()) boundaries_.recalibration.stop();
@@ -612,6 +621,14 @@ public:
         } else if (capture_result_) {
             state.capture.status = WpdAgentV3CaptureStatus::Ended;
             state.capture.result = capture_result_;
+            // The row of the kept start of Live View (#449) is only in this copy: capture_result_ itself, the records and the fixtures that
+            // compare it stay as they are. It is the last row, only while the start is owed for this very result and only when the rows
+            // have room: no other row (a warning among them) is ever dropped for it.
+            if (live_owed_run_ && *live_owed_run_ == capture_result_->run_id &&
+                state.capture.result->rows.size() < kWpdAgentV3MaxRows) {
+                state.capture.result->rows.push_back(
+                    {std::string(text::kLiveHeldRowKind), std::string(text::kLiveHeldRowText)});
+            }
         }
         const auto warning = std::ranges::find_if(state.settings.rows, [](const WpdAgentV3Row& row) {
             return row.kind == "settingsWarning";
@@ -798,6 +815,10 @@ public:
         return CaptureConnected() && static_cast<bool>(boundaries_.result_hand_checker);
     }
 
+    // The optional press DismissResult (#449): on when the session can capture (the still capture boundary is connected) and keeps Live View
+    // stopped while a result is on the screen. It has no operation of its own and no answer but PressAccepted.
+    bool SupportsResultDismiss() const noexcept { return CaptureConnected() && boundaries_.hold_live_for_result; }
+
     // The answer to resultAdjust for the result that State shows: whether its composite can be adjusted by hand and made again from the saved
     // photos, what was entered, how the last check or remake went, and which buttons can be pressed. Reads no file and no camera.
     WpdAgentV3ResultAdjust ResultAdjust() {
@@ -978,6 +999,7 @@ public:
         if (request.press == Press::Recalibration) return PressRecalibration(request);
         if (request.press == Press::CameraSettings) return PressCameraSettings(request);
         if (request.press == Press::AdjustResult) return PressAdjustResult(request);
+        if (request.press == Press::DismissResult) return PressDismissResult(request);
         if (PreparationBlocksControls()) {
             if (request.press == Press::PrepareRecordingDestination && preparation_worker_.valid()) return Code::CaptureRunning;
             if (request.press == Press::StopLive) return Code::LiveNotRunning;
@@ -1014,7 +1036,11 @@ public:
             if (stage2_.Press(forwarded)) {
                 // Live starts again: the confirmation or the result of the settings screen ends (as the preview's "ライブ再開" does through
                 // DiscardSettingsView). The panel is not open here: a press while it stands is refused above.
-                if (request.press == Press::StartLive) ClearSettingsView();
+                if (request.press == Press::StartLive) {
+                    ClearSettingsView();
+                    // A person started Live View: the start that was kept for the result on the screen is not needed (#449).
+                    DropLiveOwed("live_started");
+                }
                 return std::nullopt;
             }
             return request.press == Press::StartLive ? Code::LiveRunning : Code::LiveNotRunning;
@@ -1202,6 +1228,9 @@ public:
         auto previous_result = std::move(capture_result_);
         const auto previous_purpose = result_purpose_;
         auto previous_adjust = std::move(result_adjust_);
+        // The start of Live View that is kept for that result goes back with it when the shot is refused (#449).
+        auto previous_owed = std::move(live_owed_run_);
+        live_owed_run_.reset();
         ClearCaptureResult();
         calibration_shot_.reset();
         calibration_shot_rows_.clear();
@@ -1210,6 +1239,7 @@ public:
             capture_result_ = std::move(previous_result);
             result_purpose_ = previous_purpose;
             ReplaceResultAdjust(std::move(previous_adjust));
+            live_owed_run_ = std::move(previous_owed);
         }
         return refused;
     }
@@ -1240,12 +1270,15 @@ public:
     // `seam_view`: the answer to seamView of that composite (the desk's tick gives it with the result), as FinishCapture keeps a pair's.
     void ShowCalibrationResult(WpdAgentV3Result result, WpdAgentCapturePurpose purpose,
         std::optional<WpdAgentV3SeamView> seam_view = std::nullopt) {
+        // Another result takes the screen: the start that was kept for the one before is not for this one (#449).
+        DropLiveOwed("result_replaced");
         capture_result_ = std::move(result);
         result_purpose_ = purpose;
         seam_view_ = std::move(seam_view);
         ReplaceResultAdjust(std::nullopt);
     }
     void ClearCaptureResult() {
+        DropLiveOwed("result_cleared");
         capture_result_.reset();
         result_purpose_.reset();
         ReplaceResultAdjust(std::nullopt);
@@ -1521,7 +1554,10 @@ private:
         forwarded.operation = WpdAgentV2Operation::Press;
         forwarded.press = press;
         const bool taken = stage2_.Press(forwarded);
-        if (taken && press == WpdAgentV2Press::StartLive) ClearSettingsView();
+        if (taken && press == WpdAgentV2Press::StartLive) {
+            ClearSettingsView();
+            DropLiveOwed("live_started");
+        }
         return taken;
     }
 
@@ -1574,7 +1610,8 @@ private:
         case WpdAgentV3Press::FocusAfterJoinedMove:
         case WpdAgentV3Press::Recalibration:
         case WpdAgentV3Press::CaptureOne:
-        case WpdAgentV3Press::AdjustResult: return Kind::other;
+        case WpdAgentV3Press::AdjustResult:
+        case WpdAgentV3Press::DismissResult: return Kind::other;
         }
         return Kind::other;
     }
@@ -1612,6 +1649,14 @@ private:
     WpdAgentRecalibrationSessionFacts RecalibrationFacts() {
         WpdAgentRecalibrationSessionFacts facts;
         facts.stage3 = CalibrationFacts();
+        // Live View is stopped only because its start is kept for the result on the screen (#449), and opening the calibration from that
+        // result sends the start (PressRecalibration). So while the start can be sent, the flow is offered as it is when Live View runs; when
+        // it cannot (a hold, a settings screen, a preparation, a capture that is not over) the facts are the real ones and `open` is refused.
+        // A flow that is already open is asked with its real facts too: only an idle flow can be opened, so nothing but `open` needs these.
+        if (OwedLiveUsable(false) && !facts.stage3.hold_record_unreadable && !facts.stage3.camera_hold) {
+            facts.stage3.live_running = true;
+            facts.stage3.composite_ready = true;
+        }
         if constexpr (requires(Stage2Session& stage) { stage.ConditionInForce(); }) {
             try {
                 const auto condition = stage2_.ConditionInForce();
@@ -1662,7 +1707,23 @@ private:
         const auto end = boundaries_.recalibration.press(request, RecalibrationFacts(),
             [this](WpdAgentCapturePurpose purpose) { return BeginCalibrationCapture(purpose); });
         if (end.resume_live) (void)ResumeLiveOnce();
+        // The calibration was opened from the result on the screen: the start of Live View that was kept for it is sent now, once (#449).
+        if (!end.refusal && request.recalibration_action == WpdAgentV3RecalibrationAction::Open) UseLiveOwed("calibration_open", true);
         return end.refusal;
+    }
+
+    // A DismissResult press (#449): a person put the result on the screen away with the retake button. The press is always taken and never
+    // refused with a code; what it does is the Agent's alone. When the start of Live View that was kept is for this very result, it is sent
+    // now, once (UseLiveOwed: erased first, sent only when nothing blocks it). Otherwise (nothing was kept, or it is for another result)
+    // nothing is sent and nothing changes. It touches no result, record, photograph, condition, hold or calibration mark.
+    std::optional<Code> PressDismissResult(const WpdAgentV3Request& request) {
+        if (!SupportsResultDismiss()) throw std::runtime_error("the put-away of the result is unavailable");
+        if (!live_owed_run_ || *live_owed_run_ != request.dismiss_run_id) {
+            LogWpdCapture(boundaries_.capture_log, {{"live_restart", "none"}, {"reason", live_owed_run_ ? "other_result" : "nothing_kept"}});
+            return std::nullopt;
+        }
+        UseLiveOwed("dismissed", false);
+        return std::nullopt;
     }
 
     // From Tick: the end of a calibration shot goes to the flow; then, while the flow waits for the drawing or for its worker, its tick. A
@@ -1677,8 +1738,14 @@ private:
         }
         if (capture_ || !boundaries_.recalibration.advancing()) return;
         auto tick = boundaries_.recalibration.advance(RecalibrationFacts());
+        const bool composed = tick.composed.has_value();
         if (tick.composed) ShowCalibrationResult(std::move(*tick.composed), tick.composed_purpose, std::move(tick.seam_view));
-        if (tick.resume_live) (void)ResumeLiveOnce();
+        if (tick.resume_live) {
+            // A composite that is shown as a result keeps the start of Live View for when that result is put away (#449). A resume that comes
+            // with no composite (an abort, a pair that could not be composed) starts Live View now, as before.
+            if (composed && KeepLiveForResult()) HoldLiveForResult();
+            else (void)ResumeLiveOnce();
+        }
     }
 
     // Which capture is asked about. A pair capture composes the two bodies, so it waits for the composite to be drawn at the present
@@ -1886,6 +1953,8 @@ private:
         // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
         seam_view_.reset();
         ReplaceResultAdjust(std::nullopt);
+        // The start of Live View that was kept for the result before is not kept for this capture (#449).
+        DropLiveOwed("capture_started");
         LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
         LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "requested"}});
         WpdAgentV2Request stop;
@@ -2025,7 +2094,70 @@ private:
             {"result", WpdAgentV3ResultKindName(capture_result_->kind)},
             {"close_unconfirmed", capture_close_unconfirmed_ ? "1" : "0"}});
         if (!permit_restart || stopped || capture_close_unconfirmed_ || !completion.may_restart || !boundaries_.before_capture_restart) return;
+        // Every condition that lets Live View start after this capture holds. When the result is on the screen and a person can put it away
+        // (it offers a retake), the one start is kept for that (#449) instead of sent now.
+        if (KeepLiveForResult()) {
+            HoldLiveForResult();
+            return;
+        }
         (void)RestartLiveAfterCapture();
+    }
+
+    // Live View is kept stopped for the result that is shown now: the part is on and the result offers a retake, so that a person can put it
+    // away and the start that is kept can be sent (invariant: a result that cannot be left is never left with Live View stopped).
+    bool KeepLiveForResult() const {
+        if (!SupportsResultDismiss() || !capture_result_) return false;
+        return std::ranges::find(capture_result_->choices, WpdAgentV3Choice::Retake) != capture_result_->choices.end();
+    }
+
+    // Keeps the one start of Live View for the result that is shown now. Nothing is sent. The run id is held in memory only and is not logged.
+    void HoldLiveForResult() {
+        live_owed_run_ = capture_result_->run_id;
+        LogWpdCapture(boundaries_.capture_log, {{"live_restart", "held"}});
+    }
+
+    // Drops the kept start without sending it (a person started Live View, another capture begins, the result goes, the Agent stops). The
+    // reason is a fixed word; no run id, device identifier or path is logged. Nothing is logged when nothing was kept.
+    void DropLiveOwed(std::string_view reason) noexcept {
+        if (!live_owed_run_) return;
+        live_owed_run_.reset();
+        LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", reason}});
+    }
+
+    // Why the kept start cannot be sent now, as a fixed word; null when it can. `from_open`: the calibration is being opened from the result,
+    // so a flow that is open is not a reason (the open is what asks for the start).
+    const char* LiveOwedBlocker(bool from_open) {
+        if (capture_) return "capture_running";
+        if (LiveRestartBlocked()) return "close_unconfirmed";
+        if (PreparationBlocksControls()) return "preparation";
+        if (SettingsBusy()) return "settings_busy";
+        if (SettingsPanelOpen()) return "settings_panel";
+        if (!from_open && CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return "calibration_open";
+        return nullptr;
+    }
+
+    // The kept start can be sent now (it exists and nothing in LiveOwedBlocker stops it).
+    bool OwedLiveUsable(bool from_open) { return live_owed_run_ && LiveOwedBlocker(from_open) == nullptr; }
+
+    // Sends the kept start once. The kept start is erased first, so a start that is refused or fails is never sent again; then it is sent
+    // through ResumeLiveOnce, which reads the holds again, tells the host (before_capture_restart) and sends one StartLive. `word` is the
+    // fixed word of the log for the way it was used. Never throws.
+    void UseLiveOwed(std::string_view word, bool from_open) noexcept {
+        if (!live_owed_run_) return;
+        live_owed_run_.reset();
+        try {
+            if (const char* blocker = LiveOwedBlocker(from_open)) {
+                LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", blocker}});
+                return;
+            }
+            if (ResumeLiveOnce()) {
+                LogWpdCapture(boundaries_.capture_log, {{"live_restart", word}});
+            } else {
+                LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", "not_started"}});
+            }
+        } catch (...) {
+            LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", "not_started"}});
+        }
     }
 
     // The result of a one-camera capture, made from `completion.one_camera->end` and never from the pair's rows. `target` is the body the
@@ -2845,6 +2977,11 @@ private:
     CameraHoldSession holds_;
     std::optional<ActiveCapture> capture_;
     std::optional<WpdAgentV3Result> capture_result_;
+    // The run of the result for which the one start of Live View is kept (#449; hold_live_for_result). Memory only, never logged and never
+    // on the pipe. It is made when a capture whose result is shown, or a recalibration composite shown as a result, ends; it is used
+    // only by a DismissResult press for the same run or by the opening of the calibration (UseLiveOwed), erased first; and it is dropped
+    // when a person starts Live View, a capture begins, the result goes or is replaced, or the Agent stops (DropLiveOwed).
+    std::optional<std::string> live_owed_run_;
     // The answer to seamView for the composite of capture_result_ (the last capture's), made by the capture; empty for any other result.
     std::optional<WpdAgentV3SeamView> seam_view_;
     bool capture_close_unconfirmed_{false};
