@@ -553,25 +553,28 @@ FeatherPlan MeasureFeather(const BgrImage& a,const BgrImage& b,const Frame<MapA,
     result.row_feather=out.row;
     return out;
 }
-// Mixes A and B along record.seam_x with row_ratio (both set), as described in
-// seam_blend.hpp. Takes the partly filled result and returns it with the image
-// and the seam summary. With a ColorPlan the gain of B is the per-channel one of the plan; row_ratio
-// is then a record only. With a FeatherPlan (only with a ColorPlan) B also gets the feather's difference.
+// Mixes A and B along measured.record.seam_x with measured.row_ratio (both set), as described in seam_blend.hpp, for the output pixels of
+// `rect` only, into `output` (rect.width x rect.height, allocated by the caller): output pixel (x,y) of the raster goes to (x-rect.left,
+// y-rect.top). A pixel depends only on its own position, on the frame's width and on the measured values of its row, so the bytes of a
+// rectangle are those of the same rectangle of the whole raster. With a ColorPlan the gain of B is the per-channel one of the plan; row_ratio
+// is then a record only. With a FeatherPlan (only with a ColorPlan) B also gets the feather's difference. Returns the number of pixels whose
+// gain was lowered.
 template<class MapA,class MapB>
-SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const SeamBlendSettings& settings,SeamBlendResult result,unsigned threads,const ColorPlan* color=nullptr,const FeatherPlan* feather=nullptr){
-    auto& record=result.record;
-    record.summary=SummarizeSeam(record.seam_x);
-    const unsigned width=frame.width,height=frame.height;
-    auto& output=result.image;output={width,height,std::vector<std::uint8_t>(static_cast<size_t>(render::PixelCount(width,height))*3)};
+std::uint64_t ComposeRegion(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const SeamBlendSettings& settings,const SeamBlendResult& measured,
+    const RasterRect& rect,BgrImage& output,unsigned threads,const ColorPlan* color,const FeatherPlan* feather){
+    const auto& record=measured.record;
+    const unsigned width=frame.width;
     const double blend=settings.width_pixels;
     // Rows are independent: each writes its own bytes of the image, and the pixels whose gain was lowered
     // are counted per row and added up (an integer sum, so the order does not matter).
     std::atomic<std::uint64_t> limited_pixels{0};
-    ForEachRow(height,threads,[&](unsigned y){
+    ForEachRow(rect.height,threads,[&](unsigned r){
+        const unsigned y=rect.top+r;
         std::uint64_t limited_in_row=0;
-        const double seam=record.seam_x[y],ratio=result.row_ratio[y],fade=width-seam;
-        std::uint8_t* const row=output.bgr.data()+static_cast<size_t>(y)*width*3;
-        for(unsigned x=0;x<width;++x){
+        const double seam=record.seam_x[y],ratio=measured.row_ratio[y],fade=width-seam;
+        std::uint8_t* const row=output.bgr.data()+static_cast<size_t>(r)*rect.width*3;
+        for(unsigned x=rect.left;x<rect.left+rect.width;++x){
+            std::uint8_t* const pixel=row+static_cast<size_t>(x-rect.left)*3;
             const double target=std::clamp((x-seam)/blend+0.5,0.0,1.0);
             std::array<double,3> pa{},pb{};bool ha=false,hb=false;
             if(target<=0){ha=frame.A(a,x,y,pa);if(!ha)hb=frame.B(b,x,y,pb);}
@@ -589,11 +592,11 @@ SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame
                 if(feather_weight>0){
                     for(int c=0;c<3;++c){
                         const double matched=std::clamp(gain[c]*pb[c]+feather->row[y][c]*feather_weight,0.0,255.0);
-                        row[x*3+c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*matched),0L,255L));
+                        pixel[c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*matched),0L,255L));
                     }
                     continue;
                 }
-                for(int c=0;c<3;++c)row[x*3+c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*gain[c]*pb[c]),0L,255L));
+                for(int c=0;c<3;++c)pixel[c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*gain[c]*pb[c]),0L,255L));
                 continue;
             }
             double gain=x<=seam?ratio:ratio+(1-ratio)*(x-seam)/fade;
@@ -601,11 +604,21 @@ SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame
                 const double peak=std::max({pb[0],pb[1],pb[2]});
                 if(peak*gain>255){const double limited=std::max(1.0,255/peak);if(limited<gain){gain=limited;++limited_in_row;}}
             }
-            for(int c=0;c<3;++c)row[x*3+c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*gain*pb[c]),0L,255L));
+            for(int c=0;c<3;++c)pixel[c]=static_cast<std::uint8_t>(std::clamp(std::lround((1-w)*pa[c]+w*gain*pb[c]),0L,255L));
         }
         limited_pixels.fetch_add(limited_in_row,std::memory_order_relaxed);
     });
-    record.saturation_limited_pixels+=limited_pixels.load();
+    return limited_pixels.load();
+}
+// The whole raster of ComposeRegion: takes the partly filled result and returns it with the image and the seam summary, the pixels whose
+// gain was lowered added to the record.
+template<class MapA,class MapB>
+SeamBlendResult ComposeAlongSeam(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,const SeamBlendSettings& settings,SeamBlendResult result,unsigned threads,const ColorPlan* color=nullptr,const FeatherPlan* feather=nullptr){
+    auto& record=result.record;
+    record.summary=SummarizeSeam(record.seam_x);
+    const unsigned width=frame.width,height=frame.height;
+    auto& output=result.image;output={width,height,std::vector<std::uint8_t>(static_cast<size_t>(render::PixelCount(width,height))*3)};
+    record.saturation_limited_pixels+=ComposeRegion(a,b,frame,settings,result,RasterRect{0,0,width,height},output,threads,color,feather);
     return result;
 }
 // The columns seam-half..seam+half, half = ceil(width_pixels/2)-1 (the columns
@@ -647,22 +660,27 @@ bool MappedSeamInOverlap(const MappedFrame& f,const ImageSize& a,const ImageSize
     for(const auto& r:rows)if(column-half<r.first || std::uint64_t(column)+half>=r.end)return false;
     return true;
 }
-// The render of a fixed seam on a decided band, for the pair mapping and for mapped pairs alike.
+// What the mixing of a fixed seam reads, measured on a decided band: the partly filled result (no image, no summary), and the colour plan
+// and the feather plan when the colour match measured them.
+struct PlannedSeam {
+    SeamBlendResult result;
+    std::optional<ColorPlan> color;
+    std::optional<FeatherPlan> feather;
+};
+// The measurement of a fixed seam on a decided band, for the pair mapping and for mapped pairs alike. The band is released before the
+// feather is measured and before the caller draws.
 template<class MapA,class MapB>
-SeamBlendResult RenderFixedOnBand(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,Band band,std::uint32_t seam_column,
+PlannedSeam PlanFixedOnBand(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,Band band,std::uint32_t seam_column,
     const SeamBlendSettings& settings,const ColorMatch& color,unsigned threads){
-    SeamBlendResult result;auto& record=result.record;record.settings=settings;record.fixed_seam=true;
+    PlannedSeam planned;auto& result=planned.result;auto& record=result.record;record.settings=settings;record.fixed_seam=true;
     RequireSeamInOverlap(band,seam_column,settings.width_pixels);
     record.seam_x.assign(band.height,seam_column);
     if(color.mode==ColorMatchMode::rgb_paper){
-        const auto plan=MeasureColorMatch(a,b,frame,band,settings,color,result,threads);
-        if(plan){
+        planned.color=MeasureColorMatch(a,b,frame,band,settings,color,result,threads);
+        if(planned.color){
             band=Band{};
-            if(color.feather){
-                const auto feather=MeasureFeather(a,b,frame,*plan,*color.feather,result,threads);
-                return ComposeAlongSeam(a,b,frame,settings,std::move(result),threads,&*plan,&feather);
-            }
-            return ComposeAlongSeam(a,b,frame,settings,std::move(result),threads,&*plan);
+            if(color.feather)planned.feather=MeasureFeather(a,b,frame,*planned.color,*color.feather,result,threads);
+            return planned;
         }
         // The feather needs the colour plan: it is requested and not applied.
         if(color.feather){record.feather.requested=true;record.feather.settings=*color.feather;}
@@ -671,7 +689,14 @@ SeamBlendResult RenderFixedOnBand(const BgrImage& a,const BgrImage& b,const Fram
     }
     MeasureAlongSeam(band,settings,result);
     band=Band{};
-    return ComposeAlongSeam(a,b,frame,settings,std::move(result),threads);
+    return planned;
+}
+// The render of a fixed seam on a decided band: the measurement, then the mixing of the whole raster.
+template<class MapA,class MapB>
+SeamBlendResult RenderFixedOnBand(const BgrImage& a,const BgrImage& b,const Frame<MapA,MapB>& frame,Band band,std::uint32_t seam_column,
+    const SeamBlendSettings& settings,const ColorMatch& color,unsigned threads){
+    auto planned=PlanFixedOnBand(a,b,frame,std::move(band),seam_column,settings,color,threads);
+    return ComposeAlongSeam(a,b,frame,settings,std::move(planned.result),threads,planned.color?&*planned.color:nullptr,planned.feather?&*planned.feather:nullptr);
 }
 } // namespace
 
@@ -742,6 +767,42 @@ SeamBlendResult RenderMappedFixedSeam(const BgrImage& a,const BgrImage& b,const 
 
 SeamBlendResult RenderMappedFixedSeam(const BgrImage& a,const BgrImage& b,const MappedFixedSeamInput& input,std::uint32_t seam_column,const SeamBlendSettings& settings,const ColorMatch& color){
     return RenderMappedFixedSeam(a,b,input,seam_column,settings,color,1);
+}
+
+struct MappedFixedSeamPlan::Measured {
+    std::optional<ColorPlan> color;
+    std::optional<FeatherPlan> feather;
+};
+
+MappedFixedSeamPlan PlanMappedFixedSeam(const BgrImage& a,const BgrImage& b,const MappedFixedSeamInput& input,std::uint32_t seam_column,const SeamBlendSettings& settings,const ColorMatch& color,unsigned thread_count){
+    ValidateSeamBlendSettings(settings);ValidateColorMatch(color);RequireThreadCount(thread_count);
+    const auto frame=PrepareMapped(a,b,input);
+    auto planned=PlanFixedOnBand(a,b,frame,SampleMappedBand(a,b,frame,thread_count),seam_column,settings,color,thread_count);
+    MappedFixedSeamPlan plan;
+    plan.result=std::move(planned.result);
+    plan.result.record.summary=SummarizeSeam(plan.result.record.seam_x);
+    plan.width=frame.width;plan.height=frame.height;
+    plan.camera_a_width=a.width;plan.camera_a_height=a.height;plan.camera_b_width=b.width;plan.camera_b_height=b.height;
+    auto measured=std::make_shared<MappedFixedSeamPlan::Measured>();
+    measured->color=std::move(planned.color);measured->feather=std::move(planned.feather);
+    plan.measured=std::move(measured);
+    return plan;
+}
+
+BgrImage ComposeMappedFixedSeamRegion(const MappedFixedSeamPlan& plan,const BgrImage& a,const BgrImage& b,const MappedFixedSeamInput& input,RasterRect rect,unsigned thread_count){
+    RequireThreadCount(thread_count);
+    if(!plan.measured)throw std::invalid_argument("seam blend plan was not measured");
+    const auto frame=PrepareMapped(a,b,input);
+    const auto& measured=plan.result;
+    if(frame.width!=plan.width || frame.height!=plan.height || a.width!=plan.camera_a_width || a.height!=plan.camera_a_height ||
+        b.width!=plan.camera_b_width || b.height!=plan.camera_b_height || measured.record.seam_x.size()!=plan.height || measured.row_ratio.size()!=plan.height)
+        throw std::invalid_argument("seam blend plan does not match the frames or the output");
+    if(!rect.width || !rect.height || rect.left>=plan.width || rect.top>=plan.height || rect.width>plan.width-rect.left || rect.height>plan.height-rect.top)
+        throw std::invalid_argument("seam blend region is empty or outside the output");
+    const auto& m=*plan.measured;
+    BgrImage image{rect.width,rect.height,std::vector<std::uint8_t>(static_cast<size_t>(render::PixelCount(rect.width,rect.height))*3)};
+    (void)ComposeRegion(a,b,frame,measured.record.settings,measured,rect,image,thread_count,m.color?&*m.color:nullptr,m.feather?&*m.feather:nullptr);
+    return image;
 }
 
 bool CanRenderMappedFixedSeamBySize(std::uint32_t camera_a_width,std::uint32_t camera_a_height,std::uint32_t camera_b_width,std::uint32_t camera_b_height,

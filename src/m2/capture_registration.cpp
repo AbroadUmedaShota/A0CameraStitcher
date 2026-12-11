@@ -1958,11 +1958,9 @@ CaptureStages StagesOfRecord(const CaptureRegistrationRequest& r,const CaptureRe
     c.coarse_shift=prior.coarse_shift;
     return stages;
 }
-// Stages 4 and 5: the level and its mapping with the cheap check, then the composite. One function for a capture whose stages 1 to 3
-// ran (RunEstimateStages) and for one whose stages 1 to 3 were copied (StagesOfRecord).
-PreparedCaptureRegistration FinishFromStages(const CaptureRegistrationRequest& r,CaptureStages stages){
-    auto& out=stages.prepared;
-    auto& plan=stages.plan;
+// Stage 4: the level and its mapping with the cheap check, the position's record and its check, and the band kept for the gate only at a
+// level that placed B by the estimate. The one decision of stage 4, for a capture, a remake and the result screen's preview alike.
+void DecideStageFour(const CaptureRegistrationRequest& r,PreparedCaptureRegistration& out){
     auto& c=out.capture;
     // 4 The level and its mapping, with the cheap check.
     GeometryLevelInput level;
@@ -1991,6 +1989,14 @@ PreparedCaptureRegistration FinishFromStages(const CaptureRegistrationRequest& r
     }
     // The band measured with M0 is the band of the chosen mapping only when the level placed B by the estimate (GateSettingsOfLevel).
     if(!GateSettingsOfLevel(c.level.level).keep_band_before_layer_two){out.band.reset();out.layout_before_layer_two.reset();}
+}
+// Stages 4 and 5: the level and its mapping with the cheap check, then the composite. One function for a capture whose stages 1 to 3
+// ran (RunEstimateStages) and for one whose stages 1 to 3 were copied (StagesOfRecord).
+PreparedCaptureRegistration FinishFromStages(const CaptureRegistrationRequest& r,CaptureStages stages){
+    auto& out=stages.prepared;
+    auto& plan=stages.plan;
+    auto& c=out.capture;
+    DecideStageFour(r,out);
     // 5 The composite, with the pair the gate will measure.
     const auto before=plan.Now();
     out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,c.level.mapping,r.estimator.geometry.seam_column);
@@ -2009,6 +2015,14 @@ PreparedCaptureRegistration PrepareCaptureRegistration(const CaptureRegistration
 
 PreparedCaptureRegistration PrepareCaptureRegistrationFromPrior(const CaptureRegistrationRequest& r,const CaptureRegistration& prior){
     return FinishFromStages(r,StagesOfRecord(r,prior));
+}
+
+PreparedCaptureRegistration PrepareCaptureLevelFromPrior(const CaptureRegistrationRequest& r,const CaptureRegistration& prior){
+    auto stages=StagesOfRecord(r,prior);
+    auto& out=stages.prepared;
+    DecideStageFour(r,out);
+    out.mapped=RegisteredDocumentMappedFixedSeamInput(*r.parameters,out.capture.level.mapping,r.estimator.geometry.seam_column);
+    return std::move(out);
 }
 
 std::uint32_t AlignGateOmegaToRows(rg::RegistrationGateLayout& layout,std::uint32_t first_row,std::uint32_t row_step,std::uint32_t row_count,std::uint32_t spacing){

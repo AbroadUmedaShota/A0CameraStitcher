@@ -81,7 +81,7 @@ set(forbidden_symbols
     # candidate: the Agent's estimate is the entrance below, nothing that follows or guesses the position in the background.
     LiveRegistrationTracker EstimatePreviewTranslation
     @caller@record_store@ @test_seam@record_store@
-    SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook
+    SetAfterReviewJpegTestHook SetBeforeReviewReturnTestHook SetReviewDeadlineExpiresAtCheckTestHook SetBeforeReviewJpegRasterTestHook
     WriteFixedCompositeCondition CopyFixedCompositeProfile
     # The writing half of the identity map (wpd_identity_write.cpp), by its decorated names.
     ?Save@IdentityMap@phase0@a0@@ ?Bind@IdentityMap@phase0@a0@@)

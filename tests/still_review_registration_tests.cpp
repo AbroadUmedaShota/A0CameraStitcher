@@ -19,6 +19,7 @@
 #include "a0/m2/rig_profile_v2.hpp"
 #include "similarity_scene.hpp"
 #include "registered_review_fixture.hpp"
+#include "still_review_raster_hook.hpp"
 #include <Windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -27,11 +28,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using namespace a0::m2::experimental;
@@ -599,6 +603,201 @@ void RemakeFromSavedPhotos(const Settings& s,const Frames& textured){
     {auto q=remake(s,hand);q.fixed_composite_registration.reset();CHECK(RefusedBeforeOutput(q));}
 }
 
+// The result screen's preview of a remake (LoadRemakePreviewSource, DrawRemakePreview): three rectangles of the remake's raster at the seam,
+// drawn from the saved photos without writing anything.
+//  T-P1: a position set by hand (a hand sum that is not 0) gives, in each rectangle, the bytes of the same rectangle of the raster the remake
+//        encodes as its JPEG (taken by the writer's raster hook), with 1 thread and with 4; for a caller that does not take the photo correction
+//        and for one that does. The times of each step are printed and not judged (the frames are full size).
+//  T-P3: a hand position the level cannot use (stage 4 falls to G4): the preview and the remake give the same level, the same mapping and
+//        the same pixels.
+//  T-P4: loading and drawing create, change or remove no file or folder (the frames' folder, which holds the first composite too, read
+//        before and after).
+//  T-P5: one byte changed in an original or in the first composite's report makes the load fail with photos_changed; a request the writer
+//        would refuse, a drawing request that is not the source's, a rectangle outside the raster and a thread count of 0 fail with internal.
+//  A position not set by hand (the hand sum 0 goes back to the first composite's own position) for a caller that takes the photo correction:
+//        the preview says that the remake may differ, and it never draws at the level photo-corrected. It is not held to the remake's pixels.
+std::optional<render::BgrImage> g_remake_raster;
+void KeepRemakeRaster(const render::BgrImage& image){g_remake_raster=image;}
+render::BgrImage CropOf(const render::BgrImage& from,const RasterRect& r){
+    render::BgrImage out{r.width,r.height,std::vector<std::uint8_t>(static_cast<size_t>(r.width)*r.height*3)};
+    for(unsigned y=0;y<r.height;++y)std::copy_n(from.bgr.data()+(static_cast<size_t>(r.top+y)*from.width+r.left)*3,static_cast<size_t>(r.width)*3,out.bgr.data()+static_cast<size_t>(y)*r.width*3);
+    return out;
+}
+// Every file and folder below `folder`: its path, its size and its time, and the SHA-256 of a file.
+using FolderState=std::vector<std::tuple<std::string,std::uintmax_t,fs::file_time_type,std::string>>;
+FolderState StateOf(const fs::path& folder){
+    FolderState out;
+    for(const auto& e:fs::recursive_directory_iterator(folder)){
+        const bool file=e.is_regular_file();
+        out.emplace_back(e.path().generic_string(),file?e.file_size():0,e.last_write_time(),file?Sha(e.path()):std::string());
+    }
+    std::sort(out.begin(),out.end());
+    return out;
+}
+// The failure of a load or a drawing: "none", the RemakePreviewFailure's name, or "other" for an exception that is not RemakePreviewUnavailable.
+std::string FailureName(RemakePreviewFailure f){
+    switch(f){
+    case RemakePreviewFailure::photos_changed:return "photos_changed";
+    case RemakePreviewFailure::memory:return "memory";
+    case RemakePreviewFailure::internal:return "internal";
+    }
+    return "?";
+}
+template<class Call> std::string PreviewFailureOf(Call call){
+    try{call();}
+    catch(const RemakePreviewUnavailable& e){return FailureName(e.Failure());}
+    catch(const std::exception& e){std::cerr<<"  another exception: "<<e.what()<<'\n';return "other";}
+    return "none";
+}
+bool SameBits(double x,double y){return std::memcmp(&x,&y,sizeof x)==0;}
+bool SameMapping(const RegisteredMapping& x,const RegisteredMapping& y){
+    const auto& p=x.pose;const auto& q=y.pose;
+    return SameBits(p.rx_deg,q.rx_deg) && SameBits(p.ry_deg,q.ry_deg) && SameBits(p.rz_deg,q.rz_deg) && SameBits(p.tx_mm,q.tx_mm) && SameBits(p.ty_mm,q.ty_mm) &&
+        SameBits(p.tz_percent,q.tz_percent) && SameBits(x.surface.h0_mm,y.surface.h0_mm) && SameBits(x.surface.slope_x,y.surface.slope_x) &&
+        SameBits(x.surface.slope_y,y.surface.slope_y) && x.parallax.has_value()==y.parallax.has_value();
+}
+void RemakePreview(const Settings& s,const Frames& textured){
+    std::cout<<"the result screen's preview of a remake\n";
+    constexpr double kLowerLimit=0.05;   // a made-up number of this test
+    auto limited=s;
+    limited.loaded.condition.registration.photo_correction=FixedCompositeConditionV3::Registration::PhotoCorrection{kLowerLimit};
+    ConfirmedPosition first;
+    first.mapping=RegisteredMapping{s.loaded.condition.base_pose,SurfacePlane{},std::nullopt};
+    first.source=ConfirmedPositionSource::after_capture;first.serial=3;first.condition_sha256=s.loaded.file_sha256;
+    const auto hand=HandPosition(s);
+    const auto unused=UnusedHandPosition(s);
+    ConfirmedPosition moved;
+    moved.mapping=RegisteredMapping{content_registration::PoseParameters{0.1,0,0.05,0.5,0.25,0},SurfacePlane{0.5,0.0,0},std::nullopt};
+    moved.source=ConfirmedPositionSource::after_capture;moved.serial=4;moved.condition_sha256=s.loaded.file_sha256;
+    int counter=0;
+    const auto request=[&](const Settings& condition,bool caller_takes_it,const ConfirmedPosition& p,const char* kind){
+        const auto name="preview-"+std::string(kind)+"-"+std::to_string(++counter);
+        auto q=RequestFor(textured,name.c_str(),condition,4);
+        q.fixed_composite_registration->confirmed_position=p;
+        q.fixed_composite_registration->live_takes_photo_correction=caller_takes_it;
+        return q;
+    };
+    const auto registration=[](const Outcome& o)->const CaptureRegistration&{return o.saved.fixed_composite_registration->registration;};
+    // The remake of `q` with the raster it encodes.
+    const auto remake_with_raster=[&](const StillReviewRequest& q){
+        g_remake_raster.reset();
+        a0::m2::detail::SetBeforeReviewJpegRasterTestHook(&KeepRemakeRaster);
+        std::optional<Outcome> o;
+        try{o=Run(q);}catch(...){a0::m2::detail::SetBeforeReviewJpegRasterTestHook(nullptr);throw;}
+        a0::m2::detail::SetBeforeReviewJpegRasterTestHook(nullptr);
+        return *o;
+    };
+    // The top, the middle and the bottom of the seam, as the result screen shows them.
+    const auto rects_of=[](const RemakePreviewSourceShape& shape){
+        const std::uint32_t side=256,left=shape.seam_column>side/2?shape.seam_column-side/2:0;
+        return std::vector<RasterRect>{{left,0,side,side},{left,shape.height/2-side/2,side,side},{left,shape.height-side,side,side}};
+    };
+    const auto same_pixels=[](const RemakePreviewDrawing& d,const std::vector<RasterRect>& rects){
+        if(!g_remake_raster || d.regions.size()!=rects.size())return false;
+        for(size_t k=0;k<rects.size();++k)if(d.regions[k].width!=rects[k].width || d.regions[k].height!=rects[k].height || d.regions[k].bgr!=CropOf(*g_remake_raster,rects[k]).bgr)return false;
+        return true;
+    };
+    const auto print_times=[](const char* what,unsigned threads,const RemakePreviewDrawing& d){
+        std::cout<<"  "<<what<<", "<<threads<<" thread(s): load_ms="<<d.times.load_ms<<" level_ms="<<d.times.level_ms<<" plan_ms="<<d.times.plan_ms
+            <<" region_ms="<<d.times.region_ms<<" (shown, not judged)\n";
+    };
+    std::optional<Outcome> plain_first;
+    for(const bool takes:{false,true}){
+        const auto& condition=takes?limited:s;
+        const auto first_capture=Run(request(condition,takes,first,"first"));
+        if(!takes)plain_first=first_capture;
+        const PriorCaptureStages prior{first_capture.result.report,first_capture.saved.report_sha256};
+        // T-P1 and T-P4: a hand position.
+        {
+            auto q=request(condition,takes,hand,"hand");q.prior_stages=prior;
+            const auto before=StateOf(textured.root);
+            const auto source=LoadRemakePreviewSource(q);
+            const auto shape=DescribeRemakePreviewSource(*source);
+            CHECK(shape.width==s.loaded.condition.raster.width_pixels && shape.height==s.loaded.condition.raster.height_pixels && shape.seam_column==kSeam &&
+                shape.held_bytes==2ull*kWidth*kHeight*3);
+            const auto rects=rects_of(shape);
+            std::vector<RemakePreviewDrawing> drawings;
+            for(const unsigned threads:{1u,4u}){
+                drawings.push_back(DrawRemakePreview(*source,q,rects,threads));
+                print_times(takes?"hand position, a caller that takes the photo correction":"hand position",threads,drawings.back());
+            }
+            CHECK(StateOf(textured.root)==before);
+            CHECK(!fs::exists(q.output_directory));
+            const auto remake=remake_with_raster(q);
+            CHECK(g_remake_raster && g_remake_raster->width==shape.width && g_remake_raster->height==shape.height);
+            for(const auto& d:drawings){
+                CHECK(same_pixels(d,rects));
+                CHECK(!d.photo_correction_may_differ);
+                CHECK(d.level==registration(remake).level.level && SameMapping(d.mapping,registration(remake).level.mapping));
+            }
+            CHECK(registration(remake).level.level==GeometryLevel::confirmed);
+        }
+        // T-P3: a hand position the level cannot use.
+        if(!takes){
+            auto q=request(condition,takes,unused,"unused");q.prior_stages=prior;
+            const auto source=LoadRemakePreviewSource(q);
+            const auto rects=rects_of(DescribeRemakePreviewSource(*source));
+            const auto d=DrawRemakePreview(*source,q,rects,4);
+            const auto remake=remake_with_raster(q);
+            CHECK(registration(remake).level.level==GeometryLevel::g4);
+            CHECK(d.level==registration(remake).level.level && SameMapping(d.mapping,registration(remake).level.mapping));
+            CHECK(same_pixels(d,rects));
+        }
+        // The hand sum back to 0 at a position not set by hand, for a caller that takes the photo correction.
+        if(takes){
+            for(const auto* p:{&first,&moved}){
+                auto q=request(condition,takes,*p,"not-by-hand");q.prior_stages=prior;
+                const auto source=LoadRemakePreviewSource(q);
+                const auto d=DrawRemakePreview(*source,q,rects_of(DescribeRemakePreviewSource(*source)),4);
+                CHECK(d.photo_correction_may_differ);
+                CHECK(d.level!=GeometryLevel::photo_corrected);
+                if(p==&moved){
+                    const auto remake=Run(q);
+                    // The remake corrected the position (as #445 T1 shows), so its level is not the preview's: the case the screen warns of.
+                    CHECK(registration(remake).level.level==GeometryLevel::photo_corrected && d.level!=registration(remake).level.level);
+                }
+            }
+            // The same position for a caller that does not take it: nothing may differ.
+            auto q=request(s,false,first,"not-taken");q.prior_stages=PriorCaptureStages{plain_first->result.report,plain_first->saved.report_sha256};
+            const auto source=LoadRemakePreviewSource(q);
+            CHECK(!DrawRemakePreview(*source,q,rects_of(DescribeRemakePreviewSource(*source)),4).photo_correction_may_differ);
+        }
+    }
+    // T-P5: the refusals. Last in this section: an original and the first composite's report are changed and put back.
+    CHECK(plain_first.has_value());
+    if(!plain_first)return;
+    const PriorCaptureStages prior{plain_first->result.report,plain_first->saved.report_sha256};
+    auto q=request(s,false,hand,"refusal");q.prior_stages=prior;
+    const auto source=LoadRemakePreviewSource(q);
+    const auto rects=rects_of(DescribeRemakePreviewSource(*source));
+    const auto one_byte_changed=[&](const fs::path& file){
+        const auto bytes=ReadBytes(file);
+        auto changed=bytes;changed[changed.size()/2]^=0x01;
+        WriteText(file,std::string(changed.begin(),changed.end()));
+        const auto failure=PreviewFailureOf([&]{(void)LoadRemakePreviewSource(q);});
+        WriteText(file,std::string(bytes.begin(),bytes.end()));
+        CHECK(ReadBytes(file)==bytes);
+        return failure;
+    };
+    CHECK(one_byte_changed(textured.a)=="photos_changed");
+    CHECK(one_byte_changed(textured.b)=="photos_changed");
+    CHECK(one_byte_changed(plain_first->result.report)=="photos_changed");
+    CHECK(PreviewFailureOf([&]{(void)LoadRemakePreviewSource(q);})=="none");
+    {auto other=q;other.prior_stages->report_sha256=std::string(64,'0');CHECK(PreviewFailureOf([&]{(void)LoadRemakePreviewSource(other);})=="photos_changed");}
+    {auto other=q;other.prior_stages.reset();CHECK(PreviewFailureOf([&]{(void)LoadRemakePreviewSource(other);})=="internal");}
+    {auto other=q;other.fixed_composite_registration->confirmed_position.reset();CHECK(PreviewFailureOf([&]{(void)LoadRemakePreviewSource(other);})=="internal");}
+    {auto other=q;other.pair_id="another-pair";CHECK(PreviewFailureOf([&]{(void)DrawRemakePreview(*source,other,rects,4);})=="internal");}
+    {auto other=q;other.camera_a_sha256=std::string(64,'1');CHECK(PreviewFailureOf([&]{(void)DrawRemakePreview(*source,other,rects,4);})=="internal");}
+    CHECK(PreviewFailureOf([&]{(void)DrawRemakePreview(*source,q,rects,0);})=="internal");
+    {
+        const auto shape=DescribeRemakePreviewSource(*source);
+        const std::vector<RasterRect> outside{{shape.width-1,0,2,1}};
+        CHECK(PreviewFailureOf([&]{(void)DrawRemakePreview(*source,q,outside,4);})=="internal");
+    }
+    CHECK(PreviewFailureOf([&]{(void)DrawRemakePreview(*source,q,rects,4);})=="none");
+    CHECK(!fs::exists(q.output_directory));
+}
+
 }
 
 int main(int argc,char** argv){
@@ -635,6 +834,7 @@ int main(int argc,char** argv){
         EntranceRefusesSlopedPosition(upright);
         PhotoCorrectionThroughTheWriter(upright,frames);
         RemakeFromSavedPhotos(upright,frames);
+        RemakePreview(upright,frames);
         std::cout<<"checks="<<checks<<" failures="<<failures<<" seconds="<<Since(started)<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

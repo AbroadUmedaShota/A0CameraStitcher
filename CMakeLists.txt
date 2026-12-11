@@ -2125,6 +2125,18 @@ if(BUILD_TESTING)
     target_link_libraries(a0_seam_blend_threads_tests PRIVATE a0_m2_render a0_m2_seam_blend)
     add_test(NAME m2_seam_blend_threads_contracts COMMAND a0_seam_blend_threads_tests)
     set_tests_properties(m2_seam_blend_threads_contracts PROPERTIES TIMEOUT 600)
+    # The fixed-seam render split into a measurement and the mixing of a rectangle (the result screen's preview): the renders against the
+    # code before the split (a verbatim copy, built with the flags of a0_m2_seam_blend), and the rectangles against the whole raster.
+    add_executable(a0_seam_blend_split_tests tests/seam_blend_split_tests.cpp tests/seam_blend_presplit_reference.cpp)
+    target_include_directories(a0_seam_blend_split_tests PRIVATE src/m2)
+    target_link_libraries(a0_seam_blend_split_tests PRIVATE a0_m2_render a0_m2_seam_blend)
+    if(MSVC)
+        target_compile_options(a0_seam_blend_split_tests PRIVATE /W4 /permissive- /EHsc /fp:precise)
+    else()
+        target_compile_options(a0_seam_blend_split_tests PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+    endif()
+    add_test(NAME m2_seam_blend_split_contracts COMMAND a0_seam_blend_split_tests)
+    set_tests_properties(m2_seam_blend_split_contracts PROPERTIES TIMEOUT 600)
     add_executable(a0_fixed_composite_condition_tests tests/fixed_composite_condition_tests.cpp)
     target_link_libraries(a0_fixed_composite_condition_tests PRIVATE a0_m2_fixed_composite a0_m2_fixed_composite_condition_writer)
     if(MSVC)
@@ -2254,9 +2266,10 @@ if(BUILD_TESTING)
         add_test(NAME still_review_lens_contracts COMMAND a0_still_review_lens_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2" $<TARGET_FILE:A0CameraStitcher.StillReview>)
         set_tests_properties(still_review_lens_contracts PROPERTIES TIMEOUT 3000)
         # The JPEG path of the registered fixed composite (#417 J8): a condition v3 revision and its profile, the capture
-        # registration (estimate, layer 2, level, composite, gate), the v8 report. Full-size synthetic frames, no camera, no window.
+        # registration (estimate, layer 2, level, composite, gate), the v8 report. Full-size synthetic frames, no camera, no window. The
+        # result screen's preview of a remake is held to the raster the remake encodes, which the writer's raster hook gives (test hooks).
         add_executable(a0_still_review_registration_tests tests/still_review_registration_tests.cpp)
-        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
+        target_link_libraries(a0_still_review_registration_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve a0_m2_still_review_test_hooks)
         target_compile_definitions(a0_still_review_registration_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_still_review_registration_tests PRIVATE /W4 /permissive- /EHsc /utf-8)

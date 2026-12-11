@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -371,6 +372,32 @@ inline constexpr unsigned kSeamBlendMaxThreads=256;
     const render::DocumentRenderParameters& parameters,std::uint32_t seam_column,const SeamBlendSettings& settings,const ColorMatch& color,unsigned thread_count);
 [[nodiscard]] bool CanRenderDocumentFixedSeam(const render::BgrImage& a,const render::BgrImage& b,
     const render::DocumentRenderParameters& parameters,std::uint32_t seam_column,const SeamBlendSettings& settings,unsigned thread_count);
+
+// ---- The mapped render in two steps: measure, then draw a part of the raster ----
+// RenderMappedFixedSeam is these two steps on the whole raster: PlanMappedFixedSeam measures everything the mixing reads (the band, the
+// brightness ratio or the colour match with its residuals, the feather) and draws no pixel; ComposeMappedFixedSeamRegion draws the pixels of
+// one rectangle of the output raster from that plan. An output pixel depends only on its own position and on the measured values of its row,
+// so a rectangle drawn here has the bytes of the same rectangle of RenderMappedFixedSeam with the same arguments, for every thread count.
+// A rectangle of the output raster, in output pixels (left and top inclusive).
+struct RasterRect {std::uint32_t left{},top{},width{},height{};};
+struct MappedFixedSeamPlan {
+    struct Measured;                                // the colour and feather plans of the mixing; defined in seam_blend.cpp
+    // What RenderMappedFixedSeam returns but the image: the image is empty, the record's summary is set, and saturation_limited_pixels is 0
+    // (it counts drawn pixels, and the plan draws none).
+    SeamBlendResult result;
+    std::uint32_t width{},height{};                 // the output raster the plan was measured on
+    std::uint32_t camera_a_width{},camera_a_height{},camera_b_width{},camera_b_height{};
+    std::shared_ptr<const Measured> measured;       // empty: not made by PlanMappedFixedSeam
+};
+// The measurement of RenderMappedFixedSeam with the same arguments, the same checks and the same exceptions; no pixel is drawn.
+[[nodiscard]] MappedFixedSeamPlan PlanMappedFixedSeam(const render::BgrImage& a,const render::BgrImage& b,
+    const MappedFixedSeamInput& input,std::uint32_t seam_column,const SeamBlendSettings& settings,const ColorMatch& color,unsigned thread_count);
+// The pixels of `rect` (rect.width x rect.height, BGR) of the render the plan was measured for. a, b and input must be the ones given to
+// PlanMappedFixedSeam (the plan holds no pixel and no mapping); frames or an output of other sizes, a plan not made by PlanMappedFixedSeam, an
+// empty rectangle or one that reaches outside the raster, and a thread_count outside 1..256 throw std::invalid_argument. An output pixel of
+// the rectangle covered by neither camera throws std::invalid_argument, as the whole render does.
+[[nodiscard]] render::BgrImage ComposeMappedFixedSeamRegion(const MappedFixedSeamPlan& plan,const render::BgrImage& a,const render::BgrImage& b,
+    const MappedFixedSeamInput& input,RasterRect rect,unsigned thread_count);
 
 // A composition condition for a vertical seam: the pair mapping with its crop
 // and the seam column, all in the pixels of the image size it was made for.
