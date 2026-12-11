@@ -152,6 +152,10 @@ struct FakeLive {
     // What the stage 3 session told a stage 2 that can hold the frames of the estimate (FakeStage2WithView): the last word and how often.
     bool estimate_frames_held{};
     unsigned estimate_hold_calls{};
+    // What the stage 1 session says (#451): its Live session was not confirmed closed (it then refuses StartLive and StopLive for good),
+    // and a Live start, worker or close is under way.
+    bool stage1_blocked{};
+    bool stage1_working{};
 };
 
 class FakeStage2 final {
@@ -183,8 +187,13 @@ public:
         state.step_cameras = {{"CAM-B", "右の映像"}};
         return state;
     }
+    // The stage 1 session's block and workers (LiveBlocked and LiveWorkersIdle): the session offers readSendsEnded because of them.
+    bool LiveBlocked() const { return live_.stage1_blocked; }
+    bool LiveWorkersIdle() const { return !live_.stage1_working; }
     bool Press(const WpdAgentV2Request& request) {
         if (!live_.capture_transitions) return false;
+        // The stage 1 session that was not confirmed closed refuses StartLive and StopLive.
+        if (live_.stage1_blocked) return false;
         if (request.press == WpdAgentV2Press::StopLive && live_.camera == WpdAgentCameraState::Live) {
             ++live_.stop_count;
             live_.camera = WpdAgentCameraState::Stopping;
@@ -3288,6 +3297,364 @@ void TestProductAfAreaEmptyEntrance(const fs::path& source) {
     Check(!rig.camera_a.turn.Busy() && !rig.camera_b.turn.Busy() && !rig.camera_a.af_record.request && !rig.camera_b.af_record.request &&
         rig.live.start_count == 0 && rig.live.stop_count == 0, "no camera is touched");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Whether the Agent sends nothing more to any camera (the optional operation readSendsEnded, #451). The answer is true only when
+// something refuses StartLive for good and nothing that sends to a camera or writes is running; it never turns back to false; and while
+// it is true every press is refused or reaches no camera.
+// ---------------------------------------------------------------------------------------------------------------------------------
+struct SendsEndedAnswer {
+    bool answered{};      // the Agent answered (it did not refuse the operation)
+    bool ended{};
+    std::string refusal;  // the code of the refusal, when it refused
+};
+
+template<class AnyDispatcher>
+SendsEndedAnswer ReadSendsEnded(AnyDispatcher& dispatcher) {
+    WpdAgentV3Request request;
+    request.request_id = "test-sends-ended";
+    request.operation = WpdAgentV3Operation::ReadSendsEnded;
+    const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)), Expect::ForSendsEnded(request.request_id));
+    Check(received.ok, "the Agent answers readSendsEnded with a valid answer or a valid refusal");
+    SendsEndedAnswer answer;
+    if (!received.response.success) {
+        answer.refusal = received.response.result_code;
+        return answer;
+    }
+    answer.answered = true;
+    answer.ended = std::get<WpdAgentV3SendsEnded>(received.response.payload).ended;
+    return answer;
+}
+
+// The stage 3 session over the fake stage 2, with what the answer depends on in the hands of the test: a capture whose close is not
+// confirmed (and a worker that the test holds), the worker of a recording destination preparation, a focus press, the flow of a
+// calibration, and the stage 1 session's block and workers.
+struct SendsEndedOptions {
+    bool focus{};
+    bool preparation{};
+    bool calibration{};
+};
+
+struct SendsEndedRig {
+    explicit SendsEndedRig(const SendsEndedOptions& options = SendsEndedOptions{})
+        : preparation_offered(options.preparation),
+          boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }} {
+        live.capture_transitions = true;
+        settings_left = KnownSettings();
+        settings_right = settings_left;
+        settings_right[9] = {4, 0};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](FakeStage2&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+                                        WpdAgentStillClock::time_point, std::uint32_t) {
+            frozen = true;
+            WpdAgentStillCaptureJob job;
+            job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl& control) {
+                ++workers;
+                for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{3};
+                     hold_worker.load() && WpdAgentStillClock::now() < end;)
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                control.close_unconfirmed.store(close_unconfirmed);
+                WpdAgentStillCaptureCompletion result;
+                result.result.run_id = run;
+                result.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+                result.result.camera_side = WpdAgentV3CameraSide::Complete;
+                result.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+                result.result.rows = {{"result", "originals saved"}};
+                result.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                    {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+                result.settings = WpdAgentStillSettingsObservation{kRegistration, {settings_left, settings_right}};
+                result.may_restart = true;
+                return result;
+            };
+            job.finish = [this](const WpdAgentStillCaptureCompletion&) { finished = true; };
+            return std::optional{std::move(job)};
+        };
+        boundaries.before_capture_restart = [] {};
+        if (options.focus) {
+            boundaries.focus_busy = [this](FakeStage2&) { return focus_reserved; };
+            boundaries.focus_view = [this](FakeStage2&, const std::string& alias) {
+                WpdAgentV3FocusRow row;
+                row.alias = alias;
+                const std::string why = focus_reserved ? std::string(kProductLiveFocusBusy) : std::string{};
+                row.auto_focus = {Press::AutoFocus, !focus_reserved, why};
+                row.focus_near = {Press::FocusNear, !focus_reserved, why};
+                row.focus_far = {Press::FocusFar, !focus_reserved, why};
+                row.status = focus_reserved ? WpdAgentV3FocusStatus::Running : WpdAgentV3FocusStatus::Idle;
+                return row;
+            };
+            boundaries.reserve_focus = [this](FakeStage2&, const std::string&, Press) {
+                ++reserves;
+                return focus_reserved = true;
+            };
+        }
+        if (options.preparation) {
+            boundaries.prepare_recording_destination = [this](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
+                ++prepare_calls;
+                for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{3};
+                     hold_preparation.load() && WpdAgentStillClock::now() < end;)
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                return RecordingDestinationPreparationPairResult{
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::CloseUnconfirmed},
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory}};
+            };
+        }
+        if (options.calibration) {
+            auto boundary = probe.Boundary();
+            boundary.advancing = [this] { return calibration_advancing; };
+            boundaries.recalibration = std::move(boundary);
+        }
+        session.emplace(boundaries, live);
+        dispatcher.emplace(*session, 1, [] { return true; });
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        const auto approved = WpdAgentCaptureApprovalRecord(kRegistration, settings_left, settings_right);
+        records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved.begin(), approved.end()),
+            WpdAgentStillClock::now() + std::chrono::seconds{5});
+        const auto initial = State(*dispatcher);
+        if (!initial.holds.empty()) {
+            Check(SendPress(*dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, Next()).success,
+                "the operator acknowledges the test root before the cameras are used");
+        }
+    }
+
+    unsigned Next() { return ++sequence; }
+
+    // Ticks until `done` holds (at most two seconds).
+    template<class Done>
+    bool TickUntil(Done&& done) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; WpdAgentStillClock::now() < end;) {
+            if (done()) return true;
+            dispatcher->Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return done();
+    }
+
+    // A pair capture begins while Live runs, and Live is closed (the test lets the fake stage 2 confirm it).
+    void BeginCapture() {
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        Check(SendPress(*dispatcher, Press::CapturePair, 0, Next()).success && frozen, "the capture begins");
+        live.finish_live_close = true;
+    }
+
+    // What reached a camera or began work that sends to one: the starts and stops of Live, the frozen capture, the capture worker, the
+    // preparation worker and the focus reservations.
+    std::array<unsigned, 6> Reached() const {
+        return {live.start_count, live.stop_count, frozen ? 1U : 0U, workers.load(), prepare_calls.load(), reserves};
+    }
+
+    // Every press of the table and the recording destination press. None of them may reach a camera.
+    void SweepPresses() {
+        frozen = false;
+        const auto before = Reached();
+        for (const auto press : {Press::StartLive, Press::StopLive, Press::StepPosition, Press::CapturePair, Press::ReturnToAutomatic,
+                 Press::ReleaseCameraHold, Press::ApproveCaptureSettings, Press::AutoFocus, Press::FocusNear, Press::FocusFar,
+                 Press::AutoAdjust, Press::PrepareRecordingDestination}) {
+            // The recording destination press is asked only of a session that offers it (it is an unknown press to one that does not).
+            if (press == Press::PrepareRecordingDestination && !preparation_offered) continue;
+            const bool needs_camera = press == Press::StepPosition || press == Press::AutoFocus || press == Press::FocusNear ||
+                press == Press::FocusFar;
+            // The two presses that name a serial of the Agent cannot be written without one.
+            const std::uint32_t serial = press == Press::ReleaseCameraHold || press == Press::ApproveCaptureSettings ? 1U : 0U;
+            (void)SendPress(*dispatcher, press, serial, Next(), needs_camera ? "CAM-B" : "CAM-A");
+        }
+        Check(Reached() == before, "no press reaches a camera after the Agent said that it sends nothing more");
+    }
+
+    Sandbox sandbox;
+    FakeLive live;
+    WpdAgentCaptureSettingsValues settings_left, settings_right;
+    RecalibrationProbe probe;
+    bool close_unconfirmed{true};
+    bool preparation_offered{};
+    bool finished{}, frozen{}, focus_reserved{}, calibration_advancing{};
+    std::atomic<bool> hold_worker{false}, hold_preparation{false};
+    std::atomic<unsigned> workers{}, prepare_calls{};
+    unsigned reserves{};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries;
+    std::optional<Session> session;
+    std::optional<Dispatcher> dispatcher;
+    unsigned sequence{100};
+};
+
+// C-1: in the ordinary state nothing refuses StartLive for good, so the Agent has not said that it sends nothing more: at rest, while Live
+// runs, and after a capture whose close was confirmed (nothing runs then either).
+void TestSendsEndedOrdinary() {
+    SendsEndedRig rig;
+    auto& dispatcher = *rig.dispatcher;
+    Check(rig.session->SupportsSendsEnded(), "the session offers readSendsEnded");
+    auto answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a session at rest has not said that it sends nothing more");
+    rig.live.camera = WpdAgentCameraState::Live;
+    rig.live.start_allowed = false;
+    answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a session whose Live runs has not said that it sends nothing more");
+    rig.live.camera = WpdAgentCameraState::Stopped;
+    rig.live.start_allowed = true;
+    rig.close_unconfirmed = false;
+    rig.BeginCapture();
+    Check(rig.TickUntil([&] { return rig.finished; }), "the capture ends");
+    dispatcher.Tick();
+    const auto capture = State(dispatcher).capture;
+    Check(capture.status == WpdAgentV3CaptureStatus::Ended, "the capture ended");
+    answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a capture whose close was confirmed is not an end: StartLive is still allowed");
+    Check(!ReadSendsEnded(dispatcher).ended, "reading changes nothing");
+}
+
+// C-2, C-6, C-7, C-8: a capture whose close was not confirmed. While the capture runs the answer is false; when its work is over it is
+// true, the state of the capture is Ended (the operator app's other condition), every press reaches no camera, and the answer stays true.
+void TestSendsEndedAfterCapture() {
+    SendsEndedRig rig;
+    auto& dispatcher = *rig.dispatcher;
+    rig.close_unconfirmed = true;
+    rig.hold_worker = true;
+    rig.BeginCapture();
+    Check(rig.TickUntil([&] { return rig.workers.load() >= 1U; }), "the capture worker starts after Live is closed");
+    auto answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a capture that runs is not an end, whatever its close will be");
+    rig.hold_worker = false;
+    Check(rig.TickUntil([&] { return rig.finished; }), "the capture ends");
+    dispatcher.Tick();
+    const auto capture = State(dispatcher).capture;
+    Check(capture.status == WpdAgentV3CaptureStatus::Ended && capture.result, "after the latch the state of the capture is Ended with its result");
+    answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && answer.ended, "a close that was not confirmed and no work under way is an end");
+    rig.live.camera = WpdAgentCameraState::Stopped;
+    rig.SweepPresses();
+    Check(SendPress(dispatcher, Press::StartLive, 0, rig.Next()).result_code == "AgentFailure", "StartLive is refused for good");
+    for (int round = 0; round < 3; ++round) {
+        dispatcher.Tick();
+        answer = ReadSendsEnded(dispatcher);
+        Check(answer.answered && answer.ended, "the answer does not turn back to false");
+    }
+    // The read is a read: it is not a press, so it has no press id and no row in the table of presses.
+    Check(State(dispatcher).presses.size() == kWpdAgentV3Presses.size(), "the table of presses is the same");
+    // An Agent that is stopping does not know the operation, as for every other optional part.
+    Check(!dispatcher.Shutdown(), "an unconfirmed close is reported at the end");
+    const auto stopping = ReadSendsEnded(dispatcher);
+    Check(!stopping.answered && stopping.refusal == "UnsupportedOperation", "an Agent that is stopping refuses the operation as unknown");
+}
+
+// C-3: the worker of a recording destination preparation. While it runs the answer is false; when it ended with a close that was not
+// confirmed the answer is true, and the preparation cannot begin again.
+void TestSendsEndedAfterPreparation() {
+    using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+    SendsEndedOptions options;
+    options.preparation = true;
+    SendsEndedRig rig(options);
+    auto& dispatcher = *rig.dispatcher;
+    rig.hold_preparation = true;
+    Check(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()).success && Preparation(dispatcher).status == Status::Running,
+        "the preparation begins");
+    auto answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && !answer.ended, "a preparation that runs is not an end");
+    rig.hold_preparation = false;
+    Check(rig.TickUntil([&] { return Preparation(dispatcher).status == Status::Finished; }), "the preparation ends");
+    answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && answer.ended, "a preparation whose close was not confirmed and that does no more work is an end");
+    const auto reached = rig.Reached();
+    Check(!SendPress(dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()).success && rig.Reached() == reached &&
+        rig.prepare_calls.load() == 1U, "the preparation does not begin again");
+    rig.SweepPresses();
+}
+
+// C-4, C-5, R4: the stage 1 session's block is an end only when nothing is running. Each term of "nothing is running" holds the answer at
+// false while it is on, one at a time, and once the answer is true it does not go back when the term comes on again.
+void TestSendsEndedWaitsForEveryKindOfWork() {
+    struct Term {
+        const char* name;
+        SendsEndedOptions options;
+        std::function<void(SendsEndedRig&, bool)> set;
+    };
+    const std::vector<Term> terms{
+        {"the stage 1 session's workers", {}, [](SendsEndedRig& rig, bool on) { rig.live.stage1_working = on; }},
+        {"a focus press", {.focus = true}, [](SendsEndedRig& rig, bool on) { rig.focus_reserved = on; }},
+        {"the calibration's flow", {.calibration = true}, [](SendsEndedRig& rig, bool on) { rig.calibration_advancing = on; }},
+    };
+    for (const auto& term : terms) {
+        const std::string name = term.name;
+        SendsEndedRig rig(term.options);
+        auto& dispatcher = *rig.dispatcher;
+        Check(!ReadSendsEnded(dispatcher).ended, name + ": without the block the answer is false");
+        rig.live.stage1_blocked = true;
+        term.set(rig, true);
+        dispatcher.Tick();
+        auto answer = ReadSendsEnded(dispatcher);
+        Check(answer.answered && !answer.ended, name + ": the block with this work under way is not an end");
+        term.set(rig, false);
+        dispatcher.Tick();
+        answer = ReadSendsEnded(dispatcher);
+        Check(answer.answered && answer.ended, name + ": the block with no work under way is an end");
+        term.set(rig, true);
+        answer = ReadSendsEnded(dispatcher);
+        Check(answer.answered && answer.ended, name + ": the answer does not turn back to false");
+    }
+}
+
+// C-5, C-6: the stage 1 session's block alone (no capture, no preparation): an end when the workers are idle, and then no press reaches a
+// camera. The paths that could begin work after the answer (the recording destination preparation and the calibration) are refused.
+void TestSendsEndedAfterStageOneBlock() {
+    SendsEndedOptions options;
+    options.focus = true;
+    options.preparation = true;
+    options.calibration = true;
+    {
+        // Without the answer having been given, the calibration still opens: the refusal below is the answer's doing.
+        SendsEndedRig control(options);
+        control.live.stage1_blocked = true;
+        Check(SendRecalibrationPress(*control.dispatcher, WpdAgentV3RecalibrationAction::Open, 0, control.Next()).success &&
+            control.probe.open, "before the answer is given the calibration opens");
+    }
+    SendsEndedRig rig(options);
+    auto& dispatcher = *rig.dispatcher;
+    rig.live.stage1_blocked = true;
+    const auto answer = ReadSendsEnded(dispatcher);
+    Check(answer.answered && answer.ended, "the block of the stage 1 session with its workers idle is an end");
+    rig.SweepPresses();
+    Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()), Code::LiveRunning);
+    Check(rig.prepare_calls.load() == 0U, "the recording destination preparation does not begin");
+    Refused(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::Open, 0, rig.Next()), Code::CaptureRunning);
+    Check(rig.probe.actions.empty() && !rig.probe.open, "no action of the calibration reaches its flow after the answer");
+    Check(rig.live.start_count == 0 && rig.live.stop_count == 0, "Live is neither started nor stopped");
+}
+
+// C-9: the entrance. The dispatcher answers when the session offers the operation, refuses it as unknown when the stage 2 session cannot
+// say (the fake with a view has no LiveBlocked) and with a field, and writes the bytes of the samples of the folder.
+void TestSendsEndedDispatch(const fs::path& source) {
+    const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+    const auto request = CompactJson(ReadAll(fixtures / "sends-ended.request.json"));
+    {
+        SendsEndedRig rig;
+        Check(rig.dispatcher->Handle(request) == CompactJson(ReadAll(fixtures / "sends-ended-false.response.json")),
+            "the answer at rest is the sample of the folder");
+        Check(rig.dispatcher->Handle(CompactJson(ReadAll(fixtures / "sends-ended-extra-field.request.json"))) ==
+            CompactJson(ReadAll(fixtures / "sends-ended-extra-field.response.json")), "a request with a field is refused as the sample says");
+    }
+    {
+        SendsEndedRig rig;
+        rig.live.stage1_blocked = true;
+        Check(rig.dispatcher->Handle(request) == CompactJson(ReadAll(fixtures / "sends-ended-true.response.json")),
+            "the answer of an Agent that sends nothing more is the sample of the folder");
+    }
+    {
+        // A stage 2 session that cannot say whether its Live session is blocked does not offer the operation.
+        using ViewSession = WpdCameraAgentV3Session<FakeStage2WithView>;
+        using ViewDispatcher = WpdCameraAgentV3Dispatcher<ViewSession>;
+        const Sandbox sandbox;
+        FakeLive live;
+        std::optional<LivePlacementView> view;
+        WpdAgentStage3Boundaries<FakeStage2WithView> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        ViewSession session(boundaries, live, view);
+        ViewDispatcher dispatcher(session, 1, [] { return true; });
+        Check(!session.SupportsSendsEnded(), "a session whose stage 2 cannot say does not offer readSendsEnded");
+        Check(dispatcher.Handle(request) == CompactJson(ReadAll(fixtures / "sends-ended-unsupported.response.json")),
+            "the operation is refused as unknown, as the sample says");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3320,6 +3687,12 @@ int main(int argc, char** argv) {
         TestProductAfAreaRefusals(argv[1]);
         TestProductAfAreaHolds(argv[1]);
         TestProductAfAreaEmptyEntrance(argv[1]);
+        TestSendsEndedOrdinary();
+        TestSendsEndedAfterCapture();
+        TestSendsEndedAfterPreparation();
+        TestSendsEndedWaitsForEveryKindOfWork();
+        TestSendsEndedAfterStageOneBlock();
+        TestSendsEndedDispatch(argv[1]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

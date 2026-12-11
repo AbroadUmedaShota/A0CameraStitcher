@@ -169,6 +169,48 @@ if (args is ["--wpd-result-live-hold"])
         return 1;
     }
 }
+if (args is ["--wpd-result-put-away"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultPutAwayAsync);
+        Console.WriteLine("PASS the result that was not output is put away only after a person says so (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the put-away of a result that was not output: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-agent-restart"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunAgentRestartAsync);
+        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the restart of the Agent: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-close-when-sends-ended"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunCloseWhenSendsEndedAsync);
+        Console.WriteLine("PASS the shutdown ends when the Agent says it sends nothing more (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the shutdown when the Agent sends nothing more: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try

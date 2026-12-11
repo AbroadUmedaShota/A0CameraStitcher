@@ -321,3 +321,18 @@
 
 - `liveHeld` の行は、結果が `retake` の選択肢を持ち、Agent が始めるライブを取っておいている間だけ、状態の結果の最後の行に付く。記録した結果には入らない
 - 値は作り物（run は `run-111-1`）
+
+## もうカメラへ何も送らないことの読み取り（任意。#451）
+
+操作 `readSendsEnded` の見本。ライブを止めた時に閉じを確かめられなかった（ライブを始める押下を二度と受け付けない）Agent が、「ほかにカメラへ送る物も無い」と言えるかどうかを、撮影用アプリが読む。答えは `{ "ended": bool }` だけで、真の時だけアプリは Agent を待たずに閉じてよい。読み取りはカメラへ何も送らず、`state`・`hello` の押下の表・断りの符号の表は変えない。`index.json` の `cases` には入れず、別の節 `sendsEnded` に一覧を置く（`cases` の数と固定の表は変えない）。名は `sends-ended` で始める。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。`offered` が偽の事例は、この部品を組み込んでいない Agent、または止まりかけている Agent の答え。
+
+| 見本 | 内容 |
+|---|---|
+| `sends-ended-true` | `ended` が真。閉じを確かめられず、動いている物が無い |
+| `sends-ended-false` | `ended` が偽。普通の状態、または閉じを確かめられなくても何かが動いている |
+| `sends-ended-unsupported` | 組み込んでいない Agent、または止まりかけている Agent の `UnsupportedOperation` |
+| `sends-ended-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `sends-ended-violation-*` | 読み手が違反として退ける答え（欄が多い・`ended` が無い・真偽でない・押下の断りの形） |
+
+- 要求は `sends-ended.request.json` の 1 つだけ。値は作り物
+- 一度真になった答えは偽に戻らない

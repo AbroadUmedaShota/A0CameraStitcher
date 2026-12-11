@@ -101,10 +101,13 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // wpd_camera_agent_v3_result_adjust.hpp and its press `AdjustResult` and the `revision` of a result are here. The operation
 // `resultPreview` (#446: the three crops of the seam drawn again for the hand amount entered on the result screen, shown before the
 // composite is made again) is the last of the table; it has its own part and its own answer in wpd_camera_agent_v3_result_preview.hpp,
-// and it changes no field, no press and no answer of the others.
+// and it changes no field, no press and no answer of the others. The operation `readSendsEnded` (#451: whether the Agent sends nothing
+// more to any camera, so that the operator app may close although StartLive is refused for good) is the last of the table; it takes no
+// field, has no press and no refusal of its own, and its answer is `{"ended": bool}` (WpdAgentV3SendsEnded, below). It changes no field,
+// no press, no answer and no refusal code of the others.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview, ReadSendsEnded };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -302,9 +305,9 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 15> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 16> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
-    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview"};
+    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview", "readSendsEnded"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -325,6 +328,9 @@ inline constexpr std::string_view kWpdAgentV3ResultResultAdjust = "ResultAdjust"
 // The seam crops drawn for the hand amount entered on the result screen (optional, #446): the name of the answer to `resultPreview`,
 // written by wpd_camera_agent_v3_result_preview.hpp. The operation has no press.
 inline constexpr std::string_view kWpdAgentV3ResultResultPreview = "ResultPreview";
+// Whether the Agent sends nothing more to any camera (optional, #451): the name of the answer to `readSendsEnded`, written by
+// BuildWpdAgentV3SendsEndedResponse in this header. The operation has no press.
+inline constexpr std::string_view kWpdAgentV3ResultSendsEnded = "SendsEnded";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -553,6 +559,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     case WpdAgentV3Operation::AfAreaMarks: return kWpdAgentV3ResultAfAreaMarks;
     case WpdAgentV3Operation::ResultAdjust: return kWpdAgentV3ResultResultAdjust;
     case WpdAgentV3Operation::ResultPreview: return kWpdAgentV3ResultResultPreview;
+    case WpdAgentV3Operation::ReadSendsEnded: return kWpdAgentV3ResultSendsEnded;
     }
     return {};
 }
@@ -577,8 +584,9 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) ==
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 8U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 2U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 3U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 2U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ReadSendsEnded) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -977,7 +985,8 @@ struct WpdAgentV3AdjustResultPress {
 // offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
 // `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445). `result_preview` offers the operation
 // `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again). `result_dismiss`
-// offers the press DismissResult (#449); it has no operation.
+// offers the press DismissResult (#449); it has no operation. `sends_ended` offers the operation `readSendsEnded` (#451); it has no press
+// and takes no field.
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
@@ -988,6 +997,7 @@ struct WpdAgentV3OptionalParts {
     bool result_adjust{false};
     bool result_preview{false};
     bool result_dismiss{false};
+    bool sends_ended{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -1327,7 +1337,8 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::AfAreaJoined && !optional_parts.af_area_joined) ||
         (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks) ||
         (*known_operation == WpdAgentV3Operation::ResultAdjust && !optional_parts.result_adjust) ||
-        (*known_operation == WpdAgentV3Operation::ResultPreview && !optional_parts.result_preview)) {
+        (*known_operation == WpdAgentV3Operation::ResultPreview && !optional_parts.result_preview) ||
+        (*known_operation == WpdAgentV3Operation::ReadSendsEnded && !optional_parts.sends_ended)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1353,6 +1364,8 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::AfAreaMarks:
     // The hand adjustment of the result screen (#445) is read without a field as well: the run it speaks of is in its answer.
     case WpdAgentV3Operation::ResultAdjust:
+    // Whether the Agent sends nothing more to a camera (#451) is read without a field too.
+    case WpdAgentV3Operation::ReadSendsEnded:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -2820,6 +2833,7 @@ inline void AppendDismissResultPressFields(std::string& payload, std::string_vie
     case WpdAgentV3Operation::AfAreaJoined:
     case WpdAgentV3Operation::AfAreaMarks:
     case WpdAgentV3Operation::ResultAdjust:
+    case WpdAgentV3Operation::ReadSendsEnded:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -3430,6 +3444,28 @@ inline void RequirePicture(std::uint32_t width, std::uint32_t height, std::span<
     output += ",\"seamColumn\":" + Number(seam_column);
     output += ",\"frameBytes\":" + std::to_string(jpeg.size());
     output += ",\"frameBase64\":" + Quote(EncodeWpdAgentBase64(jpeg)) + "}}";
+    return output;
+}
+
+// ---------------------------------------------------------------------------
+// readSendsEnded (optional, #451)
+// ---------------------------------------------------------------------------
+
+// The answer to `readSendsEnded`. `ended` is true when the Agent will send nothing more to any camera in this process: a latch refuses
+// StartLive for good (a Live, capture, preparation or settings close that was not confirmed) and nothing that sends to a camera is
+// running. The Agent never turns it from true to false again, and every press either is refused or reaches no camera while it is true.
+// The operation changes nothing in the Agent and sends nothing to a camera. The answer has this one field.
+struct WpdAgentV3SendsEnded {
+    bool ended{false};
+};
+
+// The whole response, success true, resultCode "SendsEnded", payload {"ended": true|false}.
+[[nodiscard]] inline std::string BuildWpdAgentV3SendsEndedResponse(std::string_view request_id, const WpdAgentV3SendsEnded& answer) {
+    using namespace wpd_agent_v3_detail;
+    RequireBuild(IsWpdAgentRequestId(request_id));
+    std::string output = ResponsePrefix(request_id, true, kWpdAgentV3ResultSendsEnded);
+    output += answer.ended ? "{\"ended\":true}}" : "{\"ended\":false}}";
+    RequireBuild(output.size() <= kWpdAgentMaxResponseBytes);
     return output;
 }
 

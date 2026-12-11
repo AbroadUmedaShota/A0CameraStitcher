@@ -486,6 +486,10 @@ internal static class WpdCameraAgentLifecycleContracts
         // 10 session not confirmed closed. Each reaches the person as its own fixed sentence, with the code, no path
         // and no restart.
         var sentences = new Dictionary<int, string>();
+
+        // What a person is told to do next. Code 0 of a running Agent is the end of its fixed running time (#451): the person starts it again with the button.
+        static string[] NextStepWords(int code) => code == 0 ? new[] { "起動する" } : new[] { "もう一度始め", "開き直", "入れ直" };
+
         foreach (var code in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 })
         {
             // The Agent ends while it is starting.
@@ -494,6 +498,7 @@ internal static class WpdCameraAgentLifecycleContracts
             var failed = await starting.Lifecycle.EnsureStartedAsync();
             Check.Equal(WpdAgentStartFailure.ExitedDuringStart, failed.Failure);
             Check.True(failed.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
+            Check.False(failed.Message.Contains("決まった時間", StringComparison.Ordinal), "an Agent that ended while it was starting did not reach the end of its running time");
             starting.Messages.Add(failed.Message);
             starting.AssertMessagesAreClean();
             Check.Equal(1, starting.Launcher.Launches.Count);
@@ -505,17 +510,24 @@ internal static class WpdCameraAgentLifecycleContracts
             var ended = running.Lifecycle.Snapshot;
             Check.Equal(WpdAgentLifecyclePhase.Exited, ended.Phase);
             Check.True(ended.Message.Contains($"終了コード {code}", StringComparison.Ordinal), "the code is in the sentence");
-            Check.True((ended.Message.Contains("もう一度始め", StringComparison.Ordinal) || ended.Message.Contains("開き直", StringComparison.Ordinal) || ended.Message.Contains("入れ直", StringComparison.Ordinal)) && ended.Message.Contains("映像の表示は止まりました", StringComparison.Ordinal) && !ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the display is stopped, the camera is not said to be stopped, and a person has to start it again");
+            Check.True(NextStepWords(code).Any(word => ended.Message.Contains(word, StringComparison.Ordinal)) && ended.Message.Contains("映像の表示は止まりました", StringComparison.Ordinal) && !ended.Message.Contains("ライブは止まっています", StringComparison.Ordinal), "the display is stopped, the camera is not said to be stopped, and a person has to start it again");
             // The sentence says "ended" once: what happened, why, what became of the display, what to do.
             Check.Equal(1, System.Text.RegularExpressions.Regex.Count(ended.Message, "終了しました"));
             var displayAt = ended.Message.IndexOf("映像の表示は止まりました", StringComparison.Ordinal);
             var codeAt = ended.Message.IndexOf($"終了コード {code}", StringComparison.Ordinal);
             Check.True(codeAt >= 0 && codeAt < displayAt, "the cause comes before what became of the display");
             Check.True(
-                ended.Message.IndexOf("もう一度始め", displayAt, StringComparison.Ordinal) > displayAt ||
-                ended.Message.IndexOf("開き直", displayAt, StringComparison.Ordinal) > displayAt ||
-                ended.Message.IndexOf("入れ直", displayAt, StringComparison.Ordinal) > displayAt,
+                NextStepWords(code).Any(word => ended.Message.IndexOf(word, displayAt, StringComparison.Ordinal) > displayAt),
                 "what to do next comes last");
+            if (code == 0)
+            {
+                // The end of the running time is said as that, and does not ask the person to report it (#451). The length of the time is not in the sentence.
+                Check.True(ended.Message.Contains("決まった時間", StringComparison.Ordinal) && ended.Message.Contains("[カメラ用のプログラムを起動する]", StringComparison.Ordinal),
+                    "code 0 says the fixed running time ended and names the button");
+                Check.False(ended.Message.Contains("連絡してください", StringComparison.Ordinal), "code 0 does not ask the person to report it");
+                Check.False(ended.Message.Contains("時間です", StringComparison.Ordinal) || System.Text.RegularExpressions.Regex.IsMatch(ended.Message, "[0-9０-９]+ ?時間"),
+                    "code 0 does not write the length of the running time");
+            }
             running.AssertMessagesAreClean();
             Check.Equal(1, running.Launcher.Launches.Count);
 
@@ -533,7 +545,11 @@ internal static class WpdCameraAgentLifecycleContracts
         Check.True(sentences[4].Contains("部品", StringComparison.Ordinal) && !sentences[4].Contains("ほかのカメラ用アプリ", StringComparison.Ordinal), "code 4 names the module inside the program");
         // Code 10 means the stop was not confirmed: no sentence for it says the camera stopped.
         Check.True(sentences[10].Contains("確かめられない", StringComparison.Ordinal) && !sentences[10].Contains("止まりました", StringComparison.Ordinal), "code 10 does not claim a stop");
-        Check.True(sentences[0].StartsWith("終了コード", StringComparison.Ordinal), "an ordinary code has the plain sentence");
+        Check.True(sentences[1].StartsWith("終了コード", StringComparison.Ordinal), "an ordinary code has the plain sentence");
+        Check.True(
+            !sentences[0].StartsWith("終了コード", StringComparison.Ordinal) && sentences[0].Contains("決まった時間", StringComparison.Ordinal) &&
+            !sentences[0].Contains("連絡", StringComparison.Ordinal),
+            "code 0 has its own sentence, which is the end of the running time and not a fault to report");
         Check.True(
             sentences.Values.All(sentence => sentence.IndexOfAny(['\\', '/']) < 0 && !sentence.Contains("自動で", StringComparison.Ordinal)),
             "no sentence has a path or promises a restart");

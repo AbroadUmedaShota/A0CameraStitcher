@@ -239,6 +239,18 @@ public:
         std::lock_guard lock(shared_->mutex);
         return RunningLocked();
     }
+    // The Live session was not confirmed closed, so no StartLive or StopLive press is allowed again in this process. Read only.
+    bool LiveBlocked() const {
+        std::lock_guard lock(shared_->mutex);
+        return shared_->block;
+    }
+    // No Live worker, starter or close is under way, so the Live session sends nothing more to a camera: no start is in flight, the
+    // host is not ending, and a run that is present has joined all of its workers. Read only; sends nothing.
+    bool LiveWorkersIdle() const {
+        std::lock_guard lock(shared_->mutex);
+        const auto& s=*shared_;
+        return !s.starting && !s.abandoned && !s.closing && (!s.run || s.finished);
+    }
     // Calls `visit(index, camera)` for each camera of a session that runs and was not asked to stop, with the session's mutex held (the
     // camera's members are read under the camera's own mutex by the visitor). Opens nothing and sends nothing. False when no session runs.
     template<class Visit>

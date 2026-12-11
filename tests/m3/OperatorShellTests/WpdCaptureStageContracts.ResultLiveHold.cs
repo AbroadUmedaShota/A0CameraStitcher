@@ -90,6 +90,8 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-result-live-hold-");
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
         stage.SetScreenAllowsActions(true);
+        // These tests are about what the retake sends; a person who is asked about an unoutput result says yes.
+        stage.Confirm = _ => true;
         return (stage, root);
     }
 
@@ -99,6 +101,7 @@ internal static partial class WpdCaptureStageContracts
     {
         var client = new DismissFake();
         var (stage, root, clock, first) = AdjustStage(client);
+        stage.Confirm = _ => true;
         try
         {
             var runId = first.Capture.Result!.RunId;
@@ -185,6 +188,7 @@ internal static partial class WpdCaptureStageContracts
     {
         var client = new AdjustFake();
         var (stage, root, _, first) = AdjustStage(client);
+        stage.Confirm = _ => true;
         try
         {
             await stage.ApplyStateAsync(first);
@@ -247,6 +251,7 @@ internal static partial class WpdCaptureStageContracts
         var client = new DismissFake();
         client.Dismiss.Failure = new IOException("The pipe closed.");
         var (stage, root, clock, first) = AdjustStage(client);
+        stage.Confirm = _ => true;
         try
         {
             await stage.ApplyStateAsync(first);
@@ -278,6 +283,7 @@ internal static partial class WpdCaptureStageContracts
     {
         var client = new DismissFake();
         var (stage, root, clock, first) = AdjustStage(client);
+        stage.Confirm = _ => true;
         try
         {
             var shown = first.Capture.Result!;
@@ -317,6 +323,7 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-result-live-hold-flow-");
         var client = new CalibratingDismissFake();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.Confirm = _ => true;
         try
         {
             const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;
@@ -387,6 +394,7 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-result-live-hold-mat-");
         var client = new CalibratingDismissFake();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.Confirm = _ => true;
         try
         {
             const WpdV3RecalibrationAction Open = WpdV3RecalibrationAction.Open;

@@ -63,6 +63,7 @@ public:
             parts.result_adjust = !stopping && ResultAdjustEnabled();
             parts.result_preview = !stopping && ResultPreviewEnabled();
             parts.result_dismiss = !stopping && ResultDismissEnabled();
+            parts.sends_ended = !stopping && SendsEndedEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -295,6 +296,20 @@ private:
         return false;
     }
 
+    // Whether the Agent sends nothing more to any camera (optional, #451): offered only by a session that has it and says so; otherwise
+    // readSendsEnded is refused with UnsupportedOperation, as by an Agent built without it. Reading it sends nothing to a camera.
+    static constexpr bool kSessionSupportsSendsEnded = requires(Session& session) {
+        { session.SupportsSendsEnded() } -> std::same_as<bool>;
+        { session.CameraSendsEnded() } -> std::same_as<bool>;
+    };
+
+    bool SendsEndedEnabled() {
+        if constexpr (kSessionSupportsSendsEnded) {
+            return session_.SupportsSendsEnded();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -415,6 +430,13 @@ private:
                 if (ResultPreviewEnabled()) {
                     return BuildWpdAgentV3ResultPreviewResponse(request.request_id,
                         session_.ResultPreviewAnswer(request.preview_slot, request.preview_serial));
+                }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::ReadSendsEnded:
+            if constexpr (kSessionSupportsSendsEnded) {
+                if (SendsEndedEnabled()) {
+                    return BuildWpdAgentV3SendsEndedResponse(request.request_id, WpdAgentV3SendsEnded{session_.CameraSendsEnded()});
                 }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);

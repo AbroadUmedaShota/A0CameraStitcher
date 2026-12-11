@@ -435,6 +435,11 @@ public partial class MainWindow : Window
         {
             return;
         }
+        // A result that was not output is put away only after a person says so (#451). Going back leaves everything as it was.
+        if (_viewModel.WpdCaptureStage is { } captureStage && !captureStage.ConfirmCloseWithResult())
+        {
+            return;
+        }
         _shutdownStarted = true;
         // Issue #239: the order of this close attempt lives in HardwareDualWindowCloseSequence so
         // that the tests run the same code. This handler only supplies the window's own actions.

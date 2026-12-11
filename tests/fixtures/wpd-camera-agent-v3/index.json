@@ -4142,5 +4142,94 @@
         "note": "a result on the screen while the Agent holds the live: the cameras are stopped, StartLive is allowed, and the last row of the result is the liveHeld row"
       }
     ]
+  },
+  "sendsEnded": {
+    "note": "the optional operation readSendsEnded (#451): whether the Agent sends nothing more to any camera in this process, so that the operator app may close although StartLive is refused for good. It takes no field, has no press and no refusal code of its own, and its answer is the one field ended. ended is true only when a close that was not confirmed (a capture's, the settings screen's, a recording destination preparation's, or the Live session's) refuses StartLive for good AND nothing that sends to a camera or writes is running (no capture, no preparation worker, no settings read or write, no remake of the composite, no focus press, no calibration shot or flow that computes, writes or composes, no Live start, worker or close). Once true it never turns back to false in the same Agent process, and every press is refused or reaches no camera. state, the press table of hello and the refusal codes are not changed by it: an Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation). The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A sample whose id has violation in it is an answer that the reader must refuse.",
+    "operation": "readSendsEnded",
+    "resultCode": "SendsEnded",
+    "cases": [
+      {
+        "id": "sends-ended-true",
+        "operation": "readSendsEnded",
+        "kind": "accept",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-true.response.json",
+        "resultCode": "SendsEnded",
+        "ended": true,
+        "note": "a close was not confirmed and nothing is running: the Agent sends nothing more to a camera, and the app may close"
+      },
+      {
+        "id": "sends-ended-false",
+        "operation": "readSendsEnded",
+        "kind": "accept",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-false.response.json",
+        "resultCode": "SendsEnded",
+        "ended": false,
+        "note": "the ordinary answer (no close is unconfirmed), or a close is unconfirmed but something still runs (a settings write, a preparation worker, a calibration write): the app does not close"
+      },
+      {
+        "id": "sends-ended-unsupported",
+        "operation": "readSendsEnded",
+        "kind": "refuse",
+        "offered": false,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the read, or one that is stopping, does not know the operation: the app closes as before"
+      },
+      {
+        "id": "sends-ended-extra-field",
+        "operation": "readSendsEnded",
+        "kind": "refuse",
+        "offered": true,
+        "request": "sends-ended-extra-field.request.json",
+        "response": "sends-ended-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a camera selector is refused"
+      },
+      {
+        "id": "sends-ended-violation-extra-field",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-extra-field.response.json",
+        "resultCode": "SendsEnded",
+        "note": "a field next to ended (the state is not told here)"
+      },
+      {
+        "id": "sends-ended-violation-missing-field",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-missing-field.response.json",
+        "resultCode": "SendsEnded",
+        "note": "the one field is missing"
+      },
+      {
+        "id": "sends-ended-violation-not-boolean",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-not-boolean.response.json",
+        "resultCode": "SendsEnded",
+        "note": "ended is a string, not a boolean"
+      },
+      {
+        "id": "sends-ended-violation-press-refusal",
+        "operation": "readSendsEnded",
+        "kind": "violation",
+        "offered": true,
+        "request": "sends-ended.request.json",
+        "response": "sends-ended-violation-press-refusal.response.json",
+        "resultCode": "UnknownPress",
+        "note": "the operation has no press, so the refusal of a press is not one of its refusals"
+      }
+    ]
   }
 }

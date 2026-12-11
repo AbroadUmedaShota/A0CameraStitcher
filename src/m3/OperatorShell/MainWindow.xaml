@@ -2853,6 +2853,21 @@
                                                                     </Expander>
                                                                 </StackPanel>
                                                             </StackPanel>
+                                                            <!-- The camera program ended or could not be started (#451): the lifecycle's own sentence and, only
+                                                                 where it can start another one, the button for it. -->
+                                                            <Border x:Name="WpdCaptureStage_AgentEndedBand" Margin="0,6,0,0" Padding="8"
+                                                                    BorderBrush="{StaticResource CautionBrush}" BorderThickness="1"
+                                                                    Visibility="{Binding ShowAgentEnded, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                <StackPanel>
+                                                                    <TextBlock x:Name="WpdCaptureStage_AgentEndedText" Text="{Binding AgentEndedText}" TextWrapping="Wrap"
+                                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                                               AutomationProperties.LiveSetting="Assertive" controls:LiveRegion.Announce="True" />
+                                                                    <Button x:Name="WpdCaptureStage_RestartAgent" Content="{Binding RestartAgentLabel}"
+                                                                            Command="{Binding RestartAgentCommand}" Margin="0,6,0,0"
+                                                                            Visibility="{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                            AutomationProperties.AutomationId="WpdRestartAgent" />
+                                                                </StackPanel>
+                                                            </Border>
                                                             <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                                        Foreground="{StaticResource TextPrimaryBrush}"
                                                                        AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />

@@ -333,6 +333,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
         return Expectation::ForResultAdjust(request.request_id);
     case Operation::ResultPreview:
         return Expectation::ForResultPreview(request.request_id);
+    case Operation::ReadSendsEnded:
+        return Expectation::ForSendsEnded(request.request_id);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -380,6 +382,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* preview = std::get_if<WpdAgentV3ResultPreview>(&response.payload)) {
         return BuildWpdAgentV3ResultPreviewResponse(response.request_id, *preview);
+    }
+    if (const auto* sends_ended = std::get_if<WpdAgentV3SendsEnded>(&response.payload)) {
+        return BuildWpdAgentV3SendsEndedResponse(response.request_id, *sends_ended);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -3767,7 +3772,7 @@ void CheckAfAreaMarksOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::AfAreaMarks) == "afAreaMarks" && WpdAgentV3OperationFromName("afAreaMarks") == Operation::AfAreaMarks &&
         WpdAgentV3SuccessCode(Operation::AfAreaMarks) == "AfAreaMarks" && kWpdAgentV3ResultAfAreaMarks == "AfAreaMarks" &&
         !WpdAgentV3OperationFromName("AfAreaMarks") && !WpdAgentV3OperationFromName("afareamarks"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
+    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
         static_cast<std::size_t>(Operation::AfAreaMarks) == static_cast<std::size_t>(Operation::AfAreaJoined) + 1U,
         "the new operation follows afAreaJoined and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4772,7 +4777,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultAdjust) == "resultAdjust" && WpdAgentV3OperationFromName("resultAdjust") == Operation::ResultAdjust &&
         WpdAgentV3SuccessCode(Operation::ResultAdjust) == "ResultAdjust" && kWpdAgentV3ResultResultAdjust == "ResultAdjust" &&
         !WpdAgentV3OperationFromName("ResultAdjust") && !WpdAgentV3OperationFromName("AdjustResult"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
+    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
         static_cast<std::size_t>(Operation::ResultAdjust) == static_cast<std::size_t>(Operation::AfAreaMarks) + 1U,
         "the new operation follows afAreaMarks and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
@@ -5835,7 +5840,7 @@ void CheckResultPreviewOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultPreview) == "resultPreview" && WpdAgentV3OperationFromName("resultPreview") == Operation::ResultPreview &&
         WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" && kWpdAgentV3ResultResultPreview == "ResultPreview" &&
         !WpdAgentV3OperationFromName("ResultPreview") && !WpdAgentV3OperationFromName("resultpreview"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 15U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames.back() == "resultPreview" &&
+    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames.back() == "readSendsEnded" &&
         static_cast<std::size_t>(Operation::ResultPreview) == static_cast<std::size_t>(Operation::ResultAdjust) + 1U,
         "the new operation follows resultAdjust and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -6311,6 +6316,240 @@ void CheckResultPreviewSentences() {
     Check(result_adjust_text::StepsDroppedText(refused, 3U).starts_with(result_adjust_text::StepRefusedText(refused)), "the sentence of the refused step comes first");
 }
 
+// ---------------------------------------------------------------------------
+// Whether the Agent sends nothing more to any camera (optional, #451): the operation `readSendsEnded` and its answer
+// ---------------------------------------------------------------------------
+
+constexpr WpdAgentV3OptionalParts kSendsEndedParts{.sends_ended = true};
+
+void CheckSendsEndedOperation(const std::vector<std::string>& aliases) {
+    // The names. The operation is the last of the table, outside the fixed tables: no press, and the eleven presses and the seventeen codes stay.
+    Check(WpdAgentV3OperationName(Operation::ReadSendsEnded) == "readSendsEnded" &&
+        WpdAgentV3OperationFromName("readSendsEnded") == Operation::ReadSendsEnded &&
+        WpdAgentV3SuccessCode(Operation::ReadSendsEnded) == "SendsEnded" && kWpdAgentV3ResultSendsEnded == "SendsEnded" &&
+        !WpdAgentV3OperationFromName("ReadSendsEnded") && !WpdAgentV3OperationFromName("readsendsended") &&
+        !WpdAgentV3OperationFromName("sendsEnded"), "the names of the operation and of its answer");
+    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[15] == "readSendsEnded" &&
+        kWpdAgentV3OperationNames.back() == "readSendsEnded" &&
+        static_cast<std::size_t>(Operation::ReadSendsEnded) == static_cast<std::size_t>(Operation::ResultPreview) + 1U,
+        "the new operation follows resultPreview and the others keep their numbers");
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
+        "the read is outside the fixed tables");
+    for (std::size_t index = 0; index + 1U < kWpdAgentV3OperationNames.size(); ++index) {
+        Check(WpdAgentV3SuccessCode(static_cast<Operation>(index)) != WpdAgentV3SuccessCode(Operation::ReadSendsEnded),
+            "the answer has a name of its own", kWpdAgentV3OperationNames[index]);
+    }
+
+    // The operation takes no field and is opened by its own part only.
+    const std::string id = "wd-8701";
+    const auto request = RecalOperationRequest("readSendsEnded", "{}", id);
+    const auto read = ParseWpdAgentV3Request(request, aliases, false, false, false, kSendsEndedParts);
+    Check(read.ok && read.request.operation == Operation::ReadSendsEnded && read.request.request_id == id &&
+        BuildWpdAgentV3Request(read.request) == request, "the operation is read and round trips to the same bytes");
+    const auto none = ParseWpdAgentV3Request(request, aliases);
+    Check(!none.ok && none.rejection == Rejection::UnsupportedOperation && none.request_id == id,
+        "an Agent without the read does not know the operation");
+    Check(!ParseWpdAgentV3Request(request, aliases, true, true, true).ok, "the three flags do not open the operation");
+    for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
+             WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true},
+             WpdAgentV3OptionalParts{.af_area_marks = true}, WpdAgentV3OptionalParts{.result_adjust = true},
+             WpdAgentV3OptionalParts{.result_preview = true}, WpdAgentV3OptionalParts{.result_dismiss = true}}) {
+        const auto wrong = ParseWpdAgentV3Request(request, aliases, true, true, true, other);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "another part does not open the operation");
+    }
+    // The part opens nothing else: not the operations of the other parts, and none of their presses.
+    for (const std::string_view other : {"afArea", "afAreaJoined", "afAreaMarks", "calibration", "oneCameraCapture", "resultAdjust",
+             "resultPreview"}) {
+        const auto wrong = ParseWpdAgentV3Request(RecalOperationRequest(other, "{}", id), aliases, false, false, false, kSendsEndedParts);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "the part does not open another operation", other);
+    }
+    const std::string press_id = PressId(92);
+    for (const auto& [name, fields] : {std::pair<std::string_view, std::string>{"MoveAfArea", AfFields()},
+             std::pair<std::string_view, std::string>{"MoveAfAreaJoined", JoinedFields()},
+             std::pair<std::string_view, std::string>{"FocusAfterJoinedMove", std::string()}}) {
+        const auto wrong = ParseWpdAgentV3Request(RecalPressRequest(name, press_id, fields), aliases, false, false, false, kSendsEndedParts);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnknownPress, "the part opens no press", name);
+    }
+    // The other operations are read as before when the part is offered.
+    Check(ParseWpdAgentV3Request(RecalOperationRequest("state", "{}", id), aliases, false, false, false, kSendsEndedParts).ok,
+        "the part changes no other operation");
+    const auto selector = ParseWpdAgentV3Request(RecalOperationRequest("readSendsEnded", "{\"cameraAlias\":\"CAM-A\"}", id), aliases,
+        false, false, false, kSendsEndedParts);
+    Check(!selector.ok && selector.rejection == Rejection::UnexpectedField, "a camera selector is refused");
+    const auto flag = ParseWpdAgentV3Request(RecalOperationRequest("readSendsEnded", "{\"ended\":true}", id), aliases, false, false, false,
+        kSendsEndedParts);
+    Check(!flag.ok && flag.rejection == Rejection::UnexpectedField, "a field that is the answer's is refused");
+
+    // The writer of the request refuses a request id of the wrong shape.
+    WpdAgentV3Request built;
+    built.request_id = "bad id";
+    built.operation = Operation::ReadSendsEnded;
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a request id of the wrong shape is not written");
+}
+
+void CheckSendsEndedAnswer() {
+    const std::string id = "wd-8701";
+    const auto expectation = Expectation::ForSendsEnded(id);
+
+    // Both values are written, read and written back to the same bytes, and nothing else is in the payload.
+    for (const bool ended : {true, false}) {
+        const auto bytes = BuildWpdAgentV3SendsEndedResponse(id, WpdAgentV3SendsEnded{ended});
+        const auto read = ParseWpdAgentV3Response(bytes, expectation);
+        Check(read.ok && read.response.success && read.response.result_code == "SendsEnded", "a sendsEnded answer is read", read.violation);
+        if (read.ok) {
+            const auto* payload = std::get_if<WpdAgentV3SendsEnded>(&read.response.payload);
+            Check(payload != nullptr && payload->ended == ended, "the answer is read as it was written");
+            Check(Rewrite(read.response, expectation, {}) == bytes, "a sendsEnded answer round trips to the same bytes");
+        }
+        Check(bytes.find(ended ? "\"payload\":{\"ended\":true}}" : "\"payload\":{\"ended\":false}}") != std::string::npos,
+            "the answer carries the one field and nothing else");
+        Check(!ParseWpdAgentV3Response(bytes, Expectation::ForSeamView(id)).ok &&
+            !ParseWpdAgentV3Response(bytes, Expectation::ForResultPreview(id)).ok &&
+            !ParseWpdAgentV3Response(bytes, Expectation::ForCompositeFrame(id)).ok, "the answer is not the answer of another operation");
+        Check(!ParseWpdAgentV3Response(bytes, Expectation::ForSendsEnded("wd-8702")).ok, "an answer for another request id is refused");
+    }
+    Check(!ParseWpdAgentV3Response(BuildWpdAgentV3ResultPreviewResponse(id, WpdAgentV3ResultPreview{}), expectation).ok,
+        "the answer of another operation is not the answer of this one");
+    Check(CalThrows([] { static_cast<void>(BuildWpdAgentV3SendsEndedResponse("bad id", WpdAgentV3SendsEnded{true})); }),
+        "a request id of the wrong shape is not written");
+
+    // The reader does not trust the writer: breaks written by hand are violations, one by one.
+    const auto bytes = BuildWpdAgentV3SendsEndedResponse(id, WpdAgentV3SendsEnded{true});
+    const std::vector<std::pair<std::string, std::string>> by_hand{
+        {"an unknown field next to ended", AfBreak(bytes, "\"ended\"", "\"extra\":1,\"ended\"")},
+        {"a state field next to ended", AfBreak(bytes, "\"ended\":true", "\"ended\":true,\"state\":\"ended\"")},
+        {"the field missing", AfBreak(bytes, "\"ended\":true", "")},
+        {"another name", AfBreak(bytes, "\"ended\"", "\"Ended\"")},
+        {"a string", AfBreak(bytes, "\"ended\":true", "\"ended\":\"true\"")},
+        {"a number", AfBreak(bytes, "\"ended\":true", "\"ended\":1")},
+        {"null", AfBreak(bytes, "\"ended\":true", "\"ended\":null")},
+        {"a list", AfBreak(bytes, "\"ended\":true", "\"ended\":[true]")},
+        {"an object", AfBreak(bytes, "\"ended\":true", "\"ended\":{\"ended\":true}")},
+        {"a payload that is a list", AfBreak(bytes, "{\"ended\":true}", "[true]")},
+        {"a result code of another operation", AfBreak(bytes, "\"SendsEnded\"", "\"AfAreaMarks\"")},
+    };
+    for (const auto& [name, text] : by_hand) {
+        Check(!ParseWpdAgentV3Response(text, expectation).ok, "the reader refuses", name);
+    }
+
+    // A refusal of the operation: the codes of the form of a request, UnsupportedOperation and AgentFailure. The operation has no press
+    // and no camera, so a refusal of a press, of a camera or of another operation is not its own.
+    for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure}) {
+        const auto refusal = ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation);
+        Check(refusal.ok && !refusal.response.success && refusal.response.result_code == WpdAgentV3RejectionCode(code),
+            "a refusal of the form of the request is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownPress, Rejection::InvalidPressId, Rejection::PressAlreadySeen, Rejection::PressIdTableFull,
+             Rejection::UnknownCameraAlias, Rejection::LiveViewFrameUnavailable, Rejection::CompositeFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation).ok, "a refusal of another operation is refused",
+            WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : WpdAgentV3PressCodesOf(Press::MoveAfAreaJoined)) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3PressNotAllowed(id, Press::MoveAfAreaJoined, code), expectation).ok,
+            "a refusal of a press is refused", "PressNotAllowed");
+    }
+}
+
+// The samples of the section `sendsEnded` of the index (#451): the names against the codec's, then every sample read and written back the
+// way the Agent and the client do. They are not among the cases, so that the counts and the fixed tables of v3 stay as they were.
+void CheckSendsEndedSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("sendsEnded").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::ReadSendsEnded) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::ReadSendsEnded), "sendsEnded index names");
+
+    // The fixed tables and the counts of the cases are the ones before, and hello does not name the read.
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("sends-ended", 0) != 0U, "the sendsEnded samples are not among the cases", item.object.at("id").string);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("SendsEnded") == std::string::npos && hello.find("sendsEnded") == std::string::npos, "hello does not name the read");
+
+    // Every sends-ended file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        for (const char* key : {"request", "response"}) {
+            const auto& name = item.object.at(key).string;
+            listed.insert(name);
+            Check(fs::exists(fixtures / name), "a listed file is there", name);
+        }
+    }
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("sends-ended")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the sends-ended files of the folder are the files of the section", std::to_string(listed.size()) + " listed, " +
+        std::to_string(in_folder.size()) + " in the folder");
+
+    std::set<std::string> ids;
+    std::set<bool> ended_values;
+    std::set<std::string> refused_results;
+    std::size_t answers = 0, refusals = 0, violations = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "sendsEnded sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const WpdAgentV3OptionalParts parts{.sends_ended = fields.at("offered").boolean};
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            const std::string result_code = fields.at("resultCode").string;
+            Check(fields.at("operation").string == "readSendsEnded", id, "the sample is of the operation");
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            Check((kind == "violation") == (id.find("violation") != std::string::npos), id, "the id says violation exactly for a violation");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, parts);
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it.
+                Check(kind == "refuse", id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto received = ParseWpdAgentV3Response(answer, Expectation::ForSendsEnded(parsed.request_id));
+                Check(received.ok && !received.response.success && received.response.result_code == result_code, id,
+                    "the refusal is read: " + received.violation);
+                ++refusals;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            Check(kind == "accept" || kind == "violation", id, "a refused request is refused by its form");
+            Check(parsed.request.operation == Operation::ReadSendsEnded, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            if (kind == "violation") {
+                Check(!received.ok, id, "the reader refuses the answer");
+                ++violations;
+                continue;
+            }
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            ++answers;
+            Check(received.response.success && received.response.result_code == result_code, id, "response code");
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            const auto* payload = std::get_if<WpdAgentV3SendsEnded>(&received.response.payload);
+            Check(payload != nullptr && payload->ended == fields.at("ended").boolean, id, "the answer says what the sample says");
+            if (payload != nullptr) ended_values.insert(payload->ended);
+            Check(!ParseWpdAgentV3Response(answer, Expectation::ForSeamView(parsed.request.request_id)).ok &&
+                !ParseWpdAgentV3Response(answer, Expectation::ForResultPreview(parsed.request.request_id)).ok, id,
+                "the answer is not the answer of another operation");
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(answers == 2U && refusals == 2U && violations == 4U, "sendsEnded sample counts",
+        std::to_string(answers) + "/" + std::to_string(refusals) + "/" + std::to_string(violations));
+    Check(ended_values == std::set<bool>{true, false}, "the answer is true in one sample and false in another");
+    for (const char* needed : {"UnexpectedField", "UnsupportedOperation"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "usage: protocol_v3_tests <v3 fixtures> <v2 fixtures>\n";
@@ -6359,6 +6598,9 @@ int main(int argc, char** argv) {
         CheckResultPreviewAnswer(fixtures, aliases);
         CheckResultPreviewSamples(index, fixtures, aliases);
         CheckResultPreviewSentences();
+        CheckSendsEndedOperation(aliases);
+        CheckSendsEndedAnswer();
+        CheckSendsEndedSamples(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

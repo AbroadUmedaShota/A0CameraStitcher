@@ -34,6 +34,26 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         Cancel = "戻る",
     };
 
+    // The sentences of #451 (the result that was not output, and the Agent that ended). Each is kept in this one place so that it can be
+    // changed on one line. The Agent knows nothing of whether the screen output a result or whether its own process ended, so these are
+    // the screen's own words, as the sentences above are.
+    internal static readonly WpdV3Confirm RetakeConfirmation = new()
+    {
+        Text = "この結果はまだ出力していません。撮り直すと、この結果はもう表示できません。",
+        Accept = "撮り直す",
+        Cancel = "戻る",
+    };
+
+    internal static readonly WpdV3Confirm CloseConfirmation = new()
+    {
+        Text = "この結果はまだ出力していません。アプリを閉じると、この結果はもう表示できません。",
+        Accept = "閉じる",
+        Cancel = "戻る",
+    };
+
+    // The short reason that stands where the wait sentence stood when the Agent's process has ended. The band carries the long sentence.
+    internal const string AgentEndedReason = "カメラ用のプログラムが終了しています";
+
     private IWpdCameraAgentClientV3? _client;
     private readonly WpdCameraAgentLifecycleV3? _host;
     private readonly WpdLiveStageOptions _options;
@@ -60,6 +80,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
     private readonly AsyncRelayCommand _retake;
+    private readonly AsyncRelayCommand _restartAgent;
     private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
     private readonly RelayCommand _openSettings;
@@ -162,11 +183,27 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // True once the output button wrote this result's file into the chosen folder. It goes with the result (ClearResult and a new
     // verified review), so the same result is not written twice and a new one is.
     private bool _exportedToFolder;
+
+    // True once the export button wrote this version of the result to a file the person chose. Like the mark above it goes with the
+    // result and is put back when a new version is taken or the result is put away.
+    private bool _exportedByDialog;
+
+    // The version (its run and its number) for which a person has answered that the window may be closed while it is not output. Asked
+    // again for another version, not for the same one when the window did not close and the close is tried again.
+    private (string RunId, int Revision)? _closeConfirmedVersion;
     private ImageSource? _resultImage;
     private WpdSeamReviewViewModel? _seamReview;
     private bool? _supportsSeamView;
     private IReadOnlyList<WpdV3Row> _resultHoldRows = [];
     private string? _dismissedRunId;
+
+    // The Agent that made the result on the screen (the generation of the lifecycle): a result of an Agent that has ended is kept for the
+    // output, and is put away on the screen alone, with nothing sent to the Agent that is running now.
+    private long _resultGeneration;
+
+    // True from the time the Agent's process was found ended (or could not be started) until a connection to a running one is made again.
+    private bool _agentEnded;
+    private string _agentEndedText = string.Empty;
     private bool _screenAllowsActions;
     private bool _showSettings;
     private bool _busy;
@@ -239,7 +276,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             direction => ParseDirection(direction) is not null && CanAdjustStep);
         _adjustReset = new AsyncRelayCommand(AdjustResetAsync, () => CanAdjustReset);
         _adjustRemake = new AsyncRelayCommand(AdjustRemakeAsync, () => CanAdjustRemake);
-        _retake = new AsyncRelayCommand(RetakeAsync, () => !_busy && !_stepPump && CanRetake && !IsAdjustRemaking && !ShownVersionBehind);
+        _retake = new AsyncRelayCommand(RetakeAsync, () => RetakeAllowed);
+        _restartAgent = new AsyncRelayCommand(RestartAgentAsync, () => CanRestartAgent);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
         _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration && CanOpenCalibrationPage);
         _openSettings = new RelayCommand(() => SetSettings(true),
@@ -532,7 +570,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (_oneCameraAnswer.Buttons.FirstOrDefault(button => button.Alias == alias) is not { } entry)
             return (false, string.Empty);
         if (_state is null || _sentAgainst is not null || CaptureUnderWay)
-            return (false, WaitingForState);
+            return (false, WaitingOrEnded);
         if (!entry.CaptureAllowed)
             return (false, entry.CaptureReason);
         var pressable = !CalibrationHoldsCaptureControls && ReadyForAgentPress && _client is IWpdOneCameraClient;
@@ -1190,6 +1228,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _resultImage = image;
         _verifiedReview = review;
         _exportedToFolder = false;
+        _exportedByDialog = false;
         _rejectedVersion = null;
         _notice = string.Empty;
         _adjustReadWanted = true;
@@ -1224,10 +1263,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (IsPerCameraView)
                 return WpdCompositeStageText.StepOffPerCameraView;
             if (_state is not { } state || !ReadyForAgentPress || _waitingForCapture)
-                return WaitingForState;
+                return WaitingOrEnded;
             var press = state.Presses.FirstOrDefault(row => row.Press == WpdV3Press.AutoAdjust);
             if (press is null)
-                return WaitingForState;
+                return WaitingOrEnded;
             if (!press.Allowed)
                 return press.Reason;
             return _liveFrame is null ? UpdatingDisplay : string.Empty;
@@ -1345,7 +1384,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (!ShowRecordingDestinationPreparation || !_screenAllowsActions)
                 return string.Empty;
             if (_state is not { } state || _recordingDestinationPreparation is not { } preparation)
-                return WaitingForState;
+                return WaitingOrEnded;
             if (RecordingDestinationPreparationActive)
                 return PreparingRecordingDestination;
             if (preparation.Status == WpdV3RecordingDestinationPreparationStatus.Finished)
@@ -1379,7 +1418,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         get
         {
             if (_state is not { } state || _sentAgainst is not null || _waitingForCapture)
-                return WaitingForState;
+                return WaitingOrEnded;
             if (!state.Capture.Allowed.Allowed)
                 return state.Capture.Allowed.Reason;
             if (IsPerCameraView)
@@ -1431,25 +1470,161 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private bool CanStep => CanMoveDisplayedPosition && AgentAllows(WpdV3Press.StepPosition) &&
         MovableCameras.Any(camera => camera.Alias == MovableAlias) && StepSizes.Any(option => option.Size == StepSize);
 
+    // ---- the Agent that ended (#451) ----
+    // The screen reads the end of the Agent's process in the loop that reads its state, says why in a band (the lifecycle's sentence) and, when
+    // the lifecycle can start another one, offers the person a button for it. Nothing starts the Agent again by itself, and starting it
+    // sends no press: the new Agent is closed, and Live View is started only by the person's own press on the live button.
+
+    /// <summary>The Agent's process ended, or could not be started. The band is shown then.</summary>
+    public bool ShowAgentEnded => _agentEnded && !_closing && !_closed;
+
+    /// <summary>The lifecycle's sentence for how the Agent ended (the cause and what to do), as the lifecycle made it.</summary>
+    public string AgentEndedText => _agentEndedText;
+
+    /// <summary>The button that starts the Agent again. Shown only where the lifecycle can: the Agent ended or its start failed.</summary>
+    public bool ShowRestartAgent => CanRestartAgent;
+
+    public string RestartAgentLabel => WpdLiveStageText.RestartAgentButton;
+
+    public ICommand RestartAgentCommand => _restartAgent;
+
+    // Not while an earlier child is not confirmed stopped (Blocked), not after the window began to close or the Agent was not trusted any
+    // more (the screen then asks to close and open the app), and not while a press is being sent.
+    private bool CanRestartAgent => _agentEnded && !_trustLost && !_closing && !_closed && !_busy &&
+        _host is { Snapshot.Phase: WpdAgentLifecyclePhase.Exited or WpdAgentLifecyclePhase.StartFailed };
+
+    private string WaitingOrEnded => _agentEnded ? AgentEndedReason : WaitingForState;
+
+    // Remembers that the Agent's process is gone, with the lifecycle's own sentence for it. Not while the window closes, and not after the
+    // Agent was distrusted (the screen has its own sentence for that and the lifecycle was told to close).
+    private void ObserveAgentEnd()
+    {
+        if (_closing || _closed || _trustLost)
+            return;
+        var message = _host?.Snapshot.Message ?? string.Empty;
+        var text = message.Length > 0 ? message : WpdAgentLifecycleText.MessageFor(WpdAgentLifecyclePhase.Exited, null);
+        if (_agentEnded && _agentEndedText == text)
+            return;
+        _agentEnded = true;
+        _agentEndedText = text;
+        NotifyControls();
+    }
+
+    // What the screen holds of the connection that ended is let go, so that nothing an old Agent said is used against the new one. The result
+    // on the screen stays (it can still be output), and so do the marks that belong to it and not to the connection. What the old Agent did
+    // not have is asked of the new one again.
+    private void ForgetConnection()
+    {
+        _pollLifetime?.Cancel();
+        _pollLifetime?.Dispose();
+        _pollLifetime = null;
+        _focusRun?.Cancel();
+        _focusRun = null;
+        _focusLines = [];
+        _client = null;
+        _state = null;
+        _sentAgainst = null;
+        _lastConfirmedCapture = null;
+        _lastStateCommunicationIssue = null;
+        _failedReads = 0;
+        _waitingForCapture = false;
+        _resultSpansFlow = false;
+        _showSettings = false;
+        ClearLiveImages();
+        _afAnswer = null;
+        _oneCameraAnswer = null;
+        _recordingDestinationPreparation = null;
+        _recordingDestinationPreparationRequested = false;
+        _waitingForRecordingDestinationPreparation = false;
+        _settingsPanel.Reset();
+        _calibrationPage.Reset();
+        SetAdjustAnswer(null);
+        _adjustReadWanted = true;
+        _adjustExpanded = false;
+        _stepClicks.Clear();
+        _stepClicksOf = null;
+        ClearSeamReview();
+        _supportsRecordingDestinationPreparation = null;
+        _supportsAfArea = null;
+        _supportsAfAreaMarks = null;
+        _supportsAfAreaJoined = null;
+        _supportsOneCamera = null;
+        _supportsResultAdjust = null;
+        _supportsResultPreview = null;
+        _supportsResultDismiss = null;
+        _supportsSeamView = null;
+    }
+
+    private async Task RestartAgentAsync()
+    {
+        if (!CanRestartAgent)
+            return;
+        _busy = true;
+        NotifyControls();
+        try
+        {
+            // The old connection is let go while the lock is held, so that a read of it does not run beside the new one.
+            await _agentIo.WaitAsync(_lifetime.Token).ConfigureAwait(true);
+            try
+            {
+                if (_closing || _closed)
+                    return;
+                ForgetConnection();
+            }
+            finally
+            {
+                _agentIo.Release();
+            }
+
+            await ConnectAsync(_lifetime.Token).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
+        {
+            // A start that fails in a way nobody foresaw must neither leave the button stuck nor reach the window.
+            _agentEnded = true;
+            _agentEndedText = WpdLiveStageText.AlertStartFailed;
+        }
+        finally
+        {
+            _busy = false;
+            NotifyControls();
+        }
+    }
+
     internal async Task InitializeAsync(CancellationToken token)
     {
         if (_host is null || _closed || _closing || _client is not null)
             return;
-        var start = await _host.EnsureStartedAsync(token).ConfigureAwait(true);
+        await ConnectAsync(token).ConfigureAwait(true);
+    }
+
+    // Starts the Agent when none runs (or takes the one that runs), reads its state once and starts the one loop that reads it again. Used
+    // by the first connection and by the person's restart of an Agent that ended. It sends no press: nothing here starts Live View.
+    // False when no running Agent was reached; the band then says why (the lifecycle's own sentence for the start that failed).
+    private async Task<bool> ConnectAsync(CancellationToken token)
+    {
+        var start = await _host!.EnsureStartedAsync(token).ConfigureAwait(true);
         if (start.Client is not { } connected)
         {
-            _notice = start.Message;
+            _agentEnded = true;
+            // A start that leaves an earlier child not confirmed stopped is told by the lifecycle's own sentence for that phase.
+            var snapshot = _host.Snapshot;
+            _agentEndedText = snapshot.Phase == WpdAgentLifecyclePhase.Blocked && snapshot.Message.Length > 0 ? snapshot.Message : start.Message;
             NotifyControls();
-            return;
+            return false;
         }
         _client = connected;
         _generation = _host.Snapshot.Generation;
+        // Cleared before the first read, so that an Agent found ended again by that read is not hidden by this.
+        _agentEnded = false;
+        _agentEndedText = string.Empty;
         await PollOnceAsync(token).ConfigureAwait(true);
         if (_options.RunPollLoop && !_trustLost && !_closed && !_closing)
         {
             _pollLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _ = PollLoopAsync(_pollLifetime.Token);
         }
+        return true;
     }
 
     internal async Task PollOnceAsync(CancellationToken token = default)
@@ -1463,6 +1638,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (!CurrentAgentIsRunning() || _closing)
             {
                 _lastStateCommunicationIssue = "agent unavailable";
+                ObserveAgentEnd();
                 await ApplyStateAsync(null).ConfigureAwait(true);
                 return;
             }
@@ -1543,6 +1719,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (!CurrentAgentIsRunning() || _closing)
             {
                 _lastStateCommunicationIssue = "agent unavailable";
+                ObserveAgentEnd();
                 state = null;
             }
             checkpoint = "apply state";
@@ -1777,7 +1954,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         try
         {
-            while (!_trustLost && !_closing && CurrentAgentIsRunning())
+            while (!token.IsCancellationRequested && !_trustLost && !_closing && CurrentAgentIsRunning())
             {
                 var interval = _state?.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed) == true ||
                     _settingsPanel.Busy || _calibrationPage.IsFlowOpen
@@ -1785,8 +1962,14 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 await _delay(interval, token).ConfigureAwait(true);
                 await PollOnceAsync(token).ConfigureAwait(true);
             }
+            // A loop that was let go (the stage closes, or the Agent was started again) leaves the screen to the one that replaced it.
+            if (token.IsCancellationRequested)
+                return;
             if (!_closing && !_trustLost)
+            {
+                ObserveAgentEnd();
                 await ApplyStateAsync(null).ConfigureAwait(true);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -1887,6 +2070,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             _waitingForCapture = false;
             _result = ended;
+            _resultGeneration = _generation;
             _resultHoldRows = _state!.Holds.SelectMany(hold => hold.ResultRows).ToArray();
             _notice = string.Empty;
             ClearSeamReview();
@@ -1948,6 +2132,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _resultImage = TryDecode(review.CompositeJpeg);
             _verifiedReview = _resultImage is null ? null : review;
             _exportedToFolder = false;
+            _exportedByDialog = false;
             _notice = _verifiedReview is null ? ReviewUnavailable : string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -2204,18 +2389,58 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
+    // While the Agent makes the composite again, or the screen has not taken the version it made, a retake would put away the result
+    // that its answer is about.
+    private bool RetakeAllowed => !_busy && !_stepPump && CanRetake && !IsAdjustRemaking && !ShownVersionBehind;
+
+    /// <summary>
+    /// The result on the screen can be output (its choices offer it) and has not been: neither the output button nor the export button
+    /// wrote this version. Putting such a result away, by the retake or by closing the window, is asked once (#451).
+    /// </summary>
+    internal bool HasUnoutputResult => _result is not null && ShowOutput && !_exportedToFolder && !_exportedByDialog;
+
+    /// <summary>
+    /// Asked by the window when it is closed. True when the window may go on closing: the result on the screen was output, there is none, or
+    /// a person answered that it may be closed (once for a version: a close that did not finish and is tried again does not ask again).
+    /// False when nothing is to be closed, because the person chose to go back or there is no screen that asks.
+    /// </summary>
+    internal bool ConfirmCloseWithResult()
+    {
+        if (!HasUnoutputResult)
+            return true;
+        var asked = ShownKey;
+        if (asked is not null && asked == _closeConfirmedVersion)
+            return true;
+        if (Confirm?.Invoke(CloseConfirmation) != true)
+            return false;
+        _closeConfirmedVersion = asked;
+        return true;
+    }
+
     private async Task RetakeAsync()
     {
-        // While the Agent makes the composite again, or the screen has not taken the version it made, a retake would put away the result
-        // that its answer is about.
-        if (_busy || _stepPump || !CanRetake || IsAdjustRemaking || ShownVersionBehind || _result is not { } shown)
+        if (!RetakeAllowed || _result is not { } shown)
             return;
+        // A result that was not output is put away only after a person says so. Without the screen that asks, nothing is put away. The
+        // asking window is modal and the state is read meanwhile, so what was checked above is checked again, for the same version of the
+        // same result; when it is not the same any more nothing is put away and nothing is sent.
+        if (HasUnoutputResult)
+        {
+            var asked = ShownKey;
+            if (Confirm?.Invoke(RetakeConfirmation) != true)
+                return;
+            if (!RetakeAllowed || _result is null || ShownKey != asked)
+                return;
+        }
         // The result is put away here, before anything is awaited: the screen does not wait for the Agent. Then the Agent is told once.
         // It alone decides whether Live View starts; the screen does not choose by the kind of the result.
         var runId = shown.RunId;
+        // A result that an Agent that has ended made (or one that an earlier Agent made, when another has been started since) is put away
+        // on the screen alone: the Agent that runs now never held it, and the one start that was kept for it went with that Agent.
+        var madeByRunningAgent = !_agentEnded && _resultGeneration == _generation;
         ClearResult();
         NotifyControls();
-        if (_supportsResultDismiss == false || _client is not IWpdResultDismissClient)
+        if (!madeByRunningAgent || _supportsResultDismiss == false || _client is not IWpdResultDismissClient)
             return;
         var press = new WpdV3DismissResultPress { RunId = runId };
         await SendAsync(async (client, token) =>
@@ -2237,6 +2462,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _result = null;
         _verifiedReview = null;
         _exportedToFolder = false;
+        _exportedByDialog = false;
         _resultImage = null;
         _oneCameraImage = null;
         ClearSeamReview();
@@ -2412,11 +2638,18 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (!CanExport || _verifiedReview is not { } displayed || ChooseExportFile?.Invoke() is not { } destination ||
             !CanExport || !ReferenceEquals(_verifiedReview, displayed))
             return;
-        await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
+        var written = await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
             "書き出しました", SaveUnavailable).ConfigureAwait(true);
+        // The mark goes with the version that was written, not with one the screen may have taken since.
+        if (written && ReferenceEquals(_verifiedReview, displayed))
+        {
+            _exportedByDialog = true;
+            NotifyControls();
+        }
     }
 
-    private async Task SaveAsync(Func<CancellationToken, Task> save, string success, string failure)
+    // True when the file was written.
+    private async Task<bool> SaveAsync(Func<CancellationToken, Task> save, string success, string failure)
     {
         _busy = true;
         NotifyControls();
@@ -2424,10 +2657,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             await save(_lifetime.Token).ConfigureAwait(true);
             _notice = success;
+            return true;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             _notice = failure;
+            return false;
         }
         finally
         {
@@ -2533,6 +2768,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _joinedMove.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();
+        _restartAgent.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
         _export.NotifyCanExecuteChanged();

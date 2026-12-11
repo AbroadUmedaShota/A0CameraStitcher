@@ -179,6 +179,13 @@ internal sealed class WpdAgentTalkV3(
                     (state.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed) ||
                      await WaitsAtCalibrationResultAsync(client, token).ConfigureAwait(false)))
                     return true;
+                // The live start may never be offered again (a hold the Agent keeps until the app is closed). The Agent then says whether it
+                // will send nothing more to any camera; only that answer, with no capture open and every camera stopped or failed, lets the
+                // shutdown end. The process is not ended by force.
+                if (state.Capture.Status is WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended &&
+                    state.Cameras.All(camera => camera.State is WpdCameraState.Stopped or WpdCameraState.Failed) &&
+                    await AgentSaysSendsEndedAsync(client, token).ConfigureAwait(false))
+                    return true;
                 if (lastStopAccepted && stopsSent < maxStops &&
                     state.Presses.Any(press => press.Press == WpdV3Press.StopLive && press.Allowed))
                 {
@@ -202,6 +209,24 @@ internal sealed class WpdAgentTalkV3(
         client is IWpdCalibrationClient calibration &&
         client is not ICalibrationPart { Calibration: CalibrationAnswerMemory { SaidUnsupported: true } } &&
         await calibration.ReadCalibrationAsync(token).ConfigureAwait(false) is { Value.Phase: WpdV3CalibrationPhase.Result };
+
+    // The Agent's own answer to whether it will send nothing more to any camera (#451). Only an Agent that has the part and is still trusted
+    // is asked, the read is not a press, and an Agent that has said it does not have the part, at any time since it was connected, is not
+    // asked in the shutdown at all: its wire stays as it was before the part. A read that fails is not an answer, and the shutdown goes on
+    // as it did before.
+    private static async Task<bool> AgentSaysSendsEndedAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (client.IsDistrusted || client is not IWpdSendsEndedClient sendsEnded || client is PressTrackingClient { SendsEndedSaidUnsupported: true })
+            return false;
+        try
+        {
+            return await sendsEnded.ReadSendsEndedAsync(token).ConfigureAwait(false) is { Value.Ended: true };
+        }
+        catch (Exception exception) when (IsReadFailure(exception))
+        {
+            return false;
+        }
+    }
 
     // Passes the calibration part through and remembers one thing: that the Agent refused the read as unsupported. The press is passed
     // through untouched (the twin that holds this counts it).
@@ -240,15 +265,21 @@ internal sealed class WpdAgentTalkV3(
         exception is IOException or TimeoutException or HardwareProtocolViolationException or InvalidOperationException;
 
     // Every shape also carries the AF area move (#351, #426), the AF frame move of both cameras from the joined picture (#442), the capture
-    // of one camera (#351), the hand adjustment of the result (#445), its preview (#446) and its put-away (#449), each as one part held here and not as
+    // of one camera (#351), the hand adjustment of the result (#445), its preview (#446), its put-away (#449) and the read of whether the Agent
+    // sends nothing more (#451), each as one part held here and not as
     // further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
     // UnsupportedOperation without sending anything, which is what an Agent built without it answers. The press goes through the
     // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
         : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-            IWpdResultPreviewClient, IWpdResultDismissClient
+            IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
     {
+        private volatile bool _sendsEndedSaidUnsupported;
+
+        /// <summary>True once the Agent answered the read of whether it sends nothing more as unsupported, or has no such part.</summary>
+        public bool SendsEndedSaidUnsupported => _sendsEndedSaidUnsupported;
+
         public IReadOnlyList<string> RegisteredAliases => inner.RegisteredAliases;
         public WpdV3HelloResult? AcceptedHello => inner.AcceptedHello;
         public bool IsDistrusted => inner.IsDistrusted;
@@ -376,6 +407,26 @@ internal sealed class WpdAgentTalkV3(
                     ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
                     Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
                 }));
+
+        // A read and not a press (#451): it is passed through without the tracking, and it is never counted as a press. An Agent that has
+        // no such part, or that refuses the read as unsupported, is remembered so that the shutdown does not ask it again.
+        public async Task<WpdV3Reply<WpdV3SendsEnded>> ReadSendsEndedAsync(CancellationToken cancellationToken = default)
+        {
+            if (inner is not IWpdSendsEndedClient sendsEnded)
+            {
+                _sendsEndedSaidUnsupported = true;
+                return WpdV3Reply<WpdV3SendsEnded>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                });
+            }
+
+            var reply = await sendsEnded.ReadSendsEndedAsync(cancellationToken).ConfigureAwait(false);
+            if (reply.Value is null && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _sendsEndedSaidUnsupported = true;
+            return reply;
+        }
 
         protected async Task<WpdV3Reply<WpdV3PressResult>> SendAsync(WpdV3Press press, Func<Task<WpdV3Reply<WpdV3PressResult>>> send)
         {

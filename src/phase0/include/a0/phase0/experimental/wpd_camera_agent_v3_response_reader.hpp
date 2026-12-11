@@ -54,7 +54,7 @@ struct WpdAgentV3Response {
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
                  WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks,
-                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview>
+                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview, WpdAgentV3SendsEnded>
         payload;
 };
 
@@ -172,6 +172,12 @@ struct WpdAgentV3ResponseExpectation {
     // answers UnsupportedOperation, which is read as a refusal.
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForResultPreview(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ResultPreview, std::move(request_id));
+    }
+
+    // Whether the Agent sends nothing more to any camera, of an Agent that offers it (#451). It needs nothing of the request: the
+    // registered cameras are not in it. An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForSendsEnded(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ReadSendsEnded, std::move(request_id));
     }
 
     // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
@@ -1416,6 +1422,22 @@ namespace wpd_agent_v3_detail {
     return IsAfAreaJoinedRefusal(refusal, false);
 }
 
+// The refusals an answer to readSendsEnded may carry (#451): the common ones. The operation names no camera and has no press, and it has no
+// field, so a field that is added is among them.
+[[nodiscard]] constexpr bool IsSendsEndedRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return IsAfAreaJoinedRefusal(refusal, false);
+}
+
+// The reader of the answer to readSendsEnded: the one documented field, of its type.
+[[nodiscard]] inline const char* ReadSendsEndedState(const JsonValue& payload, WpdAgentV3SendsEnded& out) {
+    out = WpdAgentV3SendsEnded{};
+    if (!HasExactKeys(payload, {"ended"})) return "the sends-ended fields are not the documented fields";
+    const JsonValue* ended = Member(payload, "ended", JsonKind::boolean);
+    if (ended == nullptr) return "the ended field has the wrong type";
+    out.ended = ended->boolean;
+    return nullptr;
+}
+
 // The refusals an answer to oneCameraCapture or to a CaptureOne press may carry: the same set as the AF area has, for the same
 // reasons. The operation has no camera, so UnknownCameraAlias can only be the press's own.
 [[nodiscard]] constexpr bool IsOneCameraRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
@@ -2080,6 +2102,9 @@ namespace wpd_agent_v3_detail {
         if (expectation.operation == WpdAgentV3Operation::ResultPreview && !IsResultPreviewRefusal(*rejection)) {
             return violation("the refusal code is not a code of the result preview");
         }
+        if (expectation.operation == WpdAgentV3Operation::ReadSendsEnded && !IsSendsEndedRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the sends-ended read");
+        }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
             !IsOneCameraRefusal(*rejection, one_camera_press)) {
@@ -2126,7 +2151,7 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
               WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks,
-              WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview}) {
+              WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview, WpdAgentV3Operation::ReadSendsEnded}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -2307,6 +2332,12 @@ namespace wpd_agent_v3_detail {
         if (const char* reason = ReadResultPreviewState(*payload, preview)) return violation(reason);
         if (const char* reason = CheckWpdAgentV3ResultPreview(preview)) return violation(reason);
         response.payload = std::move(preview);
+        break;
+    }
+    case WpdAgentV3Operation::ReadSendsEnded: {
+        WpdAgentV3SendsEnded sends_ended;
+        if (const char* reason = ReadSendsEndedState(*payload, sends_ended)) return violation(reason);
+        response.payload = sends_ended;
         break;
     }
     }

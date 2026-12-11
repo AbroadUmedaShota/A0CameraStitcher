@@ -90,6 +90,9 @@ internal static partial class WpdCaptureStageContracts
         var stage = new WpdCaptureStageViewModel(client, root.FullName, decoder ?? PictureOf,
             new WpdLiveStageOptions { RunPollLoop = false, UtcNow = () => clock.Now });
         stage.SetScreenAllowsActions(true);
+        // The result of these tests is not output when it is put away, by the retake or by closing the window, so the screen asks once (#451).
+        // The person answers yes; what the asking itself checks is in the contracts of putting a result away.
+        stage.Confirm = _ => true;
         var first = WriteEvidence(root.FullName, State("state-capture-composite-warning"), out _);
         return (stage, root, clock, first);
     }

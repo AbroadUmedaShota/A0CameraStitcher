@@ -201,6 +201,8 @@ internal static partial class WpdCaptureStageContracts
         var template = SeamAnswer("seam-view-available");
         var picture = SeamPicture(template.Width, template.Height);
         var stage = new WpdCaptureStageViewModel(client, root.FullName, _ => picture);
+        // The results below are not output when the retake puts them away, so the screen asks once (#451); the person answers yes.
+        stage.Confirm = _ => true;
         try
         {
             client.AcceptHello();
@@ -225,6 +227,7 @@ internal static partial class WpdCaptureStageContracts
         root = Directory.CreateTempSubdirectory("a0-wpd-seam-review-");
         client = new FakeClient();
         stage = new WpdCaptureStageViewModel(client, root.FullName, _ => picture);
+        stage.Confirm = _ => true;
         try
         {
             client.AcceptHello();

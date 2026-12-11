@@ -819,6 +819,36 @@ public:
     // stopped while a result is on the screen. It has no operation of its own and no answer but PressAccepted.
     bool SupportsResultDismiss() const noexcept { return CaptureConnected() && boundaries_.hold_live_for_result; }
 
+    // The optional operation readSendsEnded (#451): on when the stage 2 session can say whether the Live session was not confirmed closed and
+    // whether a Live start, worker or close is under way (LiveBlocked and LiveWorkersIdle). A stage 2 session without them does not offer it,
+    // and an Agent built on one refuses the operation as one it does not know.
+    static constexpr bool kStage2ReportsSends = requires(Stage2Session& stage) {
+        stage.LiveBlocked();
+        stage.LiveWorkersIdle();
+    };
+    bool SupportsSendsEnded() const noexcept { return kStage2ReportsSends; }
+
+    // Whether the Agent sends nothing more to any camera in this process (#451). True only when both hold:
+    //   1. Something refuses StartLive for good: a capture, preparation or settings close that was not confirmed, or the stage 1 session's
+    //      block. None of them is ever cleared in this process.
+    //   2. Nothing that sends to a camera or writes is running: no capture (a calibration shot included), no recording destination
+    //      preparation (its worker or its unconfirmed close), no settings read or write, no remake of the composite, no focus press, no
+    //      calibration shot waiting to be taken or flow that computes, writes or composes, and no Live start, worker or close of stage 1.
+    // The answer is kept once it is true (sends_ended_) and the paths that could begin new work are closed from then on (see its uses), so
+    // that it never turns back to false. Reads only: it opens nothing and sends nothing to a camera. The read of the mat tilt, the preview
+    // of the result and the check of a hand step are not in the list: they decode saved photos or read frames and never send to a camera.
+    bool CameraSendsEnded() {
+        if (!SupportsSendsEnded()) return false;
+        if (sends_ended_) return true;
+        const bool latched = capture_close_unconfirmed_ || settings_close_unconfirmed_ || preparation_close_unconfirmed_ || Stage1LiveBlocked();
+        if (!latched) return false;
+        const bool nothing_running = !capture_ && !preparation_worker_.valid() && !SettingsBusy() && !RemakeRunning() && !FocusBusy() &&
+            !CalibrationWorking() && Stage1WorkersIdle();
+        if (!nothing_running) return false;
+        sends_ended_ = true;
+        return true;
+    }
+
     // The answer to resultAdjust for the result that State shows: whether its composite can be adjusted by hand and made again from the saved
     // photos, what was entered, how the last check or remake went, and which buttons can be pressed. Reads no file and no camera.
     WpdAgentV3ResultAdjust ResultAdjust() {
@@ -1543,6 +1573,22 @@ private:
     // A capture or the settings screen left a camera whose close was not confirmed: Live does not start again.
     bool LiveRestartBlocked() const { return capture_close_unconfirmed_ || settings_close_unconfirmed_; }
 
+    // The stage 1 session was not confirmed closed (its block): it refuses StartLive and StopLive for good. A stage 2 session that cannot say
+    // (a test double without LiveBlocked) has no such block.
+    bool Stage1LiveBlocked() {
+        if constexpr (kStage2ReportsSends) return stage2_.LiveBlocked();
+        else return false;
+    }
+    // No Live start, worker or close of stage 1 is under way. A stage 2 session that cannot say has none.
+    bool Stage1WorkersIdle() {
+        if constexpr (kStage2ReportsSends) return stage2_.LiveWorkersIdle();
+        else return true;
+    }
+    // A focus press reserved or running owns a camera.
+    bool FocusBusy() { return FocusConnected() && boundaries_.focus_busy(stage2_); }
+    // A calibration shot waits to be taken, or the flow waits for the drawing or for its worker (it computes, writes or composes).
+    bool CalibrationWorking() { return calibration_shot_.has_value() || (CalibrationConnected() && boundaries_.recalibration.advancing()); }
+
     void ClearSettingsView() {
         if (boundaries_.settings_write.supported()) boundaries_.settings_write.clear_view();
     }
@@ -1565,6 +1611,8 @@ private:
         if (!SupportsCameraSettings()) throw std::runtime_error("camera settings are unavailable");
         // A recording destination preparation owns both cameras (or could not close them): the settings screen is not used meanwhile.
         if (PreparationBlocksControls()) return Code::LiveRunning;
+        // The Agent has said that it sends nothing more to a camera (readSendsEnded): the settings screen does not open a camera again.
+        if (sends_ended_) return Code::CaptureRunning;
         // A remake of the result's composite (#445): the settings screen waits for it.
         if (RemakeRunning()) return Code::CaptureRunning;
         // An open calibration refuses the settings screen with captureRunning. Only the code goes on the pipe: no field carries the
@@ -1700,6 +1748,8 @@ private:
     std::optional<Code> PressRecalibration(const WpdAgentV3Request& request) {
         if (!CalibrationConnected()) throw std::runtime_error("the calibration is unavailable");
         if (PreparationBlocksControls()) return Code::CaptureRunning;
+        // The Agent has said that it sends nothing more to a camera (readSendsEnded): no flow of the calibration begins or goes on from here.
+        if (sends_ended_) return Code::CaptureRunning;
         if (capture_ && !IsCalibrationCapture(capture_->purpose)) return Code::CaptureRunning;
         // A remake of the result's composite (#445): every action of the calibration waits for it.
         if (RemakeRunning()) return Code::CaptureRunning;
@@ -1845,7 +1895,9 @@ private:
         if (capture_ || RemakeRunning()) return Code::CaptureRunning;
         // An open calibration refuses the preparation, which holds both cameras (R0 §3.3).
         if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return refusal->code;
-        if (capture_close_unconfirmed_ || !SessionsClosed(state)) return Code::LiveRunning;
+        // A close that was not confirmed (a capture's, the settings screen's or the stage 1 session's) leaves a camera that is not opened
+        // again; the recording destination preparation opens both.
+        if (LiveRestartBlocked() || Stage1LiveBlocked() || sends_ended_ || !SessionsClosed(state)) return Code::LiveRunning;
         // A focus operation still owns a camera of the Live view: the preparation waits for it like for the Live view.
         if (FocusConnected() && boundaries_.focus_busy(stage2_)) return Code::LiveRunning;
         if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"} || digest.empty()) return Code::HoldRecordUnreadable;
@@ -2238,6 +2290,8 @@ private:
     // False when Live was not started. Never throws.
     bool RestartLiveAfterCapture() {
         try {
+            // A close that was not confirmed refuses StartLive for good, and the Agent that said it sends nothing more keeps its word.
+            if (LiveRestartBlocked() || Stage1LiveBlocked() || sends_ended_) return false;
             const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
             if (!current.holds_readable || !current.holds.empty()) return false;
             boundaries_.before_capture_restart();
@@ -2415,7 +2469,9 @@ private:
     // remake runs. Every one of them is captureRunning, the one code of the press for it. A check of a step that runs does not refuse a step
     // (it waits, #446); it refuses a reset and a remake (PressAdjustResult).
     std::optional<Code> AdjustBlocked() {
-        if (PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) || SettingsBusy())
+        // sends_ended_: the Agent has said that it sends nothing more to a camera (readSendsEnded), so no remake begins from here.
+        if (sends_ended_ || PreparationBlocksControls() || capture_ || CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other) ||
+            SettingsBusy())
             return Code::CaptureRunning;
         if (remake_) return Code::CaptureRunning;
         return std::nullopt;
@@ -2990,6 +3046,10 @@ private:
     // The session is stopping (set by RequestStop); the settings screen stops its worker and offers nothing.
     bool settings_stopping_{};
     bool settings_close_unconfirmed_{};
+    // CameraSendsEnded was true once (#451). Kept, so that the answer never turns back to false, and read by the paths that could begin
+    // work that sends to a camera or writes (a calibration, a remake, the settings screen, the recording destination preparation and the
+    // restart of Live), which refuse from then on.
+    bool sends_ended_{};
     // The longest write (120 s), the watchdog's limit (12 s) and the close budget.
     static constexpr std::chrono::milliseconds kSettingsWriteCloseWait{std::chrono::seconds{120} + std::chrono::seconds{12} + kWpdAgentStillCloseBudget};
     WpdAgentStillClock::time_point preparation_deadline_;

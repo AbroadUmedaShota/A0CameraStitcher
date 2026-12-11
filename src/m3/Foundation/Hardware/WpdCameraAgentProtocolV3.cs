@@ -141,6 +141,12 @@ public static partial class WpdCameraAgentProtocolV3
         /// built without it refuses with <c>UnsupportedOperation</c>, and the app then shows the saved crops only.
         /// </summary>
         public const string ResultPreview = "resultPreview";
+
+        /// <summary>
+        /// Optional (#451): whether the Agent will send nothing more to any camera. It takes no field and has no press. An Agent built
+        /// without it refuses with <c>UnsupportedOperation</c>, and the app then closes only as it did before the operation existed.
+        /// </summary>
+        public const string SendsEnded = "readSendsEnded";
     }
 
     public static class PressNames
@@ -254,6 +260,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string AfAreaMarks = "AfAreaMarks";
         public const string ResultAdjust = "ResultAdjust";
         public const string ResultPreview = "ResultPreview";
+        public const string SendsEnded = "SendsEnded";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>

@@ -414,6 +414,9 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-focus-window-");
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf,
             new WpdLiveStageOptions { RunPollLoop = false, UtcNow = clock.Read });
+        // A result that was not output is put away by the retake or by closing the window only after the screen asks once (#451). It is
+        // set before the window, which would otherwise take the asking dialog; the person answers yes.
+        stage.Confirm = _ => true;
         var window = new MainWindow(root.FullName, stage)
         {
             Left = -10000,

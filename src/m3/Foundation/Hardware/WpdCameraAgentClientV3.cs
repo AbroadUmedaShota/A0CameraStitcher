@@ -214,6 +214,16 @@ public interface IWpdResultDismissClient
 }
 
 /// <summary>
+/// Whether the Agent will send nothing more to any camera (#451, optional). The read has no press and changes nothing in the Agent; the
+/// app asks it only while it is closing. A refusal with UnsupportedOperation means the Agent has no such part, and the app closes only as
+/// it did before the operation existed.
+/// </summary>
+public interface IWpdSendsEndedClient
+{
+    Task<WpdV3Reply<WpdV3SendsEnded>> ReadSendsEndedAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The preview of the seam crops of the result screen (#446, optional). A refusal with UnsupportedOperation means the Agent has no such
 /// part, and the screen keeps the saved crops. Reading changes nothing in the Agent: the Agent draws the preview by itself when the hand
 /// amount changes, and the screen only reads what is drawn. The composite is saved by the remake of <see cref="IWpdResultAdjustClient"/>
@@ -285,7 +295,7 @@ public interface IWpdOneCameraClient
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
     IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-    IWpdResultPreviewClient, IWpdResultDismissClient
+    IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -760,6 +770,22 @@ public sealed class WpdCameraAgentClientV3 :
         var request = WpdCameraAgentProtocolV3Codec.CreateDismissResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.DismissResult, PressId = pressId, DismissResult = press };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>
+    /// One request with no field and no press ID: it changes nothing in the Agent and is not a press. An answer that breaks the agreement
+    /// is a violation and distrusts the Agent, as for any other read.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3SendsEnded>> ReadSendsEndedAsync(CancellationToken cancellationToken = default)
+    {
+        RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateSendsEndedRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeSendsEndedResponse(json, requestId),
+            cancellationToken);
     }
 
     /// <summary>

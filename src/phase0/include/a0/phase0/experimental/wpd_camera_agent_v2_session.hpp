@@ -344,6 +344,10 @@ public:
     // VisitPresentCameras). Read only: the focus row reads the result of a press that stopped both cameras through it.
     template<class Visit>
     bool VisitPresentCameras(Visit&& visit){return base_.VisitPresentCameras(std::forward<Visit>(visit));}
+    // The stage 1 session's LiveBlocked: the Live session was not confirmed closed, so no StartLive press is allowed again. Read only.
+    [[nodiscard]] bool LiveBlocked() const {return base_.LiveBlocked();}
+    // The stage 1 session's LiveWorkersIdle: no Live start, worker or close is under way. Read only; sends nothing.
+    [[nodiscard]] bool LiveWorkersIdle() const {return base_.LiveWorkersIdle();}
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
