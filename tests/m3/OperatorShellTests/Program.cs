@@ -183,6 +183,20 @@ if (args is ["--wpd-result-put-away"])
         return 1;
     }
 }
+if (args is ["--wpd-right-column"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRightColumnAsync);
+        Console.WriteLine("PASS the position controls are in the right column and the arrows keep their words in the tooltip (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the position controls in the right column: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-restart"])
 {
     try

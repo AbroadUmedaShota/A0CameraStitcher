@@ -1272,6 +1272,19 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             return _liveFrame is null ? UpdatingDisplay : string.Empty;
         }
     }
+
+    /// <summary>True while <see cref="AutoAdjustReason"/> has a sentence: the position card shows the line under the button only then.</summary>
+    public bool HasAutoAdjustReason => AutoAdjustReason.Length > 0;
+
+    /// <summary>
+    /// True while the hand steps cannot be pressed and <see cref="StepReason"/> has a sentence: the position card shows the line under the
+    /// arrows only then. Which sentence it is, and whether a step may be pressed, are not decided here.
+    /// </summary>
+    public bool HasStepReason => !CanStep && StepReason.Length > 0;
+
+    /// <summary>True while the position card has any sentence about AF to show: the guide, the Agent's lines or the hint for the joined picture.</summary>
+    public bool HasAfSection => IsFocusGuideVisible || IsMergedAfHintVisible || _focusLines.Length > 0 ||
+        _joinedAfLines.Length > 0 || _joinedAfRows.Length > 0;
     public ICommand RetakeCommand => _retake;
     public ICommand OpenSeamReviewCommand => _openSeamReview;
 

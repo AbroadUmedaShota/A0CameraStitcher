@@ -194,7 +194,7 @@ internal static partial class WpdCaptureStageContracts
         var row = place.RowDefinitions[Grid.GetRow(scaler)];
         var column = place.ColumnDefinitions[Grid.GetColumn(scaler)];
         Check.True(row.Height.IsStar && column.Width.IsStar, "The live picture sits in the star row and the star column of its grid.");
-        var side = AncestorOf<ScrollViewer>((DependencyObject)window.FindName("WpdCaptureStage_AutoAdjust"));
+        var side = (ScrollViewer)window.FindName("WpdCaptureStage_LevelColumn");
         return new WindowFillMeasure(canvas.ActualWidth, canvas.ActualHeight, stageArea.ActualWidth, stageArea.ActualHeight,
             column.ActualWidth, row.ActualHeight, side.ActualWidth);
     }

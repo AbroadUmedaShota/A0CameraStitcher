@@ -21,6 +21,7 @@ internal static partial class WpdCaptureStageContracts
         await ShutdownWaitsForRecordingDestinationPreparationAsync();
         await RecordingDestinationPreparationWindowAsync();
         await AutoAdjustWindowAsync();
+        await RightColumnAllAsync();
         CameraSettingsViewportTracker();
         await CameraSettingsPanelModelAsync();
         await CameraSettingsWindowAsync();
@@ -483,9 +484,8 @@ internal static partial class WpdCaptureStageContracts
             var at = section.Children.IndexOf(button);
             Check.True(section.Children[0] is TextBlock { Text: "位置合わせ" } && at == 1,
                 "AutoAdjust sits directly under the position section title.");
-            Check.True(section.Children.OfType<UIElement>()
-                    .Where(child => child is ComboBox or System.Windows.Controls.Primitives.UniformGrid)
-                    .All(child => section.Children.IndexOf(child) > at),
+            Check.True(section.Children.OfType<Grid>().Count() >= 2 &&
+                    section.Children.OfType<Grid>().All(child => section.Children.IndexOf(child) > at),
                 "AutoAdjust comes before the camera choice, the step size and the arrow buttons.");
             Check.True(button.Focusable && button.IsTabStop &&
                     System.Windows.Input.KeyboardNavigation.GetTabIndex(button) == int.MaxValue,
