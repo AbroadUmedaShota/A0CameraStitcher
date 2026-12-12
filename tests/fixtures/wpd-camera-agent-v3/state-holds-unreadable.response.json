@@ -176,7 +176,12 @@
     },
     "capture": {
       "status": "none",
-      "rows": [],
+      "rows": [
+        {
+          "kind": "liveIdle",
+          "text": "ライブは止まっています。［ライブを始める］で始まります"
+        }
+      ],
       "allowed": {
         "allowed": false,
         "code": "holdRecordUnreadable",

@@ -108,6 +108,10 @@ struct RestartCounts {
     unsigned starts{}, stops{}, restart_logs{};
     // The stage 1 session's block (a Live session that was not confirmed closed): read by a stage that can say it (AdjustStage).
     bool stage1_blocked{false};
+    // The view of the position machine that AdjustStage gives (#453). Empty: the stage has no view, as before. The marks are what the
+    // stage 3 session told it: the result of a pair capture was put away, and the mark taken off.
+    std::optional<LivePlacementView> view;
+    unsigned marks{}, mark_clears{};
 };
 class RestartStage final {
 public:
@@ -2215,7 +2219,17 @@ public:
     AdjustStage(RestartCounts& counts, const std::optional<AgentCondition>& condition) : live_(counts), counts_(counts), condition_(condition) {}
     std::vector<std::string> RegisteredAliases() { return live_.RegisteredAliases(); }
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return live_.StepSizes(); }
-    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return live_.State(); }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        auto state = live_.State();
+        // A stage 2 with a position machine (#453) has drawn its composite, as the product's does once a position is said.
+        if (counts_.view) {
+            if (auto* payload = std::get_if<WpdAgentV2StatePayload>(&state)) {
+                payload->composite.status = WpdAgentV2CompositeStatus::Drawn;
+                payload->composite.frame_number = 1;
+            }
+        }
+        return state;
+    }
     bool Press(const WpdAgentV2Request& request) { return live_.Press(request); }
     std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string& alias) { return live_.Frame(alias); }
     std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return live_.CompositeFrame(); }
@@ -2226,6 +2240,16 @@ public:
     // What the session reads to answer readSendsEnded (#451): the block of the stage 1 session is the test's, and no Live worker is ever busy.
     bool LiveBlocked() const { return counts_.stage1_blocked; }
     bool LiveWorkersIdle() const { return true; }
+    // The position machine's view and its mark of a result that was put away (#453); only a test that gives `view` has them in effect.
+    std::optional<LivePlacementView> PlacementView() const { return counts_.view; }
+    void MarkPlacementResultClosed() {
+        ++counts_.marks;
+        if (counts_.view) counts_.view->result_closed = true;
+    }
+    void ClearPlacementResultClosed() {
+        ++counts_.mark_clears;
+        if (counts_.view) counts_.view->result_closed = false;
+    }
 
 private:
     RestartStage live_;
@@ -2341,6 +2365,8 @@ struct AdjustRig {
     std::atomic<unsigned> draws{0};                           // counted when a drawing ends
     std::vector<m2::ConfirmedPosition> drawn;                 // the positions the drawings were given, in order
     std::weak_ptr<const m2::RemakePreviewSource> source;      // the photos the last load gave
+    // The clock of the session (#453): a test moves it by hand.
+    WpdAgentStillClock::time_point clock_now{WpdAgentStillClock::now()};
     std::optional<WpdCameraAgentV3Session<AdjustStage>> session;
 
     // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449; WpdAgentStage3Boundaries::hold_live_for_result).
@@ -2363,6 +2389,7 @@ struct AdjustRig {
         boundaries.capture_lifetime_permits = [] { return true; };
         boundaries.before_capture_restart = [this] { ++counts.restart_logs; };
         boundaries.hold_live_for_result = hold_live;
+        boundaries.clock = [this] { return clock_now; };
         boundaries.capture_log = [this](std::string_view line) {
             const std::lock_guard lock(mutex);
             log.emplace_back(line);
@@ -3957,6 +3984,204 @@ void ResultStoppedLiveRowOnAResultWithoutTheKeptStart() {
     }
 }
 
+// The rows of capture.rows of one kind, in order.
+std::vector<WpdAgentV3Row> CaptureRowsOfKind(const WpdAgentV3StatePayload& state, std::string_view kind) {
+    std::vector<WpdAgentV3Row> rows;
+    for (const auto& row : state.capture.rows) {
+        if (row.kind == kind) rows.push_back(row);
+    }
+    return rows;
+}
+
+// M-18 (#453): the rows liveStarting and liveIdle of capture.rows. liveStarting stands while a camera is starting and counts the seconds
+// from the start that the Agent sent, with the Agent's own clock; liveIdle stands while both cameras are stopped, no capture runs or is
+// shown, and StartLive can be pressed. They are copies in the state only: nothing is sent to a camera for them.
+void LiveRowsFollowTheStateOfLive() {
+    namespace text = capture_stage_text;
+    using Press = WpdAgentV3Press;
+    using Camera = WpdAgentCameraState;
+    const auto seconds = [](double count) {
+        return std::chrono::duration_cast<WpdAgentStillClock::duration>(std::chrono::duration<double>(count));
+    };
+    const std::string idle_text = "ライブは止まっています。［ライブを始める］で始まります";
+    AdjustRig rig(false, false, false);
+    const auto kinds = [&rig] {
+        std::vector<std::string> kinds;
+        for (const auto& row : rig.StatePayload().capture.rows) kinds.push_back(row.kind);
+        return kinds;
+    };
+    const auto starting = [&rig] { return CaptureRowsOfKind(rig.StatePayload(), text::kLiveStartingRowKind); };
+
+    // The kinds and the sentences are the ones of the pipe.
+    Check(text::kLiveStartingRowKind == "liveStarting" && text::kLiveIdleRowKind == "liveIdle", "the kinds of the two rows");
+    Check(text::kLiveIdleRowText == idle_text, "the sentence of the row liveIdle");
+    Check(text::LiveStartingRowText("12 秒") == "ライブを始めています（12 秒）", "the sentence of the row liveStarting");
+
+    // Live runs: no row.
+    Check(kinds().empty(), "no row while Live View runs");
+
+    // Stopping is not stopped: no row. Both stopped with StartLive allowed: the row liveIdle, alone.
+    Check(!rig.PressOnly(Press::StopLive), "StopLive is taken");
+    Check(kinds().empty(), "no row while the cameras are stopping");
+    rig.session->Tick();
+    auto state = rig.StatePayload();
+    Check(AllCamerasStopped(state) && state.capture.status == WpdAgentV3CaptureStatus::None && state.capture.rows.size() == 1U &&
+        state.capture.rows[0].kind == "liveIdle" && state.capture.rows[0].text == idle_text,
+        "both cameras stopped, no capture and StartLive allowed: the row liveIdle says that Live View is stopped");
+    Check(rig.counts.starts == 0U && rig.counts.stops == 1U, "the row sends nothing to a camera");
+
+    // StartLive cannot be pressed: the reason of the press is what is said, and there is no row.
+    rig.counts.start_allowed = false;
+    Check(kinds().empty(), "no row while StartLive cannot be pressed");
+    rig.counts.start_allowed = true;
+    Check(kinds() == std::vector<std::string>{"liveIdle"}, "the row is there again when it can");
+
+    // The Agent sends the start: the row liveStarting counts the seconds from that moment, with the clock of the Agent.
+    rig.clock_now += seconds(100);
+    const auto sent = rig.clock_now;
+    Check(!rig.PressOnly(Press::StartLive) && rig.counts.starts == 1U, "the start is sent");
+    rig.counts.camera = Camera::Starting;
+    auto rows = starting();
+    Check(rows.size() == 1U && rows[0].text == "ライブを始めています（0 秒）" && kinds() == std::vector<std::string>{"liveStarting"},
+        "a camera is starting: the row liveStarting alone, at 0 seconds");
+    rig.clock_now = sent + seconds(7);
+    Check(starting().at(0).text == "ライブを始めています（7 秒）", "7 seconds after the start");
+    rig.clock_now = sent + seconds(7.9);
+    Check(starting().at(0).text == "ライブを始めています（7 秒）", "seconds are counted down, never rounded up");
+    rig.clock_now = sent + seconds(59);
+    Check(starting().at(0).text == "ライブを始めています（59 秒）", "59 seconds after the start");
+    rig.clock_now = sent + seconds(65);
+    Check(starting().at(0).text == "ライブを始めています（1 分 5 秒）" &&
+        starting().at(0).text == text::LiveStartingRowText(text::LiveElapsedText(65)),
+        "past 60 seconds the time is said as the recalibration says it");
+    rig.clock_now = sent + seconds(125);
+    Check(starting().at(0).text == "ライブを始めています（2 分 5 秒）", "125 seconds after the start");
+    Check(rig.counts.starts == 1U && rig.counts.stops == 1U, "the rows send nothing to a camera");
+
+    // Live runs: the row goes, and the seconds do not go on. A new start counts from its own moment.
+    rig.counts.camera = Camera::Live;
+    Check(kinds().empty(), "no row while Live View runs");
+    Check(!rig.PressOnly(Press::StopLive), "StopLive is taken again");
+    rig.session->Tick();
+    Check(kinds() == std::vector<std::string>{"liveIdle"}, "stopped again: the row liveIdle");
+    rig.clock_now += seconds(500);
+    const auto sent_again = rig.clock_now;
+    Check(!rig.PressOnly(Press::StartLive) && rig.counts.starts == 2U, "the start is sent again");
+    rig.counts.camera = Camera::Starting;
+    Check(starting().at(0).text == "ライブを始めています（0 秒）", "the second start counts from its own moment");
+    rig.clock_now = sent_again + seconds(3);
+    Check(starting().at(0).text == "ライブを始めています（3 秒）", "and goes on from there");
+
+    // A start that the Agent did not send itself is counted from the first state that shows it.
+    rig.counts.camera = Camera::Live;
+    Check(kinds().empty(), "Live runs after the second start");
+    Check(!rig.PressOnly(Press::StopLive), "StopLive is taken a third time");
+    rig.session->Tick();
+    rig.clock_now += seconds(40);
+    rig.counts.camera = Camera::Starting;
+    Check(starting().at(0).text == "ライブを始めています（0 秒）", "a start that was not sent by the Agent is counted from the first state that shows it");
+    rig.clock_now += seconds(4);
+    Check(starting().at(0).text == "ライブを始めています（4 秒）", "and goes on from there");
+    Check(rig.counts.starts == 2U, "no start was sent for the row");
+}
+
+// M-18: no liveIdle where the capture is not none: a result that is shown keeps the status ended even after it is put away, so the row is
+// only for the state before any capture of the Agent's life. The last row of a result (liveStopped) still stands where it did.
+void LiveIdleRowIsNotMadeWhileAResultIsShown() {
+    namespace text = capture_stage_text;
+    AdjustRig rig(true, true, true);
+    rig.may_restart = false;
+    const auto run = rig.CaptureShown();
+    rig.session->Tick();
+    auto state = rig.StatePayload();
+    Check(AllCamerasStopped(state) && state.capture.status == WpdAgentV3CaptureStatus::Ended && state.capture.rows.empty() &&
+        LiveStoppedRows(state.capture.result) == 1U, "a result is shown and the cameras are stopped: no liveIdle, and the result has its own row");
+    Check(!rig.Dismiss(run + "x"), "a put-away that names another run is taken");
+    state = rig.StatePayload();
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && CaptureRowsOfKind(state, text::kLiveIdleRowKind).empty(),
+        "the result that is shown was not put away: still no liveIdle");
+    Check(!rig.Dismiss(run), "the result is put away");
+    state = rig.StatePayload();
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && AllCamerasStopped(state) &&
+        CaptureRowsOfKind(state, text::kLiveIdleRowKind).size() == 1U,
+        "the Agent still holds the result (the status is ended), but a person put it away: the liveIdle row is said as before a capture");
+}
+
+// M-6 A-2 (#453): the row drawingSwap of capture.rows stands after the result of a pair capture was put away, while the position machine
+// says that nothing has happened to the position since (an estimate asked for, a hand step, a capture, a changed condition take the mark
+// off, which the machine's own tests cover) and the position is not set by hand. The press only marks: no estimate is asked for, nothing
+// moves, and nothing more is sent to a camera than the one kept start that the press already sent.
+void DrawingSwapRowFollowsAClosedResult() {
+    namespace text = capture_stage_text;
+    const std::string swap_text = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
+    Check(text::kDrawingSwapRowKind == "drawingSwap" && text::kDrawingSwapRowText == swap_text, "the kind and the sentence of the row drawingSwap");
+    AdjustRig rig(true, true, true);
+    rig.counts.view = LivePlacementView{};
+    const auto swap = [&rig] { return CaptureRowsOfKind(rig.StatePayload(), text::kDrawingSwapRowKind); };
+
+    const auto run = rig.CaptureShown();
+    rig.session->Tick();
+    Check(swap().empty() && rig.counts.marks == 0U && rig.counts.mark_clears == 1U,
+        "a pair capture takes the mark off and a result that is shown has no row");
+    const auto stops = rig.counts.stops;
+
+    // A press for another result marks nothing.
+    Check(!rig.Dismiss("another-run") && rig.counts.marks == 0U && swap().empty(), "a press for a result that is not the one shown marks nothing");
+
+    // The result is put away: the mark is made, the kept start is sent once, nothing else.
+    Check(!rig.Dismiss(run) && rig.counts.marks == 1U && rig.counts.starts == 1U && rig.counts.stops == stops,
+        "putting the result away marks the position and sends only the kept start");
+    auto state = rig.StatePayload();
+    auto rows = CaptureRowsOfKind(state, text::kDrawingSwapRowKind);
+    Check(rows.size() == 1U && rows[0].text == swap_text && state.capture.rows.size() == 1U, "the row drawingSwap stands alone in capture.rows");
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && state.capture.result.has_value(), "the Agent still holds the result");
+
+    // Every position but one set by hand gets the row.
+    using Source = LivePlacementSource;
+    for (const auto source : {Source::fixed_condition, Source::auto_start, Source::auto_button, Source::after_capture}) {
+        rig.counts.view->source = source;
+        Check(swap().size() == 1U, "a position that is not set by hand gets the row");
+    }
+    rig.counts.view->source = Source::manual;
+    Check(swap().empty(), "a position set by hand gets no row: the button would replace it");
+    rig.counts.view->source = Source::auto_button;
+    rig.counts.view->hand_wanted = m2::HandCounts{1, 0, 0};
+    Check(swap().empty(), "a hand position that waits to be drawn gets no row");
+    rig.counts.view->hand_wanted.reset();
+    Check(swap().size() == 1U, "the row is back when nothing waits");
+
+    // The machine took the mark off (an estimate was asked for, a hand step or a capture came, the condition changed): no row.
+    rig.counts.view->result_closed = false;
+    Check(swap().empty(), "no row once the machine says that something happened to the position");
+    rig.counts.view->result_closed = true;
+    Check(swap().size() == 1U, "the row follows the machine");
+
+    // A stage 2 with no position machine never says it.
+    rig.counts.view.reset();
+    Check(swap().empty(), "no view of a position machine: no row");
+
+    // The next capture takes the mark off.
+    rig.counts.view = LivePlacementView{};
+    rig.counts.view->result_closed = true;
+    (void)rig.CaptureShown();
+    Check(rig.counts.mark_clears == 2U && !rig.counts.view->result_closed && swap().empty(), "the next capture takes the mark off");
+
+    // A person who started Live View by hand before putting the result away still gets the row: the result was put away all the same.
+    AdjustRig by_hand(true, true, true);
+    by_hand.counts.view = LivePlacementView{};
+    const auto second = by_hand.CaptureShown();
+    by_hand.session->Tick();
+    Check(!by_hand.PressOnly(WpdAgentV3Press::StartLive) && by_hand.counts.starts == 1U, "a person starts Live View");
+    Check(!by_hand.Dismiss(second) && by_hand.counts.marks == 1U && by_hand.counts.starts == 1U && CaptureRowsOfKind(by_hand.StatePayload(), text::kDrawingSwapRowKind).size() == 1U,
+        "the result put away afterwards marks the position and sends nothing");
+
+    // A session without the part of the put-away never marks.
+    AdjustRig without(true, true, false);
+    without.counts.view = LivePlacementView{};
+    (void)without.CaptureShown();
+    Check(without.counts.marks == 0U && CaptureRowsOfKind(without.StatePayload(), text::kDrawingSwapRowKind).empty(), "no put-away part, no mark and no row");
+}
+
 // L-8: a remake that fails lets the saved photos go (it began), but the amount entered is still not the shown version's, so the preview of
 // that amount comes back by itself: it reads the photos again and draws it, with no press, and sends nothing to a camera and writes nothing.
 // A remake that is saved makes the amount the shown version's, so nothing is read again.
@@ -4132,6 +4357,9 @@ int main() {
         ResultRemakeKeepsTheCaptureRowsWhenFull();
         ResultPreviewDrawingSaysPreviousOnlyWhenShown();
         ResultStoppedLiveRowOnAResultWithoutTheKeptStart();
+        LiveRowsFollowTheStateOfLive();
+        LiveIdleRowIsNotMadeWhileAResultIsShown();
+        DrawingSwapRowFollowsAClosedResult();
         ResultFailedRemakeDrawsThePreviewAgain();
         ResultPreviewReloadSaysAgain();
         ResultRemakeHoldsReadSendsEnded();

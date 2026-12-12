@@ -330,6 +330,11 @@ void CheckCapture(const JsonValue& state) {
         if (StringField(row, "kind") != "settingsWarning") continue;
         expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
     }
+    // M-18 (#453): a state with both cameras stopped, no capture status and a pressable StartLive carries the liveIdle row, after the
+    // settings warning. No decided fixture has a starting camera, so no liveStarting row is expected here.
+    if (status == "none" && AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean) {
+        expected_rows.push_back({text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText)});
+    }
     CheckRows(expected_rows, Field(capture, "rows").array);
     CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
 
@@ -587,6 +592,39 @@ void CheckLiveStoppedRow() {
     Require(text::kLiveStoppedRowText != text::kLiveHeldRowText, "the liveStopped row has the sentence of the liveHeld row");
 }
 
+// The rows of the Live View state added by M-18 (#453): liveStarting while a camera starts, liveIdle while both cameras are stopped, and
+// drawingSwap after a closed pair result. The kinds and sentences are the ones of the document, each sentence is a displayed sentence of
+// the pipe, no alias or run id is in it, and the three kinds differ from each other and from the kinds of the other rows.
+void CheckLiveStateRows() {
+    Require(text::kLiveStartingRowKind == "liveStarting" && text::kLiveIdleRowKind == "liveIdle" && text::kDrawingSwapRowKind == "drawingSwap",
+        "the kind of a row of the Live View state changed");
+    CheckText(std::string(text::kLiveIdleRowText), "ライブは止まっています。［ライブを始める］で始まります");
+    CheckText(std::string(text::kDrawingSwapRowText), "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください");
+    CheckText(text::LiveStartingRowText("7 秒"), "ライブを始めています（7 秒）");
+    CheckText(text::LiveStartingRowText("1 分 5 秒"), "ライブを始めています（1 分 5 秒）");
+
+    const std::string sentences[] = {std::string(text::kLiveIdleRowText), std::string(text::kDrawingSwapRowText),
+        text::LiveStartingRowText("7 秒"), text::LiveStartingRowText("1 分 5 秒")};
+    for (const auto& sentence : sentences) {
+        Require(IsWpdAgentV3DisplayText(sentence), "a sentence of a Live View state row is not a displayed sentence of the pipe");
+        Require(sentence.find("CAM-") == std::string::npos && sentence.find("run-") == std::string::npos,
+            "a sentence of a Live View state row names a camera or a run");
+    }
+
+    const std::string_view kinds[] = {text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind};
+    for (const auto kind : kinds) {
+        // A row kind of the pipe is 1 to 32 ASCII letters.
+        Require(!kind.empty() && kind.size() <= 32U &&
+                std::all_of(kind.begin(), kind.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+            "a kind of a Live View state row is not the shape of a row kind of the pipe");
+        Require(kind != text::kLiveHeldRowKind && kind != text::kLiveStoppedRowKind && kind != text::kNoCompositeRowKind,
+            "a Live View state row has the kind of another row");
+    }
+    Require(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2], "two Live View state rows have the same kind");
+    Require(text::kLiveIdleRowText != text::kLiveStoppedRowText && text::kLiveIdleRowText != text::kLiveHeldRowText,
+        "the liveIdle row has the sentence of another Live View row");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -716,6 +754,7 @@ int main(int argc, char** argv) {
         CheckOneCameraText();
         CheckLiveHeldRow();
         CheckLiveStoppedRow();
+        CheckLiveStateRows();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

@@ -531,7 +531,7 @@ inline std::string NotDecidedText(const LivePlacementView& view, bool photo_corr
 }
 inline std::string Body(const LivePlacementView& view, bool bake_failed, bool photo_correction_offered) {
     // The button is refused when the condition has no registration.live, so it is named only when it works.
-    const std::string hint = view.live_enabled ? "。紙を替えた時は「自動調整」を押してください" : std::string();
+    const std::string hint = view.live_enabled ? "。図面を入れ替えた時は［自動調整］を押してください" : std::string();
     if (view.capturing) return "撮影中は位置を動かせません。撮影が終わると動かせます";
     if (view.activity != LivePlacementActivity::idle) return "自動合成中です…";
     // A position corrected from the photos waits to be drawn: the live position is about to become it.

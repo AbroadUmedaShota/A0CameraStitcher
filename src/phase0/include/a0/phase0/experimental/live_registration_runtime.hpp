@@ -438,6 +438,18 @@ public:
         machine_.EndCapture();
         PublishStatusLocked();
     }
+    // A result of a pair capture was put away (#453): only a mark on the machine (LivePlacementMachine::MarkResultClosed). Nothing is asked
+    // for, no position moves and nothing is logged or sent. ClearResultClosed takes it off (a capture of one camera begins).
+    void MarkResultClosed(){
+        std::lock_guard lock(mutex_);
+        machine_.MarkResultClosed();
+        PublishStatusLocked();
+    }
+    void ClearResultClosed(){
+        std::lock_guard lock(mutex_);
+        machine_.ClearResultClosed();
+        PublishStatusLocked();
+    }
 
     // The machine as it is now: the window keeps it across the sessions (the runtime of the next session starts from it).
     [[nodiscard]] LivePlacementMachine PlacementMachine() const {std::lock_guard lock(mutex_);return machine_;}

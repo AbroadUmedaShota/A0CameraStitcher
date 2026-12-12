@@ -528,7 +528,7 @@ void Disabled(){
     CHECK(!shot.job_ran && rig.runtime->Status().placement.serial==serial && rig.runtime->Status().placement.source==LivePlacementSource::fixed_condition);
     CHECK(Contains(rig.runtime->Status().state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") && rig.jobs.empty());
     // The button is refused for this condition, so the sentence does not tell the person to press it.
-    CHECK(!Contains(rig.runtime->Status().state_text,"「自動調整」"));
+    CHECK(!Contains(rig.runtime->Status().state_text,"「自動調整」") && !Contains(rig.runtime->Status().state_text,"［自動調整］"));
 }
 
 // A new plan for another frame size drops the baked plan; P stays and is baked into the new plan, and no estimate is asked for.
@@ -619,7 +619,7 @@ void AfterCapture(){
     CHECK(status.placement.capture && status.placement.capture->made_with_placement && status.placement.capture->difference_px==0.5 && !status.placement.capture->layer_two_dropped);
     CHECK(Contains(status.state_text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います）。ライブの位置は変えていません") &&
         !Contains(status.state_text,"撮影の後の自動調整") && !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正") &&
-        Contains(status.state_text,"「自動調整」"));
+        Contains(status.state_text,"［自動調整］"));
     // The table on the screen stays P's: no new bake and nothing asked for.
     CHECK(rig.runtime->CurrentPlan()==before_plan && rig.runtime->DrawnWithPlacement(before_plan) && rig.jobs.size()==1);
     for(int k=0;k<100;++k){const auto idle=rig.Pass();CHECK(!idle.job_ran && !idle.rebaked);}

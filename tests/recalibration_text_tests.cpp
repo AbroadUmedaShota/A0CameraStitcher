@@ -3,6 +3,7 @@
 // of the result screen with their numbers and directions, the verdict lines (checked, unchecked, not usable) and what is said after the decision.
 // The words of the flow follow (the refusals that the flow adds, the words on the choices, the rows of the screen by kind, the notes and the status lines).
 // No camera, no file, no window. Every number below is a value of this test.
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/recalibration_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 #include <iostream>
@@ -1105,6 +1106,11 @@ void FlowTime() {
     CHECK(RecalibrationElapsedText(60) == "1 分 0 秒" && RecalibrationElapsedText(65) == "1 分 5 秒" && RecalibrationElapsedText(3725.4) == "62 分 5 秒");
     CHECK(RecalibrationElapsedText(-5) == "0 秒" && RecalibrationElapsedText(std::numeric_limits<double>::quiet_NaN()) == "0 秒");
     CHECK(Sendable(RecalibrationElapsedText(std::numeric_limits<double>::infinity())) && !Has(RecalibrationElapsedText(std::numeric_limits<double>::infinity()), "-"));
+    // The capture screen says the time of the start of Live View in the same words (#453): its own function, compared here value by value.
+    for (const double seconds : {-5.0, 0.0, 0.9, 7.9, 12.0, 59.0, 59.9, 60.0, 65.0, 125.0, 3725.4, 1.0e9, 2.0e9,
+             std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        CHECK(capture_stage_text::LiveElapsedText(seconds) == RecalibrationElapsedText(seconds));
+    }
     CHECK(RecalibrationStageNowText(RecalibrationStageName(RecalibrationStage::mat_grid), 12) == "いま: マットの方眼を読んでいます（この段は 12 秒 目）");
     CHECK(RecalibrationStageNowText("大まかな探索", 65) == "いま: 大まかな探索（この段は 1 分 5 秒 目）");
     CHECK(RecalibrationTotalTimeText(65) == "ここまでの時間: 1 分 5 秒");

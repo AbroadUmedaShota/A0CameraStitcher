@@ -1540,6 +1540,115 @@ void BackToAutomatic(){
         CHECK(LivePlacementMachine().ReturnToAutomatic(kReady).outcome==LiveHandOutcome::refused_not_configured);
     }
 }
+
+// The counters that say how many times an estimate was asked for, run and placed: the mark of a put-away result must not move any of them.
+struct AskCounts {
+    std::uint64_t asked,jobs,placed,refused,captures;
+    bool operator==(const AskCounts&) const=default;
+};
+AskCounts AskCountsOf(const LivePlacementMachine& machine){
+    const auto& c=machine.Counters();
+    return AskCounts{c.asked,c.jobs,c.placed,c.refused,c.captures_begun};
+}
+
+// 36. A result of a pair capture that was put away (M-18, #453). The mark is only a mark: it asks for nothing, moves nothing and leaves every
+// counter as it was. It is read back as true only until an estimate is asked for (the button, accepted or refused), a hand step is accepted,
+// a pair capture is admitted, a capture's result is applied, or the condition changes.
+void ResultClosedMark(){
+    Toy toy;
+    CHECK(!Started().View().result_closed && !LivePlacementMachine().View().result_closed);
+    // The mark changes nothing else: not P, not the serials, not the activity, not a count, and no job is made by it.
+    {
+        auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
+        const auto before=machine.View();
+        const auto wanted=machine.WantedSerial();
+        const auto counts=AskCountsOf(machine);
+        machine.MarkResultClosed();
+        CHECK(machine.ResultClosed() && machine.View().result_closed);
+        CHECK(Unchanged(machine,before,wanted) && AskCountsOf(machine)==counts && !machine.HasPending() && !machine.BeginJob());
+        machine.MarkResultClosed();   // the same call twice is the same mark
+        CHECK(machine.ResultClosed() && Unchanged(machine,before,wanted) && AskCountsOf(machine)==counts);
+        // A copy keeps it, and takes it off in the copy only.
+        auto copy=machine;
+        CHECK(copy.View().result_closed);
+        copy.ClearResultClosed();
+        CHECK(!copy.View().result_closed && machine.View().result_closed && Unchanged(copy,before,wanted));
+    }
+    // A request that is waiting stays waiting: the mark is not an answer to it.
+    {
+        auto machine=Started();
+        const auto counts=AskCountsOf(machine);
+        machine.MarkResultClosed();
+        CHECK(machine.Activity()==LivePlacementActivity::requested && AskCountsOf(machine)==counts);
+        CHECK(machine.BeginJob().has_value() && machine.ResultClosed());
+    }
+    // The button takes it off, accepted or refused, and a job that is drawn afterwards does not put it back.
+    {
+        auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
+        machine.MarkResultClosed();
+        CHECK(machine.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::accepted && !machine.ResultClosed());
+        const auto job=machine.BeginJob();
+        machine.Accept(*job,Usable(Pose{0.4,0,0,2.0,0,0}));
+        machine.Committed();
+        CHECK(!machine.View().result_closed);
+        auto busy=Started();
+        busy.MarkResultClosed();
+        CHECK(busy.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::busy && !busy.View().result_closed);
+        LivePlacementMachine disabled;
+        disabled.BeginSession(kSha,kBase,false);
+        disabled.MarkResultClosed();
+        CHECK(disabled.RequestEstimate(LiveEstimateAsk::button)==LiveAskResult::disabled && !disabled.View().result_closed);
+    }
+    // A hand step that is accepted takes it off, and so does the return to automatic; a hand step that is refused moves nothing and leaves it.
+    {
+        auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
+        machine.MarkResultClosed();
+        toy.unsolvable=true;
+        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_unsolvable && machine.View().result_closed);
+        CHECK(machine.HandStep(Counts(0),kReady,toy.Fn()).outcome==LiveHandOutcome::refused_zero && machine.View().result_closed);
+        toy.unsolvable=false;
+        CHECK(machine.HandStep(Counts(3),kReady,toy.Fn()).outcome==LiveHandOutcome::accepted && !machine.View().result_closed);
+        machine.Committed();
+        CHECK(!machine.View().result_closed);
+        machine.MarkResultClosed();
+        CHECK(machine.View().result_closed && machine.Source()==LivePlacementSource::manual);   // the reader that advises also reads the source
+        CHECK(machine.ReturnToAutomatic(kReady).outcome==LiveHandOutcome::accepted && !machine.View().result_closed);
+    }
+    // A pair capture that is admitted takes it off; one that is not admitted leaves it; the result that is applied takes it off too.
+    {
+        auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
+        machine.MarkResultClosed();
+        CHECK(machine.BeginCapture(false).admission==LiveCaptureAdmission::not_drawn && machine.View().result_closed);
+        CHECK(machine.BeginCapture(true).admission==LiveCaptureAdmission::accepted && !machine.View().result_closed);
+        machine.EndCapture();
+        CHECK(!machine.View().result_closed);
+        machine.MarkResultClosed();
+        CHECK(machine.View().result_closed);
+        const auto begin=machine.BeginCapture(true);
+        CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
+        machine.MarkResultClosed();   // marked while the capture runs: the result that is applied takes it off
+        const auto given=machine.Placement();
+        CHECK(machine.ApplyCapture(given,std::string(kLiveCaptureConfirmedLevel),kSha,std::nullopt,begin.grant->serial) && !machine.View().result_closed);
+    }
+    // A position corrected from the photos that is drawn after the result was put away is not an estimate: the mark stays.
+    {
+        auto machine=Placed(Pose{0.3,-0.1,0.5,2.0,-1.0,0.2});
+        CHECK(TakeCorrection(machine));
+        machine.MarkResultClosed();
+        const auto counts=AskCountsOf(machine);
+        machine.Committed();
+        CHECK(machine.Source()==LivePlacementSource::after_capture && machine.View().result_closed && AskCountsOf(machine)==counts);
+    }
+    // The condition: the same one keeps the mark (the session after the result begins with it), another one takes it off.
+    {
+        auto machine=Placed(Pose{0.3,0,0,1.0,0,0});
+        machine.MarkResultClosed();
+        machine.BeginSession(kSha,kBase,true);
+        CHECK(machine.View().result_closed);
+        machine.BeginSession(kOtherSha,kBase,true);
+        CHECK(!machine.View().result_closed);
+    }
+}
 }
 
 int main(){
@@ -1577,6 +1686,7 @@ int main(){
         WhileTheCorrectionWaits();
         PhotoCorrectionNotDrawn();
         BackToAutomatic();
+        ResultClosedMark();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

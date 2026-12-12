@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v2_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -454,6 +455,38 @@ inline constexpr std::string_view kLiveHeldRowText = "確認の間はカメラ�
 // the row as it is and draws no sentence of its own for it.
 inline constexpr std::string_view kLiveStoppedRowKind = "liveStopped";
 inline constexpr std::string_view kLiveStoppedRowText = "この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。";
+
+// The row of the kind "liveStarting" (#453, M-18): the camera agent has sent the start of Live View and a camera is still starting. The
+// sentence carries the seconds since the start was sent, counted by the clock of the camera agent (the agent knows when it sent the start,
+// also for the start that a result kept or that follows a restart of the agent). `elapsed` is the words of the time as the recalibration says
+// it ("12 秒", "1 分 5 秒": RecalibrationElapsedText), so that the two screens read the same. The screen shows the row as it is.
+// LiveElapsedText makes those words here: the main unit of the camera agent does not read the files of the calibration, so the words are not
+// taken from recalibration_text.hpp. The test of the calibration's sentences compares the two (a negative or not-a-number value is 0).
+[[nodiscard]] inline std::string LiveElapsedText(double seconds) {
+    const long total = static_cast<long>(std::min(std::max(0.0, seconds), 1.0e9));
+    return total >= 60 ? std::to_string(total / 60) + " 分 " + std::to_string(total % 60) + " 秒" : std::to_string(total) + " 秒";
+}
+inline constexpr std::string_view kLiveStartingRowKind = "liveStarting";
+inline constexpr std::string_view kLiveStartingRowHead = "ライブを始めています（";
+inline constexpr std::string_view kLiveStartingRowTail = "）";
+[[nodiscard]] inline std::string LiveStartingRowText(std::string_view elapsed) {
+    std::string text(kLiveStartingRowHead);
+    text.append(elapsed);
+    text.append(kLiveStartingRowTail);
+    return text;
+}
+
+// The row of the kind "liveIdle" (#453, M-18): both cameras are stopped, no capture runs or is shown, no start of Live View is kept for a
+// result, and the press StartLive can be pressed now. When it cannot be pressed the reason of the press is said first and this row is not
+// made. The screen shows the row as it is.
+inline constexpr std::string_view kLiveIdleRowKind = "liveIdle";
+inline constexpr std::string_view kLiveIdleRowText = "ライブは止まっています。［ライブを始める］で始まります";
+
+// The row of the kind "drawingSwap" (#453, M-6): a result of a pair capture was put away and the position was neither estimated again,
+// moved by hand nor used for a capture since, and it was not set by hand. The sentence only advises; the position never moves by it. The
+// screen shows the row as it is.
+inline constexpr std::string_view kDrawingSwapRowKind = "drawingSwap";
+inline constexpr std::string_view kDrawingSwapRowText = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
 
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word

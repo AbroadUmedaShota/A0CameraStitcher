@@ -357,6 +357,17 @@ public:
         if(!runtime_)return std::nullopt;
         return runtime_->Status().placement;
     }
+    // A result of a pair capture was put away (#453): the mark of the position machine that says so (LivePlacementMachine::MarkResultClosed), on
+    // the machine of the runtime, or on the machine that the next session starts from when no runtime is left. Only a mark: nothing is asked
+    // for, no position moves and nothing is sent. ClearPlacementResultClosed takes it off.
+    void MarkPlacementResultClosed(){
+        if(runtime_)runtime_->MarkResultClosed();
+        else if(placement_carry_)placement_carry_->MarkResultClosed();
+    }
+    void ClearPlacementResultClosed(){
+        if(runtime_)runtime_->ClearResultClosed();
+        else if(placement_carry_)placement_carry_->ClearResultClosed();
+    }
     // The stage 1 session's own answer for a frame (what Frame passes on).
     [[nodiscard]] WpdAgentAnswer<WpdAgentFramePayload> StageOneFrame(const std::string& alias){return base_.Frame(alias);}
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.

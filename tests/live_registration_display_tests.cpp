@@ -291,7 +291,7 @@ void PlacementTexts(){
     view.activity=LivePlacementActivity::idle;view.ask.reset();
     // The condition's position, nothing asked yet (a session that began with an estimate that was refused or not wanted).
     auto text=LivePlacementStateText(view);
-    CHECK(Contains(text,"条件の位置") && Contains(text,"「自動調整」") && !Contains(text,"自動位置合わせ") && one_line(text) && no_verdict(text));
+    CHECK(Contains(text,"条件の位置") && Contains(text,"［自動調整］") && !Contains(text,"自動位置合わせ") && one_line(text) && no_verdict(text));
     // A condition that has no live estimate.
     view.live_enabled=false;
     text=LivePlacementStateText(view);
@@ -382,10 +382,10 @@ void PlacementTexts(){
     // The button is named only where it works: a condition without registration.live refuses it.
     view.live_enabled=false;
     text=LivePlacementStateText(view);
-    CHECK(!Contains(text,"「自動調整」") && Contains(text,"ライブは決めた位置のままです") && one_line(text));
+    CHECK(!Contains(text,"「自動調整」") && !Contains(text,"［自動調整］") && Contains(text,"ライブは決めた位置のままです") && one_line(text));
     view.capture->layer_two_dropped=true;
     text=LivePlacementStateText(view);
-    CHECK(!Contains(text,"「自動調整」") && Contains(text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && text.size()>=std::string("出ません").size() && text.substr(text.size()-std::string("出ません").size())=="出ません");
+    CHECK(!Contains(text,"「自動調整」") && !Contains(text,"［自動調整］") && Contains(text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && text.size()>=std::string("出ません").size() && text.substr(text.size()-std::string("出ません").size())=="出ません");
     view.live_enabled=true;view.capture->layer_two_dropped=false;
     // A position that an older session's shot made, carried with no note, is still said.
     view.source=LivePlacementSource::after_capture;
@@ -795,7 +795,7 @@ void PhotoCorrectionTexts(){
         CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);
         CHECK(begin.grant && machine.ApplyCapture(corrected,std::string(kLiveCapturePhotoCorrectedLevel),sha,std::nullopt,begin.grant->serial));
     };
-    const std::string hint="。紙を替えた時は「自動調整」を押してください";
+    const std::string hint="。図面を入れ替えた時は［自動調整］を押してください";
     std::vector<std::string> said;
     // While it waits.
     auto machine=started();
@@ -1037,7 +1037,7 @@ void PlacementEventTexts(){
     {
         auto machine=started(true);
         placed_by_estimate(machine);
-        const std::string hint="。紙を替えた時は「自動調整」を押してください";
+        const std::string hint="。図面を入れ替えた時は［自動調整］を押してください";
         ex::RegisteredMapping corrected{base,{},std::nullopt};corrected.pose.tx_mm+=0.7;
         const auto begin=machine.BeginCapture(true);
         CHECK(begin.admission==LiveCaptureAdmission::accepted && begin.grant);

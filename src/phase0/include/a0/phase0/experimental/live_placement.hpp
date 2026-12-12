@@ -248,6 +248,10 @@ struct LivePlacementView {
     // result is applied).
     std::optional<a0::m2::experimental::RegisteredMapping> photo_corrected_wanted;
     bool photo_corrected_not_drawn{false};
+    // A result of a pair capture was put away (MarkResultClosed) and since then no estimate was asked for, no hand step was taken, no pair
+    // capture was taken and the condition did not change (#453). It says nothing about where P came from: the reader that advises a new
+    // estimate also asks for source != manual.
+    bool result_closed{false};
 };
 
 // The pose and the surface of a mapping as `key=value` fields for a log line (ASCII, the classic locale, 17 significant digits, no negative
@@ -763,6 +767,17 @@ public:
     }
     [[nodiscard]] const std::optional<LivePlacementCaptureNote>& Capture() const {return capture_;}
 
+    // ---- A result put away (#453) ----
+    // The result of a pair capture was put away by a person. Only a mark: nothing is asked for, no position moves and nothing is sent. The
+    // mark remembers the point it stands on and is read back by ResultClosed, which is true only while none of these happened since: an
+    // estimate was asked for (the button; RequestEstimate counts every press, accepted or not), a hand step was accepted (the return to
+    // automatic too), a pair capture was admitted, a capture's result was applied, or the condition changed (each of the last three moves
+    // revision_). No other path of the machine reads or writes the mark, so none of them changes.
+    void MarkResultClosed(){result_closed_=true;closed_revision_=revision_;closed_asked_=counters_.asked;}
+    // The mark is taken off by a capture that the machine does not see (a capture of one camera).
+    void ClearResultClosed(){result_closed_=false;}
+    [[nodiscard]] bool ResultClosed() const {return result_closed_ && closed_revision_==revision_ && closed_asked_==counters_.asked;}
+
     [[nodiscard]] const a0::m2::experimental::RegisteredMapping& Placement() const {return placement_;}
     [[nodiscard]] LivePlacementSource Source() const {return source_;}
     [[nodiscard]] std::uint64_t Serial() const {return serial_;}
@@ -782,6 +797,7 @@ public:
         view.hand_returned=hand_returned_;view.hand_discarded_by_condition=hand_discarded_by_condition_;view.capturing=capturing_;
         if(PhotoCorrectionWaits())view.photo_corrected_wanted=pending_->mapping;
         view.photo_corrected_not_drawn=photo_not_drawn_;
+        view.result_closed=ResultClosed();
         return view;
     }
 
@@ -877,5 +893,8 @@ private:
     std::uint64_t hand_serial_{0};
     bool in_flight_{false};
     LivePlacementCounters counters_;
+    // MarkResultClosed: the mark and the revision and the count of asks it was made at (see ResultClosed).
+    bool result_closed_{false};
+    std::uint64_t closed_revision_{0},closed_asked_{0};
 };
 }
