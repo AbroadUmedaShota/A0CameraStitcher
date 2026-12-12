@@ -4,7 +4,7 @@
 
 ## 保存と再読
 
-従来の `scripts/Invoke-StillPairCorrection.ps1` の引数に `-SaveConditions -ConditionsRoot <既存root>` を追加すると、新規評価出力内へ `evaluation-conditions.json` を非置換で保存する。rootはprofile/jobの参照基準であり、対象のreviewは従来どおり明示する。root外の条件ファイルは保存できない。
+従来の `scripts/Invoke-StillPairCorrection.ps1` の引数に `-SaveConditions -ConditionsRoot <既存root>` を追加すると、新規評価出力内へ `evaluation-conditions.json` を非置換で保存する。rootはprofile/jobの参照基準であり、対象のreviewは従来どおり明示する。root外のprofile/jobを参照する条件は保存できない（条件ファイル自体は評価の出力フォルダに書く）。
 
 再読は同じスクリプトへ次を渡す。profile/job・rasterを個別指定する従来の引数セットとは併用しない。
 

@@ -91,7 +91,7 @@ K が公称値であることを書く欄は profile v2 に無い。v2 の形（
 - `fitResidual`（training と重なり）、`overlapResidual`、`heldOutCoverage`、`heldOutResidual`（validation の `measurementPointIds`）
 - `straightness.fit`・`straightness.heldOut` のそれぞれ `raw` と `undistorted`（rms、max、行と列の数、点の数）
 - `views[]`: view ごとの role、重なりかどうか、`outcome`、置き方（重なりは 0, 0, 0）、残差、validation の LM の記録、直線性
-- `coverage`: `imageCornerRadiusSquared`（画像の隅の画素の中心 (0, 0) を K_nom で正規化した r²。主点が画像の中心なので 4 隅で同じ）と `fitPointCells`（training と重なりの view の `usedPointIds` を、raw 画像を 4 × 4 に分けたセルごとに数えた 4 行 4 列。上の行から、各行は左から。列は floor(4 (u + 0.5) / 幅)、行は floor(4 (v + 0.5) / 高さ)）。`distortionCheck.maxRadiusSquared`（fit した点の r² の最大）が隅の r² より小さいほど、隅は外挿になる
+- `coverage`: `imageCornerRadiusSquared`（画像の隅の画素の中心 (0, 0) を K_nom で正規化した r²。主点が画像の中心なので 4 隅で同じ）と `fitPointCells`（training と重なりの view の `usedPointIds` を、raw 画像を 4 × 4 に分けたセルごとに数えた 4 行 4 列。上の行から、各行は左から。列は floor(4 (u + 0.5) / 幅)、行は floor(4 (v + 0.5) / 高さ)）。`distortionCheck.maxRadiusSquared`（fit した点の r² の最大）が隅の r² より小さいほど、隅は外挿になる。ただし隅の r² は raw 画像の画素（歪みが乗った側）を正規化した値、`maxRadiusSquared` は歪みを除いた正規化点の値なので、そのままの大小は目安
 
 `seam`（`overlapPlacement` は `coplanarConfirmed` も載せる）:
 

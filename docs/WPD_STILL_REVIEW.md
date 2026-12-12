@@ -12,7 +12,7 @@ JPEGの幾何は `dx = round((previewWidth-overlap)*jpegWidth/previewWidth)`、`
 
 JPEGはCREATE_NEWの所有handleへencodeし、flush、候補identity/size/hash/dimensions検証、handleによる置換禁止rename、保存後の全画素復号とsize/hash再読込を行う。独立した確認レポートもpartial/flush/置換禁止rename/再読込を行い、入力両方のpath/hash/size、pair ID、Cの元条件、実際のJPEG translationと寸法、出力hashを記録する。reportは `productQualityAccepted=false`、`physicalScaleVerified=false`、`liveToStillFieldOfViewVerified=false`。画像・EXIF・private pathをGitHubやリポジトリへ取り込まない。失敗時は取得済みoriginalと出力partialを保持する。
 
-保存したJPEGから復号した縮小画像を、画面下段へ「撮影JPEGの合成結果（静止画／未校正・確認用）」として表示する。A/Bは再開し、「ライブCに戻す」「撮影結果を見る」で切り替える。静止結果を現在のライブ映像と表示しない。手動位置合わせを操作した場合もライブCへ戻る。通常起動に自動撮影はない。`--seconds 60 --pair-smoke` は一回の自動位置候補→実際の両台撮影UI command→原画像/合成JPEG保存→静止表示→両Live再開/終了を行う明示実機テスト。
+保存したJPEGから復号した縮小画像を、画面下段へ「撮影JPEGの合成結果（静止画／未校正・確認用）」として表示する。A/Bは再開し、「ライブCに戻す」「撮影結果を見る」で切り替える。静止結果を現在のライブ映像と表示しない。手動位置合わせを操作した場合もライブCへ戻る。通常起動に自動撮影はない。`--seconds 60 --pair-smoke` は一回の自動位置候補→実際の両台撮影UI command→原画像/合成JPEG保存→静止表示→両Live再開/終了を行う明示実機テスト。前提は、その PC で固定の合成条件が使える事。使えない時は合成を飛ばして原画像だけを保存する（`pair_composite_skipped=1`）ので、仮Merge の数（1 件）が足りず、試験は `FAIL` で終わる。
 
 本entryは開発previewを明示有効にしたbuildだけでcompileする。既存の承認済みprofile用 `StitchCanonicalPair` / `StitchCanonicalPairV2` は変更していない。人工JPEGのgeometry/feather/保存/再読込/原画像不変/誤hash・alias・same-file拒否/期限・途中partial保持を `still_review_contracts`、二つのシャッターが取り込みより前に続けて送られる順序・共通deadline・停止要求・失敗時の原画像保持を `still_pair_contracts`（手順）と `wpd_still_pair_contracts`（偽channelで実際に送るコマンド列とallowlist）で検証する。実機結果は開発状況記録を参照。最終図面の校正受入は別工程。
 
@@ -94,11 +94,11 @@ native `--report ... --smoke` は作業の明示保存、点/用途/調整値の
 
 ## 二組の撮影フロー検証と合焦拒否の診断 (#343)
 
-`--seconds 180 --pair-cycle-smoke` は同じwindow/leaseで最大二組を確認する明示試験。各組は既存の「両台撮影」commandを通り、各組の静止結果が実描画され、再開後のA/Bが新しく取得・描画され、さらに「ライブCに戻す」で新しいCの描画を確認してから次組へ進む。二組完了で終了し、一度でも失敗すれば次組へ進めず再撮影しない。通常起動に自動撮影はない。
+`--seconds 180 --pair-cycle-smoke` は同じwindow/leaseで最大二組を確認する明示試験。各組は既存の「両台撮影」commandを通り、各組の静止結果が実描画され、再開後のA/Bが新しく取得・描画され、さらに「ライブCに戻す」で新しいCの描画を確認してから次組へ進む。二組完了で終了し、一度でも失敗すれば次組へ進めず再撮影しない。通常起動に自動撮影はない。`--pair-smoke` と同じく、その PC で固定の合成条件が使える事が前提。使えない時は合成を飛ばすので、仮Merge の数（2 件）が足りず、試験は `FAIL` で終わる。
 
 `PairCycleProbe` は試験だけの純粋な進行判定。session/pair/saved数、busy/失敗状態、現在のLive/merge鮮度と、前組の静止/C描画数を使う。以前の描画数で再開を成功にせず、一つの段階からcapture commandを重複送信しない。撮影コマンドや保存処理、校正/承認APIには触れない。実機結果が揃うまでは二組の成功と扱わない。
 
-初回のA shutter受付成功後に画像通知が得られず、別の読み取り診断とAF-only操作でAのOutOfFocus（0xA002）を確認した。撮影前と受付後のDeviceReadyでこの拒否を検出し、typedな理由をUIまで渡す。受付成功だけを画像到着・合焦の成功とせず、自動AFやシャッター再送は行わない。両台撮影ではAの受付後のDeviceReadyを、Bのシャッターの後（Aの取り込みの先頭）に確認する。そのためAがOutOfFocusでもBのシャッターは既に送られているが、撮影前に両台のDeviceReadyを確認するので、起きるのは撮影前から受付後の間に状態が変わった場合に限る。合焦拒否時も既存原画像や診断partialを保持し、撮影失敗後のライブ自動再開は無効のままとする。
+初回のA shutter受付成功後に画像通知が得られず、別の読み取り診断とAF-only操作でAのOutOfFocus（0xA002）を確認した（※未検証: 実行日・コマンド・出力の控えなし）。撮影前と受付後のDeviceReadyでこの拒否を検出し、typedな理由をUIまで渡す。受付成功だけを画像到着・合焦の成功とせず、自動AFやシャッター再送は行わない。両台撮影ではAの受付後のDeviceReadyを、Bのシャッターの後（Aの取り込みの先頭）に確認する。そのためAがOutOfFocusでもBのシャッターは既に送られているが、撮影前に両台のDeviceReadyを確認するので、起きるのは撮影前から受付後の間に状態が変わった場合に限る。合焦拒否時も既存原画像や診断partialを保持し、撮影失敗後のライブ自動再開は無効のままとする。
 
 `--capture-diagnostics` は登録A/BのreadinessとLive状態・禁止理由、露出時間（0x500D）・フォーカスモード（0x500A）・電池（0x5001）を読むだけの診断。既存のLive AFモードも読む。aliasを再確認し、hardware leaseと12秒の停滞watchdogを使って各sessionをCloseする。Start/AF/シャッター/設定writeは行わず、raw値をprivateログへ記録する。追加識別子は[公開PTP header](https://github.com/gphoto/libgphoto2/blob/v2.5.31/camlibs/ptp2/ptp.h)の数値事実を参照し、SDK資料は利用しない。
 
@@ -110,7 +110,7 @@ native `--report ... --smoke` は作業の明示保存、点/用途/調整値の
 
 `scripts/Invoke-StillPairCorrection.ps1` は、明示選択した保存reviewの原画像二枚を、既存のdraft校正・幾何補正・任意の色補正評価へ渡すカメラ不要の開発用入口。PowerShell 7.2以上を使用する。撮影やLive Viewを開始せず、通常の撮影画面の動作も変更しない。元の手動translation/回転/倍率はreviewの来歴として保持し、この評価では明示したdraft profileと補正jobを適用する。
 
-最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1/v2/v3のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
+最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1〜v3とv5〜v11（v4は読まない）のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
 
 scriptはreview・保存JPEG・親report・原画像・profile・jobのfile/ancestorを読み取り用に保持して検証し、既存 `StitchEval` を一度だけ呼ぶ。profile、幾何job、出力ラスタ、resampling、未使用の出力directoryと、既存評価CLIの除外対象product rootをすべて明示する。色jobは任意。人工fixtureのpolicyを実写用の承認値として自動採用しない。
 
@@ -132,7 +132,7 @@ pwsh -NoProfile -File scripts/Invoke-StillPairCorrection.ps1 `
 | 3 | 幾何または色補正の数値的拒否。診断reportと拒否bindingを保持し、成功JPEG/manifestなし |
 | 2 | review・引数・入力・子process・保存/照合等の失敗。既存入力と生成済みの診断候補を保持 |
 
-最終 `review-evaluation-binding.json` は別の `a0.saved-review-evaluation-binding.v1`。選択したpair ID、review/reportと保存JPEGのhash、A/B原画像hash/size、profile/各jobのhash、実際の成果物の相対名/hash/sizeを結ぶ。実ファイルの絶対パスは書かない。`productApproved=false` / `quality=not-evaluated` のまま。既存の評価manifest形式は変更しない。
+最終 `review-evaluation-binding.json` は別の `a0.saved-review-evaluation-binding.v1`。選択したpair ID、review/reportと保存JPEGのhash、A/B原画像hash/size、profile/各jobのhash、実際の成果物の相対名/hash/sizeを結ぶ。実ファイルの絶対パスは書かない。`productApproved=false` / `quality=not-evaluated` のまま。既存の評価manifest形式は変更しない。評価条件を保存する時（`-SaveConditions`）と、保存した評価条件を再読する時（`-ConditionsFile`）は、版が `a0.saved-review-evaluation-binding.v2` になり、その条件ファイルの hash と size を持つ `conditionSet` が付く（[M2_SAVED_EVALUATION_CONDITIONS.md](M2_SAVED_EVALUATION_CONDITIONS.md)）。
 
 bindingはCREATE_NEWのpartialを保持handleでflushし、置換禁止rename・同handleでの再読を行って最後に確定する。exit0と最終bindingの両方を確認して初めて、この保存ペアに結び付いた評価成功と扱う。子のJPEG/manifestだけを見て本接続の成功としない。既存directory・原画像・過去review・profile・jobは上書きせず、自動再試行や最新画像の探索もしない。
 
@@ -652,14 +652,14 @@ A0CameraStitcher.StillReview --make-fixed-composite-condition <保存済みの�
 - 大域の比 G: A を基準に、重なりの帯の**紙の画素だけ**で A/B をチャンネルごとに測り、B の全体に定数で掛ける。右端へ 1 に戻さない（戻すと B の右半分が B 自身の色に戻り、ページの半分が違う色に見えるため）
 - 局所の比 L(y): 継ぎ目の窓（半幅 `brightness_half_width_pixels`）で、紙の画素の A と、G を掛けた後の B の和の比を行ごとにチャンネルごとに求め、行方向に #368 と同じ箱を 2 回かけてならす。継ぎ目で全量、右端へ向けて 1 に戻す（#368 の当て方）。G を掛けた後の残りだけを直す
 - 継ぎ目での B の比は G×L(y)。`SeamBlendResult::row_gain` に行ごと・チャンネルごとに残す。`row_ratio` と `ratio_minimum/maximum` は、この比を B の紙の輝度で重みづけた輝度の比（従来の欄と同じ意味）
-- 紙の画素（`kPaperSelectionDesign`、設計定数で承認値ではない）: 両方のカメラで、(1) 暗くない: 輝度がそのカメラの帯の 0.9 分位の 0.4 倍以上（線・文字・影は下回る。面の色は問わない。チャンネルごとの比は面の色によらないため）、(2) 平ら: 対数輝度の勾配が帯の勾配の中央値以下（線の縁・アンチエイリアス・位置がずれた線は外れる）、(3) 白飛びなし: どのチャンネルも 254.5 未満、(4) 一致: チャンネルごとの A/B が、(1)〜(3) を満たす画素の中央値の 1/1.25〜1.25 倍以内（片方のカメラだけに写る物、貼り紙・手・反射は外れる）。閾値は帯のデータから取る（分位と中央値）。画素値の固定の閾値は置かない。分位と中央値は、約 2^20 セルの固定の刻みの標本から取り、全画面でも作業用のメモリを抑える
+- 紙の画素（`kPaperSelectionDesign`、設計定数で承認値ではない）: 両方のカメラで、(1) 暗くない: 輝度がそのカメラの帯の 0.9 分位の 0.4 倍以上（線・文字・影は下回る。面の色は問わない。2 台の応答が線形に近い範囲では、チャンネルごとの比は面の色によらないため）、(2) 平ら: 対数輝度の勾配が帯の勾配の中央値以下（線の縁・アンチエイリアス・位置がずれた線は外れる）、(3) 白飛びなし: どのチャンネルも 254.5 未満、(4) 一致: チャンネルごとの A/B が、(1)〜(3) を満たす画素の中央値の 1/1.25〜1.25 倍以内（片方のカメラだけに写る物、貼り紙・手・反射は外れる）。閾値は帯のデータから取る（分位と中央値）。画素値の固定の閾値は置かない。分位と中央値は、約 2^20 セルの固定の刻みの標本から取り、全画面でも作業用のメモリを抑える
 - 紙の画素が帯の両カメラに写るセルの 1/64 に満たない、または白飛びで測れない時は、G を測らない。**その描画は従来の輝度の比で描く**（`kColorMatchLuminanceRatio` を渡した時と、画素・`row_ratio`・差と比の欄がバイト一致。色のゲインは掛けず、`row_gain` は空）。報告には `globalMeasured:false` と `fallback:"luminance-ratio"` を書き、StillReview の画面は「測れませんでした…色は合わせず、明るさの比だけで合わせています」と出す。比を何も掛けない形（B が自分の明るさと色のまま出る）にしなかったのは、A のチャンネルが 255 に張り付いた組で、従来の輝度の比より A との差が大きくなるため（#415 の統合前レビューの指摘）。ライブの C は毎 frame 測るので、測れる frame と測れない frame が混じっても、測れない frame は従来の輝度の比で描かれる。黙って捨てない
-- 比の上限（#396 の B5）: 値は所有者の決定待ちで、コードに既定値を置かない（ADR-0034）。`ColorMatch::gain_limit`（`std::optional<double>`）が受け口で、渡した値 m に対して継ぎ目での B の比 G×L を [1/m, m] に収める（G を収め、L は G を掛けた積が収まる範囲に収める）。**渡さない時は上限なし**で、測った比をそのまま当てる。これは従来の輝度の比にも上限がなかったのと同じで、新しい種類の危険を足さない。「上限がなければ記録だけ」にしなかったのは、所有者の要件が「色の違いは NG」で、当てない形では効果が出ないため。上限を渡す経路（StillReview の要求・ライブ C の計画）はまだ無く、値が決まった時に `ColorMatch` をそこから渡す（※スコープ外）
+- 比の上限（#396 の B5）: 値は所有者の決定待ちで、コードに既定値を置かない（ADR-0034）。`ColorMatch::gain_limit`（`std::optional<double>`）が受け口で、渡した値 m に対して継ぎ目での B の比 G×L を [1/m, m] に収める（G を収め、L は G を掛けた積が収まる範囲に収める）。**渡さない時は上限なし**で、測った比をそのまま当てる。これは従来の輝度の比にも上限がなかったのと同じで、新しい種類の危険を足さない。「上限がなければ記録だけ」にしなかったのは、所有者の要件が「色の違いは NG」で、当てない形では効果が出ないため。測れずに輝度の比で描いた時（上の `fallback`）は、この上限は今は掛からない。報告の `gainLimit` には渡した値が残る（`m2_seam_color_match_contracts` が固定している）。その時にも掛けるかは、上限の値を決める時（#396 の B5）に決める。上限を渡す経路（StillReview の要求・ライブ C の計画）はまだ無く、値が決まった時に `ColorMatch` をそこから渡す（※スコープ外）
 - B の白飛び: B の画素にゲインを掛けるといずれかのチャンネルが 255 を超える時は、3 チャンネルのゲインをまとめて下げる（255/最大）。色相は A に合わせたまま、明るさだけが下がる。#368 の 1 チャンネル版（ゲインを 1 へ向けて下げる）の一般化で、一様なゲインでは同じ値になる。数は `saturation_limited_pixels` に数える
 - `kColorMatchLuminanceRatio` を渡すと従来の輝度の比（#398・#405 W2 のバイト列のまま）。`RenderPairSeamCut`（道筋を探す #368）は常に従来の輝度の比
 - A と B が同じ画像の整数ずれの組（色の偏りが無い）では、G と L がちょうど 1 になり、出力は従来と同じバイト列、差は 0
 - 報告: 固定の継ぎ目の `blend` オブジェクト（v6・v7）に、任意の `colorMatch` オブジェクトを足した（`mode`、`gainLimit`（なしは null）、`globalMeasured`、`fallback`（輝度の比で描いた時は `"luminance-ratio"`、色を合わせた時は null）、`paperCells`、`coveredCells`、`measuredGainBgr`、`globalGainBgr`、`globalLimited`、`localMinimumBgr`、`localMaximumBgr`、`localLimitedRows`）。**版は上げない**。欄は任意で、無い報告は従来の輝度の比として読む（`blend` が無い報告が線形 feather として読まれるのと同じ作り方）ので、#415 より前の報告はそのまま読め、ハッシュも変わらない。#415 以後に書いた報告を古い読み手が読むと未知の欄で拒否される（黙って読み違えない側）。読み手は、書き手が出せない値（`fallback` と `globalMeasured` が食い違う、`fallback` があるのに比・範囲が 1 でない・制限された行がある、`globalMeasured` が真なのに `paperCells` が測る条件（`coveredCells` の 1/64、最低 1）に満たない、上限なしで `globalLimited` が真・`globalGainBgr` が `measuredGainBgr` と違う・`localLimitedRows` が非ゼロ、上限を超える比、`paperCells` が `coveredCells` より多い、など）を拒否する。#417 の P2 で報告 v8 を作る時は、この欄をそのまま持ち込める
-- ライブの C: 同じ関数を縮小画面で通す（`RenderFixedPreview`）。比は毎 frame 測る。分位と中央値は割合なので縮尺によらない。従来の輝度の比より、1 frame が 16〜40% 重い（Release、v1 の 640x427 で 66→77 ms、シート全体の規模の 640x427 で 78→109 ms、400x267 で 23→30 ms。1 回の測定で揺れる。値は `fixed_composite_preview_v2_tests --measure` に出る）
+- ライブの C: 同じ関数を縮小画面で通す（`RenderFixedPreview`）。比は毎 frame 測る。分位と中央値は割合なので縮尺によらない。従来の輝度の比より 1 frame が重くなる。1 frame の時間は `fixed_composite_preview_v2_tests --measure` に出る（測った値はこの文書に書かない）
 - 試験: `m2_seam_color_match_contracts`（人工のページを A は黄色寄り・B は青寄りの 2 台で見た組）。継ぎ目をまたぐ紙の色の段、B の右半分の色、線・文字が多く B の位置が 3 列ずれた帯、片方だけに写る貼り紙、色の偏りが無い組、上限、白飛び、測れない帯（従来の輝度の比とバイト一致で描かれ、報告に `fallback` が残ること。`still_review_contracts` は報告の往復と、書き手が出せない組の拒否）。固定の SHA-256 の試験（`m2_seam_blend_contracts`）は従来の輝度の比を明示して呼び、値は変わらない
 
 ## 縦一直線の継ぎ目の合成関数 (#398、親 #396)
@@ -954,7 +954,7 @@ pairs\<runId>\
 
 元の写真は、どの版でも `capture\<alias>\original.jpg` を見る。画面の確認記録は版ごとに分け、版 1 は今までの形（Version 2）、版 2 以上は Version 3（`TransactionId` は runId、`ResultId` は `<runId>-r<4 桁>`、`Revision` は版の番号）。前の版の記録は確認待ちのまま残し、消さない。
 
-状態: 書き手と速い道（m2）、記録の置き場の入口、画面の確かめは書いた。カメラ用プログラムの作り直しの係は作っている最中で、この節は継ぎ目の取り決めを正として書いた（※未実装の部分あり）。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。
+状態: 書き手と速い道（m2）、記録の置き場の入口、画面の確かめは書いた。カメラ用プログラムの作り直しの係も実装済みで、この節は継ぎ目の取り決めを正として書いた。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。
 
 ## カメラの間隔を変えた後の校正のやり直し（開発用の入口、#434）
 
@@ -997,4 +997,4 @@ staging には `estimate-record.json`・`candidate-profile.json`・`candidate-re
 
 ### 確定と前の校正に戻す道
 
-確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → 校正の印（`wpd-recalibration-marks/<profile の SHA-256 の先頭 16 桁>.json`。確かめた校正にも書く。同じ名前に同じバイト列があれば済み、違えば確定しない）→ profile の写し → 改訂 → 読み直し → 確定の記録。印は改訂より先に置くので、改訂だけが入って印が無い状態は作らない（印だけが残る失敗はあり、害は無い）。途中で失敗しても前の改訂が有効なまま残る。画面の題と C の欄の札は、この印を共有の読み手（カメラ用プログラムと同じ）で読んで出す。印が無い・読めない時は `unknown` で、未確認として札が出る。決めた後（この校正を使う・未確認のまま使う・やめる）は、撮影した組を有効な条件で合成して撮影の結果として画面に出す。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。
+確定（`ConfirmRecalibration`）はこのコマンドには無く、プレビューの画面だけが呼ぶ。順は、有効な改訂が候補の親と同じか確かめる → 校正の印（`wpd-recalibration-marks/<profile の SHA-256 の先頭 16 桁>.json`。確かめた校正にも書く。同じ名前に同じバイト列があれば済み、違えば確定しない）→ profile の写し → 改訂 → 読み直し → 確定の記録。印は改訂より先に置くので、改訂だけが入って印が無い状態は作らない（印だけが残る失敗はあり、害は無い）。改訂を書く段より前の失敗（`condition-changed`、印と profile の写しの `write-failed`）では、前の改訂が有効なまま残る。改訂を書いた後の読み直しの失敗（`readback-failed`）では、新しい改訂がもう書かれている事がある。改訂を書く段そのものが `write-failed` で止まった時に改訂のファイルが残るかは、書き手（sink）ごとの作りによる（※未確認）。画面の題と C の欄の札は、この印を共有の読み手（カメラ用プログラムと同じ）で読んで出す。印が無い・読めない時は `unknown` で、未確認として札が出る。決めた後（この校正を使う・未確認のまま使う・やめる）は、撮影した組を有効な条件で合成して撮影の結果として画面に出す。確定した改訂へ `rollback` で戻す道は、既存の道具の決まりどおり同じ profile の改訂の間だけで、再校正の前の改訂へは戻せない（profile が違うため）。再校正の前に戻したい時は、元の間隔に直してもう一度この校正をやり直す。

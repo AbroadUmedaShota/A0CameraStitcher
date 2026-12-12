@@ -108,6 +108,12 @@
 {"schema":"a0.wpd-mount-orientation.v1","mountOrientation":"rotated-180"}
 ```
 
+作成例（PowerShell 7。※未検証: このコマンドは流して確かめていない）:
+
+```powershell
+Set-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'A0CameraStitcher\phase0\wpd-mount-orientation.json') -Value '{"schema":"a0.wpd-mount-orientation.v1","mountOrientation":"rotated-180"}' -Encoding utf8NoBOM
+```
+
 ファイルが無ければ `normal`。二つの欄以外の欄、重複欄、未知のschemaや値、大文字違い、4096byte超、通常ファイル以外は起動を拒否し、hardware leaseの取得やカメラのopenに進まない。先頭のUTF-8 BOMだけは許す。値は起動時に一度だけ読み、表示中は変わらない。ログに `mount_orientation=<値> source=argument|settings|default originals_rotated=0` を残す。Cを作らない後片付け（`--stop-live-only`、`--capture-a/-b`）では読まない。
 
 Cの見出しに「取付の向き: 通常」または「取付の向き: 180°回転（A/Bを回して合成）」を表示する。「両台撮影 → 仮Merge保存」はCの重なり・上下位置と一緒にこの向きを保存JPEG側へ渡し、原画像を復号した後のメモリ上の入力だけを同じ向きで回して合成する（[WPD_STILL_REVIEW.md](WPD_STILL_REVIEW.md) の #361 の節）。PCに保存する `original.jpg` は撮ったままで、回転も書き換えもしない。

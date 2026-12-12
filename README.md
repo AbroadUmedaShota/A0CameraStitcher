@@ -176,6 +176,20 @@ Camera Agentは`%LOCALAPPDATA%\A0CameraStitcher\camera-agent\approved-single-cap
 - 結果は合成`Pending`、A0品質`Unapproved`です。合成と合成JPEGのexportは行いません。2026-10-06の実機結果は[現在の開発状況](docs/CURRENT_STATUS.md)を参照してください。
 - 撮影した原画像（CAM-A・CAM-B）を操作者が選んだこのPC内のフォルダへ保存する機能は#226で実装済みです。保存するのは撮影した原画像そのもので、合成JPEGのexportとは別です。実機での受入は#227で行います。
 
+## 試験を流す時の注意
+
+試験をいつ・どこまで流すかは `AGENTS.md` の Verification の決まりに従います。ここは、流す時に関係のない赤を出さないための手順です（#304）。下のコマンドは、この節を書いた時には流していません（※未検証）。
+
+- **カメラ用プログラムの source の試験の前に、前処理を組み立て直す。** `wpd_camera_agent_source_contracts` は、ソースそのものではなく、前処理の target `A0CameraStitcher.WpdCameraAgent.Preprocess` が書いた出力（ビルドフォルダの `wpd_camera_agent_source_check` の下の `.i`）を読みます。ヘッダを直した後に組み立てずに流すと、古い出力を読んで、直しと関係のない赤が出ます。target と試験があるのは、`A0_BUILD_WPD_CAMERA_AGENT=ON` で `BUILD_TESTING` が有効な MSVC のビルドフォルダだけです。
+
+  ```powershell
+  cmake --build <カメラ用プログラムのビルドフォルダ> --config Release --target A0CameraStitcher.WpdCameraAgent.Preprocess
+  ctest --test-dir <カメラ用プログラムのビルドフォルダ> -C Release -R "^wpd_camera_agent_source_contracts$" --output-on-failure
+  ```
+
+- **長い試験は 1 本ずつ流し、組み立てと重ねない。** `wpd_camera_agent_source_contracts` の時間切れは 900 秒で、CMake の設定ではほかの試験と並べて流せます（`RUN_SERIAL` は付いていません）。`ctest -j` でほかの試験と並べたり、同じ時に組み立てを走らせたりすると、時間切れで赤になる事があります。位置合わせの一致の試験（`agent_stage4_live_agreement_contracts` など）も同じ扱いにし、`ctest -R "^名前$"` で 1 本ずつ流します。
+- **同じ project の `dotnet build` を 2 つ重ねない。** 重ねると片方が失敗し、前に組み立てた古い試験の実行ファイルが残ったままになります（#304 の読みで挙がった事。この節を書く時には再現させていません）。組み立ては 1 つずつ行い、組み立てが失敗した後は、試験の実行ファイルの更新時刻が今の組み立ての物である事を確かめてから流します。
+
 ## 公式根拠
 
 - [Nikon SDK downloads](https://sdk.nikonimaging.com/apply/)

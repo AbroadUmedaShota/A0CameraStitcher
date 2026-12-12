@@ -145,12 +145,34 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
 - 確かめの結果、表示の数は `Proposal` に持つだけで記録のハッシュには入れない（記録を指す profile と循環しないため）。呼び手の校正の報告に載せる
 - 推定の記録は #439 では変えない。そのハッシュは条件の `reportSha256` と profile の `provenanceId` に入るので、変えると左右だけ動かした組の候補のバイト列まで変わる
 
+推定の記録の欄（書く側 `src/m2/fixed_composite_recalibration.cpp` の `EstimateRecord` の並びのとおり）:
+
+| 欄 | 中身 |
+|---|---|
+| `schema` | `a0.pair-recalibration-estimate.v1` |
+| `pairId`、`measuredAt` | 撮影の組の識別と、測った時刻（呼び手が渡した値） |
+| `referenceCamera`、`targetCamera` | 基準と対象のカメラの alias（下の「カメラを書く欄」） |
+| `originalSha256` | 組の 2 枚の原画像の SHA-256。alias を鍵にしたオブジェクト |
+| `parent.revisionSequence`、`parent.revisionSha256` | 親の改訂の番号と SHA-256 |
+| `parent.profileFileSha256`、`parent.profileFingerprintSha256` | 親の profile のファイルの SHA-256 と fingerprint |
+| `parent.profileProvenanceId`、`parent.profileToolId` | 親の profile の `provenanceId` と `toolId` |
+| `parent.reanchoredBefore` | 親の profile の `toolId` がこの道の物なら `true`（親がすでに取り直した物） |
+| `mountOrientation` | 取り付けの向き |
+| `wideSearch` | R1 の結果。`tilesAgreed`、`correspondences`、`txMm`、`tyMm`、`rzDeg`、`residualRmsMm`、`residualMaxMm` |
+| `estimate.state`、`estimate.reasons` | R2 の状態の符号と理由の並び |
+| `estimate.pose`、`estimate.poseSigma`、`estimate.priorSigma` | 姿勢、各成分の標準偏差、事前分布の標準偏差（設計の係数 × 条件の許す幅） |
+| `estimate.informationConditionNumber` | 最後の当てはめの条件数 |
+| `estimate.points`、`estimate.inliers`、`estimate.outerIterations`、`estimate.uniqueBlocks`、`estimate.anchorBlocks` | 点・inlier・外側の繰り返し・ブロックの数 |
+| `estimate.residualRmsPx`、`estimate.residualP95Px` | R2 の残差の RMS と 95 パーセント点 |
+| `estimate.secondStart` | 2 つ目の出発点の結果の符号 |
+| `estimate.targetResidualPx` | 対象のカメラの画素での残差。`rms`、`max`、`points` |
+
 ### カメラを書く欄
 
 記録 3 種（推定の記録、校正の報告 `a0.pair-recalibration-report.v1`、確定の記録 `a0.pair-recalibration-confirmation.v1`）は、同じ形でカメラを書く（ADR-0045 の決定 4）。
 
 - `referenceCamera`（基準のカメラ。この校正で動かさない側）と `targetCamera`（対象のカメラ。写像を取り直す側）を、`pairId` の直後（推定の記録は `measuredAt` の直後）に書く。値は alias で、この校正では `CAM-A` と `CAM-B`。値は `fixed_composite_recalibration.hpp` の定数 `kReferenceCamera`・`kTargetCamera` からだけ書き、書き手に alias を直書きしない
-- カメラごとの値は alias を鍵にしたオブジェクトで、鍵は役の順ではなく alias の順（`CAM-A`、`CAM-B`）に並べる。今の 2 台では基準の `CAM-A` が先になる（`fixed_composite_recalibration.hpp` の `static_assert` が、基準の alias が対象の alias より前である事を確かめる）。該当する欄は、推定の記録と校正の報告の `originalSha256`（組の 2 枚の原画像の SHA-256）と、校正の報告の `display.edgeShare`（継ぎ目から基準の右端・対象の左端までの距離の、写真の幅に対する割合）
+- カメラごとの値は alias を鍵にしたオブジェクトで、鍵は役の順ではなく alias の順（`CAM-A`、`CAM-B`）に並べる。今の 2 台では基準の `CAM-A` が先になる（`fixed_composite_recalibration.hpp` の `static_assert` が、基準の alias が対象の alias より前である事を確かめる）。該当する欄は、推定の記録と校正の報告の `originalSha256`（組の 2 枚の原画像の SHA-256）と、校正の報告の `display.edgeShare`（継ぎ目から基準の右端・対象の左端までの距離の、写真の幅に対する割合）。撮影の報告の `pointSource.edgeShare`（探索の端に当たった点の割合。`fixed-composite-registration-formats.md` の 4.8.1）とは名前が同じだけで、別の値
 - `originalSha256` の値: 推定の記録は 2 枚とも原画像と照らした後に作るので、原画像の SHA-256 が入る。校正の報告は、呼び手が渡したハッシュか、呼び手が渡さなかった側を原画像から取ったハッシュが入り、原画像と照らした値とは限らない。原画像を読めずに止まった時（`decode-failed`）は原画像と照らしていない値が、照合が合わなかった時（`hash-mismatch`）は照らして合わなかった値が入りうる。呼び手がハッシュを渡さず、その側の原画像を読む前に止まった時は空の文字列（`tests/recalibration_job_tests.cpp` の `hash-mismatch` の試験が、CAM-A に渡した値、CAM-B に空の文字列が入る事を固定する）
 - 対象のカメラだけの値は名前を役で始める（`estimate.targetResidualPx`）。欄の名前に A・B の記号を埋めない
 - 基準の姿勢に対する対象の姿勢など、2 台の関係を表す値（`wideSearch`・`estimate.pose`・`display.motion*` など）は、役の欄のとおり基準 `CAM-A` に対する対象 `CAM-B` の値
