@@ -1606,7 +1606,9 @@ CaptureRegistrationDesign CaptureRegistrationDesignDraft(){
     // multiple of the point spacing). Layer 2 is given the column radius (192 px) and the point patch (32 px) at least
     // (CaptureBandReachesLayerTwo), and its regression reads a point up to Omega's half width + the gate's footprint + the kernel's
     // reach (3 sigma) + the point's own footprint from the seam: 225 px with Omega's 12 px, 257 px for a point remeasured with the
-    // larger patch, and the lattice has no column between 248 and 264. A wider band measured points nothing reads.
+    // larger patch, and the lattice has no column between 248 and 264. That is the reach of a gate row's regression only: every
+    // point of the band is handed to layer 2, and its fold search takes each point's leave-one-out leftover, so a wider or narrower
+    // band changes which points can be fold candidates and the robust scale of the leftover that makes one a candidate.
     d.band_measure_half_width_px=256;
     // The band stage evaluates the first global_minimum_anchors anchors only (the band design's maximum is 64): that band is kept for
     // a level that places B by the estimate, and the anchors then only guard against a placement a period off. The rest of the

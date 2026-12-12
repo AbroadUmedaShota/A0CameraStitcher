@@ -178,6 +178,9 @@ inline const char* WpdStillFailureObservationResultText(WpdStillFailureObservati
     default:return "not_run";
     }
 }
+// The order of the members is part of the contract: `codes` (a map, the only member whose copy allocates) stays last. The run
+// publishes this by member-wise copy assignment, which copies in declaration order, so when copying `codes` runs out of memory the
+// result, the late-object flag and the refused code before it are already copied. A member declared after `codes` would not be.
 struct WpdStillFailureObservation {
     WpdStillFailureObservationResult result{};long long waited_ms{},max_ms{};
     // A 0xC101 was read during the observation (the body may hold an image nothing retrieved).

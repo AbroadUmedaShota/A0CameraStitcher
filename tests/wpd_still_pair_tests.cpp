@@ -31,6 +31,12 @@ template<class F>std::string Rejected(F f){
     try{f();}catch(const std::exception& e){rejected=true;what=e.what();}
     Check(rejected);return what;
 }
+// Requires a std::exception; returns its category when it is a TransportError (empty otherwise).
+template<class F>std::string RejectedCategory(F f){
+    std::string category;bool rejected=false;
+    try{f();}catch(const a0::phase0::TransportError& e){rejected=true;category=e.Category();}catch(const std::exception&){rejected=true;}
+    Check(rejected);return category;
+}
 // Parent of the per-run folder: A0_TEST_TMPDIR when set, else the system
 // temporary folder.
 fs::path TempParent(){
@@ -114,11 +120,17 @@ void PersistContracts(){
     // Markers only, not a decodable image: refused before anything is written.
     {a0::phase0::EvidenceWriter evidence(temp.Root(),"persist-undecodable","test");
         const std::vector<unsigned char> broken{0xff,0xd8,1,2,3,4,0xff,0xd9};Check(a0::phase0::IsValidJpeg(broken));
-        (void)Rejected([&]{(void)PersistVerifiedWpdStill(evidence,"CAM-A",Payload(broken,16,8),future);});
+        Check(RejectedCategory([&]{(void)PersistVerifiedWpdStill(evidence,"CAM-A",Payload(broken,16,8),future);})=="invalid_jpeg_decode");
         Check(!fs::exists(original_of(evidence)) && FilesUnder(evidence.RunRoot()/"capture").empty());}
     // Decodable, but not the size the camera reported: refused, nothing written.
     {a0::phase0::EvidenceWriter evidence(temp.Root(),"persist-wrong-size","test");
-        (void)Rejected([&]{(void)PersistVerifiedWpdStill(evidence,"CAM-A",Payload(good,7360,4912),future);});
+        Check(RejectedCategory([&]{(void)PersistVerifiedWpdStill(evidence,"CAM-A",Payload(good,7360,4912),future);})=="jpeg_dimensions_mismatch");
+        Check(!fs::exists(original_of(evidence)) && FilesUnder(evidence.RunRoot()/"capture").empty());}
+    // No JPEG markers at all: refused by the marker check, before the decode; neither an original nor a partial is written.
+    {a0::phase0::EvidenceWriter evidence(temp.Root(),"persist-no-marker","test");
+        const std::vector<unsigned char> plain{1,2,3,4,5,6,7,8};Check(!a0::phase0::IsValidJpeg(plain));
+        const auto what=Rejected([&]{(void)PersistVerifiedWpdStill(evidence,"CAM-A",Payload(plain,16,8),future);});
+        Check(Contains(what,"not a valid JPEG"));
         Check(!fs::exists(original_of(evidence)) && FilesUnder(evidence.RunRoot()/"capture").empty());}
     // Deadline reached before the save, by the clock or by a past deadline: no
     // original, no partial; the bytes are kept once in quarantine for diagnosis.

@@ -1850,13 +1850,6 @@ RegistrationResult EstimateOn(const BgrImage& camera_a, const BgrImage& camera_b
     }
     if (empty_window(layout.window_coarse) || empty_window(layout.window_fine)) { result.reasons.push_back("no-overlap"); return result; }
 
-    // Rows where the seam column is covered: the reference point of the surface is the middle of them.
-    std::uint32_t seam_first = layout.height, seam_last = 0;
-    for (std::uint32_t y = 0; y < layout.height; ++y) {
-        const auto& c = layout.coverage[y];
-        if (c.begin < c.end && geometry.seam_column >= c.begin && geometry.seam_column < c.end) { seam_first = std::min(seam_first, y); seam_last = y; }
-    }
-
     Model model;
     model.pose_model = &pose_model;
     model.surface = settings.surface_envelope.has_value();
@@ -1925,6 +1918,9 @@ RegistrationResult EstimateOn(const BgrImage& camera_a, const BgrImage& camera_b
         diag.anchor_blocks = coarse.anchors; diag.consistent_anchor_blocks = coarse.consistent_anchors;
         diag.coarse_vote = coarse.vote; diag.coarse_shift = coarse.shift;
         if (!coarse.ok) {
+            // Every return of CoarseStage that is not ok names its reason today. A return added without one is recorded here as
+            // coarse-no-unique-blocks, which AssessEvidenceShortage reads as a lack of marks (shortage_only) and never as a doubt:
+            // give every new return its own reason code.
             result.reasons.push_back(coarse.reason.empty() ? "coarse-no-unique-blocks" : coarse.reason);
             return result;
         }

@@ -299,7 +299,8 @@ struct RegistrationGateRequest {
 // outside_measurable.
 struct RegistrationGateLayout {
     seam_gate::SeamGateGeometry omega;     // band = seam column +- Omega's half width
-    seam_gate::SeamGateGeometry band;      // band = seam column +- layout.band_half_width_px
+    seam_gate::SeamGateGeometry band;      // band = seam column +- the smaller of layout.band_half_width_px and the request's
+                                           // band_measure_half_width_px (0: layout.band_half_width_px)
     std::uint32_t omega_half_width_px{};
     std::vector<RowRange> outside_measurable;
     // The split (SplitGateOmega): omega holds the verify rows only; the correct rows' band and transition are in corrected_omega,

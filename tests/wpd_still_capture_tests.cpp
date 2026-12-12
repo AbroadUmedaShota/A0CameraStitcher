@@ -59,6 +59,10 @@ int main(){
             Check(RejectedEvent([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});},0x4005,false)=="unclassified capture event code=0x4005 phase=before_shutter");}
         {Fake f;f.preflight_event=0xc101;
             Check(RejectedEvent([&]{ReadWpdStillPreflight(f,[]{return true;});},0xc101,false)=="pending SDRAM object code=0xc101 phase=before_shutter");}
+        // The other completion code (0x400d) left over from an earlier capture stops the capture before its shutter too.
+        {Fake f;f.preflight_event=0x400d;
+            Check(RejectedEvent([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});},0x400d,false)=="pending capture completion code=0x400d phase=before_shutter");
+            Check(f.shutters==0 && f.object_reads==0);}
         {Fake f;f.bad_quality=true;Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.shutters==0);}
         for(bool before:{false,true}){Fake f;f.out_of_focus_after_shutter=!before;f.out_of_focus_before_shutter=before;
             bool typed=false;try{AcquireWpdStillPayload(f,[]{return true;},[](auto){});}catch(const WpdStillOutOfFocus&){typed=true;}
@@ -174,9 +178,23 @@ int main(){
             Check(DescribeWpdStillCaptureObservation(observed)=="shutter_attempted=1 complete_event=1 complete_event_code=0xc102");}
         {Fake f;f.preflight_event=0x4004;
             Reject([&]{AcquireWpdStillPayload(f,[&]{return f.profile_reads<2;},[](auto){});});Check(f.profile_reads==2 && f.shutters==0 && f.object_reads==0);}
-        {Fake f;f.ambiguous=true;Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.shutters==1 && f.object_reads==0);}
+        {Fake f;f.ambiguous=true;
+            const auto what=RejectedEvent([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});},0xc101,true);
+            Check(Contains(what,"ambiguous SDRAM object") && Contains(what,"phase=after_shutter"));
+            Check(f.shutters==1 && f.object_reads==0);}
+        // An image notice whose handle cannot name an object (0 or 0xffffffff) is refused after the shutter; no object is read.
+        for(DWORD invalid:{0u,0xffffffffu}){Fake f;f.handle=invalid;
+            const auto what=RejectedEvent([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});},0xc101,true);
+            Check(Contains(what,"invalid SDRAM object handle") && Contains(what,"phase=after_shutter"));
+            Check(f.shutters==1 && f.object_reads==0);}
         {Fake f;f.reject_object_end=true;size_t partial=0;Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[&](auto c){partial+=c.size();});});Check(f.shutters==1 && partial==f.jpeg.size());}
-        {Fake f;f.reject_shutter=true;size_t partial=0;Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[&](auto c){partial+=c.size();});});Check(f.shutters==1 && !f.CaptureConfirmed() && f.object_reads==1 && partial==f.jpeg.size());}
+        {Fake f;f.reject_shutter=true;size_t partial=0;WpdStillCaptureObservation observed;
+            Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[&](auto c){partial+=c.size();},&observed);});Check(f.shutters==1 && !f.CaptureConfirmed() && f.object_reads==1 && partial==f.jpeg.size());
+            // The shutter was handed to the transport, so the record says so although its answer was a refusal.
+            Check(observed.shutter_attempted);
+            // The one read that looks for a candidate after the refusal holds the image notice and the completion in one
+            // batch, so the completion is recorded as read.
+            Check(observed.complete_event && observed.complete_event_code==0xc102);}
         {Fake f;f.admitted=false;Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.shutters==0);}
         {Fake f;f.owned=false;Reject([&]{f.ShutterOnce();});Check(f.shutters==0);}
 

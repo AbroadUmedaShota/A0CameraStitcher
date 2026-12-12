@@ -580,6 +580,15 @@ int main(int argc, char** argv) {
                 bool said = false;
                 for (const auto& s : lines.status) said = said || Contains(s, "手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 ");
                 CHECK(said);
+                // The status row of the review in memory holds the sentence made from the record read back from the file, character for
+                // character: a record that reads back differently from what the writer held says something else here.
+                if (saved.fixed_composite_registration) {
+                    const std::string from_file = ConfirmedPositionText(*saved.fixed_composite_registration);
+                    CHECK(!from_file.empty());
+                    bool same_sentence = false;
+                    for (const auto& s : lines.status) same_sentence = same_sentence || s == from_file;
+                    CHECK(same_sentence);
+                }
                 CHECK(lines.log.size() >= 3 && Contains(lines.log[1], "pair_review_confirmed_position given=1"));
                 bool notice = false;
                 for (const auto& w : lines.warnings) notice = notice || Contains(w, "【お知らせ】手で直した位置で作りました");
@@ -698,11 +707,18 @@ int main(int argc, char** argv) {
 
         // 2. The same pair with less time: the stages the time holds are run and the others are named. The deadline is the only
         // difference; the composite and the report are still made, and the dropped stages are on the row and in the log.
-        // 70 s: with the draft costs the first plan then keeps the coarse stage and the gate at most, and drops the fine stage whatever the
-        // decoding took (CaptureRegistrationDesignDraft); the stages after it that the time still holds are run.
+        // The window is made from the design's own costs (CaptureRegistrationDesignDraft, the design the review's capture uses): the first
+        // plan drops the stages in the order of ReviewStage and keeps the fine stage only when the time left holds the tail reserve, the
+        // fine stage and the two stages dropped after it (the coarse stage and the gate). One whole second under that sum, the first plan
+        // drops the fine stage whatever the decoding took; the stages after it that the time still holds are run.
         {
             const auto t = Clock::now();
-            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-short", m2e::MountOrientation::normal, std::chrono::seconds(70)), std::nullopt);
+            const auto costs = m2e::CaptureRegistrationDesignDraft().costs;
+            const auto cost = [&costs](m2e::ReviewStage s) { return costs.stage_ms[static_cast<std::size_t>(s)]; };
+            const double keeps_fine_ms = costs.tail_reserve_ms + cost(m2e::ReviewStage::fine_and_fit) + cost(m2e::ReviewStage::coarse) + cost(m2e::ReviewStage::gate);
+            CHECK(std::isfinite(keeps_fine_ms) && keeps_fine_ms >= 2000);
+            const std::chrono::seconds short_window(static_cast<long long>(keeps_fine_ms / 1000) - 1);
+            auto outcome = ComposePairWithSelection(selection, RequestFor(frames, "review-short", m2e::MountOrientation::normal, short_window), std::nullopt);
             std::cout << "short window time: " << Since(t) << " s\n";
             CHECK(outcome.review.has_value() && !outcome.skip);
             if (outcome.review && outcome.review->fixed_composite_registration) {
@@ -713,6 +729,9 @@ int main(int argc, char** argv) {
                           << m2e::GeometryLevelCode(review.fixed_composite_registration->registration.level.level) << '\n';
                 CHECK(!budget.skipped.empty());
                 CHECK(skipped(m2e::ReviewStage::fine_and_fit));
+                // It was dropped for the time, not because it threw (stage-failed).
+                const auto fine = std::find_if(budget.skipped.begin(), budget.skipped.end(), [](const m2e::SkippedStage& k) { return k.stage == m2e::ReviewStage::fine_and_fit; });
+                CHECK(fine != budget.skipped.end() && fine->reason == "time-budget");
                 CHECK(review.fixed_composite_registration->registration.level.level != m2e::GeometryLevel::g1);
                 const auto saved = m2e::LoadSavedStillReview(review.report);
                 CHECK(saved.fixed_composite_registration.has_value());

@@ -9,7 +9,9 @@
 #include "parallax_scene.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -975,6 +977,35 @@ void Capture(){
         auto bad=Request(g,a,b,4);bad.design.estimator_stop_margin_ms=margin;
         CHECK(Throws([&]{(void)ex::PrepareCaptureRegistration(bad);}));
     }
+    // The estimator's stop (RunEstimateStages): it is asked to stop when the time left is under the tail reserve, the stop margin and the
+    // costs of the stages after it that the plan keeps (band-measurement, parallax, gate). The clock stands still at the time that keeps
+    // every stage, so only the margin decides whether that line is above the time left. Checked: the reason's word and the dropped stage,
+    // never the estimate's numbers.
+    {
+        auto timed=Request(g,a,b,4);
+        const auto& kc=timed.design.costs;
+        double all=kc.tail_reserve_ms;for(const double v:kc.stage_ms)all+=v;
+        const auto cost=[&kc](ex::ReviewStage s){return kc.stage_ms[static_cast<std::size_t>(s)];};
+        const double after=kc.tail_reserve_ms+cost(ex::ReviewStage::band_measurement)+cost(ex::ReviewStage::parallax)+cost(ex::ReviewStage::gate);
+        timed.remaining_ms=[all]{return all;};
+        const auto has=[](const std::vector<std::string>& v,const char* s){return std::find(v.begin(),v.end(),s)!=v.end();};
+        const auto planned=[](const ex::TimeBudgetRecord& t,ex::ReviewStage s){return std::find(t.planned.begin(),t.planned.end(),s)!=t.planned.end();};
+        const auto dropped_for_time=[](const ex::TimeBudgetRecord& t,ex::ReviewStage s){
+            for(const auto& e:t.skipped)if(e.stage==s)return e.reason=="time-budget";
+            return false;
+        };
+        // No margin: the line is not above the time left, so the estimator is never told to stop and both of its stages stay planned.
+        timed.design.estimator_stop_margin_ms=0;
+        const auto kept=ex::PrepareCaptureRegistration(timed);
+        CHECK(!has(kept.capture.registration.reasons,"time-budget") && planned(kept.capture.time_budget,ex::ReviewStage::fine_and_fit) &&
+            planned(kept.capture.time_budget,ex::ReviewStage::coarse));
+        // A margin that puts the line above the time left: the estimator stops at its first ask. The reason is time-budget and the fine
+        // stage is dropped for the time; the coarse stage ran before the ask and stays planned.
+        timed.design.estimator_stop_margin_ms=all-after+1000;
+        const auto stopped=ex::PrepareCaptureRegistration(timed);
+        CHECK(has(stopped.capture.registration.reasons,"time-budget") && dropped_for_time(stopped.capture.time_budget,ex::ReviewStage::fine_and_fit) &&
+            planned(stopped.capture.time_budget,ex::ReviewStage::coarse));
+    }
     // Time for everything but the band measurement and the wide search: the gate runs on Omega's anchors.
     auto some=Request(g,a,b,4);
     const auto& k=some.design.costs;double sum=k.tail_reserve_ms;for(const double v:k.stage_ms)sum+=v;
@@ -1015,7 +1046,9 @@ void SplitPixels(){
     CHECK(p.capture.level.level==ex::GeometryLevel::g1 && par.verify_period_rows==6 && par.verify_phase==0 && par.summary.points_excluded>0 && par.summary.rows_verify>0);
     // The gate decided on the verify rows only; the correct rows are its reference, never independent.
     bool verify=p.capture.gate.measurement.has_value() && !p.capture.gate.measurement->points.empty();
-    if(verify)for(const auto& q:p.capture.gate.measurement->points)verify=verify && q.y>=par.first_row && ((q.y-par.first_row)/par.row_step)%6==0;
+    // Each point is on layer 2's lattice (a whole number of row steps from the first row, as Capture checks), and on a verify row of it.
+    if(verify)for(const auto& q:p.capture.gate.measurement->points)
+        verify=verify && q.y>=par.first_row && (q.y-par.first_row)%par.row_step==0 && ((q.y-par.first_row)/par.row_step)%6==0;
     CHECK(verify && p.capture.gate.corrected && p.capture.gate.corrected_measurement && p.capture.gate.rows.rows_corrected>0);
     // Layer 2's request as the capture path makes it.
     CHECK(p.layer_two_mapping.has_value());
@@ -1174,6 +1207,53 @@ void StageFailures(){
         bool passed_on=false;
         try{ex::MeasureCaptureRegistrationGate(r,p);}catch(const std::bad_alloc&){passed_on=true;}
         CHECK(passed_on);
+    }
+    // The same in the stages of PrepareCaptureRegistration: the time is asked for inside the stages' own try blocks too (the estimator's
+    // stop; the end of the band measurement and layer 2's start and end), and std::bad_alloc from there goes to the caller as well.
+    // The clock stands still at the time that keeps every stage and throws at its k-th ask. Which ask is inside a stage is not taken
+    // on trust: another exception thrown at the same ask must be that stage's failure (dropped, stage-failed), and only then is
+    // std::bad_alloc from that ask checked.
+    {
+        auto r=Request(g,a,b,4);
+        double plenty=r.design.costs.tail_reserve_ms;for(const double v:r.design.costs.stage_ms)plenty+=v;
+        std::atomic<std::size_t> asks{0};
+        std::size_t throw_at=0;bool out_of_memory=false;
+        r.remaining_ms=[&asks,&throw_at,&out_of_memory,plenty]()->double{
+            if(asks.fetch_add(1)+1==throw_at){if(out_of_memory)throw std::bad_alloc();throw std::runtime_error("the test's clock failed");}
+            return plenty;
+        };
+        // 0: it returned; 1: std::bad_alloc reached the caller; 2: another exception did.
+        const auto run=[&](std::size_t k,bool memory,ex::PreparedCaptureRegistration* out){
+            asks=0;throw_at=k;out_of_memory=memory;
+            try{auto p=ex::PrepareCaptureRegistration(r);if(out)*out=std::move(p);return 0;}
+            catch(const std::bad_alloc&){return 1;}
+            catch(const std::exception&){return 2;}
+        };
+        // A capture whose clock never throws: how often it asks. RunEstimateStages asks 6 times before the estimator (the first plan, the
+        // photo correction's stage, and twice at the start of each of the estimate's two stages), then the estimator's stop asks, and
+        // 13 times after the estimate when the band and layer 2 run (the ends of the estimate's two stages; 2 and 1 for the band
+        // measurement, 2 and 1 for layer 2, 2 and 1 for the fold refit; twice around the composite).
+        ex::PreparedCaptureRegistration whole;
+        CHECK(run(0,false,&whole)==0);
+        const std::size_t total=asks.load();
+        CHECK(whole.capture.parallax.Applied() && total>=6+1+13);
+        // Before the estimate: no stage's try block is open, and every ask passes std::bad_alloc on.
+        for(std::size_t k=1;k<=6;++k)CHECK(run(k,true,nullptr)==1);
+        // The 7th ask is the estimator's first stop, inside the stage of the estimate.
+        {
+            ex::PreparedCaptureRegistration p;
+            CHECK(run(7,false,&p)==0 && p.capture.registration.reasons==std::vector<std::string>{"estimate-failed"} &&
+                SkippedFor(p.capture.time_budget,ex::ReviewStage::fine_and_fit,"stage-failed"));
+            CHECK(run(7,true,nullptr)==1);
+        }
+        // The 8th ask from the last is the end of the band measurement, inside the stage of the band and layer 2.
+        if(total>=6+1+13){
+            const std::size_t k=total-8;
+            ex::PreparedCaptureRegistration p;
+            CHECK(run(k,false,&p)==0 && p.capture.parallax.reasons==std::vector<std::string>{"layer-two-failed"} &&
+                SkippedFor(p.capture.time_budget,ex::ReviewStage::parallax,"stage-failed"));
+            CHECK(run(k,true,nullptr)==1);
+        }
     }
 }
 }
