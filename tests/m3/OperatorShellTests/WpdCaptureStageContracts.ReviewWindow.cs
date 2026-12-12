@@ -8,7 +8,9 @@ using A0CameraStitcher.M3.OperatorShell.ViewModels;
 // The window side of the review fixes of the capture screen (#453): the close button asks at the window and not only at the stage, the stage's
 // notice is shown under the buttons of the result while a result is on the screen (and in its old place otherwise, never in both), the Agent's
 // progress row takes the place of the joined picture while a capture runs, and the buttons that decide a calibration are in view without
-// scrolling. Every window is off screen and runs on a fake Agent; nothing here presses a real camera.
+// scrolling, the settings area has its own way to the calibration page, the parts of the simulated setup page are hidden where the capture
+// screen is the screen, and the save window of the export does not ask whether to replace a file. Every window is off screen and runs on a
+// fake Agent; nothing here presses a real camera.
 internal static partial class WpdCaptureStageContracts
 {
     // The whole group, called from RunWindowAsync with one line.
@@ -18,6 +20,10 @@ internal static partial class WpdCaptureStageContracts
         await ReviewWindowNoticeSitsUnderTheOutputAsync();
         await ReviewWindowLivePlaceholderAsync();
         await ReviewWindowCalibrationChoicesNeedNoScrollAsync();
+        await ReviewWindowSettingsCalibrationAsync();
+        await ReviewWindowHidesTheSimulatedPartsAsync();
+        ReviewWindowExportDoesNotAskToOverwrite();
+        await ReviewTextsAllAsync();
     }
 
     // The window's close button goes through the window's own closing handler, which asks once for each try while a result that was not
@@ -263,5 +269,170 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-capture-screen the buttons that decide a calibration are in view without scrolling");
+    }
+
+    // The settings area has its own button to the setup and calibration page, with the label of the button of the result. It opens the page
+    // and sends nothing. An Agent without the calibration has no such button.
+    private static async Task ReviewWindowSettingsCalibrationAsync()
+    {
+        var client = new CalibratingFake();
+        var (window, stage, _, root) = await FocusWindowAsync(client);
+        try
+        {
+            var shell = (OperatorShellViewModel)window.DataContext;
+            client.Current = WpdCalibrationContracts.Make(WpdV3CalibrationPhase.Idle, 1, chip: "chip-text",
+                choices: [WpdCalibrationContracts.Choice(WpdV3RecalibrationAction.Open)]);
+            await stage.ApplyStateAsync(State("state-initial"));
+            client.States.Enqueue(State("state-initial"));
+            await stage.PollOnceAsync();
+            Check.True(stage.Calibration.IsSupported, "The Agent has the calibration.");
+
+            window.UpdateLayout();
+            Check.False(VisualDescendants<Button>(window).Any(button => button.IsVisible &&
+                    AutomationProperties.GetAutomationId(button) == "WpdCalibrationFromSettings"),
+                "While the settings area is closed there is no way to the calibration from it.");
+
+            stage.OpenSettingsCommand.Execute(null);
+            window.UpdateLayout();
+            Check.True(stage.IsSettingsVisible, "The settings area is open.");
+            var entry = Named<Button>(window, "WpdCaptureStage_SettingsCalibration");
+            Check.True(entry.IsVisible && Equals(entry.Content, "校正") && AutomationProperties.GetAutomationId(entry) == "WpdCalibrationFromSettings",
+                "The settings area shows the button with the label of the result's calibration button.");
+            Check.True(ReferenceEquals(entry.Command, stage.OpenCalibrationPageCommand) && entry.Command.CanExecute(null),
+                "The button can be pressed.");
+            Check.Equal("Dashboard", shell.SelectedPage);
+
+            var calls = client.Calls.Count;
+            entry.Command.Execute(null);
+            window.UpdateLayout();
+            Check.Equal("Setup", shell.SelectedPage);
+            Check.True(client.Calls.Count == calls && client.Recalibrations.Count == 0 && client.SettingsPresses.Count == 0,
+                "Opening the page presses nothing at the Agent.");
+            Check.True(stage.IsSettingsVisible, "The settings area stays as it was behind the page.");
+        }
+        finally
+        {
+            await FocusWindowDoneAsync(window, stage, root);
+        }
+
+        var plainClient = new FakeClient();
+        (window, stage, _, root) = await FocusWindowAsync(plainClient);
+        try
+        {
+            await stage.ApplyStateAsync(State("state-initial"));
+            plainClient.States.Enqueue(State("state-initial"));
+            await stage.PollOnceAsync();
+            Check.False(stage.Calibration.IsSupported, "This Agent has no calibration.");
+            stage.OpenSettingsCommand.Execute(null);
+            window.UpdateLayout();
+            var entry = Named<Button>(window, "WpdCaptureStage_SettingsCalibration");
+            Check.True(stage.IsSettingsVisible && !entry.IsVisible && !stage.ShowCalibrationPageButton && !stage.OpenCalibrationPageCommand.CanExecute(null),
+                "An Agent without the calibration has no button to it in the settings area.");
+        }
+        finally
+        {
+            await FocusWindowDoneAsync(window, stage, root);
+        }
+
+        Console.WriteLine("  wpd-capture-screen the settings area has a button to the calibration page that presses nothing");
+    }
+
+    // Where the two-camera capture screen is the screen, the parts of the setup page that stand for the simulated screen (the title's words
+    // in brackets, the sentence under it, the scenario choice and the judgement box), the line of the title bar about the setup conditions
+    // and the camera menu's item to the read-only page are hidden. Another route keeps all of them.
+    private static async Task ReviewWindowHidesTheSimulatedPartsAsync()
+    {
+        var client = new FakeClient();
+        var (window, stage, _, root) = await FocusWindowAsync(client);
+        try
+        {
+            var shell = (OperatorShellViewModel)window.DataContext;
+            window.UpdateLayout();
+            Check.True(shell.IsWpdCaptureStageVisible, "The window is the two-camera capture screen.");
+            var profile = (TextBlock)window.FindName("TitleBar_ProfileText");
+            var menu = (MenuItem)window.FindName("Menu_CameraSettings");
+            var simulated = (StackPanel)window.FindName("SetupPage_Simulated");
+            var title = (TextBlock)window.FindName("SetupPage_Title");
+            Check.True(profile.Visibility == Visibility.Collapsed && !profile.IsVisible, "The title bar's line about the setup conditions is hidden.");
+            Check.True(menu.Visibility == Visibility.Collapsed && !menu.IsVisible, "The camera menu's item to the read-only page is hidden.");
+            Check.True(simulated.Visibility == Visibility.Collapsed, "The simulated part of the setup page is hidden.");
+            Check.Equal("設置・校正", title.Text);
+            Check.True(title.Visibility == Visibility.Visible, "The title itself stays.");
+
+            // What the page keeps for this screen is not inside the hidden part.
+            var hiddenTexts = LogicalDescendants<TextBlock>(simulated).Select(text => text.Text).ToArray();
+            Check.False(hiddenTexts.Any(text => text.Contains("傾きの許容値", StringComparison.Ordinal)), "The tilt tolerance is outside the hidden part.");
+            Check.True(hiddenTexts.Contains("表示シナリオ"), "The scenario choice is inside the hidden part.");
+            Check.True(LogicalDescendants<TextBlock>(simulated).Any(text => text.Text.StartsWith("承認済みプロファイルの閾値を使い", StringComparison.Ordinal)),
+                "The sentence under the title is inside the hidden part.");
+            Check.True(LogicalDescendants<ComboBox>(simulated).Any(), "The scenario list is inside the hidden part.");
+        }
+        finally
+        {
+            await FocusWindowDoneAsync(window, stage, root);
+        }
+
+        var other = Directory.CreateTempSubdirectory("a0-wpd-hides-simulated-other-");
+        var otherWindow = new MainWindow(other.FullName)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
+        try
+        {
+            otherWindow.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)otherWindow.DataContext;
+            otherWindow.UpdateLayout();
+            Check.False(shell.IsWpdCaptureStageVisible, "The ordinary composition is not the two-camera capture screen.");
+            var profile = (TextBlock)otherWindow.FindName("TitleBar_ProfileText");
+            var menu = (MenuItem)otherWindow.FindName("Menu_CameraSettings");
+            var simulated = (StackPanel)otherWindow.FindName("SetupPage_Simulated");
+            var title = (TextBlock)otherWindow.FindName("SetupPage_Title");
+            Check.True(profile.Visibility == Visibility.Visible && profile.IsVisible, "Another route keeps the title bar's line.");
+            Check.True(menu.Visibility == Visibility.Visible, "Another route keeps the camera menu's item.");
+            Check.True(simulated.Visibility == Visibility.Visible, "Another route keeps the simulated part of the setup page.");
+            Check.Equal("設置・校正（模擬動作）", title.Text);
+        }
+        finally
+        {
+            otherWindow.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            other.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-capture-screen the capture screen hides the simulated parts of the setup page, the title bar line and the menu item");
+    }
+
+    // The save window of the export has no question about replacing a file: the export never replaces one, so the question would promise
+    // what does not happen. The check reads the window's own source for the dialog's setting.
+    private static void ReviewWindowExportDoesNotAskToOverwrite()
+    {
+        var source = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml.cs"));
+        var start = source.IndexOf("private string? ChooseWpdExportFile()", StringComparison.Ordinal);
+        Check.True(start >= 0, "The window has the method that makes the save window of the export.");
+        var end = source.IndexOf("    private ", start + 10, StringComparison.Ordinal);
+        var body = source[start..(end > start ? end : source.Length)];
+        Check.True(body.Contains("new SaveFileDialog", StringComparison.Ordinal), "The method makes the save window.");
+        Check.True(body.Contains("OverwritePrompt = false", StringComparison.Ordinal), "The save window of the export does not ask whether to replace a file.");
+        Check.False(body.Contains("OverwritePrompt = true", StringComparison.Ordinal), "It is not turned on again.");
+
+        Console.WriteLine("  wpd-capture-screen the save window of the export does not ask whether to replace a file");
+    }
+
+    // The elements below a logical parent, found in the logical tree: a page that is not shown has no visual tree yet.
+    private static IEnumerable<T> LogicalDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is not DependencyObject element)
+                continue;
+            if (element is T match)
+                yield return match;
+            foreach (var descendant in LogicalDescendants<T>(element))
+                yield return descendant;
+        }
     }
 }

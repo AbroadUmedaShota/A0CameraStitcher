@@ -13,13 +13,30 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 {
     internal const string CalibrationText = "校正は開発用の画面で行ってください";
     private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
-    private const string UnconfirmedOperation = "操作の結果を確かめられませんでした";
-    private const string OperationRefused = "この操作は受け付けられませんでした";
-    internal const string ReviewUnavailable = "合成画像を確かめられませんでした";
+    internal const string UnconfirmedOperation =
+        "操作の結果を確かめられませんでした。画面の表示が変わるまで数秒待ち、変わらなければもう一度押してください";
+    internal const string OperationRefused = "この操作は受け付けられませんでした。表示が変わるのを待ってから、もう一度押してください";
+    internal const string ReviewUnavailable =
+        "合成画像を確かめられませんでした。［もう一度確かめる］を押すか、［撮り直す］で撮り直してください";
     internal const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
     private const string UpdatingDisplay = "表示を更新しています";
     private const string ExportNotWrittenText = "この合成画像を採用しましたが、書き出せませんでした。";
+
+    // The sentences of the second #453 bundle that the screen alone knows (a press that was not sent, a file that is already there, a result
+    // that was already output). Each is kept in this one place so that it can be changed on one line.
+    internal const string RetakeUnconfirmed =
+        "［撮り直す］の結果を確かめられませんでした。ライブが始まらない時は［ライブを始める］を押してください";
+    internal const string OutputDoneText = "この結果は出力済みです。もう 1 枚残す時は［書き出す］を使ってください";
+    internal const string ExportNameTakenText =
+        "同じ名前のファイルがあります。上書きはしません。別の名前を選んで、もう一度［書き出す］を押してください";
+    internal const string ReleaseHoldInstruction = "カメラの状態を確認し、撮影の準備画面で止めを解いてください";
+    internal const string LiveActionStopCapture = "撮影を止める";
+
+    internal static string FocusNotSentText(string alias) =>
+        $"{alias} の AF は送りませんでした。ピントを確かめ、要るならもう一度 Ctrl+F を押してください";
+
+    internal static string OutputDoneNotice(string fileName) => $"出力しました: {fileName}";
 
     // The reason code of a press refused because the panel or the confirmation it named was no longer the one on the screen.
     private const string SeenSerialChangedCode = "seenSerialChanged";
@@ -80,9 +97,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
     private readonly AsyncRelayCommand _retake;
+    private readonly AsyncRelayCommand _recheckReview;
     private readonly AsyncRelayCommand _restartAgent;
     private readonly RelayCommand _openSeamReview;
     private readonly RelayCommand _calibration;
+    private readonly RelayCommand _openCalibrationPage;
     private readonly RelayCommand _openSettings;
     private readonly RelayCommand _closeSettings;
     private readonly WpdCameraSettingsPanelViewModel _settingsPanel;
@@ -294,9 +313,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _adjustReset = new AsyncRelayCommand(AdjustResetAsync, () => CanAdjustReset);
         _adjustRemake = new AsyncRelayCommand(AdjustRemakeAsync, () => CanAdjustRemake);
         _retake = new AsyncRelayCommand(RetakeAsync, () => RetakeAllowed);
+        _recheckReview = new AsyncRelayCommand(RecheckReviewAsync, () => CanRecheckReview);
         _restartAgent = new AsyncRelayCommand(RestartAgentAsync, () => CanRestartAgent);
         _openSeamReview = new RelayCommand(OpenSeamReview, () => CanOpenSeamReview);
         _calibration = new RelayCommand(OpenCalibration, () => ShowCalibration && CanOpenCalibrationPage);
+        _openCalibrationPage = new RelayCommand(() => ShowCalibrationPage?.Invoke(), () => CanOpenCalibrationPageFromSettings);
         _openSettings = new RelayCommand(() => SetSettings(true),
             () => IsPreparationVisible && !_busy && !CalibrationHoldsCaptureControls);
         _settingsPanel = new WpdCameraSettingsPanelViewModel(this);
@@ -342,8 +363,19 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private bool CanOpenCalibrationPage => !_calibrationPage.IsSupported || CanShowCalibrationPage?.Invoke() != false;
 
+    // The calibration button of the settings screen goes to the same page as the result's one. It is offered only for an Agent that has the
+    // calibration, while the shell can show that page and the settings panel does not hold the screen. It only moves the shell to the page:
+    // nothing is sent, and the press that starts a calibration is a person's press on that page.
+    private bool CanOpenCalibrationPageFromSettings =>
+        IsSettingsVisible && !_busy && _calibrationPage.IsSupported && ShowCalibrationPage is not null &&
+        CanShowCalibrationPage?.Invoke() != false && !_settingsPanel.HoldsScreen;
+
     /// <summary>The shell's answer to whether the calibration page can be shown changed.</summary>
-    internal void NotifyCalibrationPageChanged() => _calibration.NotifyCanExecuteChanged();
+    internal void NotifyCalibrationPageChanged()
+    {
+        _calibration.NotifyCanExecuteChanged();
+        _openCalibrationPage.NotifyCanExecuteChanged();
+    }
 
     /// <summary>The one-button calibration of the Agent. It has no content for an Agent that does not have it.</summary>
     public WpdCalibrationViewModel Calibration => _calibrationPage;
@@ -481,8 +513,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             for (var index = 0; index < targets.Length; index++)
             {
                 if (index > 0 && !await run.NextStateAsync().ConfigureAwait(true))
+                {
+                    SayFocusNotSent(targets[index], run);
                     return;
-                if (!await SendFocusAsync(targets[index], run, offerNext: index + 1 < targets.Length, later: index > 0).ConfigureAwait(true))
+                }
+
+                var sent = await SendFocusAsync(targets[index], run, offerNext: index + 1 < targets.Length, later: index > 0).ConfigureAwait(true);
+                if (sent == FocusSend.NotSent && index > 0)
+                    SayFocusNotSent(targets[index], run);
+                if (sent != FocusSend.Answered)
                     return;
             }
         }
@@ -495,13 +534,28 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
     }
 
-    // True when the Agent answered the press: it took it, or it refused it as not allowed in its own state. An answer that did not come,
-    // a distrusted Agent and any other refusal send nothing to the next camera.
-    private async Task<bool> SendFocusAsync(string alias, FocusAtFramesRun run, bool offerNext, bool later)
+    // The second camera's AF was not sent: the screen dropped it (the state read came too late, or the Agent no longer allowed it). That is
+    // the screen's own decision, so it says so. A run that another press or the closing of the window ended says nothing: that press is
+    // the person's own, and its sentence is the one that shows.
+    private void SayFocusNotSent(string alias, FocusAtFramesRun run)
+    {
+        if (run.Cancelled || _closing || _closed)
+            return;
+        var text = FocusNotSentText(alias);
+        _notice = _notice.Length == 0 ? text : _notice + "\n" + text;
+    }
+
+    private enum FocusSend { NotSent, NotAnswered, Answered }
+
+    // Answered: the Agent answered the press: it took it, or it refused it as not allowed in its own state. An answer that did not come,
+    // a distrusted Agent and any other refusal send nothing to the next camera. NotSent: the screen did not send the press at all.
+    private async Task<FocusSend> SendFocusAsync(string alias, FocusAtFramesRun run, bool offerNext, bool later)
     {
         var answered = false;
+        var dispatched = false;
         await SendAsync(async (client, token) =>
             {
+                dispatched = true;
                 var reply = await client.FocusAsync(WpdV3Press.AutoFocus, alias, token).ConfigureAwait(true);
                 answered = reply.Succeeded || reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed;
                 // Opened while the Agent lock is still held, so that no read of the state can come between the answer and the wait.
@@ -511,7 +565,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             },
             canSend: () => !run.Cancelled && FocusAllowedFor(alias) && (!later || (_sentAgainst is null && run.WithinWindow())),
             focusRun: run).ConfigureAwait(true);
-        return answered;
+        return answered ? FocusSend.Answered : dispatched ? FocusSend.NotAnswered : FocusSend.NotSent;
     }
 
     // What one Ctrl+F holds between its presses. The wait for the next camera is opened by the answer to a press and ends with the first
@@ -1337,6 +1391,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public bool HasAfSection => IsFocusGuideVisible || IsMergedAfHintVisible || _focusLines.Length > 0 ||
         _joinedAfLines.Length > 0 || _joinedAfRows.Length > 0;
     public ICommand RetakeCommand => _retake;
+
+    /// <summary>Checks the composite on the screen again, from the files the screen already holds. It sends no press to the Agent.</summary>
+    public ICommand RecheckReviewCommand => _recheckReview;
+
+    /// <summary>True while the composite on the screen is not checked and the sentence that says so is shown: the button that checks again is offered then.</summary>
+    public bool ShowRecheckReview => !_closed && !_closing && !_busy && ReviewProblem.Length > 0;
     public ICommand OpenSeamReviewCommand => _openSeamReview;
 
     /// <summary>True only while the Agent's seam view answer is the one for the result on the screen. The entrance is shown then.</summary>
@@ -1345,6 +1405,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// <summary>The entrance's words: the Agent's.</summary>
     public string SeamReviewLabel => _seamReview?.OpenLabel ?? string.Empty;
     public ICommand CalibrationCommand => _calibration;
+
+    /// <summary>The calibration button of the settings screen: moves the shell to the page that holds the calibration. Sends nothing.</summary>
+    public ICommand OpenCalibrationPageCommand => _openCalibrationPage;
+
+    /// <summary>True while the settings screen is shown and the Agent has the calibration.</summary>
+    public bool ShowCalibrationPageButton => IsSettingsVisible && _calibrationPage.IsSupported;
     public ICommand OpenSettingsCommand => _openSettings;
     public ICommand CloseSettingsCommand => _closeSettings;
 
@@ -1458,7 +1524,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (_waitingForCapture || state.Capture.Status is not (WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended))
                 return "撮影処理が終わるまでお待ちください";
             if (!state.HoldsReadable || state.Holds.Count > 0)
-                return "カメラの状態を確認し、撮影の準備画面で保留を解消してください";
+                return ReleaseHoldInstruction;
             if (state.Cameras.Any(camera => camera.State is WpdCameraState.Live or WpdCameraState.Starting or WpdCameraState.Stopping))
                 return "撮影の準備に戻り、左右のライブを止めてください";
             return preparation.Reason;
@@ -1472,9 +1538,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public bool ShowOutput => _result?.Choices.Contains(WpdV3Choice.Output) == true;
     public bool ShowCalibration => _result?.Choices.Contains(WpdV3Choice.Calibrate) == true;
     public bool HasAcceptedReview => _verifiedReview?.Record.State == "Accepted";
+
+    /// <summary>Why the output button is not offered once this result was written into the folder; empty otherwise.</summary>
+    public string OutputDoneReason => ShowOutput && HasAcceptedReview && _exportedToFolder ? OutputDoneText : string.Empty;
+
+    public bool HasOutputDoneReason => OutputDoneReason.Length > 0;
     // Steps kept on the screen are still to be sent between the replies (#446): until they are, the version on the screen is not saved.
     public bool CanExport => !_closed && !_busy && !_stepPump && HasAcceptedReview && !ShownVersionBehind;
-    public string LiveAction => LivePress == WpdV3Press.StopLive ? "ライブを止める" : "ライブを始める";
+    // While a capture is under way (the live view is being stopped, the shutters are being sent) the stop press asks the Agent not to send the
+    // shutters that are not sent yet. The label says that; the press and its permission are the Agent's, as before.
+    public string LiveAction => LivePress != WpdV3Press.StopLive ? "ライブを始める" :
+        (_state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing) ? LiveActionStopCapture : "ライブを止める";
     public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
     public string Notice => _notice.Length > 0 ? _notice : ReviewProblem;
 
@@ -2307,6 +2381,47 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         await ReadSeamViewAsync(ended).ConfigureAwait(true);
     }
 
+    private bool CanRecheckReview => ShowRecheckReview && !_takingVersion;
+
+    // The person's own check again of a composite that could not be checked. The count of the automatic checks is put back, so that the
+    // checks of the next state reads follow this one as they follow the first. It reads the files the screen already holds and sends no
+    // press; the one read of the seam view that follows a check that passed goes under the Agent lock, as it does at a state read.
+    private async Task RecheckReviewAsync()
+    {
+        if (!CanRecheckReview || _result is not { Kind: WpdV3ResultKind.Composite } shown)
+            return;
+        _busy = true;
+        NotifyControls();
+        try
+        {
+            await _agentIo.WaitAsync(_lifetime.Token).ConfigureAwait(true);
+            try
+            {
+                if (_closing || _closed || !ReferenceEquals(_result, shown) || _verifiedReview is not null || _verifying)
+                    return;
+                _reviewAttempts = 0;
+                await VerifyResultAsync(shown).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is HardwareProtocolViolationException or HardwareCameraAgentServerIdentityException)
+            {
+                await StopAfterDistrustAsync(WpdLiveStageText.AlertDistrustedAgreement).ConfigureAwait(true);
+            }
+            finally
+            {
+                _agentIo.Release();
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            // The window is closing: nothing more is checked.
+        }
+        finally
+        {
+            _busy = false;
+            NotifyControls();
+        }
+    }
+
     // The seam review is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again. It is
     // asked once for a result, after the picture of the result was checked and decoded, and only the answer that names this run,
     // this composite and this size opens the entrance. A read that could not be completed leaves the entrance hidden and is not
@@ -2633,6 +2748,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 return reply;
             },
             silentResultCode: WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress).ConfigureAwait(true);
+        // An answer that did not come is told in the words of this button: what a person does next is to start Live View by hand.
+        if (_notice == UnconfirmedOperation)
+        {
+            _notice = RetakeUnconfirmed;
+            NotifyControls();
+        }
     }
 
     // The result on the screen is put away, and the same run is not shown again.
@@ -2799,7 +2920,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         }
         catch (WpdExportException exception)
         {
-            return reason + WpdExportNamingViewModel.FailureText(exception.Failure);
+            return reason + WpdExportNamingViewModel.FailureText(exception.Failure, naming.Rule.Core);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -2811,7 +2932,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _exportedToFolder = true;
         naming.AfterExport();
         FileSaved?.Invoke(path);
-        return $"書き出しました: {name.FileName}";
+        return OutputDoneNotice(name.FileName);
     }
 
     private async Task ExportAsync()
@@ -2819,13 +2940,40 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (!CanExport || _verifiedReview is not { } displayed || ChooseExportFile?.Invoke() is not { } destination ||
             !CanExport || !ReferenceEquals(_verifiedReview, displayed))
             return;
+        // A file that is already there is never replaced, so nothing is written and the sentence says why (the choosing window does not ask).
+        if (ExportTargetTaken(destination))
+        {
+            _notice = ExportNameTakenText;
+            NotifyControls();
+            return;
+        }
+
         var written = await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
             "書き出しました", SaveUnavailable).ConfigureAwait(true);
+        // The file may have been made between the check and the write: the write refuses to replace it, and the sentence is the same.
+        if (!written && _notice == SaveUnavailable && ExportTargetTaken(destination))
+        {
+            _notice = ExportNameTakenText;
+            NotifyControls();
+        }
+
         // The mark goes with the version that was written, not with one the screen may have taken since.
         if (written && ReferenceEquals(_verifiedReview, displayed))
         {
             _exportedByDialog = true;
             NotifyControls();
+        }
+    }
+
+    private static bool ExportTargetTaken(string destination)
+    {
+        try
+        {
+            return File.Exists(destination) || Directory.Exists(destination);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
         }
     }
 
@@ -2949,6 +3097,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _joinedMove.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
         _retake.NotifyCanExecuteChanged();
+        _recheckReview.NotifyCanExecuteChanged();
         _restartAgent.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
@@ -2961,6 +3110,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _automatic.NotifyCanExecuteChanged();
         _autoAdjust.NotifyCanExecuteChanged();
         _calibration.NotifyCanExecuteChanged();
+        _openCalibrationPage.NotifyCanExecuteChanged();
         _openSettings.NotifyCanExecuteChanged();
         _closeSettings.NotifyCanExecuteChanged();
         _settingsPanel.NotifyHostChanged();

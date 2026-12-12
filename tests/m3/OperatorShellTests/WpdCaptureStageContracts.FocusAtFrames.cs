@@ -237,7 +237,9 @@ internal static partial class WpdCaptureStageContracts
     // The second camera is dropped, never kept for later and never sent again, when anything of its conditions fails.
     private static async Task FocusSecondCameraIsDroppedAsync()
     {
-        async Task Dropped(string why, Func<FocusCtx, Task> between, bool closes = false)
+        // says: true when the screen dropped the second camera and says so, false when another press or the closing of the window ended the
+        // run (that press's own sentence is the one that shows), null when the case does not look at the sentence.
+        async Task Dropped(string why, Func<FocusCtx, Task> between, bool closes = false, bool? says = null)
         {
             var ctx = await FocusStageAsync(FocusState());
             try
@@ -249,6 +251,13 @@ internal static partial class WpdCaptureStageContracts
                 await FocusWithinAsync(run, why + ": the run ends.");
                 await FocusSettleAsync();
                 FocusSentAre(ctx.Client, why + ": the second camera is not sent.", "CAM-A");
+                if (says is { } said)
+                {
+                    var focusSentence = WpdCaptureStageViewModel.FocusNotSentText("CAM-B");
+                    Check.True(ctx.Stage.Notice.Contains(focusSentence, StringComparison.Ordinal) == said,
+                        why + (said ? ": the screen says that the second camera's AF was not sent." : ": the screen does not say it."));
+                }
+
                 if (!closes)
                 {
                     await ctx.Stage.ApplyStateAsync(FocusState());
@@ -272,14 +281,14 @@ internal static partial class WpdCaptureStageContracts
             Check.True(ctx.Stage.LiveCommand.CanExecute(null), "The Agent offers a Live press now.");
             ctx.Stage.LiveCommand.Execute(null);
             await applied;
-        });
+        }, says: false);
         await Dropped("a state read after the window", async ctx =>
         {
             ctx.Clock.Now += TimeSpan.FromSeconds(1.5);
             await ctx.Stage.ApplyStateAsync(FocusState());
-        });
+        }, says: true);
         await Dropped("a capture is under way in the next state", ctx =>
-            ctx.Stage.ApplyStateAsync(FocusState("state-capture-capturing", a: true, b: true)));
+            ctx.Stage.ApplyStateAsync(FocusState("state-capture-capturing", a: true, b: true)), says: true);
         await Dropped("the result screen is shown", async ctx =>
         {
             var ended = WriteEvidence(ctx.Root.FullName, State("state-capture-composite-warning"), out _);
@@ -291,7 +300,7 @@ internal static partial class WpdCaptureStageContracts
             await ctx.Stage.ApplyStateAsync(FocusState());
         });
         await Dropped("the next state does not allow the second camera", ctx =>
-            ctx.Stage.ApplyStateAsync(FocusState(b: false)));
+            ctx.Stage.ApplyStateAsync(FocusState(b: false)), says: true);
         await Dropped("the Agent is no longer trusted", async ctx =>
         {
             ctx.Client.IsDistrusted = true;
@@ -307,7 +316,7 @@ internal static partial class WpdCaptureStageContracts
         {
             ctx.Stage.Close();
             return Task.CompletedTask;
-        }, closes: true);
+        }, closes: true, says: false);
 
         // Inside the window the second camera is sent: the same wait, only shorter than the limit.
         var inside = await FocusStageAsync(FocusState());

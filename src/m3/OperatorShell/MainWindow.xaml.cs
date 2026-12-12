@@ -667,6 +667,8 @@ public partial class MainWindow : Window
             Filter = "JPEG 画像 (*.jpg;*.jpeg)|*.jpg;*.jpeg",
             DefaultExt = ".jpg",
             AddExtension = true,
+            // The export never replaces a file, so the Windows question "replace it?" would promise something that does not happen.
+            OverwritePrompt = false,
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }

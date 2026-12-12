@@ -160,7 +160,7 @@ internal sealed class WpdPairReviewFiles(string root)
         {
             var attributes = File.GetAttributes(directory);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Capture storage cannot use reparse points.");
+                throw new ReparsePointPathException("Capture storage cannot use reparse points.");
             if ((attributes & FileAttributes.Directory) == 0)
                 throw new IOException("A capture directory is unavailable.");
         }
@@ -208,3 +208,7 @@ internal sealed class WpdPairReviewFiles(string root)
         public void Dispose() => original.Dispose();
     }
 }
+
+// A directory on the way to a capture or export path is a reparse point (a symbolic link, a junction, or any other kind of reparse point).
+// It is an IOException so every caller that already catches that keeps working; the export's folder check names it.
+internal sealed class ReparsePointPathException(string message) : IOException(message);

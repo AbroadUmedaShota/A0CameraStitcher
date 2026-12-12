@@ -248,6 +248,20 @@ if (args is ["--wpd-result-verify"])
         return 1;
     }
 }
+if (args is ["--wpd-second-bundle"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunSecondBundleAsync);
+        Console.WriteLine("PASS the sentences and buttons of the second bundle of the screen: the notices after a press, the button that checks the composite again, the output's words, the live button's label and the settings screen's calibration button (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the second bundle of the screen: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-close-when-sends-ended"])
 {
     try

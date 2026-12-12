@@ -219,6 +219,27 @@ static class WpdExportNamingTests
             () => fixture.Service.ExportToFolderAsync(fixture.Accepted, evidence, "A0_0001.jpg"));
         Check.False(File.Exists(Path.Combine(evidence, "A0_0001.jpg")), "Nothing is written into the evidence.");
 
+        // A folder that is, or lies below, a reparse point (a symbolic link, a junction) is named as that kind, and nothing is written through it. The rule that refuses it is the one the export had; only its name is new (#453).
+        var linkTarget = fixture.MakeFolder("reparse-target");
+        System.IO.Directory.CreateDirectory(Path.Combine(linkTarget, "child"));
+        var link = Path.Combine(fixture.Directory, "reparse-link");
+        System.IO.Directory.CreateSymbolicLink(link, linkTarget);
+        try
+        {
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.ReparsePoint, fixture.Service.FolderProblem(link));
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.ReparsePoint, fixture.Service.FolderProblem(Path.Combine(link, "child")));
+            await ExpectFailureAsync(WpdExportFailure.ReparsePoint,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, link, "A0_0001.jpg"));
+            await ExpectFailureAsync(WpdExportFailure.ReparsePoint,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, Path.Combine(link, "child"), "A0_0001.jpg"));
+            Check.False(File.Exists(Path.Combine(linkTarget, "A0_0001.jpg")) || File.Exists(Path.Combine(linkTarget, "child", "A0_0001.jpg")),
+                "Nothing is written through a reparse point.");
+        }
+        finally
+        {
+            System.IO.Directory.Delete(link);
+        }
+
         // A name of the longest allowed length makes the whole path pass 259 characters in any folder, so nothing is written.
         var longName = new string('a', 251) + ".jpg";
         Check.Equal(WpdExportNameProblem.None, WpdExportNaming.ProblemOfFileName(longName));

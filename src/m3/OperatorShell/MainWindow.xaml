@@ -162,12 +162,23 @@
                                 Content="─" Click="MinimizeWindow_Click"
                                 AutomationProperties.Name="ウィンドウを最小化" />
 
-                        <TextBlock DockPanel.Dock="Right" Text="{Binding ProfileText}" Margin="0,0,10,0"
+                        <!-- 2 台の道の撮影の画面では、この帯の文（設置の条件は使っていません（ライブ表示のみ））は嘘になるので隠す。ほかの道は今のまま。 -->
+                        <TextBlock x:Name="TitleBar_ProfileText" DockPanel.Dock="Right" Text="{Binding ProfileText}" Margin="0,0,10,0"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="520"
                                    FontFamily="{StaticResource MonoFontFamily}"
                                    FontSize="{StaticResource FontSizeSmall}"
                                    Foreground="{StaticResource TextMutedBrush}"
-                                   AutomationProperties.Name="設置プロファイル 版と期限" />
+                                   AutomationProperties.Name="設置プロファイル 版と期限">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </DockPanel>
                 </Border>
 
@@ -225,8 +236,19 @@
                                               IsEnabled="{Binding CanChangeOperatingMode}"
                                               AutomationProperties.Name="2台構成（DualCamera） 運用構成として選択" />
                                 </MenuItem>
-                                <MenuItem Header="カメラ設定を表示（read-only）(_S)" Command="{Binding ShowCameraSettingsCommand}" IsEnabled="{Binding CanOpenMaintenance}"
-                                          AutomationProperties.Name="カメラ設定を表示（read-only） 保守画面へ移動" />
+                                <!-- 2 台の道の撮影の画面では、行く先の頁が模擬の表示（SIMULATED）なので、この項目を隠す。ほかの道は今のまま。 -->
+                                <MenuItem x:Name="Menu_CameraSettings" Header="カメラ設定を表示（read-only）(_S)" Command="{Binding ShowCameraSettingsCommand}" IsEnabled="{Binding CanOpenMaintenance}"
+                                          AutomationProperties.Name="カメラ設定を表示（read-only） 保守画面へ移動">
+                                    <MenuItem.Style>
+                                        <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </MenuItem.Style>
+                                </MenuItem>
                                 <!-- 観測値の30日profile承認: このSIMULATEDシェル（OperatorShellViewModel）には
                                      承認フローそのものが実装されていない（30日profile承認は別ウィンドウの
                                      HardwareSingleCameraViewModelが保持する機能）。存在しない機能を偽装せず、
@@ -2652,6 +2674,11 @@
                                                                FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
                                                                Visibility="{Binding HasFolderMessage, Converter={StaticResource BoolToVisibilityConverter}}"
                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                    <!-- 名前の決まりを保存できなかった時。出力は今の決まりのまま続けられるので、止める色ではなく注意の色。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_NamingSaveProblem" Text="{Binding SaveProblem}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource CautionBrush}"
+                                                               Visibility="{Binding HasSaveProblem, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                                                 </StackPanel>
                                             </StackPanel>
 
@@ -2890,6 +2917,11 @@
                                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
                                                                                Visibility="{Binding HasStopNotice, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                 </StackPanel>
+                                                                <!-- 校正の入口。結果の欄の［校正］と同じ札で、設置・校正の頁を開くだけ（押しは送らない）。
+                                                                     校正を持たないカメラ用プログラムや、束縛先が無い時は出さない（FallbackValue）。 -->
+                                                                <Button x:Name="WpdCaptureStage_SettingsCalibration" Content="校正" Command="{Binding OpenCalibrationPageCommand}" Margin="0,8,0,0"
+                                                                        AutomationProperties.AutomationId="WpdCalibrationFromSettings"
+                                                                        Visibility="{Binding ShowCalibrationPageButton, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                                                                 <Button Content="撮影の準備に戻る" Command="{Binding CloseSettingsCommand}" Margin="0,8,0,0"
                                                                         ToolTip="{Binding ReturnToPreparationReason}" ToolTipService.ShowOnDisabled="True"
                                                                         AutomationProperties.HelpText="{Binding ReturnToPreparationReason}" />
@@ -2921,6 +2953,15 @@
                                                                 <Button Content="出力する" Command="{Binding OutputCommand}" Margin="0,8,0,0"
                                                                         Style="{StaticResource PrimaryActionButtonStyle}" AutomationProperties.AutomationId="WpdOutput"
                                                                         Visibility="{Binding ShowOutput, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 合成画像を確かめられなかった間だけ出す。手元のファイルを読み直すだけで、カメラ用プログラムへは何も送らない。
+                                                                     束縛先が無い時は出さない（FallbackValue）。 -->
+                                                                <Button x:Name="WpdCaptureStage_RecheckReview" Content="もう一度確かめる" Command="{Binding RecheckReviewCommand}" Margin="0,8,0,0"
+                                                                        AutomationProperties.AutomationId="WpdRecheckReview"
+                                                                        Visibility="{Binding ShowRecheckReview, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                                <!-- 出力した後、［出力する］が押せない理由。 -->
+                                                                <TextBlock x:Name="WpdCaptureStage_OutputDoneReason" Text="{Binding OutputDoneReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                           Style="{StaticResource MutedTextStyle}"
+                                                                           Visibility="{Binding HasOutputDoneReason, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                                                                 <Button Content="書き出す" Command="{Binding ExportCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdExport"
                                                                         Visibility="{Binding HasAcceptedReview, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -3303,20 +3344,43 @@
                                     AutomationProperties.Name="撮影ダッシュボードへ戻る 保守画面から戻る" />
                             <Border Style="{StaticResource CardStyle}" Padding="16">
                                 <StackPanel>
-                                    <TextBlock Text="設置・校正（模擬動作）" Style="{StaticResource SectionTitleStyle}" />
-                                    <TextBlock Text="承認済みプロファイルの閾値を使い、補正不要・自動補正範囲内・物理調整必要を検証します。プロファイルを自動更新しません。"
-                                               Margin="0,6,0,12" Style="{StaticResource MutedTextStyle}" />
-                                    <TextBlock Text="表示シナリオ" FontWeight="Medium" />
-                                    <ComboBox ItemsSource="{Binding ReadinessDemoOptions}" SelectedItem="{Binding SelectedReadinessDemo}"
-                                              Width="260" HorizontalAlignment="Left" Margin="0,6,0,12" />
-                                    <Border Padding="14" Background="{StaticResource CardBrush}"
-                                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding SetupStatusText}" FontSize="{StaticResource FontSizeReading}" FontWeight="Medium" />
-                                            <TextBlock Text="{Binding CorrectionText}" Margin="0,6,0,0" />
-                                            <TextBlock Text="{Binding PhysicalAdjustmentText}" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Border>
+                                    <!-- 2 台の道の撮影の画面がある時は、題から「（模擬動作）」を外し、下の模擬の部分（説明の 1 文・表示シナリオ・判定の箱）を隠す。ほかの道は今のまま。 -->
+                                    <TextBlock x:Name="SetupPage_Title">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource SectionTitleStyle}">
+                                                <Setter Property="Text" Value="設置・校正（模擬動作）" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                        <Setter Property="Text" Value="設置・校正" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <StackPanel x:Name="SetupPage_Simulated">
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsWpdCaptureStageVisible}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="承認済みプロファイルの閾値を使い、補正不要・自動補正範囲内・物理調整必要を検証します。プロファイルを自動更新しません。"
+                                                   Margin="0,6,0,12" Style="{StaticResource MutedTextStyle}" />
+                                        <TextBlock Text="表示シナリオ" FontWeight="Medium" />
+                                        <ComboBox ItemsSource="{Binding ReadinessDemoOptions}" SelectedItem="{Binding SelectedReadinessDemo}"
+                                                  Width="260" HorizontalAlignment="Left" Margin="0,6,0,12" />
+                                        <Border Padding="14" Background="{StaticResource CardBrush}"
+                                                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding SetupStatusText}" FontSize="{StaticResource FontSizeReading}" FontWeight="Medium" />
+                                                <TextBlock Text="{Binding CorrectionText}" Margin="0,6,0,0" />
+                                                <TextBlock Text="{Binding PhysicalAdjustmentText}" Margin="0,4,0,0" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
                                     <StackPanel Visibility="{Binding IsSimulatedFrameSourceAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
                                         <TextBlock Text="模擬ライブ表示のパターン（開発・検証用）" FontWeight="Medium" Margin="0,16,0,0" />
                                         <TextBlock Text="正対・傾き（エッジ検出の確認用）・ボケ→合焦の遷移（ピーキングの確認用）を切り替えられます。ステージの CAM-A / CAM-B ライブ表示・合成プレビューへ即時反映されます。"

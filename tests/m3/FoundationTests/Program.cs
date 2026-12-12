@@ -274,6 +274,11 @@ if (args.SequenceEqual(new[] { "--journal-compatibility" }))
     tests = tests.Where(test => test.Run == LegacyAcknowledgementJournalAsync ||
         test.Run == LegacyJournalMigratesAsDualAsync || test.Run == CrashRestartRecoveryAsync).ToArray();
 }
+// The naming rule and the output folder of the operator app (#443, #453): only the tests of WpdExportNamingTests.
+if (args.SequenceEqual(new[] { "--wpd-export-naming" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests)).ToArray();
+}
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {
     tests = tests.Where(test => test.Run == StitchSeamNavigationManifestReaderAsync).ToArray();

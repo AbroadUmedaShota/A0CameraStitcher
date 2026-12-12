@@ -137,6 +137,10 @@ internal sealed class WpdPairReviewService
             // The same rule as the export itself: no reparse point anywhere on the way to the folder.
             WpdPairReviewFiles.CheckDirectoryChain(path);
         }
+        catch (ReparsePointPathException)
+        {
+            return WpdExportFailure.ReparsePoint;
+        }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             return WpdExportFailure.FolderMissing;
@@ -193,7 +197,7 @@ internal sealed class WpdPairReviewService
     }
 }
 
-internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, Other }
+internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, ReparsePoint, Other }
 
 // A failed export to a chosen folder. Failure says which kind; InnerException is the original error when there is one.
 internal sealed class WpdExportException(WpdExportFailure failure, string message, Exception? innerException = null)

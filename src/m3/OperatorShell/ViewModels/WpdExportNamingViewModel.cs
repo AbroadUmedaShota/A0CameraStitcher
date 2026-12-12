@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows.Input;
 using A0CameraStitcher.M3.Foundation;
 
@@ -16,7 +17,14 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     internal const string InvalidCharacterText = "名前に使えない文字があります（\\ / : * ? \" < > |）";
     internal const string ReservedNameText = "この名前は Windows では使えません";
     internal const string TooLongText = "名前が長すぎます";
+    // What the output press says when the name is taken: the sequence's own sentence, and the one for the cores that are made from the clock.
     internal const string NameTakenText = "同じ名前のファイルがあります。名前か次番を変えて、もう一度［出力する］を押してください";
+    internal const string NameTakenByClockText = "同じ名前のファイルがあります。上書きはしません。本体を「日付+時間」にするか、接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
+    // What the card says under the preview before any press, when the name it shows is already in the folder.
+    internal const string NameTakenInFolderSequenceText = "保存先に同じ名前のファイルがあります。次番を変えてください";
+    internal const string NameTakenInFolderDateText = "保存先に同じ名前のファイルがあります。本体が「日付」なので、同じ日の 2 枚目は同じ名前になります。本体を「日付+時間」にするか、接頭辞か接尾辞を変えてください";
+    internal const string ReparsePointText = "このフォルダには出力できません。OneDrive などで同期しているフォルダや、ほかの場所につないだフォルダは使えません。ほかのフォルダを選んでください";
+    internal const string SaveProblemText = "名前の決まりを保存できませんでした。アプリを閉じるまでは今の決まりで出力します。開き直すと前の決まりに戻ります";
     internal const string FolderMissingText = "保存先のフォルダが見つかりません。［変更］で選び直してください";
     internal const string NotFixedLocalText = "この PC の内蔵ドライブのフォルダだけ選べます";
 
@@ -34,6 +42,8 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     private string? _folder;
     private string _folderMessage = string.Empty;
     private string _preview = string.Empty;
+    private string _saveProblem = string.Empty;
+    private bool _nameTaken;
     private string? _nextNumberDraft;
     private bool _editable = true;
     private Func<DateTime> _clock;
@@ -49,6 +59,7 @@ public sealed class WpdExportNamingViewModel : ObservableObject
         _rule = loaded.Rule.Normalized();
         _folder = string.IsNullOrWhiteSpace(loaded.Folder) ? null : loaded.Folder;
         _preview = MakePreview();
+        _nameTaken = CheckNameTaken();
         _digitsDown = new RelayCommand(() => SetDigits(_rule.Digits - 1), () => _editable && _rule.Digits > WpdExportNamingRule.MinimumDigits);
         _digitsUp = new RelayCommand(() => SetDigits(_rule.Digits + 1), () => _editable && _rule.Digits < WpdExportNamingRule.MaximumDigits);
         _numberDown = new RelayCommand(() => SetNextNumber(_rule.NextNumber - 1), () => _editable && _rule.NextNumber > 1);
@@ -168,8 +179,13 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     /// <summary>The name that is written if the output button is pressed now, made by the same function as the written name.</summary>
     public string Preview => _preview;
 
-    /// <summary>The sentence under the preview when that name cannot be used; empty when it can.</summary>
-    public string NameProblem => ProblemOf(WpdExportNaming.NameOf(_rule, _clock()), _folder) ?? string.Empty;
+    /// <summary>
+    /// The sentence under the preview when that name cannot be used; empty when it can. A name that is already in the folder is said here
+    /// before any press, with the sentence of the core (the sequence: change the next number; the date: the second file of a day has the same
+    /// name). The core with the time has no sentence: its name moves on with the clock. Whether the file is there is looked at when the card
+    /// changes and when the clock's name is made again, never when this property is read.
+    /// </summary>
+    public string NameProblem => ProblemOf(WpdExportNaming.NameOf(_rule, _clock()), _folder) ?? TakenSentence();
 
     public bool HasNameProblem => NameProblem.Length > 0;
 
@@ -181,6 +197,11 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     public string FolderMessage => _folderMessage;
 
     public bool HasFolderMessage => _folderMessage.Length > 0;
+
+    /// <summary>The sentence under the card when the rule or the folder could not be saved; empty while the last save went through.</summary>
+    public string SaveProblem => _saveProblem;
+
+    public bool HasSaveProblem => _saveProblem.Length > 0;
 
     /// <summary>False while the stage is at work (a capture, a save): nothing of the card can be changed then.</summary>
     public bool IsEditable => _editable;
@@ -253,14 +274,21 @@ public sealed class WpdExportNamingViewModel : ObservableObject
         return current.Length - length + firstLine.Length <= NextNumberLength;
     }
 
-    /// <summary>Makes the preview again at the clock's time. A name with a time changes with it; the others stay as they were.</summary>
+    /// <summary>
+    /// Makes the preview again at the clock's time, and looks again whether a file of that name is in the folder. A name with a time changes
+    /// with the clock; the others stay as they were unless a file came or went.
+    /// </summary>
     internal void Refresh()
     {
         var preview = MakePreview();
-        if (preview == _preview)
+        var taken = CheckNameTaken();
+        var previewChanged = preview != _preview;
+        if (!previewChanged && taken == _nameTaken)
             return;
         _preview = preview;
-        OnPropertyChanged(nameof(Preview));
+        _nameTaken = taken;
+        if (previewChanged)
+            OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(NameProblem));
         OnPropertyChanged(nameof(HasNameProblem));
     }
@@ -277,11 +305,16 @@ public sealed class WpdExportNamingViewModel : ObservableObject
         _ => null,
     };
 
-    internal static string FailureText(WpdExportFailure failure) => failure switch
+    /// <summary>
+    /// The sentence for a failed write or a folder that cannot be taken. The core names which sentence a taken name gets: the date cores are
+    /// told to change the core or the prefix and suffix; without a core (or with the sequence) it is the sequence's sentence.
+    /// </summary>
+    internal static string FailureText(WpdExportFailure failure, WpdExportNameCore? core = null) => failure switch
     {
-        WpdExportFailure.NameTaken => NameTakenText,
+        WpdExportFailure.NameTaken => core is WpdExportNameCore.Date or WpdExportNameCore.DateTime ? NameTakenByClockText : NameTakenText,
         WpdExportFailure.FolderMissing => FolderMissingText,
         WpdExportFailure.NotFixedLocal => NotFixedLocalText,
+        WpdExportFailure.ReparsePoint => ReparsePointText,
         _ => WpdCaptureStageViewModel.SaveUnavailable,
     };
 
@@ -294,6 +327,33 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     }
 
     private string MakePreview() => WpdExportNaming.NameOf(_rule, _clock()).FileName;
+
+    // One look at the folder: is a file (or a folder) of the name the card shows already there? A name with a problem, no folder chosen or a
+    // folder that cannot be looked into is not taken.
+    private bool CheckNameTaken()
+    {
+        if (_folder is null)
+            return false;
+        var name = WpdExportNaming.NameOf(_rule, _clock());
+        if (ProblemOf(name, _folder) is not null)
+            return false;
+        try
+        {
+            var path = Path.Combine(_folder, name.FileName);
+            return File.Exists(path) || Directory.Exists(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private string TakenSentence() => !_nameTaken ? string.Empty : _rule.Core switch
+    {
+        WpdExportNameCore.Sequence => NameTakenInFolderSequenceText,
+        WpdExportNameCore.Date => NameTakenInFolderDateText,
+        _ => string.Empty,
+    };
 
     private void SetDigits(int digits) => Apply(_rule with
     {
@@ -314,6 +374,7 @@ public sealed class WpdExportNamingViewModel : ObservableObject
             _nextNumberDraft = null;
         _rule = rule;
         _preview = MakePreview();
+        _nameTaken = CheckNameTaken();
         OnPropertyChanged(string.Empty);
         NotifyCommands();
         Save();
@@ -334,6 +395,7 @@ public sealed class WpdExportNamingViewModel : ObservableObject
 
         _folder = chosen;
         _folderMessage = string.Empty;
+        _nameTaken = CheckNameTaken();
         OnPropertyChanged(string.Empty);
         Save();
     }
@@ -347,6 +409,15 @@ public sealed class WpdExportNamingViewModel : ObservableObject
         _changeFolder.NotifyCanExecuteChanged();
     }
 
-    // A save that fails is not shown: the rule in memory is still the one in use, and the next change saves again.
-    private void Save() => _store.Save(new WpdExportPreferences(_folder, _rule));
+    // A save that fails does not change the rule in memory, which is still the one in use, and the next change saves again. The card says
+    // so under itself until a save goes through.
+    private void Save()
+    {
+        var problem = _store.Save(new WpdExportPreferences(_folder, _rule)) ? string.Empty : SaveProblemText;
+        if (problem == _saveProblem)
+            return;
+        _saveProblem = problem;
+        OnPropertyChanged(nameof(SaveProblem));
+        OnPropertyChanged(nameof(HasSaveProblem));
+    }
 }

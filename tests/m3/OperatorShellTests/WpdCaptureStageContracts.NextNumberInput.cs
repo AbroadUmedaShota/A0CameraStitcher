@@ -145,7 +145,7 @@ internal static partial class WpdCaptureStageContracts
         naming.NextNumberText = "abc";
         rig.ChooseFolder();
         await rig.PressOutputAsync();
-        Check.Equal("書き出しました: A0_0012.jpg", rig.Stage.Notice);
+        Check.Equal("出力しました: A0_0012.jpg", rig.Stage.Notice);
         Check.True(rig.WasWrittenFromTheComposite("A0_0012.jpg"), "The file is written under the typed number.");
         Check.True(naming.NextNumber == 13 && naming.NextNumberText == "13", "The box shows the number after the written file.");
         Check.Equal(13, NextNumberReadBack(rig));
