@@ -108,8 +108,8 @@ internal static partial class WpdCaptureStageContracts
                 $"{what}: the words {arrow.Words} stay in the tooltip and in the name of {arrow.Symbol}.");
             Check.Equal("True", RightColumnAttribute(button, "ToolTipService.ShowOnDisabled"));
             var wide = withAf && arrow.Symbol is "↑" or "↓";
-            Check.True(RightColumnAttribute(button, "Width") == (wide ? "100" : "48") && RightColumnAttribute(button, "Height") == "34",
-                $"{what}: {arrow.Symbol} is the size of the other arrows{(wide ? ", as wide as the two AF buttons with the gap between them" : string.Empty)}.");
+            Check.True(RightColumnAttribute(button, "Width") == (wide ? "168" : "48") && RightColumnAttribute(button, "Height") == "34",
+                $"{what}: {arrow.Symbol} is the size of the other arrows{(wide ? ", as wide as the three AF buttons with the gaps between them" : string.Empty)}.");
             Check.True(RightColumnAttribute(button, "Content").All(letter => letter is '↺' or '↻' or '↑' or '↓' or '←' or '→'),
                 $"{what}: the content of {arrow.Words} is the symbol alone.");
             if (withIds)
@@ -119,41 +119,43 @@ internal static partial class WpdCaptureStageContracts
         }
     }
 
-    // The two AF buttons in the middle of the cross (#455): left then right, in the order of the keyboard between the left arrow and the right
-    // arrow, each the size of an arrow and 4 apart, bound to one command with the side as the parameter. The words are the stage's.
+    // The three AF buttons in the middle of the cross (#455, #456): left, both, right, in the order of the keyboard between the left arrow and the
+    // right arrow, 4 apart. The left and the right one are the size of an arrow and bound to one command with the side as the parameter; the
+    // one of both cameras is wider and bound to the command of Ctrl+F. The words are the stage's.
     private static void RightColumnRequireAfCell(XElement[] cells, XElement[] buttons, string what)
     {
         var at = Array.FindIndex(cells, cell => cell.Name.LocalName == "StackPanel");
-        Check.True(at >= 0 && cells.Count(cell => cell.Name.LocalName == "StackPanel") == 1, $"{what}: the two AF buttons are in one cell.");
+        Check.True(at >= 0 && cells.Count(cell => cell.Name.LocalName == "StackPanel") == 1, $"{what}: the three AF buttons are in one cell.");
         var cell = cells[at];
         Check.True(RightColumnAttribute(cell, "Grid.Row") == "1" && RightColumnAttribute(cell, "Grid.Column") == "1" &&
                 RightColumnAttribute(cell, "Orientation") == "Horizontal",
             $"{what}: the AF buttons are side by side in the middle cell.");
         string[] order = ["↺", "↑", "↻", "←", "AF", "→", "↓"];
         Check.True(cells.Select(child => child.Name.LocalName == "StackPanel" ? "AF" : RightColumnAttribute(child, "Content")).SequenceEqual(order),
-            $"{what}: the keyboard order is the reading order, with the AF buttons between the left and the right arrow.");
+            $"{what}: the keyboard order is the reading order, with the three AF buttons between the left and the right arrow.");
         var af = RightColumnChildren(cell, "Button").ToArray();
-        Check.True(af.Length == 2 && cell.Elements().Count() == 2, $"{what}: the middle cell holds two buttons and nothing else.");
-        (string Content, string Side, string Id, string Tip, string Name, string Help)[] expected =
+        Check.True(af.Length == 3 && cell.Elements().Count() == 3, $"{what}: the middle cell holds three buttons and nothing else.");
+        (string Content, string Command, string Side, string Id, string Tip, string Name, string Help, string Width)[] expected =
         [
-            ("左AF", "Left", "WpdAfLeft", "AfLeftToolTip", "AfLeftName", "AfLeftHelp"),
-            ("右AF", "Right", "WpdAfRight", "AfRightToolTip", "AfRightName", "AfRightHelp"),
+            ("左AF", "AfOneCommand", "Left", "WpdAfLeft", "AfLeftToolTip", "AfLeftName", "AfLeftHelp", "48"),
+            ("両方AF", "AfBothCommand", string.Empty, "WpdAfBoth", "AfBothToolTip", "AfBothName", "AfBothHelp", "64"),
+            ("右AF", "AfOneCommand", "Right", "WpdAfRight", "AfRightToolTip", "AfRightName", "AfRightHelp", "48"),
         ];
-        for (var index = 0; index < 2; index++)
+        for (var index = 0; index < 3; index++)
         {
             var button = af[index];
-            var (content, side, id, tip, name, help) = expected[index];
+            var (content, command, side, id, tip, name, help, width) = expected[index];
             Check.Equal(content, RightColumnAttribute(button, "Content"));
-            Check.Equal("{Binding AfOneCommand}", RightColumnAttribute(button, "Command"));
+            Check.Equal("{Binding " + command + "}", RightColumnAttribute(button, "Command"));
             Check.Equal(side, RightColumnAttribute(button, "CommandParameter"));
             Check.Equal(id, RightColumnAttribute(button, "AutomationProperties.AutomationId"));
             Check.Equal("{Binding " + tip + "}", RightColumnAttribute(button, "ToolTip"));
             Check.Equal("{Binding " + name + "}", RightColumnAttribute(button, "AutomationProperties.Name"));
             Check.Equal("{Binding " + help + "}", RightColumnAttribute(button, "AutomationProperties.HelpText"));
             Check.Equal("True", RightColumnAttribute(button, "ToolTipService.ShowOnDisabled"));
-            Check.True(RightColumnAttribute(button, "Width") == "48" && RightColumnAttribute(button, "Height") == "34" &&
+            Check.True(RightColumnAttribute(button, "Width") == width && RightColumnAttribute(button, "Height") == "34" &&
                     RightColumnAttribute(button, "Margin") == "0,0,4,4",
-                $"{what}: {content} is the size of an arrow and 4 from the next one.");
+                $"{what}: {content} has its width and is 4 from the next one.");
         }
     }
 

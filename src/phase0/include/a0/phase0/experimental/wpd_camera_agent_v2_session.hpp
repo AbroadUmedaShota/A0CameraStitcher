@@ -649,6 +649,18 @@ private:
                 if(IsWpdAgentV2NonEmptyText(note))composite.rows.push_back({"placementNote",note});
                 else LaneLog("C agent_placement_note_withheld=1 quality_accepted=0");
             }
+            // What one live pixel is in the JPEG's pixels, said where a hand step is counted (the development preview says it in the state row
+            // of a position set by hand): the first sentence of its text only, as the window that draws the hand buttons has the button the
+            // second sentence names and the operator app has not. Only while a picture of C is shown and its plan gives the value.
+            if(out && live_status.placement.source==LivePlacementSource::manual){
+                if(const auto plan=lane_->DrawnPlan(); plan && plan->live){
+                    const auto scale=LiveHandScaleFirstText(LivePixelInOutputPxOf(plan->grid.pitch_mm,static_cast<double>(plan->live->raster.dpi)));
+                    if(!scale.empty()){
+                        if(IsWpdAgentV2NonEmptyText(scale))composite.rows.push_back({"livePixelScale",scale});
+                        else LaneLog("C agent_live_pixel_scale_withheld=1 quality_accepted=0");
+                    }
+                }
+            }
         }
         if(out)composite.rows.push_back({"seamVideo",AgentSeamVideoRowText()});
         if(read){

@@ -196,6 +196,9 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         }
     };
 
+    // Whether a session that this transaction opened was not confirmed closed (a Close that returned false). A session that was never opened
+    // (the port has no close) is not counted.
+    bool session_close_unconfirmed = false;
     WpdAgentStillSettingsObservation baseline{request.registration_digest};
     const auto approved = [&] {
         try {
@@ -234,6 +237,7 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
             result.kind = StillPreflightKind::Transport;
         }
         result.closed = Close(port);
+        if (!result.closed) session_close_unconfirmed = true;
         result.holds = report.holds;
         auto reason = std::string_view{StillPreflightKindText(result.kind)};
         if (!result.closed) reason = "close_unconfirmed";
@@ -328,12 +332,17 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
             original.holds.notification_read_complete = false;
             original.success = false;
         }
+        const bool had_session = static_cast<bool>(lane.port.close);
         original.closed = Close(lane.port);
-        if (!original.closed) original.success = false;
+        if (!original.closed) {
+            original.success = false;
+            if (had_session) session_close_unconfirmed = true;
+        }
     };
     // No caller callback runs between the two shutter attempts of a pair.
     auto pair = one_target < 0 ? CaptureStillPairShutterFirstOnce(steps, admission, request.deadline)
                                : CaptureStillOneShutterOnce(steps, one_target, admission, request.deadline);
+    pair.session_close_unconfirmed = session_close_unconfirmed;
     for (int i = 0; i < 2; ++i) {
         if (one_target >= 0 && i != one_target) continue;   // the other body of a one-camera capture got no shutter and kept no session
         const auto shutter = pair.holds[i].shutter_uncertain ? "uncertain"
@@ -972,6 +981,17 @@ inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
     }
 }
 
+// Whether a capture that stopped at its checks keeps the one start of Live View for its result, as a completed capture does (#456). It does
+// only when no shutter was handed to the transport for either body (a shutter whose dispatch threw counts as handed: the engine records it as
+// dispatched and uncertain), no hold was raised, no stop was requested and every session the capture opened was confirmed closed. A capture
+// that sent, or may have sent, a shutter keeps the rule of the completed capture alone (it keeps the start only when it completed).
+[[nodiscard]] inline bool StoppedAtChecksKeepsLive(const VerifiedStillPair& pair, HeldPairCaptureResult held, bool hold_up,
+    const WpdAgentStillCaptureControl& control) {
+    return held == HeldPairCaptureResult::completed && !hold_up && !control.stop_requested.load() && !control.ending.load() &&
+        !control.close_unconfirmed.load() && !pair.session_close_unconfirmed && !pair.shutter_dispatched[0] && !pair.shutter_dispatched[1] &&
+        !pair.holds[0].shutter_uncertain && !pair.holds[1].shutter_uncertain && !pair.complete && !pair.published;
+}
+
 } // namespace wpd_agent_still_capture_detail
 
 inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
@@ -1067,8 +1087,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             AppendRows(result, reason);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
-        completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
-            !control.ending.load();
+        completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
+            !control.ending.load()) ||
+            (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
         // A calibration shot is not composed, photo-corrected or measured for the level here; the flow of the calibration takes its end.
         if (IsCalibrationCapture(request.purpose)) EndCalibrationShot(request, run, pair, hold_up, control, completion);
     } catch (...) {
@@ -1188,8 +1209,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             AppendRows(result, reason);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
-        completion.may_restart = result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
-            !control.ending.load();
+        completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
+            !control.ending.load()) ||
+            (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
     } catch (...) {
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
         if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);

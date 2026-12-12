@@ -1,4 +1,4 @@
-# 固定の合成条件 v3 と報告 v8・v9・v10・v11 の書式
+# 固定の合成条件 v3 と報告 v8・v9・v10・v11・v12 の書式
 
 Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を合わせる）で、複数の実装が同時に書く条件 v3 と報告 v8 の欄を 1 か所に固めた表。設計の正本は `fixed-composite-registration.md` の 11 節（11.9 の配線、11.17 の警告、11.19〜11.22、11.25、11.27）。この文書は欄の名前・型・単位・必須か・埋める担当・予約かを決めるだけで、処理の説明は設計に任せる。実測の値、機体の識別子、パス、作業の日付は書かない。
 
@@ -408,7 +408,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 撮影の後に位置を写真から直した結果（写真の直し）、いつもの道で描けなかった合成を最後の手で描いた理由、画面が警告を出す許容、撮影の入口が断った位置を記録する版。v10 との差はこれだけで、ほかの欄は名前・型・単位・並びとも v10 のまま。決まり 8 により版を上げた（欄と段の符号を足す。v10 の読み手は知らない欄を拒否する）。v8・v9・v10 の読み手は残し、今までどおり読む。
 
-状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道は v11 を書く（写真の直しを撮影の道で判定する。`ApplyPhotoCorrection`）。撮影の道が書くのは `compositeFallback` が null、`refusedPosition` が null、`warningTolerance` が `{線, seam-line}` の記録だけ（最後の砦と、入口が断った位置を運ぶ事は後の変更）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。v8 から v10 の読み手は残し、前に保存した報告を今までどおり読む。
+状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道は v11 を書いていた（写真の直しを撮影の道で判定する。`ApplyPhotoCorrection`）。今は v12（4.17）を書く。撮影の道が書くのは `compositeFallback` が null、`refusedPosition` が null、`warningTolerance` が `{線, seam-line}` の記録だけ（最後の砦と、入口が断った位置を運ぶ事は後の変更）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。v8 から v10 の読み手は残し、前に保存した報告を今までどおり読む。
 
 | JSON の名前 | C++ の名前 | 型 | 必須 | 埋める担当 |
 |---|---|---|---|---|
@@ -551,7 +551,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
     - `fail` で原因が `unmeasurable`（報告のゲートの `gateFindings` に `dx-unmeasured`・`placement-unverified`・`transition-outside-band` のどれも無い）: 「位置はそのままです（測れた所の継ぎ目のずれ A、基準 L 以内）。継ぎ目のズレを測れない所があります」
     - `fail` で原因が `unmeasurable`（上の 3 つのどれかがある。ゲートが `pass` を「判定できない」に落とすのと同じ 3 つ）: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを測れない所があります」に、最初のその所見の文（例「。図面の配置を確かめられませんでした」）を足す。`compositeFallback` がある記録では、報告のゲートが別の合成の物なので所見を読まず、所見の文を足さない（「以内」も言わない）
     - `fail` でほかの原因（`displacement`・`lift`・`pose`）: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目の確かめは基準を外れています」。「測れない所があります」とは言わない。`givenGate` の `placementMismatch` が真なら「。図面の配置が、周りの模様から見た位置と食い違っています」を足す
-    - `undetermined`: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを判定できませんでした」。線は言わない
+    - `undetermined`: 「位置はそのままです（測れた所の継ぎ目のずれ A）。継ぎ目のズレを判定できませんでした」。線は言わない。ゲートの確認の設定が合成と食い違っていて判定できなかった時（`transition-outside-band`）は、末尾に「（理由: 継ぎ目の確認の設定に問題があります）」を足す（最後の手段で作った合成は、報告のゲートが別の合成のものなので足さない）
   - `kept-difference-within-band`: 「位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 D で、直す下限（F）以下です」。最初の最大が有れば「（継ぎ目のずれ A）」を足す
     - `givenGate` の `placementMismatch` が真: 足す句は「（測れた所の継ぎ目のずれ A。図面の配置が、周りの模様から見た位置と食い違っています）」
   - `kept-by-hand`: 「手で直した位置のままです（自動では直しません）」。差が有れば「。撮った写真から測った位置とは、継ぎ目で最大 D 違います」を足す
@@ -579,7 +579,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 #### 4.16.1 版のフォルダと報告
 
 - 置き場所: run の下の `review-rNNNN/uncalibrated-review.{jpg,json}`。`NNNN` は 4 桁で `0002`〜`0999`（`record_store::ReviewRevisionNumber`）。版 1 は撮影の合成の `review/` で、作り直しは版 1 と前の版を書き換えない。フォルダは排他で作る（既に有れば作り直さない）
-- 報告は v11（4.15）のまま。版を表す欄は足さない（スキーマは変えない）。版の番号はフォルダの名前だけが持つ
+- 報告は v12（4.17）。版を表す欄は足さない（スキーマは変えない）。版の番号はフォルダの名前だけが持つ
 - `confirmedPosition`: 手で入れた量の合計（版 1 の位置が持っていた量 + 結果の画面で入れた量）が 0 でなければ、`source` は `manual`、`baseSource` は元の位置の出どころ、`manualEntered` は合計。合計が 0 なら、元の位置の `pose`・`surface` と出どころをそのまま書き、`baseSource` と `manualEntered` は null（4.13.1 の「合計が 0 に戻った位置は手で直した位置ではない」と同じ）。`serial` は撮影に渡された位置の通し番号（無ければ 0）、`conditionSha256` は親の報告の条件の物
 - 警告と文は 4.13〜4.15 の導き方のまま（作り直しのための符号は足さない）
 - `timeBudget`（4.11）の意味は作り直した版で変わる。段 1〜3 の 4 つ（`coarse`・`fine-and-fit`・`parallax`・`fold-refit`）の `plannedStages`／`skipped` は、親の報告から写した物（最初の撮影でその段が走ったか、落とされたか）。残りの 3 つ（`wide-search-diagnostic`・`band-measurement`・`gate`）は、作り直しの時に、［作り直す］を押した時刻から 180 秒の残りで計画し直した物。7 つの段が 1 回ずつ 5.4 の順に入る事は v11 と同じ
@@ -610,11 +610,32 @@ UTF-8、改行なし、欄はこの順。
 | `root.surface` | `{h0Mm, slopeX, slopeY}` | 起点の紙面（層 2 は無い）。数は同上 |
 | `counts.root`・`counts.delta`・`counts.total` | `{seamDx, seamDy, rotation}` の整数 | 起点が持っていた手の量、結果の画面で入れた量、その和。単位は最小の刻みの数（4.13.1 の `manualEntered` と同じ刻み） |
 
+### 4.17 報告 v12（`a0.uncalibrated-still-review.v12`、#456）
+
+継ぎ目の合否に使わなかった行で、ずれが合否と同じ線を超えていた時の警告を足す版。v11 との差は警告の符号 1 つだけで、ほかの欄は名前・型・単位・並びとも v11 のまま。決まり 8 により版を上げた（警告の符号の集合が変わる）。
+
+| JSON の名前 | C++ の名前 | 型 | 必須 | 埋める担当 |
+|---|---|---|---|---|
+| `schema` | （定数） | 文字列 `a0.uncalibrated-still-review.v12` | 必須 | J8 |
+| `warnings[].code`・`assessment.exceeded[]` | `WarningCode::seam_unused_rows_beyond` | 符号 `seam-unused-rows-beyond`（v12 だけ） | 条件つき | J8 |
+
+- 警告 `seam-unused-rows-beyond`: class `exceeded`、component `seam`、unit `px`、remedy `none`、`applied` false、`interpretations` は空。`value` は、記録の `gate.corrected.maximumPx`（紙の浮きの補正の側の行を同じ組で測った最大。判定には使っていない）に `limits.seamGate.guardBandPx` を足した値、`limit` は `limits.seamGate.limitPx`。`seam-displacement` と同じ式（`SeamLineExceeded`）で、同じ線と比べる
+- 出す条件: `gate.state` が `pass` で、`gate.corrected.maximumPx` が測れていて、その値が線を超えている時だけ。合否に使った行（`gate.after`）が線を超えている時は `seam-displacement` が出るので、この警告は出ない。`gate.corrected` が無い（分けていない）記録には出ない。1 つの記録に 1 つまで
+- 判定と文は変えない。ゲートの状態・原因・各警告・撮影の結果の選択肢（撮り直す・出力する）はそのまま。出力は止めない。class が `exceeded` なので `assessment.state` は `outside-criteria` になる
+- 文（画面と結果の `warnings[].text`）: 「【基準外】継ぎ目の合否に使わなかった所で、ずれが基準を越えています（最大 約 N mm、基準 M mm）。継ぎ目がずれているかもしれません。合成を見て、撮り直すか出力するかを選んでください」。N は `value`、M は `limit` を画素の大きさで mm にした値（画素の大きさが無い時は px のまま）。直し方の 1 行は付けない（remedy `none`）
+- v8・v9・v10・v11 の読み手は、この符号がある文（`warnings` と `assessment` のどちらでも）を拒否する（`warning code`・`assessment code`）。v8〜v11 の書き手は、この警告を持つ記録を書かない（`std::logic_error`。文は `report v11 record is not consistent: warnings` の形）
+- v8〜v11 の読み手は、この警告を出す条件に当たる記録でも、この警告を除いた導き方と比べる（v12 より前に書かれた報告は、今までどおり読める）。v12 の読み手と書き手は、条件に当たるのにこの警告が無い記録を拒否する（`warnings`）
+- 撮影の道は v12 を書く。結果のパイプの警告の符号にも同じ綴りを足した（`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`、26 個）
+
+#### 4.17.1 試験
+
+`m2_capture_registration_contracts`（`ReportV12`）: 線の内側（最大 0・0.5・線から余裕を引いた境の 0.75）では出ない、線を超える時だけ 1 つ出て `exceeded`・`outside-criteria`・値と線が `seam-displacement` と同じ形、v12 の往復、v11 の書き手と読み手の拒否、警告を除いた v11 の報告が今までどおり読める事。文は `fixed_composite_registration_text_tests`、パイプの符号は `wpd_camera_agent_protocol_v3_tests`・`agent_stage3_capture_tests`・C# の `WpdCameraAgentProtocolV3Tests`。
+
 ## 5. 符号
 
 ### 5.1 警告の符号（`code`）と `class`・`remedy`
 
-設計 11.17.2 の 22 個から `surface-scale` を外した 21 個（所有者の決定 10）。`class` と `remedy` は設計の表のとおり。
+設計 11.17.2 の 22 個から `surface-scale` を外した 21 個（所有者の決定 10）に、v9 の 3 個と v12 の 1 個を足して 25 個。`class` と `remedy` は設計の表のとおり。
 
 | `code` | `class` | `remedy` |
 |---|---|---|
@@ -642,6 +663,7 @@ UTF-8、改行なし、欄はこの順。
 | `position-by-hand` | notice | `none`（v9 のみ。4.13.4） |
 | `position-from-live` | notice | `none`（v9 のみ） |
 | `estimate-beyond-envelope` | unverified | `check-camera-mount`（v9 のみ。4.13.4） |
+| `seam-unused-rows-beyond` | exceeded | `none`（v12 のみ。4.17） |
 
 ### 5.2 成分の符号（`component`）
 

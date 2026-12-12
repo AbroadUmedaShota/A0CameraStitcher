@@ -76,6 +76,9 @@ struct VerifiedStillPair {
     std::optional<long long> shutter_gap_ms;
     bool published{};
     std::array<CaptureHoldSignals,2> holds;
+    // Set by the camera agent's transaction when a session it opened was not confirmed closed. Nothing else sets it, so the development
+    // preview's pairs keep it false.
+    bool session_close_unconfirmed{};
 };
 // A body opened for exposure whose capture state was rechecked. `ready` false
 // means no shutter may be sent to either body.

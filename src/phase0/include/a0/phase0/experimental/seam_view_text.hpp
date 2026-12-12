@@ -59,6 +59,6 @@ inline constexpr std::string_view kSecondHelpLine="継ぎ目の線は「継ぎ�
 
 // ---- Lines of the numbers panel ----
 inline constexpr std::string_view kBrightnessRatioHead="明るさの比 A/B: ";
-inline constexpr std::string_view kColorRatioHead="色の比 A/B（B・G・R。B 全体に掛ける）: ";
+inline constexpr std::string_view kColorRatioHead="色の比 A/B（青・緑・赤。B 全体に掛ける）: ";
 inline constexpr std::string_view kColorRatioNotMeasured="測れませんでした（紙の画素が足りない、または白飛び）。色は合わせず、明るさの比だけで合わせています";
 }

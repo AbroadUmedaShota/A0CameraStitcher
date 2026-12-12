@@ -705,7 +705,7 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
         Expect(!registration.level.reasons.empty(), label + ": the level says why it is not the position's");
         const auto* warning = FindWarning(captured->completion.result, WpdAgentV3WarningCode::GeometryLevel);
         Expect(warning != nullptr && (warning->text.find("継ぎ目が重なりの外に出るため") != std::string::npos ||
-                   warning->text.find("出力の端にどちらのカメラも写していない所が残るため") != std::string::npos),
+                   warning->text.find("合成の端に、どちらのカメラにも写っていない所が出るため") != std::string::npos),
             label + ": the result tells that the cover check refused the position");
     }
 

@@ -515,6 +515,18 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     CHECK(by_hand.source == LivePlacementSource::manual && by_hand.hand_entered && !SameMappingBits(by_hand.mapping, automatic.mapping));
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
     CHECK(Row(State(agent), "placementNote") == nullptr);   // a settled hand position says nothing more than the position row
+    {
+        // A position set by hand has the row that says what one live pixel is in the JPEG's pixels: the first sentence of the development
+        // preview's text only (the second names a button that the operator app has not), after the position row and before the seam rows.
+        const auto scale_state = State(agent);
+        const auto scale = RowText(scale_state, "livePixelScale");
+        CHECK(scale.starts_with("ライブの 1 画素は撮影の約 ") && scale.ends_with(" 画素に当たります。") && scale.find("拡大確認") == std::string::npos);
+        CHECK(!scale.empty() && scale.find('\n') == std::string::npos && scale.size() <= 512U);
+        std::vector<std::string> kinds;
+        for (const auto& row : scale_state.composite.rows) kinds.push_back(row.kind);
+        // The viewMap row, last, is the one that says where S came from (nominal here: no S is given to this Agent); the five before it are the sample's.
+        CHECK(kinds == std::vector<std::string>({"unconfirmed", "position", "livePixelScale", "seamVideo", "seamStill", "viewMap"}));
+    }
     CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
     {
         auto view = agent.session.FreezeStillView(2);
@@ -544,6 +556,7 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     const auto state = State(agent);
     CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 3);
     CHECK(RowText(state, "position") == "位置: 校正の時のまま");
+    CHECK(Row(state, "livePixelScale") == nullptr);   // the condition's position is not counted in hand steps: no row
     const auto picture = CompositeFrame(agent);
     CHECK(picture && picture->placement_serial == 3 && ShaOfFakeJpeg(picture->jpeg) == ReferenceSha(folder, m2::MountOrientation::normal, nullptr));
     // The band says where P went, in the development preview's words (the row is the state sentence of the event, and no other sentence).
@@ -966,7 +979,7 @@ void EstimateReplacesAHandPosition(const fs::path& live_folder) {
     CHECK(EstimateSettledAt(agent, LivePlacementSource::manual, 3));
     auto view = agent.session.PlacementView();
     CHECK(view && view->hand_entered && !SameMappingBits(view->mapping, ScriptedMapping(base, 1)));
-    CHECK(RowText(State(agent), "placementNote").find("「自動調整」を押してください（手で直した位置は置き換わります）") != std::string::npos);
+    CHECK(RowText(State(agent), "placementNote").find("［自動調整］を押してください（手で直した位置は置き換わります）") != std::string::npos);
     CHECK(agent.session.AskEstimate(3));
     CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 4));
     view = agent.session.PlacementView();

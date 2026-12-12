@@ -16,7 +16,7 @@
     "maxCameras": 8,
     "maxHolds": 17,
     "maxImages": 9,
-    "maxWarnings": 25,
+    "maxWarnings": 26,
     "holdSerialBits": 31
   },
   "registeredAliases": [
@@ -129,7 +129,8 @@
     "seam-wide-search",
     "position-by-hand",
     "position-from-live",
-    "estimate-beyond-envelope"
+    "estimate-beyond-envelope",
+    "seam-unused-rows-beyond"
   ],
   "photoCorrectionCodes": [
     "not-given",
@@ -1168,7 +1169,7 @@
         "request": "camera-settings.request.json",
         "response": "camera-settings-panel-opened-held.response.json",
         "resultCode": "CameraSettings",
-        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 557 bytes joined and under 512 each"
+        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 575 bytes joined and under 512 each"
       },
       {
         "id": "camera-settings-picked",
@@ -4186,6 +4187,24 @@
         "response": "state-capture-composite-live-stopped.response.json",
         "resultCode": "AgentState",
         "note": "the result of a capture past its deadline in an Agent that keeps the live for a result: no start was kept, the cameras are stopped, StartLive is allowed, and the last row of the result is the liveStopped row"
+      }
+    ]
+  },
+  "positionRows": {
+    "note": "the row of composite.rows that says the scale of a position set by hand (R-1 of #456). Kind livePixelScale, after the position row and before seamVideo, only while the placement source is manual and a picture of C is shown, and only when the value is known: the first sentence of the development preview's text (one live pixel is about so many pixels of the JPEG). The second sentence of that text names a button of the development preview and is not carried. The sample is the state-live-manual state with the row added; it is not among the cases",
+    "rowKinds": [
+      "livePixelScale"
+    ],
+    "cases": [
+      {
+        "id": "state-live-pixel-scale",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "livePixelScale",
+        "request": "state.request.json",
+        "response": "state-live-pixel-scale.response.json",
+        "resultCode": "AgentState",
+        "note": "placement source manual (serial 2): composite.rows is unconfirmed, position, livePixelScale, seamVideo, seamStill"
       }
     ]
   },

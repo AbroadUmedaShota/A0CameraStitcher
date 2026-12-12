@@ -646,13 +646,13 @@ static partial class WpdCameraAgentProtocolV3Tests
         var state = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(Read(Sample), "wd-0901", Registered).Value!;
         Check.Equal(string.Empty, state.StopNotice);
         // The panel that opens while a mismatch of a copy holds the capture and a record is damaged: the line and the stop sentence
-        // are two fields, and both are read whole (joined with a space they would be over 512 bytes, 557, each alone is not).
+        // are two fields, and both are read whole (joined with a space they would be over 512 bytes, 575, each alone is not).
         var held = WpdCameraAgentProtocolV3Codec.DeserializeCameraSettingsResponse(
             Read("camera-settings-panel-opened-held.response.json"), "wd-0901", Registered).Value!;
         var utf8 = System.Text.Encoding.UTF8;
         Check.True(held.CaptureHeld && held.Notice.Length != 0 && held.StopNotice.Length != 0, "The held sample carries the line and the stop sentence.");
         Check.True(utf8.GetByteCount(held.Notice) <= 512 && utf8.GetByteCount(held.StopNotice) <= 512, "Each of the two is at most 512 bytes.");
-        Check.Equal(557, utf8.GetByteCount(held.Notice) + 1 + utf8.GetByteCount(held.StopNotice));
+        Check.Equal(575, utf8.GetByteCount(held.Notice) + 1 + utf8.GetByteCount(held.StopNotice));
         Check.True(state.Panel!.Headers[1].StartsWith("CAM-A", StringComparison.Ordinal), "A sentence of the panel names the camera.");
         Check.Equal(state.View!.Serial, WpdCameraSettingsPresses.Of(WpdV3CameraSettingsControl.ConfirmWrite, state).SeenViewSerial!.Value);
         return Task.CompletedTask;
@@ -1830,9 +1830,9 @@ static partial class WpdCameraAgentProtocolV3Tests
         [
             "camera-position", "camera-rotation", "camera-tilt", "camera-height", "surface-height", "surface-tilt",
             "output-edge-uncovered", "seam-lift", "seam-lift-limit", "fold-near-seam", "gutter-in-band", "seam-wide-search",
-            "position-by-hand", "position-from-live", "estimate-beyond-envelope",
+            "position-by-hand", "position-from-live", "estimate-beyond-envelope", "seam-unused-rows-beyond",
         ];
-        Check.Equal(25, codes.Count);
+        Check.Equal(26, codes.Count);
         Check.Equal(codes.Count, WpdCameraAgentProtocolV3.MaximumWarnings);
         Check.Equal(codes.Count, codes.Distinct(StringComparer.Ordinal).Count());
         Check.SequenceEqual(firstTen, codes.Take(firstTen.Length));

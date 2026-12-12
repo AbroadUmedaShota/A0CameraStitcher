@@ -110,7 +110,7 @@ native `--report ... --smoke` は作業の明示保存、点/用途/調整値の
 
 `scripts/Invoke-StillPairCorrection.ps1` は、明示選択した保存reviewの原画像二枚を、既存のdraft校正・幾何補正・任意の色補正評価へ渡すカメラ不要の開発用入口。PowerShell 7.2以上を使用する。撮影やLive Viewを開始せず、通常の撮影画面の動作も変更しない。元の手動translation/回転/倍率はreviewの来歴として保持し、この評価では明示したdraft profileと補正jobを適用する。
 
-最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1〜v3とv5〜v11（v4は読まない）のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
+最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1〜v3とv5〜v12（v4は読まない）のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
 
 scriptはreview・保存JPEG・親report・原画像・profile・jobのfile/ancestorを読み取り用に保持して検証し、既存 `StitchEval` を一度だけ呼ぶ。profile、幾何job、出力ラスタ、resampling、未使用の出力directoryと、既存評価CLIの除外対象product rootをすべて明示する。色jobは任意。人工fixtureのpolicyを実写用の承認値として自動採用しない。
 
@@ -707,7 +707,7 @@ StillReview の窓は、写像が固定の報告（v7、v8、v9。画素の位�
 - 原画像 2 枚は復号しない（保存したJPEGだけを復号する）。実寸の出力では約 217 MB の確保が要らなくなる。smoke の出力 `original_decodes` が復号した原画像の数（手で合わせる報告は 2、写像が固定の報告は 0）
 - 手で合わせる道具は使えない。「全体表示・100%・200%・継ぎ目へ」「継ぎ目を表示」「継ぎ目の上・中・下」以外のボタン（B の移動・回転・倍率、調整値を戻す、再Merge・条件保存、保存JPEG・半透明・差分・A のみ・B のみ、保存条件を読込、対応点、作業の保存・読込、合成の切り替え、推定値）と 4 つの入力欄は無効にし、命令が届いても断る（例外にして何も始めない。再Merge は新しい `revision-*` を作らない）。作業の復元（`--session`）も断る
 - v8 と v9 の窓の文は、報告の値から、開発用プレビューが撮影の後に出す文を作る関数（`DescribeRegistrationReview`）で作る。右の欄に位置合わせの段とその理由、B の姿勢と紙面、継ぎ目のズレの状態と最大、位置合わせの確認と警告の件数、警告の全件。状態行に段とゲートの文。要約の行は「保存JPEG（校正の写像）」、大きさ、段（G1〜G4、v9 では「確定した位置」も）。取付が 180° の時は「取付: 180°回転」（v8 と v9 は原画像を保存の向きのまま使い、向きは profile の写像が持つので、v7 の「A/Bを回して表示・合成」とは言わない）。ゲートと位置の出どころの文を窓の側で作り直さない
-- v9 で、撮影が位置を渡された報告（`confirmedPosition`・`confirmedPositionCheck` がある）は、右の欄の状態の文のうち 2 行目（段の文の次）に位置の文（`ConfirmedPositionText`。例「手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px、約 0.35 mm 違います）」。数字は `tests/fixed_composite_registration_text_tests.cpp` の文の試験が使う値）が出る。手で直した位置を JPEG が使った時（段 `confirmed`）は、状態の文を全部出した後に、手で直した量の文（`LiveHandSumText`。ライブの状態の行と同じ関数。例「手で直しました（Bの絵の動き 左右 右へ 12 px・上下 上へ 4 px・回り 時計回りに 0.05°、撮影の画素。合計）。」）が 1 行出る。その後に空行と警告が続く。位置が条件の位置のままの撮影や、位置を使わなかった撮影は、手で直した量を出さない（位置の文は、位置を使わなかった理由を言う時に出る）。どちらの文も報告の値から作る
+- v9 で、撮影が位置を渡された報告（`confirmedPosition`・`confirmedPositionCheck` がある）は、右の欄の状態の文のうち 2 行目（段の文の次）に位置の文（`ConfirmedPositionText`。例「手で直した位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 3.5 px、約 0.35 mm 違います）」。数字は `tests/fixed_composite_registration_text_tests.cpp` の文の試験が使う値）が出る。手で直した位置を JPEG が使った時（段 `confirmed`）は、状態の文を全部出した後に、手で直した量の文（`LiveHandSumText`。ライブの状態の行と同じ関数。例「手で直しました（Bの絵の動きの合計: 左右 右へ 12 px・上下 上へ 4 px・回り 時計回りに 0.05°。px は撮影の JPEG の画素です）。」）が 1 行出る。その後に空行と警告が続く。位置が条件の位置のままの撮影や、位置を使わなかった撮影は、手で直した量を出さない（位置の文は、位置を使わなかった理由を言う時に出る）。どちらの文も報告の値から作る
 - 継ぎ目の上・中・下は、v8・v9 でも同じ関数（`ExtractSeamCrops`）で、保存JPEGを読み直した画素から切る。中央の列は報告の `fixedCompositeRegistration.seam.column`、行は今は合成の全行（ゲートが測れない行を除く扱いは別の段）
 
 ### 確認（v8・v9）
@@ -869,7 +869,7 @@ check_seconds=<検査の秒数>
 | v1 または v2 の条件と、改訂が両方ある | 合成しない。原画像 2 枚を残す。理由 `condition-invalid`（出どころが 2 つ）。ログに `pair_fixed_composite_condition_unusable reason=condition-invalid detail=…` |
 | 改訂の番号の途切れ、親の hash の不一致、改訂でない名前のファイル、書式の誤り | 同じく `condition-invalid`（推測しない。`.partial` で終わる名前は数えない） |
 | 改訂が指す profile が設定のフォルダに無い・一致しない | 合成しない。`profile-absent` / `profile-differs` |
-| 範囲（`registration.envelope`）の外の手直し（`manual-adjustment`）が有効な改訂 | 合成しない。原画像 2 枚を残す。理由 `pose-outside-envelope`（条件は壊れていない）。画面の文は「固定の合成条件の手直しが、範囲の外です。rollback するか、校正をやり直してください」（ライブの C は後ろに「。Cを描きません」）。手直しを書いた道具の出力も同じ事を言う（「範囲の外のため、撮影とライブの C には使われません。rollback で戻せます」。`--dry-run` なら「書いても」）。断る・断らないの判断は変えていない |
+| 範囲（`registration.envelope`）の外の手直し（`manual-adjustment`）が有効な改訂 | 合成しない。原画像 2 枚を残す。理由 `pose-outside-envelope`（条件は壊れていない）。画面の文は「固定の合成条件の手直しが、範囲の外です。校正をやり直してください」（ライブの C は後ろに「。Cを描きません」）。手直しを書いた道具の出力も同じ事を言う（「範囲の外のため、撮影とライブの C には使われません。rollback で戻せます」。`--dry-run` なら「書いても」）。断る・断らないの判断は変えていない |
 | 取付の向きが撮影と違う、原画像が profile の大きさでない、継ぎ目が重なりの外 | 合成しない。それぞれ `orientation-differs` / `size-differs` / `seam-outside-overlap`（v7 と同じ符号。書き手が何も作る前に断る） |
 | どの段も推定できない | 合成する。G4（条件のままの写像）。理由と警告が行とログに出る |
 
@@ -928,7 +928,7 @@ pairs\<runId>\
   review-fallback\                   版 1 の置き場のもう 1 つ（今までどおり）
   review-r0002\                      版 2 の合成と報告
     uncalibrated-review.jpg
-    uncalibrated-review.json         報告 v11
+    uncalibrated-review.json         報告 v12
   review-r0003\                      版 3 …（review-r0999 まで）
   state\revision-0002.json           版 2 の意図の記録
   state\revision-0003.json           …
@@ -938,9 +938,9 @@ pairs\<runId>\
 - 版の番号: 結果ごとに 1 つずつ増え、使い直さない。失敗した版のフォルダと意図の記録も残す。報告の無い合成の扱いは、撮影の合成と同じ決まり（`RemoveReportlessComposite`）に従う
 - 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v1`）
 - 書き手（`WriteUncalibratedStillReview`）に渡す物: 版の位置（`fixed_composite_registration` の `confirmed_position`）と、版 1 の報告の絶対の道とその SHA-256（`StillReviewRequest::prior_stages`）。期限は押した時刻から 180 秒で、過ぎても合成と報告は保存し、警告を出す
-- 書き手が親（版 1 の報告）と照らす物: schema が v11、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
+- 書き手が親（版 1 の報告）と照らす物: schema が v11 か v12、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
 - 推定はやり直さない: 推定の段 1〜3（粗の段・細の段と当てはめ・層 2・折り目の当て直し）は版 1 の報告から写し（`PrepareCaptureRegistrationFromPrior`）、段 4〜5（段の選び・合成）とゲートを回す。撮影の道と作り直しの道は段 4〜5 を同じ関数（`FinishFromStages`）で回す
-- 報告: 版 2 以上も報告 v11 のまま（書式は変えない）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
+- 報告: 版 2 以上も撮影と同じ報告 v12（書式は変えない）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
 - 消さない・書き換えない物: `review\`、前の版の `review-rNNNN\`、元の写真、条件、profile、止めの記録、校正の印。作り直しが新しく作るのは、版のフォルダと意図の記録だけ
 - ログ: 作り直し 1 回ごとに `pair_review_revision_ms revision=<n> total_ms=<> composite_ms=<> gate_ms=<>` の 1 行。run ID も道も書かない
 

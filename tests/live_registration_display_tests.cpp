@@ -359,7 +359,7 @@ void PlacementTexts(){
     // G4 because the cheap check refused P: the JPEG has the condition's own position, and the live C keeps P.
     view.source=LivePlacementSource::auto_button;view.capture->before_source=LivePlacementSource::auto_button;view.capture->made_with_placement=false;
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1.5 px 違います）") &&
+    CHECK(Contains(text,"ライブで決めていた位置では継ぎ目が重なりの外に出るか合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです（ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1.5 px 違います）") &&
         !Contains(text,"移しました") && one_line(text) && no_verdict(text));
     view.capture->difference_px=std::nullopt;
     text=LivePlacementStateText(view);
@@ -382,10 +382,10 @@ void PlacementTexts(){
     // The button is named only where it works: a condition without registration.live refuses it.
     view.live_enabled=false;
     text=LivePlacementStateText(view);
-    CHECK(!Contains(text,"「自動調整」") && !Contains(text,"［自動調整］") && Contains(text,"ライブは決めた位置のままです") && one_line(text));
+    CHECK(!Contains(text,"［自動調整］") && Contains(text,"ライブは決めた位置のままです") && one_line(text));
     view.capture->layer_two_dropped=true;
     text=LivePlacementStateText(view);
-    CHECK(!Contains(text,"「自動調整」") && !Contains(text,"［自動調整］") && Contains(text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && text.size()>=std::string("出ません").size() && text.substr(text.size()-std::string("出ません").size())=="出ません");
+    CHECK(!Contains(text,"［自動調整］") && Contains(text,"JPEGの局所の補正（最大 0.4 px）はライブのCには出ません") && text.size()>=std::string("出ません").size() && text.substr(text.size()-std::string("出ません").size())=="出ません");
     view.live_enabled=true;view.capture->layer_two_dropped=false;
     // A position that an older session's shot made, carried with no note, is still said.
     view.source=LivePlacementSource::after_capture;
@@ -445,6 +445,12 @@ void HandTexts(){
     // The scale: one live pixel is so many pixels of the JPEG, and a value that cannot be one says nothing.
     CHECK(Contains(LiveHandScaleText(11.5),"ライブの 1 画素は撮影の約 11.5 画素") && Contains(LiveHandScaleText(11.5),"拡大確認・再Merge"));
     CHECK(LiveHandScaleText(0).empty() && LiveHandScaleText(kNaN).empty() && LiveHandScaleText(-3).empty());
+    // The first sentence alone (the operator app has no "拡大確認・再Merge"), and the development preview's text is that sentence and the rest.
+    CHECK(LiveHandScaleFirstText(11.5)=="ライブの 1 画素は撮影の約 11.5 画素に当たります。" && !Contains(LiveHandScaleFirstText(11.5),"拡大確認"));
+    CHECK(LiveHandScaleText(11.5)==LiveHandScaleFirstText(11.5)+"細かく合わせる時は、撮影してから「拡大確認・再Merge」で見てください");
+    CHECK(LiveHandScaleFirstText(0).empty() && LiveHandScaleFirstText(kNaN).empty() && LiveHandScaleFirstText(-3).empty());
+    // The live pixel in the JPEG's pixels: the grid's pitch over the raster's (25.4 / dpi); no value from a pitch or a density that is not positive.
+    CHECK(std::abs(LivePixelInOutputPxOf(0.508,1000)-20.0)<1e-9 && LivePixelInOutputPxOf(0,1000)==0 && LivePixelInOutputPxOf(0.5,0)==0 && LivePixelInOutputPxOf(kNaN,1000)==0 && LivePixelInOutputPxOf(0.5,-1)==0);
 
     // Every refusal has its own words and says what to do; none is empty, none is another's, and the ones that change nothing say so.
     const std::vector<LiveHandOutcome> outcomes{LiveHandOutcome::refused_not_configured,LiveHandOutcome::refused_capturing,LiveHandOutcome::refused_stopped,LiveHandOutcome::refused_not_drawn,
@@ -467,21 +473,21 @@ void HandTexts(){
     auto text=LiveHandRefusalText(result);
     CHECK(Contains(text,"範囲の端です。これ以上は動かせません") && Contains(text,"超える項目: 位置") && Contains(text,"校正の取り直し") && Contains(text,"位置は変えていません"));
     text=LiveHandRefusalText(result,true);
-    CHECK(Contains(text,"今の位置は範囲の外") && Contains(text,"「自動調整」か校正の取り直し") && !Contains(text,"範囲の端です"));
+    CHECK(Contains(text,"今の位置は範囲の外") && Contains(text,"［自動調整］か校正の取り直し") && !Contains(text,"範囲の端です"));
     result.outcome=LiveHandOutcome::refused_cover;result.seam_covered=false;result.output_covered=true;
     CHECK(Contains(LiveHandRefusalText(result),"継ぎ目が重なりの外に出るため") && Contains(LiveHandRefusalText(result),"位置は変えていません"));
     result.seam_covered=true;result.output_covered=false;
-    CHECK(Contains(LiveHandRefusalText(result),"出力の端が覆われないため") && !Contains(LiveHandRefusalText(result),"継ぎ目"));
+    CHECK(Contains(LiveHandRefusalText(result),"合成の端に、どちらのカメラにも写っていない所が出るため") && !Contains(LiveHandRefusalText(result),"継ぎ目"));
     result.outcome=LiveHandOutcome::refused_not_drawn;
     CHECK(Contains(LiveHandRefusalText(result),"描き終わるまで少し待ってから押してください") && !Contains(LiveHandRefusalText(result),"ライブを止めて再開"));
-    CHECK(Contains(LiveHandRefusalText(result,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+    CHECK(Contains(LiveHandRefusalText(result,false,true),"［自動調整］を押すか、ライブを止めて再開してください"));
     // A host without the button "自動調整" (the operator app) is not told to press it; only the part that names it changes.
     CHECK(LiveHandRefusalText(result,false,true,false)=="ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。ライブを止めて再開してください");
     CHECK(LiveHandRefusalText(result,false,false,false)==LiveHandRefusalText(result,false,false,true) && LiveHandRefusalText(result,true,false,false)==LiveHandRefusalText(result));
     result.outcome=LiveHandOutcome::refused_envelope;result.exceeded={"position"};
     CHECK(LiveHandRefusalText(result,true,false,false)=="今の位置は範囲の外で、この押し方では範囲の内に入りません。範囲の外の位置を直すのは校正の取り直しです。位置は変えていません");
     CHECK(LiveHandRefusalText(result,false,false,false)==LiveHandRefusalText(result));
-    CHECK(!Contains(LiveHandRefusalText(result,true,true,false),"自動調整") && Contains(LiveHandRefusalText(result,true,true,true),"「自動調整」か校正の取り直し"));
+    CHECK(!Contains(LiveHandRefusalText(result,true,true,false),"自動調整") && Contains(LiveHandRefusalText(result,true,true,true),"［自動調整］か校正の取り直し"));
     result.outcome=LiveHandOutcome::refused_stopped;
     CHECK(Contains(LiveHandRefusalText(result),"ライブを止めている間は位置を動かせません") && Contains(LiveHandRefusalText(result),"「ライブ再開」"));
     result.outcome=LiveHandOutcome::refused_capturing;
@@ -553,7 +559,7 @@ void HandTexts(){
     }
     CHECK(Contains(LiveHandWithdrewEstimateText(),"自動調整の途中だった"));
     CHECK(Contains(LiveHandBecameConditionText(),"条件の位置に戻った"));
-    CHECK(LiveEstimateRefusedText(LiveAskResult::accepted).empty() && Contains(LiveEstimateRefusedText(LiveAskResult::capturing),"撮影中は「自動調整」を押せません") &&
+    CHECK(LiveEstimateRefusedText(LiveAskResult::accepted).empty() && Contains(LiveEstimateRefusedText(LiveAskResult::capturing),"撮影中は［自動調整］を押せません") &&
         !LiveEstimateRefusedText(LiveAskResult::busy).empty() && !LiveEstimateRefusedText(LiveAskResult::disabled).empty());
     // The operator app's refusal of its estimate button when no estimate can be asked for (the v3 pipe's autoAdjustUnavailable) is the
     // development preview's sentence for a button that its condition turns off, byte for byte.
@@ -565,7 +571,7 @@ void HandTexts(){
     // A capture that was not started.
     CHECK(LiveCaptureRefusalText(LiveCaptureAdmission::accepted).empty());
     CHECK(Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn),"ライブの合成がまだ確定した位置で描けていないので、撮影できません") && !Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn),"ライブを止めて再開"));
-    CHECK(Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+    CHECK(Contains(LiveCaptureRefusalText(LiveCaptureAdmission::not_drawn,true),"［自動調整］を押すか、ライブを止めて再開してください"));
     CHECK(!LiveCaptureRefusalText(LiveCaptureAdmission::not_configured).empty() && !LiveCaptureRefusalText(LiveCaptureAdmission::already_capturing).empty() &&
         LiveCaptureRefusalText(LiveCaptureAdmission::not_configured)!=LiveCaptureRefusalText(LiveCaptureAdmission::already_capturing));
 
@@ -576,7 +582,7 @@ void HandTexts(){
     view.source=LivePlacementSource::manual;view.base_source=LivePlacementSource::auto_button;
     view.hand_entered=ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::right,false),LiveHandCountsOf(LiveHandButton::turn_clockwise,true));
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で直しました（Bの絵の動き 左右 右へ 12 px・上下 0 px・回り 時計回りに 0.05°、撮影の画素。合計）。この位置で撮影します") && Contains(text,"「自動調整」") && one_line(text));
+    CHECK(Contains(text,"手で直しました（Bの絵の動きの合計: 左右 右へ 12 px・上下 0 px・回り 時計回りに 0.05°。px は撮影の JPEG の画素です）。この位置で撮影します") && Contains(text,"［自動調整］") && one_line(text));
     CHECK(!Contains(text,"ライブのCもその位置へ移しました") && !Contains(text,"条件の位置で描いています"));
     // The shot after a hand step: the live C stays at the hand-set position, whether the JPEG was made with it (confirmed) or with the condition's own
     // position (G4, the cheap check refused the hand-set one). The first of these used to be said as "the live C moved to the JPEG's position".
@@ -585,11 +591,11 @@ void HandTexts(){
     CHECK(Contains(text,"手で直した位置で JPEG を作りました（撮った写真から測った位置との差は、継ぎ目で 0 px でした）。ライブは手で直した位置のままです") && !Contains(text,"移しました") && !Contains(text,"この位置で撮影します") && one_line(text));
     view.capture->level="G4";
     text=LivePlacementStateText(view);
-    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです（ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした）") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
+    CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです（ライブの位置と、撮った写真から測った位置との差は、継ぎ目で 0 px でした）") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
     view.capture.reset();
     // Without the registration.live the way back through an estimate is not named.
     view.live_enabled=false;
-    CHECK(!Contains(LivePlacementStateText(view),"「自動調整」"));
+    CHECK(!Contains(LivePlacementStateText(view),"［自動調整］"));
     view.live_enabled=true;
     // A hand position that waits to be drawn, an estimate asked for, a capture that holds the position, a bake that failed.
     view.hand_wanted=ex::HandCounts{1,0,0};
@@ -689,7 +695,7 @@ void StateTextFollowsMachine(){
         auto view=machine.View();
         auto text=text_of(machine);
         CHECK(view.source==LivePlacementSource::manual && view.hand_entered && !view.hand_returned && !view.capturing);
-        CHECK(Contains(text,"手で直しました（Bの絵の動き "+LiveHandMovesText(*view.hand_entered)+"、撮影の画素。合計）。この位置で撮影します") && !Contains(text,"条件の位置で描いています") && one_line(text));
+        CHECK(Contains(text,"手で直しました（Bの絵の動きの合計: "+LiveHandMovesText(*view.hand_entered)+"。px は撮影の JPEG の画素です）。この位置で撮影します") && !Contains(text,"条件の位置で描いています") && one_line(text));
         press(machine,LiveHandButton::turn_clockwise,true);
         view=machine.View();text=text_of(machine);
         CHECK(Contains(text,"左右 右へ 12 px・上下 0 px・回り 時計回りに 0.05°") && *view.hand_entered==ex::AddHandCounts(LiveHandCountsOf(LiveHandButton::right,false),LiveHandCountsOf(LiveHandButton::turn_clockwise,true)));
@@ -708,7 +714,7 @@ void StateTextFollowsMachine(){
         CHECK(second.grant && machine.ApplyCapture(condition_mapping,"G4",sha,std::nullopt,second.grant->serial));
         view=machine.View();text=text_of(machine);
         CHECK(view.source==LivePlacementSource::manual && view.capture && view.capture->level=="G4");
-        CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
+        CHECK(Contains(text,"手で直した位置では継ぎ目が重なりの外に出るか合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです") && !Contains(text,"ライブのCもその位置へ移しました") && one_line(text));
         // a condition that changed: the hand-set position is dropped and one estimate is asked for, and the row says both
         machine.BeginSession(other,base,true);
         view=machine.View();text=text_of(machine);
@@ -856,7 +862,7 @@ void PhotoCorrectionTexts(){
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_capturing))=="撮影中は自動に戻せません。撮影が終わってから押してください");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_stopped))=="ライブを止めている間は自動に戻せません。「ライブ再開」を押してから押してください");
         CHECK(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn))=="位置を画面に描いている途中です。描き終わるまで少し待ってから押してください");
-        CHECK(Contains(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true),"「自動調整」を押すか、ライブを止めて再開してください"));
+        CHECK(Contains(LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true),"［自動調整］を押すか、ライブを止めて再開してください"));
         // A host without the button "自動調整" is not told to press it; the sentence still says what to do, and nothing else changes with the argument.
         {
             const auto no_button=LiveReturnToAutomaticText(answer(LiveHandOutcome::refused_not_drawn),false,false,true,false);

@@ -218,6 +218,8 @@ enum class WarningCode {
     geometry_level,time_budget,
     // Report v9 only (#437). After the 21 above, so that the order of a report's warnings is the v8 order with these at the end.
     position_by_hand,position_from_live,estimate_beyond_envelope,
+    // Report v12 only (#456). After the codes above, so that the order of a report's warnings keeps theirs.
+    seam_unused_rows_beyond,
 };
 inline constexpr std::array<std::pair<WarningCode,std::string_view>,21> kWarningCodeTexts{{
     {WarningCode::camera_position,"camera-position"},{WarningCode::camera_rotation,"camera-rotation"},
@@ -238,18 +240,29 @@ inline constexpr std::array<std::pair<WarningCode,std::string_view>,3> kWarningC
     {WarningCode::position_by_hand,"position-by-hand"},{WarningCode::position_from_live,"position-from-live"},
     {WarningCode::estimate_beyond_envelope,"estimate-beyond-envelope"},
 }};
+// The code a v12 report adds (#456): the seam gate passed on its check rows, but the correct rows of the split, which the decision does not
+// use, measured a displacement past the same line. A reader of v8 to v11 does not know it and refuses a report that has it.
+inline constexpr std::array<std::pair<WarningCode,std::string_view>,1> kWarningCodeTextsV12{{
+    {WarningCode::seam_unused_rows_beyond,"seam-unused-rows-beyond"},
+}};
 [[nodiscard]] constexpr std::string_view WarningCodeText(WarningCode code){
     for(const auto& e:kWarningCodeTexts)if(e.first==code)return e.second;
     for(const auto& e:kWarningCodeTextsV9)if(e.first==code)return e.second;
+    for(const auto& e:kWarningCodeTextsV12)if(e.first==code)return e.second;
     return {};
 }
 [[nodiscard]] constexpr std::optional<WarningCode> ParseWarningCode(std::string_view text){
     for(const auto& e:kWarningCodeTexts)if(e.second==text)return e.first;
     for(const auto& e:kWarningCodeTextsV9)if(e.second==text)return e.first;
+    for(const auto& e:kWarningCodeTextsV12)if(e.second==text)return e.first;
     return std::nullopt;
 }
 [[nodiscard]] constexpr bool IsWarningCodeOfV9(WarningCode code){
     for(const auto& e:kWarningCodeTextsV9)if(e.first==code)return true;
+    return false;
+}
+[[nodiscard]] constexpr bool IsWarningCodeOfV12(WarningCode code){
+    for(const auto& e:kWarningCodeTextsV12)if(e.first==code)return true;
     return false;
 }
 
@@ -563,7 +576,11 @@ struct SavedFixedCompositeRegistration {
 // photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null),
 // warningTolerance ({px, source}) and refusedPosition (null, or the position the entrance refused), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
 // the corrected mapping is a member of photoCorrection. Everything else is v10's, name for name.
-enum class RegistrationReportFormat {v8,v9,v10,v11};
+// v12 (schema a0.uncalibrated-still-review.v12, #456) is v11 with one more warning code, seam-unused-rows-beyond (class exceeded, component
+// seam): the seam gate passed on its check rows, but the correct rows of the split (gate.corrected, which the decision never reads) measured a
+// displacement past the same line. The members are v11's, name for name; a v8 to v11 reader refuses the code, and a v12 record that has the
+// warning cannot be written as v8 to v11.
+enum class RegistrationReportFormat {v8,v9,v10,v11,v12};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
 // 0). The v10 writer, the v10 reader and the capture's entrance that writes v10 call this one function; PositionFault (all versions) is
 // not changed by it.

@@ -13,6 +13,12 @@ internal static partial class WpdCaptureStageContracts
     private const string LiveWaitIdle = "ライブは止まっています。［ライブを始める］で始まります";
     private const string LiveWaitDrawingSwap = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
 
+    // The row kind of the sentence about the size of one pixel of the live picture against the shot (#456). One constant, so that a rename
+    // on the Agent's side is one change here. The text is placeholder data: what is compared is that the row is shown as it came.
+    // ※仮定: the kind is livePixelScale.
+    private const string LivePixelScaleKind = "livePixelScale";
+    private const string LivePixelScaleText = "row-live-pixel-scale";
+
     // The group alone (--wpd-live-wait-rows): it opens no window, so it can run while an operator app is open.
     public static Task RunLiveWaitRowsAsync() => LiveWaitRowsAllAsync();
 
@@ -21,6 +27,7 @@ internal static partial class WpdCaptureStageContracts
         await LiveWaitRowsAreSaidInThePlaceOfThePictureAsync();
         await LiveWaitRowsAreSaidAfterACaptureEndedAsync();
         await LiveWaitRowsAreLeftOutOfTheCaptureRowsAsync();
+        await LivePixelScaleRowIsShownAmongTheCaptureRowsAsync();
         await LiveWaitRowsChangeNothingForOtherStatesAsync();
         await LiveWaitRowsOfTheSharedSamplesAsync();
         LiveWaitRowsSources();
@@ -235,6 +242,51 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-live-wait-rows the capture rows leave out the two wait rows and keep the drawingSwap row");
+    }
+
+    // A row of the kind livePixelScale is an open-set kind: it is not left out like the two wait rows, it is not said in the place of the
+    // picture, and it keeps its place after the rows that come before it (the position rows).
+    private static async Task LivePixelScaleRowIsShownAmongTheCaptureRowsAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        var root = Directory.CreateTempSubdirectory("a0-wpd-live-pixel-scale-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.SetScreenAllowsActions(true);
+        try
+        {
+            var plain = State("state-live");
+            await OnePollAsync(client, stage, plain);
+            Check.Equal(0, stage.CaptureRows.Count);
+
+            var position = LiveWaitRow("position", "row-position");
+            var scale = LiveWaitRow(LivePixelScaleKind, LivePixelScaleText);
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, position, scale));
+            Check.True(stage.CaptureRows.Select(row => row.Kind).SequenceEqual(["position", LivePixelScaleKind]),
+                "The row is shown among the capture rows, after the position row.");
+            Check.Equal(LivePixelScaleText, stage.CaptureRows[1].Text);
+            Check.False(stage.HasLivePlaceholder || stage.LivePlaceholderText == LivePixelScaleText,
+                "The row is not said in the place of the picture.");
+
+            // With a wait row beside it only the wait row is left out, and the order of the others is the Agent's.
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, position, LiveWaitRow("liveStarting", LiveWaitStarting3), scale,
+                LiveWaitRow("drawingSwap", LiveWaitDrawingSwap)));
+            Check.True(stage.CaptureRows.Select(row => row.Kind).SequenceEqual(["position", LivePixelScaleKind, "drawingSwap"]),
+                "Only the starting row is left out.");
+            Check.Equal("liveStarting", stage.LivePlaceholderAnnounceKey);
+
+            // The row follows the state that is held now: a state without it shows none.
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, position));
+            Check.True(stage.CaptureRows.Select(row => row.Kind).SequenceEqual(["position"]), "A state without the row shows no such row.");
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-live-wait-rows a livePixelScale row is shown among the capture rows as it comes");
     }
 
     // While a capture runs the place of the picture says the progress row as it did; a wait row that comes with it is not said there, and the

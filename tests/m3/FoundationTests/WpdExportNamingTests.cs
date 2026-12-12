@@ -248,6 +248,43 @@ static class WpdExportNamingTests
         Check.False(Directory.EnumerateFileSystemEntries(folder).Any(), "A too-long path writes nothing.");
     }
 
+    // The app's own records folder and its settings folder are refused like the evidence folder: the folder itself and anything below it,
+    // both when the folder is chosen and when a file is written. A folder that only starts with the same letters is still allowed (#456).
+    internal static async Task ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync()
+    {
+        using var fixture = await ExportFixture.CreateAsync();
+        var app = Path.Combine(fixture.Directory, "A0CameraStitcher");
+        var records = System.IO.Directory.CreateDirectory(Path.Combine(app, "operator-wpd-review")).FullName;
+        var settings = System.IO.Directory.CreateDirectory(Path.Combine(app, WpdExportPreferencesStore.FolderName)).FullName;
+        var recordsChild = System.IO.Directory.CreateDirectory(Path.Combine(records, "child")).FullName;
+        var settingsChild = System.IO.Directory.CreateDirectory(Path.Combine(settings, "child")).FullName;
+
+        foreach (var refused in new[] { records, recordsChild, settings, settingsChild })
+        {
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(refused));
+            await ExpectFailureAsync(WpdExportFailure.Other,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, refused, "A0_0001.jpg"));
+            Check.False(File.Exists(Path.Combine(refused, "A0_0001.jpg")), "Nothing is written into the app's own folders.");
+
+            // The write of a chosen file path is refused with the same rule.
+            await Check.ThrowsAsync<InvalidDataException>(
+                () => fixture.Service.ExportAsync(fixture.Accepted, Path.Combine(refused, "chosen.jpg")));
+            Check.False(File.Exists(Path.Combine(refused, "chosen.jpg")), "A chosen file is not written into the app's own folders.");
+        }
+
+        // The case of the letters does not matter on Windows.
+        Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(records.ToUpperInvariant()));
+
+        // Folders beside them, with a name that starts the same way, are still places to export to.
+        foreach (var beside in new[] { "operator-wpd-review-copy", WpdExportPreferencesStore.FolderName + "-copy" })
+        {
+            var folder = System.IO.Directory.CreateDirectory(Path.Combine(app, beside)).FullName;
+            Check.Equal<WpdExportFailure?>(null, fixture.Service.FolderProblem(folder));
+            var written = await fixture.Service.ExportToFolderAsync(fixture.Accepted, folder, "A0_0001.jpg");
+            Check.SequenceEqual(fixture.Composite, File.ReadAllBytes(written));
+        }
+    }
+
     internal static async Task ExportToFolderRefusesNamesThatAreNotPlainNamesAsync()
     {
         using var fixture = await ExportFixture.CreateAsync();

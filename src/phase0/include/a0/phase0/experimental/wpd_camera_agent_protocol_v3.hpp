@@ -76,7 +76,7 @@ inline constexpr std::size_t kWpdAgentV3MaxHolds = 2U * kWpdAgentMaxCameras + 1U
 // The composite and one original for each camera.
 inline constexpr std::size_t kWpdAgentV3MaxImages = kWpdAgentMaxCameras + 1U;
 // The number of warning codes: a code is not given twice in one result.
-inline constexpr std::size_t kWpdAgentV3MaxWarnings = 25;
+inline constexpr std::size_t kWpdAgentV3MaxWarnings = 26;
 inline constexpr std::size_t kWpdAgentV3MaxPhotoTiltLines = 2;
 inline constexpr std::uint32_t kWpdAgentV3HoldSerialBits = 31;
 // Provisional values (see the document), as in v2. The new presses are in the
@@ -257,6 +257,7 @@ enum class WpdAgentV3WarningCode {
     PositionByHand,
     PositionFromLive,
     EstimateBeyondEnvelope,
+    SeamUnusedRowsBeyond,
 };
 // The codes of the decision on the correction from the photos, in the spelling
 // of the record. NotGiven is also what a result without a composite carries.
@@ -407,13 +408,13 @@ inline constexpr std::array<std::string_view, 3> kWpdAgentV3ResultKindNames{
 inline constexpr std::array<std::string_view, 5> kWpdAgentV3CameraSideNames{
     "notSent", "complete", "deadline", "failed", "uncertain"};
 inline constexpr std::array<std::string_view, 3> kWpdAgentV3ChoiceNames{"retake", "output", "calibrate"};
-inline constexpr std::array<std::string_view, 25> kWpdAgentV3WarningCodeNames{
+inline constexpr std::array<std::string_view, 26> kWpdAgentV3WarningCodeNames{
     "seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable", "placement-unverified",
     "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
     "capture-deadline", "camera-position", "camera-rotation", "camera-tilt", "camera-height",
     "surface-height", "surface-tilt", "output-edge-uncovered", "seam-lift", "seam-lift-limit",
     "fold-near-seam", "gutter-in-band", "seam-wide-search", "position-by-hand", "position-from-live",
-    "estimate-beyond-envelope"};
+    "estimate-beyond-envelope", "seam-unused-rows-beyond"};
 inline constexpr std::array<std::string_view, 12> kWpdAgentV3PhotoCorrectionNames{
     "not-given", "kept-not-enabled", "kept-by-hand", "kept-estimate-not-verified", "kept-beyond-range",
     "kept-difference-within-band", "kept-gate-unmeasured", "kept-gate-within-line", "kept-time-budget",

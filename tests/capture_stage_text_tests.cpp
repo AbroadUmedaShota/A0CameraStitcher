@@ -275,13 +275,13 @@ void CheckPresses(const JsonValue& state) {
 // The fixtures of a live pair whose focus rows the state does not decide: in the Agent built without the focus entrance (the default)
 // the session says that this build has no focus, and in the Agent built with it the entrance gives each camera's reason from its focus
 // mode, its turn and the lease. Their rows keep the sentence of focusUnavailable and are not compared (README of the fixtures).
-constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+constexpr std::array<std::string_view, 12> kUndecidedLiveFocusRows{
     "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
     "state-capture-composite-unmeasured.response.json",
     "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
     "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
-    "state-live-settings-pending.response.json"};
+    "state-live-settings-pending.response.json", "state-live-pixel-scale.response.json"};
 
 std::size_t undecided_focus_actions = 0;
 
@@ -346,6 +346,8 @@ void CheckCapture(const JsonValue& state) {
     if (!CaptureInProgress(status) && !written_rows.empty() &&
         StringField(written_rows.back(), "kind") == text::kDrawingSwapRowKind) {
         expected_rows.push_back({text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText)});
+        // The row advises the press of 自動調整, so a state that has it has that press allowed.
+        Require(Field(PressOf(state, "AutoAdjust"), "allowed").boolean, "a state with the drawingSwap row allows the press of AutoAdjust");
     }
     CheckRows(expected_rows, written_rows);
     CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));

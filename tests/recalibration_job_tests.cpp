@@ -1595,7 +1595,7 @@ void RefusedBeforeThePlan(const Pair& pair) {
     CHECK(Snapshot(settings) == before);
 }
 
-// A hand adjustment beyond the range (pose_outside_envelope): the reader refuses it ("roll back, or calibrate again"); the calibration may start from it
+// A hand adjustment beyond the range (pose_outside_envelope): the reader refuses it ("calibrate again"); the calibration may start from it
 // (#434). The recalibrated revision has base pose 0 and ends the state. A chain that cannot be read at all is refused as before.
 void OutsideEnvelope(const Pair& pair) {
     const auto settings = MakeSettings("settings-outside-range");

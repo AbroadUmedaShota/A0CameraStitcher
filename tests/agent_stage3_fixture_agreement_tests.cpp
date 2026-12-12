@@ -53,13 +53,13 @@ const std::string kRegistration(64, 'a');
 const std::string kNewRegistration(64, 'b');
 
 // The live fixtures whose focus rows the state does not decide (the README of the fixtures says why).
-constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+constexpr std::array<std::string_view, 12> kUndecidedLiveFocusRows{
     "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
     "state-capture-composite-unmeasured.response.json",
     "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
     "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
-    "state-live-settings-pending.response.json"};
+    "state-live-settings-pending.response.json", "state-live-pixel-scale.response.json"};
 // The fixtures with a tilt against the mat.
 constexpr std::array<std::string_view, 2> kMeasuredTilt{"state-live.response.json", "state-live-ready.response.json"};
 
@@ -748,6 +748,8 @@ void AgreeLive() {
         rig.Agree("state-live-settings-pending.response.json");
         rig.Approve(SameSettings());
         rig.Agree("state-live-manual.response.json");
+        // The same state with the row that says the scale of a position set by hand (R-1 of #456): its composite.rows are the sample's own.
+        rig.Agree("state-live-pixel-scale.response.json");
         agreed += rig.agreed_fixtures;
     }
     {

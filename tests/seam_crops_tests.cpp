@@ -564,7 +564,7 @@ void OneRegistered(const fs::path& root,const fs::path& inspector,const fs::path
             // What a person is told, from the report's values alone; the window shows these two sentences (read from its output below).
             Check(px::ConfirmedPositionText(*record.fixed_composite_registration).rfind("手で直した位置で JPEG を作りました（",0)==0);
             Check(capture.confirmed_position && px::LiveHandSumText(capture.confirmed_position->manual_entered)==
-                "手で直しました（Bの絵の動き 左右 右へ 12 px・上下 上へ 4 px・回り 時計回りに 0.05°、撮影の画素。合計）。");
+                "手で直しました（Bの絵の動きの合計: 左右 右へ 12 px・上下 上へ 4 px・回り 時計回りに 0.05°。px は撮影の JPEG の画素です）。");
         }else{
             Check(!capture.confirmed_position && !capture.confirmed_check && px::ConfirmedPositionText(*record.fixed_composite_registration).empty());
         }
@@ -702,11 +702,11 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
         Check(once);replaced=replaced && once;
         if(once)text.replace(at,from.size(),to);
     };
-    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v11),
+    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v12),
         "\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(before));
     replace_once("\"warnings\":"+RegistrationWarningsJson(written.warnings)+",\"assessment\":"+RegistrationAssessmentJson(written.assessment),
         "\"warnings\":"+RegistrationWarningsJson(before.warnings)+",\"assessment\":"+RegistrationAssessmentJson(before.assessment));
-    replace_once("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v8");
+    replace_once("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v8");
     if(!replaced)return folder/"uncalibrated-review.json";
     { std::ofstream out(folder/"uncalibrated-review.json",std::ios::binary|std::ios::trunc);out.write(text.data(),static_cast<std::streamsize>(text.size())); }
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
@@ -842,8 +842,8 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         Check(ReadBytes(made.jpeg)!=ReadBytes(by_hand.jpeg));   // the position changed the saved JPEG: the two cases do not show the same picture
         SeamViewOfRegistered(made.report);SeamViewOfRegistered(by_hand.report);
         const std::vector<fs::path> guarded{settings.folder,fixture};
-        OneRegistered(root,inspector,made.report,turned,name,{"v11",false},guarded);
-        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v11",true},guarded);
+        OneRegistered(root,inspector,made.report,turned,name,{"v12",false},guarded);
+        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v12",true},guarded);
         // The report in the form of a capture made before v9: the seam view of it is the plan of its record as well.
         const auto v8_report=AsV8(root,made,name);
         SeamViewOfRegistered(v8_report);

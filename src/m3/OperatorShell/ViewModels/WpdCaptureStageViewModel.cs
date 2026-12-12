@@ -636,6 +636,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public string AfLeftHelp => AfOneHelp(AfSideLeft);
     public string AfRightHelp => AfOneHelp(AfSideRight);
 
+    /// <summary>
+    /// A button is shown only on a side that has a camera row in the state: not before the first state, not when the Agent has no AF row,
+    /// and for the right button not when the state has one camera row only. A side without a row is hidden, not collapsed, so that the
+    /// other buttons of the cross keep their places (#456).
+    /// </summary>
+    public System.Windows.Visibility AfLeftVisibility => AfOneVisibility(AfSideLeft);
+    public System.Windows.Visibility AfRightVisibility => AfOneVisibility(AfSideRight);
+
+    private System.Windows.Visibility AfOneVisibility(string side) =>
+        AfOneRow(side) is null ? System.Windows.Visibility.Hidden : System.Windows.Visibility.Visible;
+
     internal static string AfOneNameText(string side, string alias) =>
         $"{(side == AfSideLeft ? "左" : "右")}のカメラ（{alias}）だけ AF";
 
@@ -656,6 +667,28 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         : string.Empty;
 
     private string AfOneHelp(string side) => AfOneRow(side) is { AutoFocus.Allowed: false } row ? row.AutoFocus.Reason : string.Empty;
+
+    // ---- The AF button of both cameras (#456) ----
+    // One press does exactly what one press of Ctrl+F does, through the same command (FocusAtFramesCommand), so the same send, the same
+    // second-press rule and the same conditions apply, and the button can be pressed exactly when Ctrl+F is acted on. It is shown only when
+    // both sides have a camera row (hidden, not collapsed, so that the cross keeps its places). Its words are the existing ones: the guide
+    // line of Ctrl+F, and, while the Agent's rows of both cameras do not allow AF, the reasons of the left and the right button.
+
+    /// <summary>The press of the button of both cameras: the same command as Ctrl+F.</summary>
+    public ICommand AfBothCommand => _focusAtFrames;
+
+    public System.Windows.Visibility AfBothVisibility =>
+        AfOneRow(AfSideLeft) is not null && AfOneRow(AfSideRight) is not null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Hidden;
+
+    public string AfBothName => AfBothVisibility == System.Windows.Visibility.Visible ? FocusGuideText : string.Empty;
+
+    public string AfBothToolTip => AfBothHelp.Length > 0 ? AfBothHelp : AfBothName;
+
+    // The reasons of the left and the right button, only while neither camera's row allows AF (Ctrl+F needs one camera only).
+    public string AfBothHelp =>
+        AfBothVisibility == System.Windows.Visibility.Visible && AfLeftHelp.Length > 0 && AfRightHelp.Length > 0
+            ? string.Join("\n", new[] { AfLeftHelp, AfRightHelp }.Distinct(StringComparer.Ordinal))
+            : string.Empty;
 
     // The press is the Ctrl+F press for one camera. The state the last press was sent against must have been replaced, as for every press.
     private bool CanFocusOne(string? side) =>
@@ -942,7 +975,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     public bool HasAdjustEntered => AdjustEntered.Length > 0;
 
-    /// <summary>True while the Agent makes the composite again. The output and the retake cannot be pressed then.</summary>
+    /// <summary>True while the Agent makes the composite again. The output, the export and the retake cannot be pressed then.</summary>
     public bool IsAdjustRemaking => _adjustAnswer is { Status: WpdV3ResultAdjustStatus.Remaking, RunId: { } runId } &&
         _result?.RunId == runId;
 
@@ -1672,7 +1705,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     public bool HasOutputDoneReason => OutputDoneReason.Length > 0;
     // Steps kept on the screen are still to be sent between the replies (#446): until they are, the version on the screen is not saved.
-    public bool CanExport => !_closed && !_busy && !_stepPump && HasAcceptedReview && !ShownVersionBehind;
+    // Nor while the Agent makes the composite again (#456): the file would hold the version that is about to be replaced.
+    public bool CanExport => !_closed && !_busy && !_stepPump && HasAcceptedReview && !IsAdjustRemaking && !ShownVersionBehind;
     // While a capture is under way (the live view is being stopped, the shutters are being sent) the stop press asks the Agent not to send the
     // shutters that are not sent yet. The label says that; the press and its permission are the Agent's, as before.
     public string LiveAction => LivePress != WpdV3Press.StopLive ? "ライブを始める" :

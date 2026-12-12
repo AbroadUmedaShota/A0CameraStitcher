@@ -16,6 +16,9 @@ internal sealed class WpdExportPreferencesStore
 {
     internal const string SchemaVersion = "a0.operator-wpd.export-preferences.v1";
     internal const int MaximumBytes = 16 * 1024;
+
+    /// <summary>The folder under the app's folder that holds the preferences file; an export is never written into it (#456).</summary>
+    internal const string FolderName = "operator-wpd-preferences";
     private static readonly string[] Names =
         ["schemaVersion", "folder", "prefix", "suffix", "core", "digits", "nextNumber"];
 
@@ -23,7 +26,7 @@ internal sealed class WpdExportPreferencesStore
 
     internal static WpdExportPreferencesStore ForKnownFolder() => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "A0CameraStitcher", "operator-wpd-preferences", "export-preferences.json"));
+        "A0CameraStitcher", FolderName, "export-preferences.json"));
 
     // The path is checked when it is used, so building the store never throws.
     internal WpdExportPreferencesStore(string path) => _path = path ?? string.Empty;

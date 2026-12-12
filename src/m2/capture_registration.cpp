@@ -89,12 +89,14 @@ bool LevelAppliesEstimate(GeometryLevel l){return l==GeometryLevel::g1 || l==Geo
 // The versions that carry the confirmed position and its check, the level confirmed and the warnings of v9: v9 and every later one.
 bool AtLeastV9(RegistrationReportFormat f){return f!=RegistrationReportFormat::v8;}
 // The versions that carry the surface rule (v10 and every later one).
-bool AtLeastV10(RegistrationReportFormat f){return f==RegistrationReportFormat::v10 || f==RegistrationReportFormat::v11;}
+bool AtLeastV10(RegistrationReportFormat f){return f==RegistrationReportFormat::v10 || f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12;}
 // The versions that carry the photo correction, the composite fallback, the warning tolerance and the level photo-corrected (v11).
-bool AtLeastV11(RegistrationReportFormat f){return f==RegistrationReportFormat::v11;}
+bool AtLeastV11(RegistrationReportFormat f){return f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12;}
+// The versions that carry the warning seam-unused-rows-beyond (v12, #456).
+bool AtLeastV12(RegistrationReportFormat f){return f==RegistrationReportFormat::v12;}
 // The version's name in the writer's refusals ("report v10 record is not consistent: ...").
 const char* ReportVersionName(RegistrationReportFormat f){
-    return f==RegistrationReportFormat::v11?"report v11":f==RegistrationReportFormat::v10?"report v10":f==RegistrationReportFormat::v9?"report v9":"report v8";
+    return f==RegistrationReportFormat::v12?"report v12":f==RegistrationReportFormat::v11?"report v11":f==RegistrationReportFormat::v10?"report v10":f==RegistrationReportFormat::v9?"report v9":"report v8";
 }
 // geometryLevel.surfaceRule.rule (v10): the only rule a v10 report knows.
 constexpr std::string_view kSurfaceRuleLevelThroughSeamLine="level-through-seam-line";
@@ -932,7 +934,7 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
 RegistrationWarning ReadWarning(const Value& v,RegistrationReportFormat format){
     Fields(v,{"code","class","component","value","limit","unit","rowsPx","rowsMm","interpretations","remedy","remedyAmountMm","applied","source"});
     RegistrationWarning w;
-    const auto code=ParseWarningCode(ReadText(At(v,"code")));if(!code || (IsWarningCodeOfV9(*code) && !AtLeastV9(format)))Reject("warning code");w.code=*code;
+    const auto code=ParseWarningCode(ReadText(At(v,"code")));if(!code || (IsWarningCodeOfV9(*code) && !AtLeastV9(format)) || (IsWarningCodeOfV12(*code) && !AtLeastV12(format)))Reject("warning code");w.code=*code;
     w.warning_class=ReadCode(At(v,"class"),std::array{WarningClass::exceeded,WarningClass::unverified,WarningClass::notice},[](WarningClass x){return std::string(WarningClassCode(x));});
     const auto component=ParseWarningComponent(ReadText(At(v,"component")));
     if(!component || (*component==WarningComponent::confirmed_position && !AtLeastV9(format)))Reject("warning component");w.component=*component;
@@ -952,7 +954,7 @@ RegistrationAssessment ReadAssessment(const Value& v,RegistrationReportFormat fo
     a.state=ReadCode(At(v,"state"),std::array{AssessmentState::within_criteria,AssessmentState::outside_criteria,AssessmentState::not_judged},
         [](AssessmentState x){return std::string(AssessmentStateText(x));});
     for(const auto* list:{"exceeded","unverified"})
-        for(const auto& e:ReadArray(At(v,list))){const auto code=ParseWarningCode(ReadText(e));if(!code || (IsWarningCodeOfV9(*code) && !AtLeastV9(format)))Reject("assessment code");
+        for(const auto& e:ReadArray(At(v,list))){const auto code=ParseWarningCode(ReadText(e));if(!code || (IsWarningCodeOfV9(*code) && !AtLeastV9(format)) || (IsWarningCodeOfV12(*code) && !AtLeastV12(format)))Reject("assessment code");
             (std::strcmp(list,"exceeded")==0?a.exceeded:a.unverified).push_back(*code);}
     if(ReadBool(At(v,"qualityAccepted")) || ReadBool(At(v,"acceptanceEvidence")))Reject("quality flags");
     return a;
@@ -1274,6 +1276,13 @@ std::vector<RegistrationWarning> DeriveRegistrationWarnings(const CaptureRegistr
                 gate_warned=gate_warned || !w.interpretations.empty();out.push_back(std::move(w));
             }
         }
+        // #456: the seam gate passed on its check rows, but the correct rows of the split (never part of the decision) measured a displacement past the
+        // same line. One warning, class exceeded: the output is not stopped, the operator looks at the composite and chooses.
+        if(g.state==rg::GateState::pass && g.corrected && g.corrected->after.maximum_px &&
+            SeamLineExceeded(*g.corrected->after.maximum_px,l.seam_guard_band_px,l.seam_limit_px)){
+            auto w=Make(WarningCode::seam_unused_rows_beyond,WarningClass::exceeded,WarningComponent::seam,*g.corrected->after.maximum_px+l.seam_guard_band_px,l.seam_limit_px,WarningUnit::px,Remedy::none);
+            out.push_back(std::move(w));
+        }
         if(HasOwnReason(g.gate_findings,"placement-unverified")){
             out.push_back(Make(WarningCode::placement_unverified,WarningClass::unverified,WarningComponent::placement,0,std::nullopt,WarningUnit::rows,Remedy::review_visually));gate_warned=true;}
         if(rg::PlacementContradicted(g)){
@@ -1415,6 +1424,13 @@ static void DeriveRecordFields(SavedFixedCompositeRegistration& r){
     r.warnings=DeriveRegistrationWarnings(c,r.limits,r.base_pose,r.raster);
     r.assessment=DeriveRegistrationAssessment(r.warnings,c.gate.state);
 }
+// What a report of this version derives of its warnings and assessment (#456): the derivation of DeriveRecordFields without the warnings a later
+// version added. A v8 to v11 report never has seam-unused-rows-beyond, so its reader (and writer) compare against the derivation without it.
+static void DropWarningsOfLaterVersions(SavedFixedCompositeRegistration& r,RegistrationReportFormat format){
+    if(AtLeastV12(format))return;
+    std::erase_if(r.warnings,[](const RegistrationWarning& w){return IsWarningCodeOfV12(w.code);});
+    r.assessment=DeriveRegistrationAssessment(r.warnings,r.registration.gate.state);
+}
 bool PhotoCorrectionBeyondRange(const CaptureRegistration& capture,const cr::PoseParameters& base_pose,const RegistrationLines& lines){
     // The two parts it reads, derived as a record derives them.
     CaptureRegistration c;c.registration=capture.registration;c.surface=capture.surface;
@@ -1460,7 +1476,7 @@ std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration
     check(*ConfirmedFault(r)==0,ConfirmedFault(r));
     check(LowerHex64(r.registration.geometry_hash) && r.registration.gate.geometry_hash==r.registration.geometry_hash,"geometry hash");
     auto derived=r;
-    try{DeriveRecordFields(derived);}catch(const std::exception& error){throw std::logic_error(name+" record cannot be derived: "+error.what());}
+    try{DeriveRecordFields(derived);DropWarningsOfLaterVersions(derived,format);}catch(const std::exception& error){throw std::logic_error(name+" record cannot be derived: "+error.what());}
     check(RecordJsonUnchecked(derived,format)==text,"derived fields");
     check(RegistrationWarningsJson(derived.warnings)==RegistrationWarningsJson(r.warnings),"warnings");
     check(RegistrationAssessmentJson(derived.assessment)==RegistrationAssessmentJson(r.assessment),"assessment");
@@ -2149,6 +2165,7 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     else if(schema=="a0.uncalibrated-still-review.v9"){format=RegistrationReportFormat::v9;g_report_name="report v9: ";}
     else if(schema=="a0.uncalibrated-still-review.v10"){format=RegistrationReportFormat::v10;g_report_name="report v10: ";}
     else if(schema=="a0.uncalibrated-still-review.v11"){format=RegistrationReportFormat::v11;g_report_name="report v11: ";}
+    else if(schema=="a0.uncalibrated-still-review.v12"){format=RegistrationReportFormat::v12;g_report_name="report v12: ";}
     else Reject("schema");
     const auto& fcr=At(root,"fixedCompositeRegistration");const auto& warnings=At(root,"warnings");const auto& assessment=At(root,"assessment");
     auto r=ReadRecord(fcr,format);
@@ -2193,7 +2210,7 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     if(r.layout.seam_column!=r.seam_column)Reject("layout");
     // Every derived field is its derivation, and the text is the one the writer writes for these values.
     auto derived=r;
-    try{DeriveSavedFixedCompositeRegistration(derived,hash);}
+    try{DeriveSavedFixedCompositeRegistration(derived,hash);DropWarningsOfLaterVersions(derived,format);}
     catch(const std::invalid_argument&){Reject("derivation");}
     catch(const std::logic_error&){Reject("assessment");}
     if(const auto want=RecordJsonUnchecked(derived,format),got=RecordJsonUnchecked(r,format);want!=got){

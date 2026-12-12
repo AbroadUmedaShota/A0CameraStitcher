@@ -543,6 +543,7 @@ public static partial class WpdCameraAgentProtocolV3
         "position-by-hand",
         "position-from-live",
         "estimate-beyond-envelope",
+        "seam-unused-rows-beyond",
     ]);
 
     /// <summary>The limit of warnings in one result: one per code, since a code is not listed twice.</summary>

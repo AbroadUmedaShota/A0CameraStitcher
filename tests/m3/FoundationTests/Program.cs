@@ -103,6 +103,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export path length is checked against 259 characters (#443)", WpdExportNamingTests.PathLengthIsCheckedAgainstTheClassicLimitAsync),
     ("WPD export to a folder writes the recorded composite and never replaces a file (#443)", WpdExportNamingTests.ExportToFolderWritesTheRecordedCompositeAndNeverReplacesAsync),
     ("WPD export to a folder tells a missing, a not fixed local and an evidence folder apart (#443)", WpdExportNamingTests.ExportToFolderSeparatesFolderProblemsAsync),
+    ("WPD export to a folder refuses the app's own records and settings folders (#456)", WpdExportNamingTests.ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync),
     ("WPD export to a folder refuses names that are not plain names (#443)", WpdExportNamingTests.ExportToFolderRefusesNamesThatAreNotPlainNamesAsync),
     ("WPD export to a folder keeps the earlier rules for pending records and cancellation (#443)", WpdExportNamingTests.ExportToFolderKeepsTheEarlierRulesForRecordsAndCancellationAsync),
     ("WPD export preferences round trip and are replaced in one step (#443)", WpdExportNamingTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),

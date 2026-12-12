@@ -112,6 +112,8 @@ struct RestartCounts {
     // stage 3 session told it: the result of a pair capture was put away, and the mark taken off.
     std::optional<LivePlacementView> view;
     unsigned marks{}, mark_clears{};
+    // Whether an estimate from the Live View can be asked for (the button 自動調整, #437); only AdjustRig gives the session the entrance.
+    bool estimate_available{false};
 };
 class RestartStage final {
 public:
@@ -520,8 +522,8 @@ void PreflightApprovalAndVerifiedCapture() {
     Check(result.settings && result.settings->bodies[0] == result.settings->bodies[1] &&
         result.settings->bodies[0][3] == std::vector<unsigned char>{1}, "both WPD preflights returned genuine setting bytes");
     Check(closed == std::array<unsigned, 2>{1, 1} && body[0].shutters == 0 && body[1].shutters == 0 &&
-        result.result.camera_side == WpdAgentV3CameraSide::NotSent && !result.may_restart,
-        "unapproved settings close both cameras and send no shutter");
+        result.result.camera_side == WpdAgentV3CameraSide::NotSent && result.may_restart,
+        "unapproved settings close both cameras, send no shutter and keep the one start of Live View (#456)");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
     Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
     Check(logged("capture_pair stage=worker outcome=started") &&
@@ -551,8 +553,8 @@ void PreflightApprovalAndVerifiedCapture() {
             logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
             "the diagnostic reports the refused camera alias and check stage without attributing a shutter");
         Check(refused.result.camera_side == WpdAgentV3CameraSide::NotSent && body[0].shutters == 0 &&
-            body[1].shutters == 0 && !opened[0] && !opened[1] && !refused.may_restart && !refused.seam_view,
-            "a recording media refusal closes both cameras without a shutter and makes no seam view answer");
+            body[1].shutters == 0 && !opened[0] && !opened[1] && refused.may_restart && !refused.seam_view,
+            "a recording media refusal closes both cameras without a shutter, makes no seam view answer and keeps the one start of Live View (#456)");
         Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "a known nonshooting refusal clears its marks");
     };
     check_media_refusal("run-100-3", 0, ProductCaptureSession::Preflight,
@@ -935,7 +937,7 @@ void EveryWarningOfTheRecordReachesTheResult() {
     for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) {
         codes.push_back(static_cast<m2::WarningCode>(i));
     }
-    Check(codes.size() == m2::kWarningCodeTexts.size() + m2::kWarningCodeTextsV9.size(), "the codes of the record are the codes of its tables");
+    Check(codes.size() == m2::kWarningCodeTexts.size() + m2::kWarningCodeTextsV9.size() + m2::kWarningCodeTextsV12.size(), "the codes of the record are the codes of its tables");
     Check(kWpdAgentV3WarningCodeNames.size() == codes.size() + 1U && kWpdAgentV3MaxWarnings == codes.size() + 1U,
         "the agreement has every code of the record and the code of the deadline");
     for (const auto code : codes) {
@@ -1720,9 +1722,12 @@ public:
     WpdAgentStillCaptureCompletion RunPair() {
         last_run = NextRun();
         WpdAgentStillCaptureControl control;
+        running_control = &control;
         const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
             WpdAgentStillClock::now() + std::chrono::seconds{30}, {}};
-        return RunWpdAgentStillCapture(request, io, root, holds, control);
+        auto completion = RunWpdAgentStillCapture(request, io, root, holds, control);
+        running_control = nullptr;
+        return completion;
     }
 
     void WriteApproval(const WpdAgentCaptureSettingsValues& left, const WpdAgentCaptureSettingsValues& right) {
@@ -1956,6 +1961,7 @@ void OneCameraRefusesWhereThePairRefuses() {
         RowList pair_rows;
         auto pair_side = WpdAgentV3CameraSide::Complete;
         bool pair_holds_empty{};
+        bool pair_may_restart{};
         {
             OneCameraRig rig;
             item.arrange(rig);
@@ -1964,6 +1970,9 @@ void OneCameraRefusesWhereThePairRefuses() {
             pair_rows = RowsOfResult(pair.result);
             pair_side = pair.result.camera_side;
             pair_holds_empty = rig.HoldsEmpty();
+            pair_may_restart = pair.may_restart;
+            // A stop at the checks with no shutter, no hold and every session closed keeps the one start of Live View (#456).
+            Check(pair_may_restart == pair_holds_empty, item.what);
         }
         for (const int target : {0, 1}) {
             OneCameraRig rig;
@@ -1971,7 +1980,7 @@ void OneCameraRefusesWhereThePairRefuses() {
             const auto one = rig.RunOne(target);
             Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0, item.what);
             Check(one.result.camera_side == pair_side && RowsOfResult(one.result) == pair_rows && one.result.images.empty() &&
-                one.result.kind == WpdAgentV3ResultKind::None && one.result.choices == std::vector{WpdAgentV3Choice::Retake} && !one.may_restart,
+                one.result.kind == WpdAgentV3ResultKind::None && one.result.choices == std::vector{WpdAgentV3Choice::Retake} && one.may_restart == pair_may_restart,
                 item.what);
             Check(one.one_camera && one.one_camera->target == target && one.one_camera->end == WpdAgentOneCameraEnd::not_captured, item.what);
             Check(!rig.opened[0] && !rig.opened[1] && rig.HoldsEmpty() == pair_holds_empty, item.what);
@@ -2009,7 +2018,7 @@ void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
         const auto refused = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
         Check(changed, item.what);
         Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0 &&
-            refused.result.camera_side == WpdAgentV3CameraSide::NotSent && !refused.may_restart && !rig.opened[0] && !rig.opened[1],
+            refused.result.camera_side == WpdAgentV3CameraSide::NotSent && refused.may_restart && !rig.opened[0] && !rig.opened[1],
             item.what);
         Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::SettingsNotApproved)), item.what);
         Check(item.target < 0 || (refused.one_camera && refused.one_camera->end == WpdAgentOneCameraEnd::not_captured), item.what);
@@ -2021,6 +2030,84 @@ void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
         again.Approve(defaults);
         const auto shot = item.target < 0 ? again.RunPair() : again.RunOne(item.target);
         Check(shot.result.camera_side == WpdAgentV3CameraSide::Complete && again.Shutters() == (item.target < 0 ? 2U : 1U), item.what);
+    }
+}
+
+// #456: a pair capture or a one-camera capture that stopped at its checks before any shutter was handed to the transport keeps the one start
+// of Live View, as a completed capture does, so that the retake brings Live View back. It does so only while no hold was raised, no stop was
+// requested and every session it opened was closed. A capture that sent, or may have sent, a shutter keeps the old rule (T7, M1).
+void CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView() {
+    const auto& defaults = DefaultBodySettings();
+    auto other_iso = defaults[0];
+    other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
+    struct Case {
+        const char* what;
+        int target;   // -1: a pair
+        const char* line;   // the last line before the shutter
+    };
+    const std::vector<Case> cases{
+        {"pair", -1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+        {"target A", 0, "capture_pair stage=recheck outcome=confirmed camera=CAM-A"},
+        {"target B", 1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+    };
+    const auto run = [](OneCameraRig& rig, int target) { return target < 0 ? rig.RunPair() : rig.RunOne(target); };
+    // How the stop at the checks is made: the approval is written again at the last line before the shutter, as another tool could.
+    const auto stop_at_the_checks = [&](OneCameraRig& rig, const Case& item) {
+        rig.on_line = [&rig, &item, &other_iso, &defaults, changed = false](std::string_view line) mutable {
+            if (line == item.line && !changed) {
+                changed = true;
+                rig.WriteApproval(other_iso, defaults[1]);
+            }
+        };
+    };
+    for (const auto& item : cases) {
+        {   // The stop at the checks with nothing else wrong keeps the start, and the result offers the retake alone.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            stop_at_the_checks(rig, item);
+            const auto done = run(rig, item.target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && done.may_restart && rig.HoldsEmpty() &&
+                !rig.opened[0] && !rig.opened[1], item.what);
+            Check(done.result.choices == std::vector{WpdAgentV3Choice::Retake} && done.result.images.empty(), item.what);
+            // The sentences of the result name the stop; none of them tells the operator to close the app or to start it again.
+            for (const auto& row : done.result.rows)
+                Check(row.text.find("アプリを閉じ") == std::string::npos && row.text.find("開き直") == std::string::npos &&
+                    row.text.find("起動し直") == std::string::npos, item.what);
+        }
+        {   // A stop request before the shutter: no shutter is sent and the start is not kept.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.on_line = [&rig, &item](std::string_view line) {
+                if (line == item.line && rig.running_control) rig.running_control->stop_requested.store(true);
+            };
+            const auto done = run(rig, item.target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart, item.what);
+        }
+        {   // A close of the session that was opened for the exposure is not confirmed: the start is not kept.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            stop_at_the_checks(rig, item);
+            rig.fail_capture_close = {true, true};
+            const auto done = run(rig, item.target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart, item.what);
+        }
+        {   // A hold raised by a pending image at the first check: the start is not kept, and the hold stays.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[0].pending = true;
+            const auto done = run(rig, item.target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart && !rig.HoldsEmpty(),
+                item.what);
+        }
+    }
+    // A capture that sent a shutter keeps the old rule: a shutter that is not confirmed (its dispatch may have reached the body) keeps no start.
+    for (const int target : {-1, 0, 1}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[0].reject_shutter = true;
+        rig.body[1].reject_shutter = true;
+        const auto done = run(rig, target);
+        Check(rig.Shutters() >= 1 && done.result.camera_side == WpdAgentV3CameraSide::Uncertain && !done.may_restart, "an unconfirmed shutter keeps no start");
     }
 }
 
@@ -2501,6 +2588,9 @@ struct AdjustRig {
     std::size_t pad_rows{0};
     // The worker of the next capture throws before it makes anything: the session ends that capture as one that was stopped.
     bool capture_fails{false};
+    // The next capture stops at its checks before any shutter and says so as the capture's own function does (#456): the result of the stop
+    // with the retake, no image, and `may_restart` as the capture decided it.
+    bool stopped_at_checks{false};
     // Rows the capture adds after its composite (a mark of the calibration, a notice of the hold, of the hand and of the settings): they
     // are in the result of the capture and not in the result of a remake, which is made from the copy taken before them (M-7).
     RowList extra_rows;
@@ -2547,6 +2637,8 @@ struct AdjustRig {
         boundaries.before_capture_restart = [this] { ++counts.restart_logs; };
         boundaries.hold_live_for_result = hold_live;
         boundaries.clock = [this] { return clock_now; };
+        boundaries.auto_adjust_available = [this](AdjustStage&) { return counts.estimate_available; };
+        boundaries.auto_adjust = [](AdjustStage&, std::uint32_t) { return true; };
         boundaries.capture_log = [this](std::string_view line) {
             const std::lock_guard lock(mutex);
             log.emplace_back(line);
@@ -2603,6 +2695,14 @@ struct AdjustRig {
     // The capture's worker: the run folder with the two originals and the version 1 report, the result with its composite, and the basis.
     WpdAgentStillCaptureCompletion Captured(const records::RunId& id) {
         if (capture_fails) throw std::runtime_error("test: the worker of the capture fails");
+        if (stopped_at_checks) {
+            WpdAgentStillCaptureCompletion stopped;
+            stopped.result = wpd_agent_still_capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            stopped.may_restart = may_restart;
+            last_run_id = id.Str();
+            ++captures;
+            return stopped;
+        }
         const auto run = records::RecordRun::CreateExclusive(root, id);
         records::CreateRunPart(run, records::RunPart::review);
         WriteTestText(run.Path() / "review" / "uncalibrated-review.json", "version 1");
@@ -3950,6 +4050,45 @@ void ResultHoldKeepsNoStartAfterACaptureThatFailedOrWasStopped() {
     }
 }
 
+// #456: a capture that stopped at its checks before any shutter, with no hold and no stop, keeps the one start like a completed capture. The
+// result offers the retake and says that the camera is stopped and that the retake brings the picture back; no row tells the operator to
+// close the app. The press that puts the result away sends the one start, once.
+void ResultHoldKeepsLiveStoppedForACaptureThatStoppedAtItsChecks() {
+    AdjustRig rig(true, true, true);
+    rig.stopped_at_checks = true;
+    const auto run = rig.CaptureShown();
+    Check(rig.counts.starts == 0U && rig.counts.restart_logs == 0U && rig.counts.stops == 1U,
+        "no start is sent and the host is not told when the result of the stop is shown");
+    {
+        const auto state = rig.StatePayload();
+        Check(AllCamerasStopped(state), "the cameras are stopped while the result of the stop is shown");
+        const auto& result = state.capture.result;
+        Check(result && result->camera_side == WpdAgentV3CameraSide::NotSent && result->kind == WpdAgentV3ResultKind::None &&
+            result->choices == std::vector{WpdAgentV3Choice::Retake}, "the result of the stop offers the retake alone");
+        Check(result && LiveHeldRows(result) == 1U && result->rows.back().kind == capture_stage_text::kLiveHeldRowKind &&
+            result->rows.back().text == capture_stage_text::kLiveHeldRowText, "the last row says that the retake brings the picture back");
+        Check(result && std::ranges::none_of(result->rows, [](const WpdAgentV3Row& row) {
+            return row.text.find("アプリを閉じ") != std::string::npos || row.text.find("開き直") != std::string::npos ||
+                row.text.find("起動し直") != std::string::npos;
+        }), "no row tells the operator to close the app or to start it again");
+        Check(result && std::ranges::none_of(result->rows, [](const WpdAgentV3Row& row) { return row.kind == capture_stage_text::kLiveStoppedRowKind; }),
+            "the row that says the retake does not bring the picture back is not made");
+    }
+    Check(!rig.Dismiss(run), "the press of the shown result is taken");
+    Check(rig.counts.starts == 1U && rig.counts.restart_logs == 1U && rig.counts.camera == WpdAgentCameraState::Live,
+        "the press sends one start and tells the host once");
+    Check(!rig.Dismiss(run) && rig.counts.starts == 1U, "a second press sends nothing");
+    {
+        // A stop that does not keep the start (a hold, a stop request or a session that was not closed) says that the retake does not bring the
+        // picture back, as before.
+        AdjustRig other(true, true, true);
+        other.stopped_at_checks = true;
+        other.may_restart = false;
+        const auto other_run = other.CaptureShown();
+        CheckNoStartIsKept(other, other_run);
+    }
+}
+
 // When the rows of the result are at the limit, the row that says Live View is stopped is not added and no other row is dropped; the start
 // is kept and the press still sends it once.
 void ResultHoldAddsNoRowToAFullResult() {
@@ -4393,6 +4532,7 @@ void DrawingSwapRowFollowsAClosedResult() {
     Check(text::kDrawingSwapRowKind == "drawingSwap" && text::kDrawingSwapRowText == swap_text, "the kind and the sentence of the row drawingSwap");
     AdjustRig rig(true, true, true);
     rig.counts.view = LivePlacementView{};
+    rig.counts.estimate_available = true;
     const auto swap = [&rig] { return CaptureRowsOfKind(rig.StatePayload(), text::kDrawingSwapRowKind); };
 
     const auto run = rig.CaptureShown();
@@ -4432,6 +4572,20 @@ void DrawingSwapRowFollowsAClosedResult() {
     rig.counts.view->result_closed = true;
     Check(swap().size() == 1U, "the row follows the machine");
 
+    // The row advises the press of 自動調整 (Q3): with no estimate to ask for the press is refused, and the row is not said.
+    const auto auto_adjust_allowed = [&rig] {
+        const auto variant = rig.session->State();
+        const auto* payload = std::get_if<WpdAgentV3StatePayload>(&variant);
+        return payload != nullptr && std::ranges::any_of(payload->presses, [](const auto& item) {
+            return item.press == WpdAgentV3Press::AutoAdjust && item.allowed;
+        });
+    };
+    Check(auto_adjust_allowed() && swap().size() == 1U, "the press of 自動調整 is allowed and the row is said");
+    rig.counts.estimate_available = false;
+    Check(!auto_adjust_allowed() && swap().empty(), "the press of 自動調整 is refused (no estimate can be asked for): no row");
+    rig.counts.estimate_available = true;
+    Check(auto_adjust_allowed() && swap().size() == 1U, "the press is allowed again and the row is back");
+
     // A stage 2 with no position machine never says it.
     rig.counts.view.reset();
     Check(swap().empty(), "no view of a position machine: no row");
@@ -4445,6 +4599,7 @@ void DrawingSwapRowFollowsAClosedResult() {
     // A person who started Live View by hand before putting the result away still gets the row: the result was put away all the same.
     AdjustRig by_hand(true, true, true);
     by_hand.counts.view = LivePlacementView{};
+    by_hand.counts.estimate_available = true;
     const auto second = by_hand.CaptureShown();
     by_hand.session->Tick();
     Check(!by_hand.PressOnly(WpdAgentV3Press::StartLive) && by_hand.counts.starts == 1U, "a person starts Live View");
@@ -4607,6 +4762,7 @@ int main() {
         OneCameraSavesOnlyTheTarget();
         OneCameraRefusesWhereThePairRefuses();
         OneCameraApprovalIsCheckedBeforeItsFirstShutter();
+        CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView();
         OneCameraHoldsStayWhereTheCaptureFailed();
         OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain();
         OneCameraStartsOnlyWithAValidTargetAndRun();
@@ -4631,6 +4787,7 @@ int main() {
         ResultHoldIsOffWithoutItsBoundaryOrItsRetake();
         ResultHoldDropsTheKeptStart();
         ResultHoldKeepsNoStartAfterACaptureThatFailedOrWasStopped();
+        ResultHoldKeepsLiveStoppedForACaptureThatStoppedAtItsChecks();
         ResultHoldAddsNoRowToAFullResult();
         ResultRemakeKeepsTheCaptureRows();
         ResultRemakeKeepsTheCaptureRowsWhenFull();

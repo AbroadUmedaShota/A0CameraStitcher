@@ -152,6 +152,10 @@ void CheckBlocks() {
             for (const bool damaged : {false, true})
                 Sentence(D810CaptureBlockText(block, chosen, damaged), "capture block " + std::to_string(static_cast<int>(block)) +
                     (chosen ? " chosen" : " copy") + (damaged ? " damaged" : ""));
+    // A mismatch that names the items that differ, at the longest list that is said (all wide characters, three bytes each in UTF-8).
+    for (const bool damaged : {false, true})
+        Sentence(D810CaptureBlockText(D810CaptureBlock::Mismatch, false, damaged, std::wstring(kD810MaxJoinedItemLabels, L'あ')),
+            std::string("capture block mismatch with the longest list of items") + (damaged ? " damaged" : ""));
 }
 
 void CheckReasons(const std::vector<std::string>& literals, const std::vector<std::string>& tokens) {

@@ -2420,12 +2420,17 @@
                                                                   ToolTip="刻み" AutomationProperties.Name="刻み" />
                                                     </Grid>
                                                     <!-- 手で動かす: 矢印は記号だけ。向きの言葉はツールチップと読み上げの名前に残す。押せない理由は HelpText と、下の文。
-                                                         十字（3×3）。真ん中のマスには左右の AF の2つ。Tab の順は見たままの読みの順（↺ ↑ ↻ ← 左AF 右AF → ↓）なので、子はその順に書く。 -->
+                                                         十字（3×3）。真ん中のマスには左AF・両方AF・右AF の3つ。Tab の順は見たままの読みの順（↺ ↑ ↻ ← 左AF 両方AF 右AF → ↓）なので、子はその順に書く。 -->
                                                     <Grid Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
                                                             <ColumnDefinition Width="*" />
                                                         </Grid.ColumnDefinitions>
+                                                        <!-- 十字は左AF・両方AF・右AF の3つで幅が広がるため、［自動の位置に戻す］は十字の右でなく下の行に置く（カードの幅に収まらない）。 -->
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
                                                         <Grid x:Name="WpdCaptureStage_PositionCross" HorizontalAlignment="Left">
                                                             <Grid.ColumnDefinitions>
                                                                 <ColumnDefinition Width="Auto" />
@@ -2441,7 +2446,7 @@
                                                                     Content="↺" Command="{Binding StepCommand}" CommandParameter="RotateCcw"
                                                                     ToolTip="左に回す" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左に回す" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <Button Grid.Row="0" Grid.Column="1" Width="100" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                            <Button Grid.Row="0" Grid.Column="1" Width="168" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="↑" Command="{Binding StepCommand}" CommandParameter="Up"
                                                                     ToolTip="上へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="上へ" AutomationProperties.HelpText="{Binding StepReason}" />
@@ -2453,27 +2458,35 @@
                                                                     Content="←" Command="{Binding StepCommand}" CommandParameter="Left"
                                                                     ToolTip="左へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左へ" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <!-- 1台だけ AF: 真ん中のマスに左右2つ。1回押すとそのカメラだけに AF の押しを1回送る。左は状態の1台目、右は2台目。文と押せる・押せないはカメラ用プログラムの答え。 -->
+                                                            <!-- 1台だけ AF: 真ん中のマスに左・両方・右の3つ。左右は1回押すとそのカメラだけに AF の押しを1回送る。左は状態の1台目、右は2台目。文と押せる・押せないはカメラ用プログラムの答え。
+                                                                 両方AF は Ctrl+F と同じ命令（FocusAtFramesCommand）で、Ctrl+F と同じ事を1回する。2台とも行がある時だけ出す。 -->
                                                             <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
                                                                 <Button x:Name="WpdCaptureStage_AfLeft" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                         Content="左AF" Command="{Binding AfOneCommand}" CommandParameter="Left" AutomationProperties.AutomationId="WpdAfLeft"
                                                                         ToolTip="{Binding AfLeftToolTip}" ToolTipService.ShowOnDisabled="True"
-                                                                        AutomationProperties.Name="{Binding AfLeftName}" AutomationProperties.HelpText="{Binding AfLeftHelp}" />
+                                                                        AutomationProperties.Name="{Binding AfLeftName}" AutomationProperties.HelpText="{Binding AfLeftHelp}"
+                                                                        Visibility="{Binding AfLeftVisibility}" />
+                                                                <Button x:Name="WpdCaptureStage_AfBoth" Width="64" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                        Content="両方AF" Command="{Binding AfBothCommand}" AutomationProperties.AutomationId="WpdAfBoth"
+                                                                        ToolTip="{Binding AfBothToolTip}" ToolTipService.ShowOnDisabled="True"
+                                                                        AutomationProperties.Name="{Binding AfBothName}" AutomationProperties.HelpText="{Binding AfBothHelp}"
+                                                                        Visibility="{Binding AfBothVisibility}" />
                                                                 <Button x:Name="WpdCaptureStage_AfRight" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                         Content="右AF" Command="{Binding AfOneCommand}" CommandParameter="Right" AutomationProperties.AutomationId="WpdAfRight"
                                                                         ToolTip="{Binding AfRightToolTip}" ToolTipService.ShowOnDisabled="True"
-                                                                        AutomationProperties.Name="{Binding AfRightName}" AutomationProperties.HelpText="{Binding AfRightHelp}" />
+                                                                        AutomationProperties.Name="{Binding AfRightName}" AutomationProperties.HelpText="{Binding AfRightHelp}"
+                                                                        Visibility="{Binding AfRightVisibility}" />
                                                             </StackPanel>
                                                             <Button Grid.Row="1" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="→" Command="{Binding StepCommand}" CommandParameter="Right"
                                                                     ToolTip="右へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="右へ" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <Button Grid.Row="2" Grid.Column="1" Width="100" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                            <Button Grid.Row="2" Grid.Column="1" Width="168" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="↓" Command="{Binding StepCommand}" CommandParameter="Down"
                                                                     ToolTip="下へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="下へ" AutomationProperties.HelpText="{Binding StepReason}" />
                                                         </Grid>
-                                                        <Button Grid.Column="1" Margin="8,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Center" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
+                                                        <Button Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,2,0,4" HorizontalAlignment="Left" VerticalAlignment="Center" Content="自動の位置に戻す" Command="{Binding AutomaticCommand}"
                                                                 Visibility="{Binding ShowReturnToAutomatic, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     </Grid>
                                                     <!-- 手で動かせない理由（押せない時だけ）。 -->

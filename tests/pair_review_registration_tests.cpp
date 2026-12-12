@@ -431,7 +431,7 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
         CHECK(outcome.review.has_value() && !outcome.skip);
         if (!outcome.review || !outcome.review->fixed_composite_registration) return;
         const auto text = ReadText(outcome.review->report);
-        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v11\""));
+        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v12\""));
         const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
         CHECK(saved.fixed_composite_registration.has_value() && saved.fixed_composite_registration->registration.confirmed_position.has_value());
         if (!saved.fixed_composite_registration || !saved.fixed_composite_registration->registration.confirmed_position) return;
@@ -517,7 +517,7 @@ int main(int argc, char** argv) {
                 CHECK(record.registration.level.level == m2e::GeometryLevel::g1);
                 CHECK(record.registration.time_budget.skipped.empty());
                 CHECK(record.registration.gate.state != m2e::registration_gate::GateState::not_run);
-                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration, m2e::RegistrationReportFormat::v11) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration, m2e::RegistrationReportFormat::v11));
+                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration, m2e::RegistrationReportFormat::v12) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration, m2e::RegistrationReportFormat::v12));
                 Sentences(review, "G1");
                 const auto lines = DescribeRegistrationReview(review);
                 CHECK(Contains(lines.status.back(), "警告") || Contains(lines.status[3], "警告"));

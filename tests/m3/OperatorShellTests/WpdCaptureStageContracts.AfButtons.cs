@@ -2,11 +2,13 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
-// The AF button of one camera on the two-camera route (#455): two buttons in the middle of the cross of position arrows, left and right. One
+// The AF buttons on the two-camera route: the AF button of one camera (#455) and the button of both cameras (#456), three buttons in the
+// middle of the cross of position arrows, left, both and right. The button of both cameras does what Ctrl+F does, through its command. One
 // press sends one AF press to that camera only, the left one to the first camera of the Agent's state and the right one to the second, with
 // the name of the camera taken from the state. Whether it may be sent is the Agent's row of that camera; the sentence of a row that does not
 // allow it is the Agent's own. Ctrl+F is unchanged. The sentences compared are test data that only have to come back unchanged, except the
@@ -20,10 +22,13 @@ internal static partial class WpdCaptureStageContracts
     {
         await AfButtonSendsOnePressToOneCameraAsync();
         await AfButtonNamesComeFromTheStateAsync();
+        await AfButtonIsHiddenOnASideWithoutACameraRowAsync();
         await AfButtonIsNotPressableWhereTheAgentOrTheScreenSaysNoAsync();
         await AfButtonSecondPressIsNotSentWhileOneIsUnderWayAsync();
         await AfButtonAnswersAreNotSentAgainAsync();
         await AfButtonEndsACtrlFThatWaitsAsync();
+        await AfBothButtonIsCtrlFAsync();
+        await AfBothButtonIsHiddenAndWordedAsync();
         AfButtonSources();
     }
 
@@ -112,6 +117,46 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-af-buttons the camera's name is the state's alias in the fixed sentence");
+    }
+
+    // A side that has no camera row has its button hidden: before the first state, with no AF row, and for the right one with a single row.
+    // Hidden is not collapsed, so the markup binds the two Visibility properties and the other buttons of the cross keep their places (#456).
+    private static async Task AfButtonIsHiddenOnASideWithoutACameraRowAsync()
+    {
+        var ctx = await FocusStageAsync(null);
+        try
+        {
+            var (stage, _, _, _) = ctx;
+            Check.True(stage.AfLeftVisibility == Visibility.Hidden && stage.AfRightVisibility == Visibility.Hidden,
+                "Before the first state there is no camera row, so both buttons are hidden.");
+
+            var state = FocusState();
+            await stage.ApplyStateAsync(state);
+            Check.True(stage.AfLeftVisibility == Visibility.Visible && stage.AfRightVisibility == Visibility.Visible,
+                "With two camera rows both buttons are shown.");
+
+            await stage.ApplyStateAsync(state with { Focus = [state.Focus[0]] });
+            Check.True(stage.AfLeftVisibility == Visibility.Visible && stage.AfRightVisibility == Visibility.Hidden,
+                "With one camera row the right button is hidden and the left one is shown.");
+
+            await stage.ApplyStateAsync(state with { Focus = [] });
+            Check.True(stage.AfLeftVisibility == Visibility.Hidden && stage.AfRightVisibility == Visibility.Hidden,
+                "A state without the AF rows hides both buttons.");
+
+            await stage.ApplyStateAsync(state);
+            Check.True(stage.AfLeftVisibility == Visibility.Visible && stage.AfRightVisibility == Visibility.Visible,
+                "The buttons come back with the rows.");
+        }
+        finally
+        {
+            FocusDone(ctx);
+        }
+
+        var xamlSource = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"));
+        Check.Equal(1, CountOf(xamlSource, "Visibility=\"{Binding AfLeftVisibility}\""));
+        Check.Equal(1, CountOf(xamlSource, "Visibility=\"{Binding AfRightVisibility}\""));
+
+        Console.WriteLine("  wpd-af-buttons a side without a camera row has its button hidden and keeps its place");
     }
 
     // The permission is the Agent's row of that camera, and its sentence comes back unchanged. The screen adds only what it alone knows.
@@ -290,6 +335,150 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-af-buttons a press in the wait of Ctrl+F ends the wait");
     }
 
+    // What one press of Ctrl+F sends, and what it sends at the second camera's turn, is recorded for each way of pressing it: the keyboard's
+    // command and the button's command. The two must send the same presses, left then right, and drop the second one under the same rule.
+    private static async Task<(string[] First, string[] WithinWindow, string[] AfterWindow, (WpdV3Press, int)[] Calls)> AfBothRunAsync(
+        Func<WpdCaptureStageViewModel, ICommand> command)
+    {
+        string[] first, within;
+        (WpdV3Press, int)[] calls;
+        var ctx = await FocusStageAsync(FocusState());
+        try
+        {
+            var (stage, client, _, _) = ctx;
+            Check.True(command(stage).CanExecute(null), "Both cameras offer AF, so the command can be run.");
+            command(stage).Execute(null);
+            await FocusSettleAsync();
+            first = client.FocusAliases.ToArray();
+            await stage.ApplyStateAsync(FocusState());
+            await FocusSettleAsync();
+            within = client.FocusAliases.ToArray();
+            calls = client.Calls.ToArray();
+        }
+        finally
+        {
+            FocusDone(ctx);
+        }
+
+        var late = await FocusStageAsync(FocusState());
+        string[] after;
+        try
+        {
+            command(late.Stage).Execute(null);
+            late.Clock.Pass(TimeSpan.FromSeconds(1.5));
+            await late.Stage.ApplyStateAsync(FocusState());
+            await FocusSettleAsync();
+            after = late.Client.FocusAliases.ToArray();
+        }
+        finally
+        {
+            FocusDone(late);
+        }
+
+        return (first, within, after, calls);
+    }
+
+    // The button of both cameras sends what Ctrl+F sends: the first camera at once, the second at the first state read within the window, and
+    // nothing else; past the window the second one is dropped, as for Ctrl+F. It is the same command, so it can be pressed exactly when Ctrl+F is
+    // acted on.
+    private static async Task AfBothButtonIsCtrlFAsync()
+    {
+        var keyboard = await AfBothRunAsync(stage => stage.FocusAtFramesCommand);
+        var button = await AfBothRunAsync(stage => stage.AfBothCommand);
+        Check.True(keyboard.First.SequenceEqual(["CAM-A"]) && keyboard.WithinWindow.SequenceEqual(["CAM-A", "CAM-B"]) &&
+                keyboard.AfterWindow.SequenceEqual(["CAM-A"]),
+            "Ctrl+F: the first camera at once, the second within the window, and only the first past it.");
+        Check.True(button.First.SequenceEqual(keyboard.First) && button.WithinWindow.SequenceEqual(keyboard.WithinWindow) &&
+                button.AfterWindow.SequenceEqual(keyboard.AfterWindow),
+            "The button sends the same presses as Ctrl+F, left then right, with the same rule for the second one.");
+        Check.True(button.Calls.SequenceEqual(keyboard.Calls) && button.Calls.SequenceEqual([(WpdV3Press.AutoFocus, -1), (WpdV3Press.AutoFocus, -1)]),
+            "Nothing but the two AutoFocus presses is sent.");
+
+        // The same conditions: wherever Ctrl+F can or cannot be acted on, the button can or cannot be pressed.
+        async Task Same(string why, WpdV3StateResult? state, Func<FocusCtx, Task>? setup = null)
+        {
+            var ctx = await FocusStageAsync(state);
+            try
+            {
+                if (setup is not null)
+                    await setup(ctx);
+                Check.True(ctx.Stage.AfBothCommand.CanExecute(null) == ctx.Stage.FocusAtFramesCommand.CanExecute(null),
+                    why + ": the button and Ctrl+F are available together.");
+                ctx.Stage.AfBothCommand.Execute(null);
+                await FocusSettleAsync();
+                Check.True(ctx.Stage.AfBothCommand.CanExecute(null) == ctx.Stage.FocusAtFramesCommand.CanExecute(null),
+                    why + ": they stay available together after a press.");
+            }
+            finally
+            {
+                FocusDone(ctx);
+            }
+        }
+
+        await Same("both cameras offer AF", FocusState());
+        await Same("no state has been read", null);
+        await Same("one camera offers AF", FocusState(a: false, b: true));
+        await Same("neither camera offers AF", FocusState(a: false, b: false));
+        await Same("a capture is under way", FocusState("state-capture-capturing", a: true, b: true));
+        await Same("the screen does not allow actions", FocusState(), ctx => { ctx.Stage.SetScreenAllowsActions(false); return Task.CompletedTask; });
+
+        Console.WriteLine("  wpd-af-buttons the button of both cameras sends what Ctrl+F sends, under the same conditions");
+    }
+
+    // The button is shown only when both sides have a camera row (hidden, not collapsed), and its words are the existing ones: the guide line of
+    // Ctrl+F, and the reasons of the left and the right button while neither row allows AF.
+    private static async Task AfBothButtonIsHiddenAndWordedAsync()
+    {
+        var ctx = await FocusStageAsync(null);
+        try
+        {
+            var (stage, _, _, _) = ctx;
+            Check.True(stage.AfBothVisibility == Visibility.Hidden && stage.AfBothName.Length == 0 && stage.AfBothToolTip.Length == 0 &&
+                    stage.AfBothHelp.Length == 0,
+                "Before the first state the button is hidden and has no sentence.");
+
+            var state = FocusState();
+            await stage.ApplyStateAsync(state);
+            Check.True(stage.AfBothVisibility == Visibility.Visible, "With two camera rows the button is shown.");
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, stage.AfBothName);
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, stage.AfBothToolTip);
+            Check.Equal(string.Empty, stage.AfBothHelp);
+
+            await stage.ApplyStateAsync(state with { Focus = [state.Focus[0]] });
+            Check.True(stage.AfBothVisibility == Visibility.Hidden, "With one camera row the button is hidden.");
+
+            await stage.ApplyStateAsync(state with { Focus = [] });
+            Check.True(stage.AfBothVisibility == Visibility.Hidden, "A state without the AF rows hides the button.");
+
+            // One camera that does not offer AF leaves the button as it is (Ctrl+F needs one camera); both together give the Agent's reasons.
+            await stage.ApplyStateAsync(FocusState(a: false, b: true));
+            Check.True(stage.AfBothVisibility == Visibility.Visible && stage.AfBothHelp.Length == 0 &&
+                    stage.AfBothToolTip == WpdCaptureStageViewModel.FocusGuideText,
+                "One row that allows AF keeps the guide line and shows no reason.");
+            await stage.ApplyStateAsync(FocusState(a: false, b: false, reasonA: "reason given for A", reasonB: "reason given for B"));
+            Check.Equal("reason given for A\nreason given for B", stage.AfBothHelp);
+            Check.Equal(stage.AfBothHelp, stage.AfBothToolTip);
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, stage.AfBothName);
+            Check.True(stage.AfLeftHelp == "reason given for A" && stage.AfRightHelp == "reason given for B",
+                "The reasons are the ones of the left and the right button.");
+            await stage.ApplyStateAsync(FocusState(a: false, b: false, reasonA: "same reason", reasonB: "same reason"));
+            Check.Equal("same reason", stage.AfBothHelp);
+        }
+        finally
+        {
+            FocusDone(ctx);
+        }
+
+        var xamlSource = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"));
+        Check.Equal(1, CountOf(xamlSource, "Visibility=\"{Binding AfBothVisibility}\""));
+        Check.Equal(1, CountOf(xamlSource, "Command=\"{Binding AfBothCommand}\""));
+        Check.Equal(1, CountOf(xamlSource, "ToolTip=\"{Binding AfBothToolTip}\""));
+        Check.Equal(1, CountOf(xamlSource, "AutomationProperties.Name=\"{Binding AfBothName}\""));
+        Check.Equal(1, CountOf(xamlSource, "AutomationProperties.HelpText=\"{Binding AfBothHelp}\""));
+
+        Console.WriteLine("  wpd-af-buttons the button of both cameras is hidden without both rows and uses the existing words");
+    }
+
     // The sources: one entry for the button, the same one place that sends AF as Ctrl+F, no near or far path, and the markup names.
     private static void AfButtonSources()
     {
@@ -304,14 +493,20 @@ internal static partial class WpdCaptureStageContracts
             "The markup has no AF, near or far button of the old focus panel.");
         Check.Equal(1, CountOf(xamlSource, "AutomationProperties.AutomationId=\"WpdAfLeft\""));
         Check.Equal(1, CountOf(xamlSource, "AutomationProperties.AutomationId=\"WpdAfRight\""));
+        Check.Equal(1, CountOf(xamlSource, "AutomationProperties.AutomationId=\"WpdAfBoth\""));
+        Check.True(xamlSource.IndexOf("AutomationId=\"WpdAfLeft\"", StringComparison.Ordinal) < xamlSource.IndexOf("AutomationId=\"WpdAfBoth\"", StringComparison.Ordinal) &&
+                xamlSource.IndexOf("AutomationId=\"WpdAfBoth\"", StringComparison.Ordinal) < xamlSource.IndexOf("AutomationId=\"WpdAfRight\"", StringComparison.Ordinal),
+            "In the markup the three buttons are in the order left, both, right.");
+        Check.True(CountOf(stageSource, "new AsyncRelayCommand(FocusAtFramesAsync") == 1 && stageSource.Contains("AfBothCommand => _focusAtFrames;", StringComparison.Ordinal),
+            "The button of both cameras has no command of its own: it is the command of Ctrl+F.");
         Check.False(stageSource.Contains("CAM-A", StringComparison.Ordinal) || stageSource.Contains("CAM-B", StringComparison.Ordinal),
             "The stage names no camera of its own.");
 
         Console.WriteLine("  wpd-af-buttons the sources have one place that sends AF, no near or far path and the two ids");
     }
 
-    // The window on the two-camera capture screen: the two buttons are in the middle cell of the cross, in the order of the keyboard between
-    // the left and the right arrow, the up and the down arrow are as wide as the two together, and the sentences are the stage's.
+    // The window on the two-camera capture screen: the three buttons are in the middle cell of the cross, in the order of the keyboard between
+    // the left and the right arrow, the up and the down arrow are as wide as the three together, and the sentences are the stage's.
     private static async Task AfButtonsWindowAsync()
     {
         var client = new FakeClient();
@@ -322,27 +517,32 @@ internal static partial class WpdCaptureStageContracts
             window.UpdateLayout();
             var cross = (Grid)window.FindName("WpdCaptureStage_PositionCross");
             var buttons = VisualDescendants<Button>(cross).ToArray();
-            string[] order = ["↺", "↑", "↻", "←", "左AF", "右AF", "→", "↓"];
+            string[] order = ["↺", "↑", "↻", "←", "左AF", "両方AF", "右AF", "→", "↓"];
             Check.True(buttons.Select(button => button.Content?.ToString() ?? string.Empty).SequenceEqual(order),
                 "The buttons of the cross are in the reading order, which is the order of the keyboard.");
 
             Button Named(string content) => buttons.Single(button => button.Content?.ToString() == content);
             var left = Named("左AF");
+            var both = Named("両方AF");
             var right = Named("右AF");
             Check.Equal("WpdAfLeft", AutomationProperties.GetAutomationId(left));
+            Check.Equal("WpdAfBoth", AutomationProperties.GetAutomationId(both));
             Check.Equal("WpdAfRight", AutomationProperties.GetAutomationId(right));
             Rect Box(Button button) => button.TransformToAncestor(cross).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
             bool Close(double first, double second) => Math.Abs(first - second) < 0.5;
             var (arrowLeft, arrowRight, up, down) = (Box(Named("←")), Box(Named("→")), Box(Named("↑")), Box(Named("↓")));
-            var (leftBox, rightBox) = (Box(left), Box(right));
+            var (leftBox, bothBox, rightBox) = (Box(left), Box(both), Box(right));
             Check.True(Close(leftBox.Width, 48) && Close(leftBox.Height, 34) && Close(rightBox.Width, 48) && Close(rightBox.Height, 34),
-                "The two buttons are the size of an arrow.");
-            Check.True(Close(leftBox.Top, arrowLeft.Top) && Close(rightBox.Top, arrowLeft.Top) && Close(arrowRight.Top, arrowLeft.Top),
+                "The left and the right button are the size of an arrow.");
+            Check.True(Close(bothBox.Width, 64) && Close(bothBox.Height, 34), "The button of both cameras is as high as an arrow and 64 wide.");
+            Check.True(Close(leftBox.Top, arrowLeft.Top) && Close(bothBox.Top, arrowLeft.Top) && Close(rightBox.Top, arrowLeft.Top) &&
+                    Close(arrowRight.Top, arrowLeft.Top),
                 "They are on the row of the left and the right arrow.");
-            Check.True(Close(leftBox.Left, arrowLeft.Right + 4) && Close(rightBox.Left, leftBox.Right + 4) && Close(arrowRight.Left, rightBox.Right + 4),
-                "They are in the middle cell, 4 apart, between the left and the right arrow.");
+            Check.True(Close(leftBox.Left, arrowLeft.Right + 4) && Close(bothBox.Left, leftBox.Right + 4) && Close(rightBox.Left, bothBox.Right + 4) &&
+                    Close(arrowRight.Left, rightBox.Right + 4),
+                "They are in the middle cell, 4 apart, between the left and the right arrow, the one of both cameras in the middle.");
             Check.True(Close(up.Left, leftBox.Left) && Close(up.Right, rightBox.Right) && Close(down.Left, leftBox.Left) && Close(down.Right, rightBox.Right),
-                "The up and the down arrow are as wide as the two buttons together.");
+                "The up and the down arrow are as wide as the three buttons together.");
             Check.True(up.Bottom <= leftBox.Top + 0.5 && down.Top >= leftBox.Bottom - 0.5, "The up arrow is over them and the down arrow under them.");
 
             // The words and the reason are the stage's; a row that is not allowed shows the Agent's sentence in the tooltip and the help text.
@@ -355,16 +555,35 @@ internal static partial class WpdCaptureStageContracts
             Check.True(ToolTipService.GetShowOnDisabled(left) && ToolTipService.GetShowOnDisabled(right), "The tooltip is shown on a disabled button.");
             Check.True(left.IsEnabled && !right.IsEnabled, "The button of an allowed row is enabled and the other is not.");
 
+            // The button of both cameras carries the guide line of Ctrl+F, and is enabled while Ctrl+F is available.
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, both.ToolTip as string ?? string.Empty);
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, AutomationProperties.GetName(both));
+            Check.Equal(string.Empty, AutomationProperties.GetHelpText(both));
+            Check.True(ToolTipService.GetShowOnDisabled(both) && both.IsEnabled && both.Visibility == Visibility.Visible,
+                "The button of both cameras is shown and enabled while Ctrl+F is available.");
+            Check.True(ReferenceEquals(both.Command, stage.FocusAtFramesCommand), "The button's command is the command of Ctrl+F.");
+
             // A press of the button reaches the Agent through the command, once, for its own camera.
             left.Command.Execute(left.CommandParameter);
             await FocusSettleAsync();
             FocusSentAre(client, "The press of the left button is sent to the first camera.", "CAM-A");
+
+            // With one camera row the right button is hidden, but its place stays: nothing in the cross moves.
+            var before = (Box(left), Box(right), Box(Named("→")), Box(Named("↑")), Box(Named("↓")), Box(both));
+            var oneRow = FocusState(a: true, b: false);
+            await stage.ApplyStateAsync(oneRow with { Focus = [oneRow.Focus[0]] });
+            window.UpdateLayout();
+            Check.True(left.Visibility == Visibility.Visible && right.Visibility == Visibility.Hidden && both.Visibility == Visibility.Hidden,
+                "The button of the side without a camera row is hidden, and so is the one of both cameras.");
+            Check.True(Box(left) == before.Item1 && Box(right) == before.Item2 && Box(Named("→")) == before.Item3 &&
+                    Box(Named("↑")) == before.Item4 && Box(Named("↓")) == before.Item5 && Box(both) == before.Item6,
+                "Hiding the button does not move any button of the cross.");
         }
         finally
         {
             await FocusWindowDoneAsync(window, stage, root);
         }
 
-        Console.WriteLine("  wpd-af-buttons the window has the two buttons in the middle of the cross, in the order of the keyboard");
+        Console.WriteLine("  wpd-af-buttons the window has the three buttons in the middle of the cross, in the order of the keyboard");
     }
 }

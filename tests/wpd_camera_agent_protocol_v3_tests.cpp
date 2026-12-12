@@ -1213,7 +1213,7 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         Check(thrown, "the writer does not write a stop sentence of 513 bytes");
     }
     // The sample of the panel that opens with the capture held: the line and the stop sentence are two fields that both arrive whole
-    // (557 bytes joined with a space, each alone under 512), and a state with none has the stop sentence empty.
+    // (575 bytes joined with a space, each alone under 512), and a state with none has the stop sentence empty.
     {
         const auto held = ParseWpdAgentV3Response(
             ReadFile(fixtures / "camera-settings-panel-opened-held.response.json"), Expectation::ForCameraSettings("wd-0901", aliases));
@@ -1221,8 +1221,8 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         const auto& held_settings = std::get<WpdAgentV3CameraSettings>(held.response.payload);
         Check(held_settings.capture_held && !held_settings.notice.empty() && !held_settings.stop_notice.empty() &&
             held_settings.notice.size() <= 512U && held_settings.stop_notice.size() <= 512U &&
-            held_settings.notice.size() + 1U + held_settings.stop_notice.size() == 557U,
-            "the held sample carries the line and the stop sentence in two fields, 557 bytes joined");
+            held_settings.notice.size() + 1U + held_settings.stop_notice.size() == 575U,
+            "the held sample carries the line and the stop sentence in two fields, 575 bytes joined");
         Check(std::get<WpdAgentV3CameraSettings>(read_state.response.payload).stop_notice.empty(), "a line without a stop sentence has the field empty");
     }
     // A sentence may name a camera (the panel's words do): the rule is the one of a hold, not of the display.
@@ -1607,13 +1607,13 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
     }
 }
 
-// The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
+// The warning codes are the 25 codes of the registration record and the code of the deadline: 26 names, each name once and in the
 // order of the enum, and the limit of warnings of one result is the number of codes. The first ten keep their place.
 void CheckWarningCodes() {
     constexpr std::size_t count = kWpdAgentV3WarningCodeNames.size();
-    Check(count == 25U && kWpdAgentV3MaxWarnings == count, "the limit of warnings is the number of codes");
-    Check(static_cast<std::size_t>(WpdAgentV3WarningCode::EstimateBeyondEnvelope) + 1U == count &&
-        WpdAgentV3WarningCodeName(WpdAgentV3WarningCode::EstimateBeyondEnvelope) == "estimate-beyond-envelope",
+    Check(count == 26U && kWpdAgentV3MaxWarnings == count, "the limit of warnings is the number of codes");
+    Check(static_cast<std::size_t>(WpdAgentV3WarningCode::SeamUnusedRowsBeyond) + 1U == count &&
+        WpdAgentV3WarningCodeName(WpdAgentV3WarningCode::SeamUnusedRowsBeyond) == "seam-unused-rows-beyond",
         "the last code of the enum is the last name");
     constexpr std::array<std::string_view, 10> first_ten{"seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable",
         "placement-unverified", "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
@@ -6113,6 +6113,50 @@ void CheckResultDismissSamples(const JsonValue& index, const fs::path& fixtures,
 // are copies in the state only (no press, field or table of v3 is theirs), so the samples are not among the cases and the counts stay.
 // Every sample is read as the client reads a state and written back as the Agent writes it; then the row of the sample is looked at
 // with the kinds and the sentences of capture_stage_text.
+// The row of composite.rows that says the scale of a position set by hand (R-1 of #456): the section positionRows has one sample.
+void CheckPositionRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("positionRows").object;
+    Check(Strings(section.at("rowKinds")) == std::vector<std::string>{"livePixelScale"}, "positionRows index row kinds");
+    std::set<std::string> case_ids;
+    for (const auto& item : index.object.at("cases").array) case_ids.insert(item.object.at("id").string);
+    std::size_t states = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(!case_ids.contains(id), "the positionRows sample is not among the cases", id);
+            Check(fields.at("response").string == id + ".response.json" && fields.at("rowKind").string == "livePixelScale", id, "the sample is named by its id");
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            Check(parsed.ok && parsed.request.operation == Operation::State, id, "the request is the state request");
+            if (!parsed.ok) continue;
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(Rewrite(received.response, expectation, aliases) == Compact(answer), id, "response byte round trip");
+            const auto* state = std::get_if<WpdAgentV3StatePayload>(&received.response.payload);
+            Check(state != nullptr, id, "the answer is a state");
+            if (state == nullptr) continue;
+            ++states;
+            std::vector<std::string> kinds;
+            for (const auto& row : state->composite.rows) kinds.push_back(row.kind);
+            Check(kinds == std::vector<std::string>({"unconfirmed", "position", "livePixelScale", "seamVideo", "seamStill"}), id,
+                "the row stands after the position row and before the seam rows");
+            Check(state->placement.source == WpdAgentV3PlacementSource::Manual, id, "the row is said for a position set by hand");
+            const auto row = std::ranges::find_if(state->composite.rows, [](const auto& item) { return item.kind == "livePixelScale"; });
+            Check(row != state->composite.rows.end() && row->text.starts_with("ライブの 1 画素は撮影の約 ") && row->text.ends_with(" 画素に当たります。") &&
+                    row->text.find("拡大確認") == std::string::npos && row->text.size() <= kWpdAgentMaxTextBytes, id,
+                "the row is the first sentence of the preview's scale text alone");
+        } catch (const std::exception& error) {
+            Check(false, id, std::string("unexpected exception: ") + error.what());
+        }
+    }
+    Check(states == 1U, "positionRows has its one sample");
+}
+
 void CheckLiveRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
     namespace text = capture_stage_text;
     const auto& section = index.object.at("liveRows").object;
@@ -7116,6 +7160,7 @@ int main(int argc, char** argv) {
         CheckResultDismissPress(fixtures, aliases);
         CheckResultDismissSamples(index, fixtures, aliases);
         CheckLiveRowSamples(index, fixtures, aliases);
+        CheckPositionRowSamples(index, fixtures, aliases);
         CheckResultPreviewOperation(aliases);
         CheckResultPreviewAnswer(fixtures, aliases);
         CheckResultPreviewSamples(index, fixtures, aliases);

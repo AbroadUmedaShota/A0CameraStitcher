@@ -24,6 +24,7 @@ internal static partial class WpdCaptureStageContracts
         await ResultAdjustNewVersionIsCheckedBeforeItIsShownAsync();
         await ResultAdjustOutputIsTheShownVersionAsync();
         await ResultAdjustRemakingHoldsOutputAndRetakeAsync();
+        await ResultAdjustRemakingHoldsExportAsync();
         await ResultAdjustAnAgentWithoutThePartShowsNothingAsync();
         await ResultAdjustNextCaptureStartsOverAsync();
         await ResultAdjustNothingIsWrittenWhileANewVersionIsCheckedAsync();
@@ -488,6 +489,68 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-result-adjust output and retake cannot be pressed while the composite is made again");
+    }
+
+    // While the Agent makes the composite again, the save into a file cannot be pressed either (#456). It can be pressed again when the remake ends:
+    // after a failure the adopted version is still the one on the screen; after a success the new version has to be adopted first.
+    private static async Task ResultAdjustRemakingHoldsExportAsync()
+    {
+        var client = new AdjustFake();
+        var (stage, root, clock, first) = AdjustStage(client);
+        try
+        {
+            var shown = first.Capture.Result!;
+            await stage.ApplyStateAsync(first);
+            client.Answer = AdjustAnswerFor(shown);
+            await OnePollAsync(client, stage, first);
+            Check.False(stage.ExportCommand.CanExecute(null), "Before the adoption there is nothing to save as a file.");
+            stage.ChooseExportFile = () => Path.Combine(root.FullName, "operator-copy.jpg");
+            await ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
+            Check.True(stage.HasAcceptedReview && stage.CanExport && stage.ExportCommand.CanExecute(null),
+                "An adopted result can be saved as a file while nothing is under way.");
+
+            client.Answer = AdjustAnswerFor(shown, serial: 2, status: WpdV3ResultAdjustStatus.Remaking, step: false, reset: false, remake: false);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.IsAdjustRemaking, "The remake is known from the Agent's answer.");
+            Check.False(stage.CanExport || stage.ExportCommand.CanExecute(null), "The file save cannot be pressed while the Agent makes the composite again.");
+            await AdjustPressDirectlyAsync(stage, "ExportAsync");
+            Check.False(File.Exists(Path.Combine(root.FullName, "operator-copy.jpg")), "A press made anyway writes nothing while the remake is under way.");
+
+            // A remake of another run does not hold this result.
+            client.Answer = AdjustAnswerFor(shown, serial: 3, status: WpdV3ResultAdjustStatus.Remaking) with { RunId = "run-111-9" };
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.CanExport && stage.ExportCommand.CanExecute(null), "A remake of another run does not hold the file save.");
+
+            // The remake fails: nothing was replaced, and the file save is back.
+            client.Answer = AdjustAnswerFor(shown, serial: 4, status: WpdV3ResultAdjustStatus.Remaking, step: false, reset: false, remake: false);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.False(stage.ExportCommand.CanExecute(null), "The next remake holds the file save again.");
+            client.Answer = AdjustAnswerFor(shown, serial: 5, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-failed" });
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(!stage.IsAdjustRemaking && stage.CanExport && stage.ExportCommand.CanExecute(null), "After a failed remake the file save can be pressed again.");
+
+            // The remake succeeds: the new version is the one on the screen, and it is saved once it is adopted.
+            client.Answer = AdjustAnswerFor(shown, serial: 6, status: WpdV3ResultAdjustStatus.Remaking, step: false, reset: false, remake: false);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.False(stage.ExportCommand.CanExecute(null), "The file save is held again.");
+            byte[] two = [0xff, 0xd8, 7, 0xff, 0xd9];
+            var second = AdjustRemade(root.FullName, first, 2, two);
+            client.Answer = AdjustAnswerFor(second.Capture.Result!, serial: 7);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, second);
+            Check.False(stage.IsAdjustRemaking, "The remake is over.");
+            Check.True(stage.OutputCommand.CanExecute(null), "The new version can be adopted when the remake ends.");
+            await ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
+            Check.True(stage.HasAcceptedReview && stage.ExportCommand.CanExecute(null), "After the adoption the file save can be pressed again.");
+            await ((AsyncRelayCommand)stage.ExportCommand).ExecuteAsync(null);
+            Check.True(File.ReadAllBytes(Path.Combine(root.FullName, "operator-copy.jpg")).SequenceEqual(two), "The file written is the new version.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-adjust the file save cannot be pressed while the composite is made again");
     }
 
     // An Agent that has no such part: a client without it, or an Agent that refuses the first read as unsupported. Nothing is shown, nothing

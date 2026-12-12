@@ -147,9 +147,12 @@ internal sealed class WpdPairReviewFiles(string root)
         return full;
     }
 
-    internal bool IsEvidencePath(string path) =>
-        path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
-        path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    internal bool IsEvidencePath(string path) => IsSameOrBelow(path, root);
+
+    // True for the folder itself and for anything below it; a folder that only starts with the same letters is not below it.
+    internal static bool IsSameOrBelow(string path, string folder) =>
+        path.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
     internal static void CheckDirectoryChain(string path)
     {

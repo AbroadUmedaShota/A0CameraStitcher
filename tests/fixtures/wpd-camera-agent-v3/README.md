@@ -97,7 +97,7 @@
 | 見本 | 状態 |
 | --- | --- |
 | `camera-settings-panel-opened` | パネルを開いた直後。両台を読んだ（作り物の値）。ライブは人が止めていた（閉じるボタンは「設定の画面を閉じる」） |
-| `camera-settings-panel-opened-held` | 上と同じ開いた直後で、写すの不一致が撮影を止めていて、記録の一部も読めない。開発用の画面の 1 行（状況の行、空白、止めの文と傷みの助言）を、`notice`（状況の行）と `stopNotice`（止めの文と助言）に分けて載せた。つないだ形は 557 バイトで、欄ごとなら 512 バイトに入る |
+| `camera-settings-panel-opened-held` | 上と同じ開いた直後で、写すの不一致が撮影を止めていて、記録の一部も読めない。開発用の画面の 1 行（状況の行、空白、止めの文と傷みの助言）を、`notice`（状況の行）と `stopNotice`（止めの文と助言）に分けて載せた。つないだ形は 575 バイトで、欄ごとなら 512 バイトに入る |
 | `camera-settings-picked` | CAM-B の ISO と CAM-A のホワイトバランスを選んだ。下書きだけで、カメラには何も送っていない |
 | `camera-settings-confirming` | その 2 件の確認の画面（`view.serial` 3）。「書き込む（1回だけ）」が押せる |
 | `camera-settings-written-match` | 2 件とも書いて、読み戻しが一致。パネルの値は古い（`stale`）ので、読み直すまで選べない |
@@ -365,6 +365,17 @@
 - `state-live-starting` の段 2 の部分（`StartLive`・`StopLive` の行、`composite` の「つないだ映像を待っています」）は、段 2 のセッションが本体を探している間に書く文
 - `tests/agent_stage3_fixture_agreement_tests.cpp` が 3 本とも本物の段 3 のセッションの状態と比べる。`liveStarting` は止めた時計、`drawingSwap` は片付けの押下でセッションが位置の機械に付ける印、`liveStopped` は開始を取っておけない撮影で出す
 - 値は作り物（run は `run-111-1`）
+
+## 手で直した位置の物差しの行（#456 R-1）
+
+`composite.rows` の `livePixelScale`（ライブの 1 画素が撮影の約何画素か）の見本。段 2 のセッションが、位置の出どころが `manual` で絵が出ていて、値が分かる時だけ `position` の次に足す行。文は開発用の画面の文（`LiveHandScaleText`）の 1 文目だけ（`LiveHandScaleFirstText`）で、2 文目の「拡大確認・再Merge」は運ばない。`index.json` の `cases` には入れず（80 件のまま）、別の節 `positionRows` に置いた。
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-pixel-scale` | `state-live-manual` と同じ状態（位置は手で直した位置、シリアル 2）に、`composite.rows` の `position` の次の行 `livePixelScale` を足した形。値は作り物（11.5） |
+
+- 行を足す所は `wpd_camera_agent_v2_session.hpp` の `Composite`。行の種類は開いた集合なので、画面は知らない種類もカメラ用プログラムの順のまま出す
+- 試験: `wpd_camera_agent_protocol_v3_tests.cpp` の `CheckPositionRowSamples`（見本の読み書きと、行の順・文）、`agent_stage2_host_tests.cpp`（本物の段 2 のセッションが手で直した位置で行を作り、条件の位置では作らない）、`live_registration_display_tests.cpp`（文）
 
 ## もうカメラへ何も送らないことの読み取り（任意。#451）
 

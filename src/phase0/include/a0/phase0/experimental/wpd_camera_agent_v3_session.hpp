@@ -833,7 +833,8 @@ public:
     //  - liveIdle: every camera is stopped, no capture runs or is shown (capture.status none, or the kept result was put away), and StartLive
     //    can be pressed now (with no row, the reason of the press is what is said);
     //  - drawingSwap: a result of a pair capture was put away and the position was neither asked for again, moved by hand nor used for a
-    //    capture since, and it is not set by hand.
+    //    capture since, it is not set by hand, and the press of the button 自動調整 is allowed now (with no estimate to ask for, the press
+    //    would be refused and the row would advise it in vain).
     // The order is the order of these three.
     void AddLiveAndSwapRows(WpdAgentV3StatePayload& state) {
         namespace text = capture_stage_text;
@@ -867,7 +868,11 @@ public:
             std::ranges::any_of(state.presses, [](const auto& item) { return item.press == WpdAgentV3Press::StartLive && item.allowed; })) {
             add(text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText));
         }
-        if (!capture_ && PlacementAdvisesNewEstimate()) add(text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText));
+        // The row advises the press of the button 自動調整, so it is said only while that press is allowed in the table above (the verdict
+        // of AutoAdjustRefusal, and of the branches that hold every press back).
+        if (!capture_ && PlacementAdvisesNewEstimate() &&
+            std::ranges::any_of(state.presses, [](const auto& item) { return item.press == WpdAgentV3Press::AutoAdjust && item.allowed; }))
+            add(text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText));
     }
 
     // The position machine says that a result of a pair capture was put away and nothing has happened to the position since, and the position

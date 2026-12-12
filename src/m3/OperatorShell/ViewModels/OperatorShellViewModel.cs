@@ -336,6 +336,10 @@ public sealed class OperatorShellViewModel : ObservableObject
                 OnPropertyChanged(nameof(HasCalibrationChip));
                 OnPropertyChanged(nameof(IsCalibrationEntranceAvailable));
                 OnPropertyChanged(nameof(IsCalibrationPlaceholderVisible));
+                // The save into this PC's folder waits while the Agent makes the composite again (#456).
+                OnPropertyChanged(nameof(CanExport));
+                // Wired before the command is made; the stage raises it only later.
+                _exportCommand?.NotifyCanExecuteChanged();
             };
             // The flow works in the action zone of the dashboard, so the screen goes there when a read says the flow has started.
             wpdCaptureStage.Calibration.FlowStarted += ShowDashboardWhenCalibrationFlowStarts;
@@ -2730,7 +2734,7 @@ public sealed class OperatorShellViewModel : ObservableObject
 
     public bool CanUseLiveView =>
         !IsHardwareDualEnvironment && !IsCaptureRecoveryOnlyMode && _availability.LiveView.Allowed;
-    public bool CanExport => !IsCaptureRecoveryOnlyMode && _availability.Export.Allowed &&
+    public bool CanExport => !IsCaptureRecoveryOnlyMode && _availability.Export.Allowed && WpdCaptureStage?.IsAdjustRemaking != true &&
         (_dualCameraFlow is null || IsSingleCameraMode || Directory.Exists(FixedLocalExportDirectory));
     /// <summary>GitHub Issue #226: enables the dedicated CaptureRecoveryOnly byte-identical
     /// original export. Requires a terminal, non-pending outcome with at least one app-verified
