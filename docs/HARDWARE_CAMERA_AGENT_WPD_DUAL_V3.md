@@ -901,7 +901,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 | `status` | いつ | `rows` |
 | --- | --- | --- |
 | `none` | 下見が要らない。撮影の最中か結果が無い、合成の無い結果、手直しの対象外、校正が変わった、量が画面の版の量と同じ、作り直しの最中、写真を手放してからまだ押下が無い | 撮影の最中か結果が無い時と、合成の無い結果の時は `[]`（行を出さない）。校正が変わった時は今の `ConditionChangedText()`。それ以外は `[SavedText(版)]` |
-| `loading` | 保存した 2 枚を読み込んでいる | `[LoadingText()]` |
+| `loading` | 保存した 2 枚を読み込んでいる | `[LoadingText()]`。同じ結果で 2 回目からの読み込みは `[ReloadingText()]`（2本目） |
 | `drawing` | 下見を描いている（量が変わってまだ描き始めていない時を含む） | 前の下見が無い時は `[DrawingText(false)]`、前の下見を持っている時は `[DrawingText(true)]` |
 | `shown` | 番号 `previewSerial` の 3 枚がそろっている | `[ShownText(保存した版)]`。写真からの直しの例外の時は 2 行目に `PhotoCorrectionMayDifferText()` |
 | `failed` | 描けなかった | `[FailedText(理由)]` |
@@ -950,6 +950,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 | `DrawingText(false)` | 下見を描いています… |
 | `DrawingText(true)` | 下見を描き直しています。いま見えているのは前の位置の下見です |
 | `LoadingText()` | 保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）… |
+| `ReloadingText()`（2本目） | 保存した 2 枚の写真をもう一度読み込んでいます… |
 | `FailedText(failure)` | 下見を描けませんでした（理由: ○○）。保存した合成はそのままです |
 | `SavedText(revision)` | 保存した合成（版 N）のつなぎ目です |
 | `PhotoCorrectionMayDifferText()` | この位置で作り直すと写真からの直しが働くため、下見と少し違う合成になることがあります |
@@ -959,7 +960,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 
 - 下見を始めない時: 撮影の準備・撮影・校正・設定の書き込みが動いている時、作り直しの最中、止めている時、結果が無い時と手直しの対象外の時。下見の仕事を始める前に毎回、校正の SHA-256 を確かめる（作り直しの始まりと同じ）。撮影の時と違えば手直しを提供しない形に変え（`ConditionChangedText()`）、待っている矢印を捨て、写真を手放す
 - 走っている下見は途中で止めない。終わった時に古ければ捨てる。撮影は下見の仕事を待たずに進める
-- 読み込んだ 2 枚を手放す時: 撮影の押下を受けて前の結果を片付けた時（その撮影が後で断られても戻さない）、校正の撮影の結果を出した時、結果（run か版）が替わった時、作り直しが始まった時、校正が変わった時、止める・閉じる時、最後に使ってから 5 分（`kResultPreviewIdleRelease`）使われなかった時。5 分の時だけは写真だけを手放し、下見の状態と出ている 3 枚の JPEG は残す。それ以外は下見も忘れ、次の押下まで下見を描かない。手放した後に量が変わると、写真をもう一度読み込む（文は `LoadingText()` の「初めの 1 回だけ」のまま）
+- 読み込んだ 2 枚を手放す時: 撮影の押下を受けて前の結果を片付けた時（その撮影が後で断られても戻さない）、校正の撮影の結果を出した時、結果（run か版）が替わった時、作り直しが始まった時、校正が変わった時、止める・閉じる時、最後に使ってから 5 分（`kResultPreviewIdleRelease`）使われなかった時。5 分の時だけは写真だけを手放し、下見の状態と出ている 3 枚の JPEG は残す。それ以外は下見も忘れ、次の押下まで下見を描かない。ただし、作り直しが失敗で終わった時は、入れた量が表示中の版の量と違えば、押下を待たずにその量の下見をもう一度描く（写真を読み直す。カメラへは何も送らず、書く物も無い。#453・L-8。2本目。状態は下の「#453 の 2 本目」）。手放した後に量が変わると、写真をもう一度読み込む（その結果で初めて読む時の文は `LoadingText()` の「初めの 1 回だけ」、同じ結果で 2 回目からの文は `ReloadingText()`。#453・L-10。2本目）
 - 写真を持っている間のメモリは、2 枚を展開した分で約 200 MB（※推定。実機の写真で測っていない）
 - 閉じる時は、カメラを閉じた後に、下見の読み込みと描画の仕事を待つ（作り直しの係と同じ）
 - 作り直しは、下見の読み込みも絵も使わない。自分で読み、照合し、描く。作り直しが始まる時に下見の写真を手放すので、2 組を同時には持たない
@@ -1034,6 +1035,23 @@ Agent は `state` を作る時、残した 1 回がその結果の物である�
 - Agent の結果そのもの（記録・見本の比べに使う物）には足さない。`state` を作る時だけ足す
 - 行は 16 行までの上限の中で足す。結果の行がすでに 16 行ある時の扱いは※要確認（持ち場の実装で決まる。上の「結果の行」の数）
 - 行の種類は一覧で照合しない開いた集合なので、`liveHeld` を知らない古い画面もそのまま 1 行として出す
+
+#### 結果の行 `liveStopped`（#453・L-5。2本目）
+
+状態（2026-12-12）: 下の「#453 の 2 本目」の状態のとおり（この節の試験 3 本は `Passed`。実機は※未検証）。main には入っていない。文の定数と種類は `capture_stage_text.hpp`、`state` に足す所は `wpd_camera_agent_v3_session.hpp`。
+
+1 回を残さない結果（失敗・期限・止め・結果の分からない撮影。上の表の 3 行目）は、片付けてもライブを始めない。人が `StartLive` を押す。1 回を残した結果には `liveHeld` の行が出るが、残さない結果には何も出ず、［撮り直す］を押せば映像に戻ると思って押して戻らない。そのため、その結果の最後に種類 `liveStopped` の行を 1 つ足す。
+
+| 種類 | 文 |
+| --- | --- |
+| `liveStopped` | この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。 |
+
+- 足すのは、次の全部が成り立つ時だけ。部品（`result_dismiss`）を持つ。結果があり撮影の最中でない。結果の選択肢に `retake` がある。この結果に残した 1 回が無い。どちらのカメラも `Live` でない。`state` の押下の表で `StartLive` が許されている（閉じを確かめられなかった時・止めがある時は許されないので、行は出ない。「押してください」が嘘にならない）。結果の行が 16 行未満
+- `liveHeld` と `liveStopped` は同じ結果に同時に立たない。立つ時は、どちらも結果の最後の行
+- `state` を作る時だけ足す写し。Agent の結果そのもの・記録・見本の比べには足さない（`liveHeld` と同じ）
+- 部品の旗は `result_dismiss` のまま。`hello` の押下の表（11 個）・断りの符号の表（17 個）・`state` の欄・`index.json` の `cases` の数は変えない。カメラへ送る物は増えない
+- 行の種類は開いた集合（英字 1〜32 字）なので、C++ の読み手・検査と C# の codec は `liveStopped` をそのまま 1 行として読む。種類の一覧で照合する所は無く、足す所も無い
+- 試験: 文と種類は `capture_stage_text_contracts`。`state` に足す条件は `agent_stage3_capture_contracts`（`TestStoppedLiveRowOnAResultWithoutTheKeptStart`。C++ の session の側が書く）。見本との食い違いの守りは `agent_stage3_fixture_agreement_contracts`
 
 #### 撮影用アプリの側
 
@@ -1113,6 +1131,17 @@ Agent が守ること:
 - 真の間は、表の押下も任意の押下も、すべて断るか、カメラに何も届かない
 - 1 つの Agent のプロセスの中で、真から偽に戻らない
 - 止めの記録と記録は、閉じても解かない（今のまま）
+
+#### 閉じを確かめられなかった後の、記録先の準備の理由（#451 LOW・2本目）
+
+状態（2026-12-12）: 下の「#453 の 2 本目」の状態のとおり（この節の試験 `agent_stage3_session_contracts` は `Passed`。実機は※未検証）。main には入っていない。文は新しくないが、その状態で画面に出る文が変わるので 2本目にした。
+
+`recordingDestinationPreparation` の `idle` の理由は、閉じを確かめられなかった後（`LiveRestartBlocked()`）・1 段目の止めの後（`Stage1LiveBlocked()`）・「もう送らない」（`sends_ended`）の後でも、押下の断りの符号 `liveRunning` の文「ライブを止めてから押してください」だった。ライブを止めても準備はできないので、文が合わない。
+
+- 準備の押下の断りの符号が `liveRunning` で、かつ上の 3 つのどれかが立っている時だけ、`reason` を `DescribePreparationBlock(CloseUnconfirmed)` の文「カメラとの接続が閉じたことを確認できませんでした。」にする（今ある文）
+- 押下の断りの符号は `liveRunning` のまま。準備の押下の断りの符号は 5 つに決まっている（`kPrepareRecordingDestinationCodes`）ので変えない。押下の断りの文も今のまま
+- `allowed` は偽のまま。撮影用アプリは偽の間、準備のボタンを押せなくする（C# の側の確認待ち。押せた場合の押下の断りの文は今どおり）
+- 試験は `agent_stage3_session_contracts`（`TestSendsEndedAfterStageOneBlock` と、撮影の閉じを確かめられなかった後の場面。C++ の session の側が書く）
 
 #### 撮影用アプリが閉じる時（H-4）
 
@@ -1209,6 +1238,29 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品�
 | L-6 | 撮影の始まり（凍結の後）で例外が出ても、凍結をほどいて片付ける。閉じを確かめられなかった印を誤って立てない。印を立てる条件は変えない。断りは凍結の失敗と同じ `compositeNotReady`（新しい符号・文は無い） | `agent_stage3_session_contracts` |
 | L-9 | 下見が `none` か `failed` になった時に、持っていた前の下見（`shown_delta` と 3 枚）を忘れる。「いま見えているのは前の位置の下見です」は、画面が前の下見を出している間だけに出る（上の「文」の表のとおり） | `agent_stage3_capture_contracts` |
 | #451 MEDIUM | 「動いている仕事がある間は `ended: false`」の試験に、設定の読み書き・作り直し・校正の撮影の 3 つを足す（試験だけ） | `agent_stage3_session_contracts`・`agent_stage3_capture_contracts` |
+
+#### #453 の 2 本目（画面に出る文が増える・変わる分）
+
+状態（2026-12-12）: 書いて、組み立ては通った（`cmake --build build\wt-result-preview-agent --config Release`。カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と試験のプログラム 8 本。終了コード 0）。文の表は所有者に見せ、書いたとおりに入れると決まった（2026-12-12）。作業木（枝 `claude/issue-453-tier2-texts`）にだけあり、main には入っていない。実機は※未検証。取り決め（パイプの形）で増えるものは無い（行の種類は開いた集合）。各件の中身は、それぞれの節（`ReloadingText()` と下見の読み直しは「結果の下見」の「撮影・作り直し・閉じる時」と「文」、`liveStopped` は「結果の画面の間のライブ」、準備の理由は「撮影の画面の Agent の終わりと閉じ方」）にある。
+
+試験は 2026-12-12 に 1 本ずつ流した（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^<名前>$"`。実機なし）。
+
+- 1 回目で `Passed`: `capture_stage_text_contracts`（0.15 秒）・`wpd_camera_agent_protocol_v3_contracts`（3.28 秒）・`agent_stage3_session_contracts`（3.71 秒）・`agent_stage3_fixture_agreement_contracts`（3.32 秒）・`agent_stage4_session_contracts`（3.07 秒）・`agent_stage3_capture_contracts`（36.65 秒）・`wpd_camera_agent_dispatcher_contracts`（37.40 秒）
+- `agent_stage3_capture_agreement_contracts`: 1 回目で `Passed`（342.31 秒）
+- `wpd_camera_agent_session_contracts`: 1 回目で `Passed`（0.58 秒）
+- `wpd_camera_agent_source_contracts`: 1 回目で `Passed`（424.33 秒）
+- 撮影用アプリ（C#）の組み立てと試験の結果は、`docs/OPERATOR_UI_SPEC.md` の「画面の文の新設・変更と、隠す物・新しい入口（#453 の 2 本目）」の状態に書く
+
+| 件 | 直した事 | 文 | 試験（ctest） |
+| --- | --- | --- | --- |
+| L-5 | 1 回を残さない結果で、ライブが止まっていて `StartLive` が許されている間、結果の最後に種類 `liveStopped` の行を足す | 「この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。」（`capture_stage_text::kLiveStoppedRowText`） | `capture_stage_text_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_fixture_agreement_contracts` |
+| L-8 | 作り直しが失敗で終わった後、入れた量が表示中の版と違えば、押下を待たずにその量の下見をもう一度描く | 新しい文は無い（下見の状態の文のまま） | `agent_stage3_capture_contracts` |
+| L-10 | 同じ結果で 2 回目からの写真の読み込みは、「初めの 1 回だけ」と言わない | 「保存した 2 枚の写真をもう一度読み込んでいます…」（`result_preview_text::ReloadingText()`） | `wpd_camera_agent_protocol_v3_contracts`（文）・`agent_stage3_capture_contracts` |
+| #451 LOW | 閉じを確かめられなかった後・1 段目の止めの後の、記録先の準備の理由を、今ある文に替える | 「カメラとの接続が閉じたことを確認できませんでした。」（今ある `DescribePreparationBlock(CloseUnconfirmed)`） | `agent_stage3_session_contracts` |
+
+- 赤が出たら、その試験だけ流し直す
+- 画面の側の文とボタンは `docs/OPERATOR_GUIDE.md`・`docs/OPERATOR_UI_SPEC.md` に書いた。閉じを確かめられなかった後に、準備のボタンの理由の欄に `reason` の文が出る事は、画面ではまだ確かめていない（※要確認）
+- 決まり（`AGENTS.md`・`docs/DECISIONS.md`）は変えない。L-8 は、この文書の「それ以外は下見も忘れ、次の押下まで下見を描かない」の取り決めを、作り直しの失敗の時だけ変える
 
 ### `PressNotAllowed` の `code`
 
@@ -1349,6 +1401,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 6. `tolerance`: 警告の許容
 7. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
 8. `liveHeld`: 結果の画面の間のライブ（任意。#449。実機は※未検証）を持つ Agent だけ。その結果に残した 1 回がある間だけ、`state` を作る時に最後に 1 行（「確認の間はカメラを止めています。［撮り直す］で映像に戻ります。」）。Agent の結果そのものには足さない（上の「結果の画面の間のライブ」）
+9. `liveStopped`（2本目。#453・L-5）: `liveHeld` と同じ形。1 回を残さない結果で、ライブが止まっていて `StartLive` が許されている間だけ、`state` を作る時に最後に 1 行（「この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。」）。`liveHeld` とは同時に立たない（上の「結果の行 `liveStopped`」）
 
 行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）。
 
