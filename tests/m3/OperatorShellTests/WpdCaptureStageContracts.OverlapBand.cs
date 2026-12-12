@@ -612,9 +612,10 @@ internal static partial class WpdCaptureStageContracts
             "The picture's size, place and transform are those they were without the band.");
         Check.True(picture.Width == JoinedWidth && picture.Height == JoinedHeight, "The grid is still the size of the joined JPEG.");
 
-        // A click goes through the band to the picture.
-        var hit = VisualTreeHelper.HitTest(picture, new Point(100, 100));
-        Check.True(hit is not null && hit.VisualHit is not Shape, "A point inside the band is not taken by it or its edges.");
+        // A click goes through the band to the picture. The hit test of the mouse (InputHitTest) is the one that leaves out what takes no click;
+        // VisualTreeHelper.HitTest does not.
+        var hit = picture.InputHitTest(new Point(100, 100));
+        Check.True(hit is not null && hit is not Shape, "A point inside the band is not taken by it or its edges.");
 
         // The magnifier still shows the picture alone: its brush reads the picture's own element, not the grid that holds the band.
         MagnifierRequireShowsAndGoes(rig, picture, new Point(200, 100), "joined picture with the band");

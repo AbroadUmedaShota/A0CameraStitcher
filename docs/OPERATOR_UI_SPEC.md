@@ -825,9 +825,9 @@ ADR-0050・ADR-0036決定2で改定（Accepted、#351）: いつもの撮影用�
 
 つないだライブ映像の上に、左右のカメラの両方が写っている範囲を色で出す。範囲の形はカメラ用プログラムが作り、任意の読み `compositeOverlap` で渡す。取り決め（欄・約束・断り・上限）とカメラ用プログラムの側は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「#454 つないだ映像の重なりの範囲」に書く。手引きは`docs/OPERATOR_GUIDE.md`の「ライブの開始と停止、表示の切り替え」。
 
-状態（2026-12-12。作業木 wt-result-preview、枝`claude/issue-454-live-overlap-band`、実機なし）: 書いて、組み立てと当たる試験は通った（下の記録）。main には入っていない。窓ごしの試験、画面で人が見て確かめる事、実機: ※未検証。
+状態（2026-12-12。作業木 wt-result-preview、枝`claude/issue-454-live-overlap-band`、実機なし）: 書いて、組み立てと当たる試験は通った（下の記録）。main には入っていない。画面で人が見て確かめる事と、実機: ※未検証。
 
-記録（2026-12-12、カメラなし）: `dotnet build A0CameraStitcher.M3.slnx -c Release` は警告 0・エラー 0。`A0CameraStitcher.M3.OperatorShellTests.exe --wpd-overlap-band` は `PASS`（`hardwareOperations=0`）。同じ画面の `--wpd-right-column`・`--wpd-agent-restart`・`--wpd-agent-lifecycle`・`--wpd-live-wait-rows` も `PASS`。Foundation の試験は `260/260 passed`。窓ごしの試験（`--wpd-capture-screen` の中の `OverlapBandWindowAsync`）は※未検証。カメラ用プログラムの側の記録は `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#454 つないだ映像の重なりの範囲」。
+記録（2026-12-12、カメラなし）: `dotnet build A0CameraStitcher.M3.slnx -c Release` は警告 0・エラー 0。`A0CameraStitcher.M3.OperatorShellTests.exe --wpd-overlap-band` は `PASS`（`hardwareOperations=0`）。同じ画面の `--wpd-right-column`・`--wpd-agent-restart`・`--wpd-agent-lifecycle`・`--wpd-live-wait-rows` も `PASS`。Foundation の試験は `260/260 passed`。窓ごしの試験 `--wpd-capture-screen`（中に `OverlapBandWindowAsync`）は `PASS`（`hardwareOperations=0`）。1 回目は、帯がクリックを取らない事の確かめが `VisualTreeHelper.HitTest`（クリックを取らない印を見ない）を使っていて赤になり、マウスと同じ当たり方の `InputHitTest` に直して通った。カメラ用プログラムの側の記録は `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#454 つないだ映像の重なりの範囲」。
 
 所有者の言葉（2026-12-12、原文のまま）:
 
@@ -875,9 +875,9 @@ ADR-0050・ADR-0036決定2で改定（Accepted、#351）: いつもの撮影用�
 
 撮影用アプリの2台の道（`--hardware-dual-wpd`）の撮影準備の画面で、片方のカメラだけAFするボタンを、右カラムの「位置合わせ」のカードの矢印の十字の真ん中に置く。決まりは`AGENTS.md`のADR-0050の項の(f)の#455の文と、ADR-0050の「所有者の要件と決定」の22。取り決め（押下・欄・符号）は変えない（`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「フォーカスを組み込んだ Agent と、組み込んでいない Agent」の後の段落）。手引きは`docs/OPERATOR_GUIDE.md`の「ピント合わせ（Ctrl+F の AF と、拡大の吹き出し）」。
 
-状態（2026-12-12。作業木 wt-result-preview、枝`claude/issue-454-live-overlap-band`、実機なし）: 書いて、組み立てと当たる試験は通った（下の記録）。main には入っていない。窓ごしの試験、画面で人が見て確かめる事、実機: ※未検証。
+状態（2026-12-12。作業木 wt-result-preview、枝`claude/issue-454-live-overlap-band`、実機なし）: 書いて、組み立てと当たる試験は通った（下の記録）。main には入っていない。画面で人が見て確かめる事と、実機: ※未検証。
 
-記録（2026-12-12、カメラなし）: `dotnet build A0CameraStitcher.M3.slnx -c Release` は警告 0・エラー 0。`A0CameraStitcher.M3.OperatorShellTests.exe --wpd-af-buttons` は `PASS`（`hardwareOperations=0`）、十字の並びを見る `--wpd-right-column` も `PASS`。カメラ用プログラムは変えていない。窓ごしの試験（`--wpd-capture-screen` の中の `AfButtonsWindowAsync`）と、「左AF」「右AF」の字がボタンの幅に収まって見える事は※未検証。
+記録（2026-12-12、カメラなし）: `dotnet build A0CameraStitcher.M3.slnx -c Release` は警告 0・エラー 0。`A0CameraStitcher.M3.OperatorShellTests.exe --wpd-af-buttons` は `PASS`（`hardwareOperations=0`）、十字の並びを見る `--wpd-right-column` も `PASS`。カメラ用プログラムは変えていない。窓ごしの試験 `--wpd-capture-screen`（中に `AfButtonsWindowAsync`）は `PASS`。「左AF」「右AF」の字がボタンの幅に収まって見える事は、人が見て確かめる（※未検証）。
 
 所有者の言葉（2026-12-12、原文のまま）:
 
