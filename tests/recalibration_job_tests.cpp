@@ -289,7 +289,9 @@ RecalibrationJobRequest Request(const fs::path& settings, const Pair& pair, cons
     return r;
 }
 bool Plain(const std::string& text) {
-    for (const std::string bad : {root.string(), root.generic_string(), std::string(":\\"), std::string("/Users"), std::string("CAM-A"), std::string("CAM-B"), std::string("original.jpg")})
+    // The forms of a path that must not appear: the test's root, a drive letter with either slash, the head of a UNC path (two backslashes: a
+    // JSON text keeps the escaped pair, which holds them too), a home folder, the cameras' names and the file name of an original.
+    for (const std::string bad : {root.string(), root.generic_string(), std::string(":\\"), std::string(":/"), std::string("\\\\"), std::string("/Users"), std::string("CAM-A"), std::string("CAM-B"), std::string("original.jpg")})
         if (!bad.empty() && Has(text, bad)) return false;
     return true;
 }
@@ -314,6 +316,9 @@ void PlainRecordSelfTest() {
     CHECK(!PlainRecord(R"({"x":"C:\\a\\CAM-B\\original.jpg"})"));
     CHECK(!PlainRecord(R"({"x":"C:\\temp"})"));
     CHECK(!PlainRecord(R"({"x":"/Users/someone"})"));
+    CHECK(!PlainRecord(R"({"x":"C:/temp"})"));
+    CHECK(!PlainRecord(R"({"x":"\\\\server\\share"})"));
+    CHECK(!Plain(R"(\\server\share)"));
     CHECK(!PlainRecord(R"({"a":"CAM-A","b":"CAM-A-2"})"));
     CHECK(!PlainRecord(R"({"a":"CAM-A","b":"CAM-B/x"})"));
     CHECK(!PlainRecord("{\"x\":\"" + root.generic_string() + "/a\"}"));
@@ -323,6 +328,8 @@ void CameraFields(const std::string& text, const json::JsonValue& record) {
     CHECK(At(record, "referenceCamera").string == "CAM-A" && At(record, "targetCamera").string == "CAM-B");
     CHECK(Has(text, "\"referenceCamera\":\"CAM-A\",\"targetCamera\":\"CAM-B\","));
     CHECK(Has(text, "\"pairId\":\"pair-0042\",") && text.find("\"pairId\"") < text.find("\"referenceCamera\""));
+    // The two roles follow the pair's identity directly (docs/design/recalibration-from-pair.md).
+    CHECK(Has(text, "\"pairId\":\"pair-0042\",\"referenceCamera\":\"CAM-A\",\"targetCamera\":\"CAM-B\","));
 }
 bool AllPlain(const std::vector<std::string>& lines) {
     for (const auto& l : lines) if (!Plain(l)) return false;
@@ -1671,7 +1678,10 @@ void Reports(const RecalibrationJobOutcome& o, const fs::path& staging, const st
         // The distances of the seam to the photographs' edges, keyed by alias; no field names a camera by a letter.
         const auto& share = At(At(report, "display"), "edgeShare");
         CHECK(share.kind == json::JsonKind::object && share.object.size() == 2);
-        CHECK(std::abs(std::stod(At(share, "CAM-A").string) - o.facts.display.edge_share_a) < 1e-6 && std::abs(std::stod(At(share, "CAM-B").string) - o.facts.display.edge_share_b) < 1e-6);
+        // A value that is null (the seam's distance was not measured) is not read as a number.
+        const bool share_numbers = At(share, "CAM-A").kind == json::JsonKind::number && At(share, "CAM-B").kind == json::JsonKind::number;
+        CHECK(share_numbers);
+        CHECK(share_numbers && std::abs(std::stod(At(share, "CAM-A").string) - o.facts.display.edge_share_a) < 1e-6 && std::abs(std::stod(At(share, "CAM-B").string) - o.facts.display.edge_share_b) < 1e-6);
         CHECK(Has(text, "\"edgeShare\":{\"CAM-A\":") && Has(text, ",\"CAM-B\":"));
         for (const char* old : {"\"originals\"", "cameraASha256", "cameraBSha256", "edgeShareA", "edgeShareB"}) CHECK(!Has(text, old));
     }
@@ -1741,6 +1751,8 @@ void WholeJob(const Pair& pair) {
     CHECK(AllPlain(o.screen_lines) && AllPlain(o.log_lines));
     CHECK(HasLine(o.log_lines, "recalibration_verdict verdict=usable-unverified unverified=1") && HasLine(o.log_lines, "settings_written=0") && HasLine(o.log_lines, "camera_operations=0"));
     CHECK(HasLine(o.log_lines, "recalibration_finding class=unverified"));
+    // The two policies of the classification are on the verdict line, after the fields that were there.
+    CHECK(HasLine(o.log_lines, "settings_written=0 suspect_content_policy=reject line_not_met_policy=allow-with-warning"));
     // The raster that the candidate has, against the one in force: one line with the four numbers (the width follows B here, the height stays).
     {
         const auto& d = o.facts.display;
@@ -2354,6 +2366,11 @@ void VerificationDiagnosticsInTheReport(const Pair& pair) {
             v.second_start = cr::RegistrationDiagnostics::SecondStart::agreed;
             v.second_start_difference_px = 0.375;
             v.fit_window = cr::FitWindow{true, 12.5, 20.25, 40.0, 60.5, true, false, 321, 17};
+            v.evidence.anchor_blocks = 7;
+            v.evidence.unique_blocks = 11;
+            v.evidence.consistent_blocks = 9;
+            v.evidence.consistent_anchor_blocks = 6;
+            v.evidence.rival_anchor_support = 2;
             return p;
         };
         const auto request = Request(settings, pair, "staging-diagnostics", stand_in);
@@ -2377,6 +2394,9 @@ void VerificationDiagnosticsInTheReport(const Pair& pair) {
         CHECK(HasLine(o.log_lines, "recalibration_verification state=verified passed=1 "));
         CHECK(HasLine(o.log_lines, " outer_iterations=4 converged=1 last_change_px=0.015625 change_history_px=0.5;0.25;0.0625;0.015625 second_start=" +
               std::string(cr::SecondStartCode(cr::RegistrationDiagnostics::SecondStart::agreed)) + " second_start_difference_px=0.375 fit_window_grown=1"));
+        // The block counts that the classification read follow on the same line. The sample's counts have a line of their own, when a sample was composed.
+        CHECK(HasLine(o.log_lines, " fit_window_grown=1 anchor_blocks=7 unique_blocks=11 consistent_blocks=9 consistent_anchor_blocks=6 rival_anchor_support=2"));
+        CHECK(o.facts.gate.known == HasLine(o.log_lines, "recalibration_sample_evidence anchor_blocks="));
         CHECK(AllPlain(o.log_lines) && PlainRecord(text));
         // The verdict and the findings do not depend on the diagnostics: the same job without them says the same.
         const auto plain = RunRecalibrationJob(Request(MakeSettings("settings-diagnostics-plain"), pair, "staging-diagnostics-plain", FakeComputation(Fake::ready)));

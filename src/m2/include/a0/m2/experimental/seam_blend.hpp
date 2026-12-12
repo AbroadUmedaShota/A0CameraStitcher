@@ -107,7 +107,9 @@ struct ColorMatch {
     ColorMatchMode mode{ColorMatchMode::rgb_paper};
     // The largest ratio applied to a channel of B: the gain at the seam, global times residual, is kept
     // in [1/limit, limit]. No value is chosen here (the owner decides it, #396 B5): absent means no limit,
-    // as for the luminance ratio, which was never limited.
+    // as for the luminance ratio, which was never limited. When the gain could not be measured and the render
+    // used the luminance ratio, this limit is not applied to it for now, and the record's gain limit keeps the
+    // value that was passed. Whether to apply it then is decided with the value of the limit (#396, B5).
     std::optional<double> gain_limit;
     // The feather above (#429), after the colour match. Absent: not applied, and every byte is that of the render
     // without it. It needs the mode rgb_paper; when the colour match falls back to the luminance ratio (no paper
@@ -127,8 +129,9 @@ inline void ValidateColorMatch(const ColorMatch& c){
 // taken from the data of the band (quantiles and a median of that band); only the fractions below are
 // stated. A pixel is a paper pixel when, in both cameras, it is
 //  - not dark: its luminance is at least luminance_fraction times the luminance_quantile quantile of
-//    the band in that camera (ink and shadows are far below it; a surface of any colour passes, since
-//    the ratio of the two cameras per channel does not depend on the colour of the surface),
+//    the band in that camera (ink and shadows are far below it; a surface of any colour passes, since,
+//    where the responses of the two cameras are near linear, the ratio of the two cameras per channel
+//    does not depend on the colour of the surface),
 //  - flat: the gradient of its log luminance is at most the gradient_quantile quantile of the band's
 //    gradients in that camera (the edge of a line, its antialiasing and a misregistered line are not),
 //  - not clipped: no channel is at or above clipped_level in either camera (a clipped channel does not
@@ -137,7 +140,8 @@ inline void ValidateColorMatch(const ColorMatch& c){
 //    of the candidates (a feature that one camera sees and the other does not, a sticker, a hand, a
 //    reflection, has a ratio far from the page's).
 // minimum_cell_fraction: the global gain is measured only if the paper pixels are at least this
-// fraction of the cells covered by both cameras; otherwise it stays 1 and the record says so.
+// fraction of the cells covered by both cameras; otherwise the render uses the luminance ratio and the
+// record says so (record.color.luminance_fallback).
 // quantile_sample_cells: the quantiles and the median are taken from about this many cells, at a
 // fixed stride, which bounds the memory of a full-size band.
 struct PaperSelectionDesign {
@@ -145,6 +149,11 @@ struct PaperSelectionDesign {
     unsigned quantile_sample_cells{};
 };
 inline constexpr PaperSelectionDesign kPaperSelectionDesign{0.9,0.4,0.5,1.0/64,254.5,1.25,1u<<20};
+// The number of paper pixels that a measurement needs: minimum_cell_fraction of the cells covered by both cameras, rounded up, and at least 1.
+// The measurement (MeasureColorMatch) and the reader of a report (ReadColorMatch) both take the number from here.
+[[nodiscard]] inline std::uint64_t PaperCellsNeeded(std::uint64_t covered_cells){
+    return std::max<std::uint64_t>(1,static_cast<std::uint64_t>(std::ceil(kPaperSelectionDesign.minimum_cell_fraction*static_cast<double>(covered_cells))));
+}
 
 struct SeamSummary {std::uint32_t x_minimum{},x_maximum{};double x_mean{};};
 // One column per output row; empty input is rejected.

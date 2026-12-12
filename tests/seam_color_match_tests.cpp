@@ -248,6 +248,37 @@ int main() {
             check(naive_worst > 0.05 && worst < 0.015, "a bright flat feature that only B sees does not move the global gain");
         }
 
+        // ---- B with a tone curve of its own, and noise in both ----
+        // The estimate models each camera as a gain per channel. Here B's response is also a curve (gamma 0.8) and both cameras add a fixed pattern of
+        // noise made from the place of the pixel (no random seed). What must hold is only that the paper is still measured and that the colour match
+        // leaves a smaller step across the seam than the luminance ratio does; no size of the step is fixed.
+        {
+            const Page page{6, false};
+            const Camera ca{{0.80, 0.98, 1.06}, 0.06}, cb{{1.10, 1.02, 0.84}, 0.10};
+            const auto curved_and_noisy = [&](BgrImage image, long ox, long oy, std::uint32_t seed, double gamma) {
+                for (unsigned y = 0; y < image.height; ++y) for (unsigned x = 0; x < image.width; ++x) {
+                    std::uint32_t k = static_cast<std::uint32_t>(x + ox) * 2654435761u ^ static_cast<std::uint32_t>(y + oy) * 40503u ^ seed;
+                    k ^= k >> 15; k *= 2246822519u; k ^= k >> 13;
+                    for (int c = 0; c < 3; ++c) {
+                        auto& v = image.bgr[(static_cast<size_t>(y) * image.width + x) * 3 + c];
+                        const double curved = 255 * std::pow(v / 255.0, gamma);
+                        const long noise = static_cast<long>((k >> (8 * c)) % 7) - 3;
+                        v = static_cast<std::uint8_t>(std::clamp(std::lround(curved) + noise, 0L, 255L));
+                    }
+                }
+                return image;
+            };
+            const auto ta = curved_and_noisy(Capture(page, w, h, 0, 0, ca), 0, 0, 0x9e3779b9u, 1.0);
+            const auto tb = curved_and_noisy(Capture(page, w, h, dx, 0, cb), dx, 0, 0x85ebca6bu, 0.8);
+            const auto tone_matched = RenderPairFixedSeam(ta, tb, Shift(dx), seam, kSeamBlendDesign);
+            const auto tone_legacy = RenderPairFixedSeam(ta, tb, Shift(dx), seam, kSeamBlendDesign, kColorMatchLuminanceRatio);
+            const auto step_of = [&](const SeamBlendResult& r) { return MaxDifference(PaperMean(r.image, page, seam - 14, seam - 5), PaperMean(r.image, page, seam + 5, seam + 14)); };
+            const double tone_matched_step = step_of(tone_matched), tone_legacy_step = step_of(tone_legacy);
+            std::cout << "tone curve and noise: step across the seam, luminance ratio " << tone_legacy_step << "  colour match " << tone_matched_step << '\n';
+            check(tone_matched.record.color.global_measured && !tone_matched.record.color.luminance_fallback, "a tone curve of B and noise in both: the paper is still measured");
+            check(tone_matched_step < tone_legacy_step, "a tone curve of B and noise in both: the colour match leaves a smaller step across the seam than the luminance ratio");
+        }
+
         // ---- No colour difference: the output is the earlier output ----
         {
             const unsigned sw = 480, sh = 320;
@@ -321,6 +352,24 @@ int main() {
             }
             const auto good = RenderPairFixedSeam(Flat(200, 80, {200, 200, 200}), Flat(200, 80, {100, 100, 100}), Shift(100), 150, small);
             check(good.record.color.global_measured && !good.record.color.luminance_fallback, "a measured band does not fall back");
+            // Some paper pixels, but fewer than a measurement needs: A is clipped everywhere but one small square, B is flat. The square's
+            // pixels are the only ones that pass (not clipped, not dark); its last row and column have a gradient and are left out.
+            {
+                auto fa = Flat(200, 80, {255, 255, 255});
+                for (unsigned y = 30; y < 37; ++y) for (unsigned x = 130; x < 137; ++x) {
+                    const std::array<std::uint8_t, 3> inside{180, 190, 200};
+                    for (int c = 0; c < 3; ++c) fa.bgr[(static_cast<size_t>(y) * 200 + x) * 3 + c] = inside[c];
+                }
+                const auto fb = Flat(200, 80, {200, 210, 220});
+                const auto r = RenderPairFixedSeam(fa, fb, Shift(100), 150, small);
+                const auto reference = RenderPairFixedSeam(fa, fb, Shift(100), 150, small, kColorMatchLuminanceRatio);
+                const auto& c = r.record.color;
+                const auto needed = PaperCellsNeeded(c.covered_cells);
+                check(c.paper_cells > 0 && c.paper_cells < needed, "a few paper pixels, fewer than the measurement needs: the count is between 0 and the number needed");
+                check(!c.global_measured && c.luminance_fallback, "a few paper pixels, fewer than the measurement needs: the record names the fallback");
+                check(r.image.bgr == reference.image.bgr && r.row_ratio == reference.row_ratio && r.row_gain.empty(),
+                    "a few paper pixels, fewer than the measurement needs: the pixels are those of the luminance ratio, byte for byte");
+            }
         }
 
         // ---- The limit ----
