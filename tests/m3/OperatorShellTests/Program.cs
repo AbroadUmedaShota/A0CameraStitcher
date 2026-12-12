@@ -262,6 +262,20 @@ if (args is ["--wpd-second-bundle"])
         return 1;
     }
 }
+if (args is ["--wpd-live-wait-rows"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunLiveWaitRowsAsync);
+        Console.WriteLine("PASS the place of the picture says the Agent's row for the live view that is starting or stopped, the capture rows leave those two rows out and keep the drawingSwap row, and the screen holds none of the sentences (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the rows for the live view that is starting or stopped: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-close-when-sends-ended"])
 {
     try

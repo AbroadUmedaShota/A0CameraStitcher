@@ -1402,13 +1402,15 @@
                                                         </Grid>
                                                     </Viewbox>
                                                     <!-- 撮影の間は、つないだ映像が無い。その場所に、カメラ用プログラムの進みの行（撮影の欄にある行と同じ文）を出す。
+                                                         撮影が無く映像も無い時は、ライブを始めている間・止まっている間の行を出す（秒を含む文は読み上げ直さない: AnnounceKey）。
                                                          Viewbox の中には入れない（拡大されず、映像のセルの大きさも変えない）。文が無い時は何も出ない。 -->
                                                     <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Grid.Row="1" Text="{Binding LivePlaceholderText}"
                                                                TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                                                IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
                                                                Foreground="{StaticResource TextPrimaryBrush}"
                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
-                                                               Visibility="{Binding HasLivePlaceholder, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                               controls:LiveRegion.AnnounceKey="{Binding LivePlaceholderAnnounceKey}"
+                                                               Visibility="{Binding HasLivePlaceholder,Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
                                                                   Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <ItemsControl.ItemsPanel>

@@ -247,6 +247,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private bool _closed;
     private string _notice = string.Empty;
     private WpdV3Capture? _lastConfirmedCapture;
+    private IReadOnlyList<WpdV3Row>? _captureRowsSource;
+    private IReadOnlyList<WpdV3Row> _captureRowsShown = [];
     private string _capturePressDiagnostic = "not-requested";
     private string _capturePressName = "CapturePair";
     private string? _lastStateCommunicationIssue;
@@ -1498,7 +1500,28 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     public string StepReason => IsPerCameraView ? WpdCompositeStageText.StepOffPerCameraView :
         _state?.Presses.FirstOrDefault(row => row.Press == WpdV3Press.StepPosition)?.Reason ?? string.Empty;
     public IReadOnlyList<WpdV3Row> CompositeRows => _state?.Composite.Rows ?? [];
-    public IReadOnlyList<WpdV3Row> CaptureRows => _state?.Capture.Rows ?? [];
+    // The capture rows of the preparation area. The two rows that the Agent gives while the live view is not on the screen (it is starting, or it
+    // is stopped) are said in the place of the picture (LivePlaceholderText), so they are left out here and the same sentence is not said twice.
+    // The list is made from the rows of the state that is held now, and again whenever the state is replaced.
+    public IReadOnlyList<WpdV3Row> CaptureRows
+    {
+        get
+        {
+            var source = _state?.Capture.Rows;
+            if (source is null)
+                return [];
+            if (!ReferenceEquals(source, _captureRowsSource))
+            {
+                _captureRowsSource = source;
+                _captureRowsShown = source.Any(IsLiveWaitRow) ? [.. source.Where(row => !IsLiveWaitRow(row))] : source;
+            }
+
+            return _captureRowsShown;
+        }
+    }
+
+    private static bool IsLiveWaitRow(WpdV3Row row) => row.Kind is "liveStarting" or "liveIdle";
+    private WpdV3Row? LiveWaitRow => _state?.Capture.Rows.FirstOrDefault(IsLiveWaitRow);
     public IReadOnlyList<WpdV3Hold> Holds => _state?.Holds ?? [];
     public IReadOnlyList<WpdV3Row> SettingsRows => _state?.Settings.Rows ?? [];
     public string SettingsAction => _state?.Settings.Action ?? string.Empty;
@@ -1566,14 +1589,32 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _reviewAttemptsOf == (shown.RunId, VersionOf(shown)) && _reviewAttempts > 0 ? ReviewUnavailable : string.Empty;
 
     // While a capture runs the joined picture is gone; its place shows the Agent's own progress row (the same row as in the capture rows),
-    // or the screen's existing sentence for the state when the Agent gives no such row.
+    // or the screen's existing sentence for the state when the Agent gives no such row. While no capture runs and there is no picture, its place
+    // shows the Agent's row for the live view that is starting or stopped, as it is; with no such row it says nothing. Every sentence is the
+    // Agent's, read from the state that is held now; the screen makes none and counts no seconds.
     public string LivePlaceholderText =>
-        IsJoinedView && _liveImage is null &&
-        (_state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing)
-            ? CaptureRows.FirstOrDefault(row => row.Kind == "progress")?.Text ?? OverallStateText
-            : string.Empty;
+        !IsJoinedView || _liveImage is not null ? string.Empty :
+        _state?.Capture.Status switch
+        {
+            WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing =>
+                CaptureRows.FirstOrDefault(row => row.Kind == "progress")?.Text ?? OverallStateText,
+            // The Agent alone decides when it gives a wait row (it gives the starting row after a result is put away too, while the status of
+            // the capture is still ended), so the row is shown whenever no capture is in progress.
+            _ => LiveWaitRow?.Text ?? string.Empty,
+        };
 
     public bool HasLivePlaceholder => LivePlaceholderText.Length > 0;
+
+    // What the place of the picture is read out on: the kind of the Agent's wait row while one is shown, so that the seconds in its sentence
+    // changing is not read again, and the sentence itself at other times, so that a new progress sentence is read as before.
+    public string LivePlaceholderAnnounceKey
+    {
+        get
+        {
+            var text = LivePlaceholderText;
+            return text.Length > 0 && LiveWaitRow is { } row && ReferenceEquals(text, row.Text) ? row.Kind : text;
+        }
+    }
 
     public string CaptureReason
     {

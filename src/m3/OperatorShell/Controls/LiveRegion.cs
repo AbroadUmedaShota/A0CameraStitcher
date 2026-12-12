@@ -18,6 +18,7 @@ namespace A0CameraStitcher.M3.OperatorShell.Controls;
 /// 非表示の間に変わった文字は、表示された時点で 1 回だけ通知する。
 /// 同じ文字の再設定は WPF が変更通知を出さないため通知されない。同じ文言をもう一度読み上げたい場合は、
 /// 空を挟んで再設定する（#228 の仕組みを維持する）。
+/// 秒数のように文の一部だけが毎回変わる領域には <see cref="AnnounceKeyProperty"/> を付ける。付けた領域は、その値が変わった時だけ通知する。
 /// </para>
 /// </summary>
 public static class LiveRegion
@@ -35,6 +36,23 @@ public static class LiveRegion
         typeof(string),
         typeof(LiveRegion),
         new PropertyMetadata(null, OnObservedTextChanged));
+
+    /// <summary>
+    /// 通知の単位を示す文字列（省略可）。付けた TextBlock は、文字が変わっても、この値が前回の通知から変わっていない間は通知しない。
+    /// 文の一部（秒数など）だけが毎回変わる文を読み上げ直さないために使う。付けなければ、文字が変わるたびに通知する。
+    /// </summary>
+    public static readonly DependencyProperty AnnounceKeyProperty = DependencyProperty.RegisterAttached(
+        "AnnounceKey",
+        typeof(string),
+        typeof(LiveRegion),
+        new PropertyMetadata(null));
+
+    // 最後に通知の判断をした時の AnnounceKey。
+    private static readonly DependencyProperty LastKeyProperty = DependencyProperty.RegisterAttached(
+        "LastKey",
+        typeof(string),
+        typeof(LiveRegion),
+        new PropertyMetadata(null));
 
     // 非表示の間に文字が変わった（表示時に通知が必要）ことを覚える。
     private static readonly DependencyProperty PendingAnnouncementProperty = DependencyProperty.RegisterAttached(
@@ -65,6 +83,33 @@ public static class LiveRegion
     {
         ArgumentNullException.ThrowIfNull(element);
         element.SetValue(AnnounceProperty, value);
+    }
+
+    public static string? GetAnnounceKey(TextBlock element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return (string?)element.GetValue(AnnounceKeyProperty);
+    }
+
+    public static void SetAnnounceKey(TextBlock element, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        element.SetValue(AnnounceKeyProperty, value);
+    }
+
+    // AnnounceKey が付いていない（値が null の）要素は常に true。付いている要素は、前回の判断から値が変わった時だけ true。
+    // 値は毎回この時点で束縛元から読み直す（Text の束縛が先に更新され、AnnounceKey の束縛がまだ古い値のことがあるため）。
+    private static bool KeyChanged(TextBlock textBlock)
+    {
+        BindingOperations.GetBindingExpression(textBlock, AnnounceKeyProperty)?.UpdateTarget();
+        if (textBlock.GetValue(AnnounceKeyProperty) is not string key)
+        {
+            return true;
+        }
+
+        var previous = textBlock.GetValue(LastKeyProperty) as string;
+        textBlock.SetValue(LastKeyProperty, key);
+        return !string.Equals(previous, key, StringComparison.Ordinal);
     }
 
     private static void OnAnnounceChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
@@ -99,6 +144,7 @@ public static class LiveRegion
             textBlock.IsVisibleChanged -= OnIsVisibleChanged;
             BindingOperations.ClearBinding(textBlock, ObservedTextProperty);
             textBlock.ClearValue(PendingAnnouncementProperty);
+            textBlock.ClearValue(LastKeyProperty);
         }
     }
 
@@ -111,9 +157,16 @@ public static class LiveRegion
             return;
         }
 
+        // 空への変化でも判断を記録する（空を挟んで同じ種類が戻った時は、新しい通知として扱うため）。
+        var keyChanged = KeyChanged(textBlock);
         if (string.IsNullOrWhiteSpace(e.NewValue as string))
         {
             textBlock.ClearValue(PendingAnnouncementProperty);
+            return;
+        }
+
+        if (!keyChanged)
+        {
             return;
         }
 
