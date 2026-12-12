@@ -230,6 +230,35 @@
 - 値は作り物。`focusMark` は真・偽・null の 3 つを、見本のどれかが持つ。`frameNumber` が 0 なのは `focusMark` が null の時だけ
 - 答えの `cameras` は hello の順で、台数も同じ
 
+## つないだ映像の重なりの範囲（任意。#454）
+
+操作 `compositeOverlap` の見本。撮影用アプリがつないだライブの映像の上に、左右のカメラの両方が写っている帯を塗るための読み。表示中の絵について、行ごとに両方のカメラが写っている列 `[first[y], end[y])` を返す。答えの 7 項目は `frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`・`first`・`end` で、最初の 5 つは `compositeFrame` の答えと同じ意味・同じ範囲。`first` と `end` は長さが `height` で、全行で `0 ≤ first ≤ seamColumn < end ≤ width`。重なりの無い行を表す形は無い。押下は無く、要求は欄を持たない。Agent は絵を描いた時に持った物を写すだけで、答えるために計算せず、カメラへ何も送らない。`index.json` の `cases` には入れず、別の節 `compositeOverlap` に一覧と表（`limits`・`refusals`）を置く（`cases` の数と固定の表は変えない）。名は `composite-overlap` で始める（`composite-frame` の見本と混ざらない）。事例の `kind` は `accept`（読み手が受ける）・`refuse`（断り）で、読み手が拒むべき答えは節の中の `reader` に置き、`readerVerdict` は `violation`。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#454 つないだ映像の重なりの範囲」。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `composite-overlap.request.json` | 1 | 読みの頼み（`payload` は `{}`、`requestId` は `wd-8801`）。下の答えと断りは、`extra-field` を除いてこの頼みの答え |
+| `composite-overlap.response.json` | 1 | 受け入れ。`composite-frame.response.json` の絵の帯で、両端が行ごとに違う（`first` は 10〜12、`end` は 22〜24） |
+| `composite-overlap-unavailable` | 1 | 表示中のつないだ絵が無い、または表示中の絵が帯を持っていない（`CompositeFrameUnavailable`） |
+| `composite-overlap-too-large` | 1 | 絵が `compositeFrame` の上限を超えるので、帯も送らない（`CompositeFrameTooLarge`） |
+| `composite-overlap-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `composite-overlap-extra-field.request.json`・`.response.json` | 2 | 頼みに欄（`frameNumber`）を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `composite-overlap-invalid-row-count` | 1 | `first` が 15 個（`height` は 16） |
+| `composite-overlap-invalid-end-count` | 1 | `end` が 17 個 |
+| `composite-overlap-invalid-first-past-seam` | 1 | `first` が `seamColumn` を超える行がある（8 行目が 17） |
+| `composite-overlap-invalid-end-at-seam` | 1 | `end` が `seamColumn` と同じ行がある（11 行目が 16。継ぎ目が帯の中に無い） |
+| `composite-overlap-invalid-end-past-width` | 1 | `end` が `width` を超える行がある（8 行目が 33） |
+| `composite-overlap-invalid-seam-outside` | 1 | `seamColumn` が 32 で、絵の列でない |
+| `composite-overlap-invalid-frame-number-zero` | 1 | `frameNumber` が 0 |
+| `composite-overlap-invalid-extra-field` | 1 | 答えに無い欄（帯の幅 `bandWidth`）を足した |
+| `composite-overlap-invalid-end-missing` | 1 | `end` が無い |
+
+合わせて 16 本。受け入れ 1・断り 4（`unavailable`・`too-large`・`unsupported`・`extra-field`）・読み手が拒むべき形 9・頼み 2。
+
+- 値は全部作り物で、`composite-frame.response.json` の絵（`frameNumber` 12・`placementSerial` 0・32×16・継ぎ目の列 16）にそろえてある。画面はこの 4 つ（`placementSerial`・`width`・`height`・`seamColumn`）が出している絵と同じ時だけ塗るので、2 つの見本を並べると「塗る」組になる
+- 読み手が拒むべき答えは、受け入れの見本から 1 か所だけを崩した物で、どれも 1 つの決まりだけを破る
+- 実機で動かした答えや、実測の S のビルドの答えは写していない。行の数は手で作った物で、カメラの重なりを測った値ではない
+- 上限（`limits`）は `compositeFrame` と同じ: 一辺 1〜1024、`frameNumber` 1〜2,147,483,647、`placementSerial` 0〜2,147,483,647。断りとして受けるのは、共通の断りと `refusals` の 4 つだけ
+
 ## 片台の撮影（任意。#351）
 
 操作 `oneCameraCapture`・押下 `CaptureOne`・状態の結果の欄 `oneCamera` の見本。`index.json` の `cases` には入れず、別の節 `oneCamera` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `one-camera` で始める。状態の見本は `one-camera-state-` で始める（`state-` で始めると、ステージ 3 の見本の突き合わせの試験が、セッションの答えと比べてしまう）。`offered` が偽の事例は、片台の撮影を組み込んでいない Agent の答え。種別 `violation` は、読む側が断らなければならない答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。

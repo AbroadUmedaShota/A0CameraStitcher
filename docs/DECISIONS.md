@@ -3139,6 +3139,26 @@ ee77d69で確かめた（製品の層の`src/m3`の行は2026-11-19に同じ木�
 
     入れた先: `AGENTS.md`のADR-0050の項の(a)・(c)と操作の列。`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「撮影の画面の Agent の終わりと閉じ方」と、「結果の画面の間のライブ」の「撮影用アプリの側」。`docs/OPERATOR_GUIDE.md`の結果の画面・撮影できる時間・「カメラ用のプログラムが終わった時と、アプリを閉じる時」。`docs/OPERATOR_UI_SPEC.md`の「結果の片付けの確かめと、カメラ用プログラムの終わり（#451）」。ADR-0032の決める事項6の表の注記。
     - 状態: 実装済み（`450666ec`）。試験: 2026-12-11に、変えた所に当たる試験だけを1回流した。C#は `A0CameraStitcher.M3.FoundationTests.exe` が `Foundation tests: 250/250 passed.`、`A0CameraStitcher.M3.OperatorShellTests.exe` の `--wpd-result-put-away`・`--wpd-agent-restart`・`--wpd-close-when-sends-ended`・`--wpd-result-live-hold`・`--wpd-agent-lifecycle` がどれも `PASS`（`hardwareOperations=0`）。C++は `ctest -C Release -R` で1本ずつ流した14本（`wpd_camera_agent_protocol_v3_contracts`・`agent_stage3_session_contracts`・`wpd_camera_agent_source_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_session_behavior_contracts`・`wpd_camera_agent_dispatcher_contracts`・`wpd_camera_agent_fixes_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_capture_agreement_contracts`・`agent_stage4_session_contracts`・`agent_stage4_recalibration_contracts`・`agent_stage4_live_agreement_contracts`・`capture_stage_text_contracts`）がどれも `Passed`。窓を開く試験（`--wpd-capture-screen`）も同じ日に1回流して `exit=0`・`PASS`（`hardwareOperations=0`）。実機は※未検証（所有者が確かめる）。［カメラ用のプログラムを起動する］と確かめの窓の［撮り直す］は人が押す操作で、担当は実機に対して押さない（決定11の追記7と、`AGENTS.md`のADR-0050の項の操作の列）。
+21. 撮影用アプリのつないだライブの映像に、重なりの範囲を色で出す（#454、2026-12-12の所有者の指示）: 所有者の言葉（2026-12-12、原文のまま）は「画面上でどこからどこまでが重なっているのか色でわかりやすくしたいんだけどできる？（オンオフは勿論できるように）」「ライブだけでok」。見え方・やり方・新しい画面の文をまとめた計画を所有者に見せ、所有者は承認した。
+    決まった動き（撮影用アプリの2台の道）:
+    - メニュー「表示」の「重なりの範囲」でオン・オフする。初めはオフで、選びは保存しない。
+    - 出すのはつないだライブの映像だけ。カメラごとの表示・結果の画面・拡大の吹き出し・出力するJPEGには出さない。
+    - 範囲はCamera Agentが、合成が使っている行ごとの重なりから求める。画面は受け取った範囲を塗るだけで、計算しない。
+    - 合成の絵・位置・撮影・出力は変えない。カメラには何も送らない。`AGENTS.md`の決まりの文は変えない。
+    - 重なりの形は、ライブと写真の対応（S）・校正・位置から決まる。実機で見た重なりの数、塗りの画面写し、名目と実測のビルドの比べは、公開のリポジトリとIssueに書かない（securityの読みの条件、2026-12-12）。
+
+    入れた先: `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の任意の読み`compositeOverlap`の節。`docs/OPERATOR_UI_SPEC.md`のつないだ映像とメニュー「表示」の欄。`docs/OPERATOR_GUIDE.md`の表示メニューの説明。
+    - 状態と試験の記録は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の節に書く。実機は※未検証。
+22. 撮影用アプリの2台の道に、カメラごとのAFのボタンを戻す（#455、2026-12-12の所有者の指示）: 所有者の言葉（2026-12-12、原文のまま）は「AFのボタン消えてね？　あれはそれぞれでやりたいケースがあるから、残しといて良かったんだけども」「矢印の真ん中が空いてるからそこに入れてもいいよ」。16（#444）で2台の道のフォーカスの欄を出さない形にしたため、片方だけAFする入口が無くなっていた。置き方の3つの案を見せ、所有者は「真ん中に左右 2 つ」を選んだ。`AGENTS.md`に足す英語の文（ADR-0050の項の(f)）には「はい」と答えた。
+    決まった動き（撮影用アプリの2台の道）:
+    - 位置の矢印の十字の真ん中に［左AF］［右AF］を横に並べる。1回押すと、そのカメラだけ1回AFする。場所はその本体のAF枠の位置。
+    - 押してよいかの判定と文はCamera Agentが作り、WPFは押下を渡して文を出すだけ。判定は今あるAFの押下と同じ。
+    - Ctrl+F（2台ともAF）、映像のクリックでのAF枠の移動、拡大の吹き出しは変えない。
+    - ［近くへ］［遠くへ］は戻さない。
+    - 新しい画面の文: ボタン「左AF」「右AF」、マウスを置いた時の文「左のカメラ（CAM-A）だけ AF」「右のカメラ（CAM-B）だけ AF」。
+
+    入れた先: `AGENTS.md`のADR-0050の項の(f)。`docs/OPERATOR_UI_SPEC.md`・`docs/OPERATOR_GUIDE.md`・`docs/WPD_PREVIEW_FOCUS.md`・`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`。
+    - 状態と試験の記録は`docs/OPERATOR_UI_SPEC.md`の節に書く。実機は※未検証。
 
    入れた先: 変更表の`FR-LV-002`の行の追記、`AGENTS.md`のADR-0050の項の(a)と操作の列。`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の押下`DismissResult`の節と校正のライブの表、`docs/OPERATOR_GUIDE.md`と`docs/OPERATOR_UI_SPEC.md`の結果の画面。
    - 実装と組み立ては済んだ。カメラなしの試験は当たる分が緑（2026-12-11。流した試験と結果は`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`の「結果の画面の間のライブ」の状態の行）。窓を開く試験と実機の確かめは、まだしていない（※未検証）。
