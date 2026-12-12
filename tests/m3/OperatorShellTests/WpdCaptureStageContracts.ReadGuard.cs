@@ -18,6 +18,7 @@ internal static partial class WpdCaptureStageContracts
     {
         await ReadGuardUnexpectedFailureKeepsTheLoopAsync();
         await ReadGuardFiveUnexpectedFailuresSayTheAgentIsGoneAsync();
+        await ReadGuardRefusedStateReadsSayTheAgentIsGoneAsync();
         await ReadGuardFirstReadAfterRestartStartsTheLoopAsync();
         await ReadGuardShutdownDoesNotCancelARequestInFlightAsync();
         await ReadGuardResultAdjustReadsFastAsync();
@@ -168,6 +169,71 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(0, client.Calls.Count);
 
         Console.WriteLine("  wpd-read-guard five unforeseen failures in a row say the Agent cannot be reached and an answer takes it away");
+    }
+
+    // The Agent refuses a state read: the answer of a running Agent that the screen can take no state from.
+    private static WpdV3Reply<WpdV3StateResult> ReadGuardRefusedRead() => WpdV3Reply<WpdV3StateResult>.Refused(new WpdV3Refusal
+    {
+        ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure,
+        Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.AgentFailure],
+    });
+
+    // A state read that the Agent refuses counts as a failed read. Four in a row are below the limit, the fifth shows the sentence, an
+    // answer takes it away, and the count starts again from zero after that answer: four more refusals show nothing. Nothing is sent.
+    private static async Task ReadGuardRefusedStateReadsSayTheAgentIsGoneAsync()
+    {
+        using var rig = new GuardRig(pollLoop: true);
+        await rig.StartAsync();
+        var stage = rig.Stage;
+        var client = rig.Clients[0];
+        rig.CurrentState = EndedWithRun(rig.Root.FullName, "run-111-5", out _);
+        TaskCompletionSource<WpdV3Reply<WpdV3StateResult>> NewGate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fifth = NewGate();
+        var sixth = NewGate();
+        var afterTheAnswer = NewGate();
+        // The loop and this test run on the one thread of the screen, so the numbers below are set between two reads.
+        var first = client.Reads + 1;
+        var again = 0;
+        rig.OnRead = (_, read) =>
+        {
+            if (read >= first && read < first + 4)
+                return Task.FromResult(ReadGuardRefusedRead());
+            if (read == first + 4)
+                return fifth.Task;
+            if (read == first + 5)
+                return sixth.Task;
+            if (again == 0)
+                return null;
+            if (read >= again && read < again + 4)
+                return Task.FromResult(ReadGuardRefusedRead());
+            return read == again + 4 ? afterTheAnswer.Task : null;
+        };
+
+        await RestartWaitForAsync(() => client.Reads >= first + 4, "The fifth read is under way.");
+        Check.True(stage.Notice != WpdLiveStageText.AlertAgentGone, "Four refusals in a row are below the limit.");
+        Check.False(stage.IsResultPanelVisible, "No state was taken while the reads were refused.");
+
+        fifth.SetResult(ReadGuardRefusedRead());
+        await RestartWaitForAsync(() => client.Reads >= first + 5, "The sixth read is under way.");
+        Check.Equal(WpdLiveStageText.AlertAgentGone, stage.Notice);
+        Check.False(stage.IsResultPanelVisible, "No state was taken while the reads were refused.");
+        Check.False(stage.ShowAgentEnded, "An Agent that runs is not said to have ended.");
+        Check.Equal(0, client.Calls.Count);
+
+        sixth.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(rig.CurrentState));
+        await RestartWaitForAsync(() => stage.IsResultPanelVisible && stage.Notice.Length == 0, "An answer takes the sentence away.");
+
+        again = client.Reads + 1;
+        await RestartWaitForAsync(() => client.Reads >= again + 4, "Four more reads were refused and the next one is under way.");
+        Check.True(stage.Notice != WpdLiveStageText.AlertAgentGone,
+            "The count started again from zero at the answer: four refusals after it are below the limit.");
+
+        afterTheAnswer.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(rig.CurrentState));
+        await RestartWaitForAsync(() => stage.IsResultPanelVisible && stage.Notice.Length == 0, "The screen takes the state again.");
+        Check.Equal(0, client.Calls.Count);
+        Check.Equal(1, rig.Launcher.Processes.Count);
+
+        Console.WriteLine("  wpd-read-guard refused state reads count as failed reads: five in a row say the Agent cannot be reached, an answer starts the count again");
     }
 
     // The first read after the person started the Agent again fails in an unforeseen way. The start does not end there: no band says the

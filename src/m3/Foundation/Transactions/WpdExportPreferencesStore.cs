@@ -205,10 +205,15 @@ internal sealed class WpdExportPreferencesStore
             new WpdExportNamingRule(prefix.GetString()!, suffix.GetString()!, value, digitCount, next).Normalized());
     }
 
-    // A remembered folder is only used when it is an absolute path; anything else reads as "not chosen yet".
+    // A remembered folder is only used when it is an absolute path with no control character (below U+0020: a line break, a tab and the
+    // like); anything else reads as "not chosen yet". Windows allows none of these in a folder name, so no folder that exists is left out.
     private static string? AbsoluteOrNull(string? folder)
     {
         if (string.IsNullOrWhiteSpace(folder)) return null;
+        foreach (var character in folder)
+        {
+            if (character < ' ') return null;
+        }
         try
         {
             return Path.IsPathFullyQualified(folder) ? Path.GetFullPath(folder) : null;

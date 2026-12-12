@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -134,6 +135,12 @@ public enum WpdPrimaryActionKind
 public sealed record WpdLiveStageOptions
 {
     public Func<DateTimeOffset> UtcNow { get; init; } = static () => DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Time that only moves forward and does not jump when the PC's clock is set: used to measure how long something took, never to say
+    /// what time it is. Default: the system's monotonic counter. Tests substitute a counter that they move themselves.
+    /// </summary>
+    public Func<TimeSpan> Elapsed { get; init; } = static () => Stopwatch.GetElapsedTime(0);
 
     /// <summary>Waits between polls. Tests substitute a wait that does not sleep.</summary>
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }

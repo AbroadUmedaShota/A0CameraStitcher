@@ -315,7 +315,10 @@ public sealed class WpdCameraAgentClientV3 :
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>Longest wait for a StartLive or StopLive answer. StartLive opens the camera bodies. Not measured yet.</summary>
+    /// <summary>
+    /// Longest wait for a StartLive or StopLive answer, and for a DismissResult answer. StartLive opens the camera bodies, and the Agent
+    /// may start Live View before it answers a DismissResult. Not measured yet.
+    /// </summary>
     public static readonly TimeSpan DefaultPressTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>
@@ -784,7 +787,8 @@ public sealed class WpdCameraAgentClientV3 :
 
     /// <summary>
     /// The press is checked before a press ID is made. The Agent answers when it has taken the press; whether Live View started is read
-    /// from <c>state</c>. One call sends one request: nothing is sent again.
+    /// from <c>state</c>. One call sends one request: nothing is sent again. The Agent may start Live View before it answers (the start
+    /// that was kept for the result), so the press waits as long as a Live press.
     /// </summary>
     public Task<WpdV3Reply<WpdV3PressResult>> DismissResultAsync(
         WpdV3DismissResultPress press,
@@ -796,7 +800,7 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateDismissResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.DismissResult, PressId = pressId, DismissResult = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+        return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>

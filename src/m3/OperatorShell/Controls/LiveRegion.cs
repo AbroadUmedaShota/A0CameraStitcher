@@ -157,11 +157,13 @@ public static class LiveRegion
             return;
         }
 
-        // 空への変化でも判断を記録する（空を挟んで同じ種類が戻った時は、新しい通知として扱うため）。
         var keyChanged = KeyChanged(textBlock);
         if (string.IsNullOrWhiteSpace(e.NewValue as string))
         {
+            // An empty text forgets the key that was last judged, so the next text is announced even when its key is the same as before
+            // the empty text. The element keeps this promise by itself, whatever key the binding source gives while the text is empty.
             textBlock.ClearValue(PendingAnnouncementProperty);
+            textBlock.ClearValue(LastKeyProperty);
             return;
         }
 

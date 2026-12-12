@@ -4,5 +4,9 @@
          repository root, so a failure output pasted into a public Issue or log does not carry the absolute path of the
          machine that built it (issue #266). The compiler maps the key as a prefix; the value is a fixed placeholder. -->
     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <!-- The Source Link map that the SDK embeds in each PDB by default is keyed by the repository root as the building machine
+         names it, and PathMap above is a compiler option that is not applied to that map. The PDBs are shipped beside the
+         application, so the map is left out rather than relied on to be rewritten. Nothing at run time reads it. -->
+    <EnableSourceLink>false</EnableSourceLink>
   </PropertyGroup>
 </Project>

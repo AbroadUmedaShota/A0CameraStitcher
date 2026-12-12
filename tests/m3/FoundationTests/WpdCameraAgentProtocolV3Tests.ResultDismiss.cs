@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using A0CameraStitcher.M3.Foundation.Hardware;
 
@@ -272,5 +273,64 @@ static partial class WpdCameraAgentProtocolV3Tests
                 return false;
             }
         }
+    }
+
+    // The samples of the rows that say where the Live View stands (#453, the section liveRows of the index): each one is a state that the
+    // state reader accepts, and its row is where the index says. liveStarting and drawingSwap are rows of capture.rows (drawingSwap as the
+    // last one), liveStopped is the last row of the result. The section adds no case, so the counts of v3 stay.
+    public static Task LiveRowSamplesAreReadAsync()
+    {
+        using var document = JsonDocument.Parse(Read("index.json"));
+        var section = document.RootElement.GetProperty("liveRows");
+        Check.SequenceEqual(new[] { "liveStarting", "liveIdle", "drawingSwap", "liveStopped" },
+            section.GetProperty("rowKinds").EnumerateArray().Select(item => item.GetString()!));
+        Check.Equal(WpdCameraAgentProtocolV3.MaximumTextBytes, section.GetProperty("limits").GetProperty("maxTextBytes").GetInt32());
+
+        var idleSample = section.GetProperty("liveIdleSampleInCases").GetString()!;
+        Check.True(LoadCases().Any(item => item.Id == idleSample), "The liveIdle sample named by the section is one of the cases.");
+
+        var seen = new List<string>();
+        foreach (var item in section.GetProperty("cases").EnumerateArray())
+        {
+            var id = item.GetProperty("id").GetString()!;
+            var kind = item.GetProperty("rowKind").GetString()!;
+            var response = item.GetProperty("response").GetString()!;
+            Check.Equal("state", item.GetProperty("operation").GetString()!);
+            Check.Equal("accept", item.GetProperty("kind").GetString()!);
+            Check.Equal(RequestIdOf(item.GetProperty("request").GetString()!), Node(response)["requestId"]!.GetValue<string>());
+            Check.False(LoadCases().Any(other => other.Response == response), $"{id}: the sample is not one of the cases.");
+
+            var reply = WpdCameraAgentProtocolV3Codec.DeserializeStateResponse(Read(response), RequestIdOf("state.request.json"), Registered);
+            Check.True(reply.Succeeded, $"{id}: the state reader accepts the sample.");
+            var state = reply.Value!;
+            switch (kind)
+            {
+                case "liveStarting":
+                    Check.True(state.Cameras.Any(camera => camera.State == WpdCameraState.Starting), $"{id}: a camera is starting.");
+                    Check.Equal(WpdV3CaptureStatus.None, state.Capture.Status);
+                    Check.Equal(1, state.Capture.Rows.Count(row => row.Kind == kind));
+                    break;
+                case "drawingSwap":
+                    Check.True(state.Capture.Rows.Count > 0, $"{id}: the sample has capture rows.");
+                    Check.Equal(kind, state.Capture.Rows[^1].Kind);
+                    Check.Equal(1, state.Capture.Rows.Count(row => row.Kind == kind));
+                    Check.False(state.Capture.Result?.Rows.Any(row => row.Kind == "liveHeld") == true, $"{id}: the result was put away.");
+                    break;
+                case "liveStopped":
+                    Check.True(state.Capture.Result is not null, $"{id}: the sample has a result.");
+                    Check.Equal(kind, state.Capture.Result!.Rows[^1].Kind);
+                    Check.Equal(1, state.Capture.Result.Rows.Count(row => row.Kind == kind));
+                    Check.False(state.Capture.Result.Rows.Any(row => row.Kind == "liveHeld"), $"{id}: liveStopped and liveHeld do not stand together.");
+                    Check.False(state.Capture.Rows.Any(row => row.Kind == kind), $"{id}: liveStopped is not a row of capture.rows.");
+                    break;
+                default:
+                    throw new InvalidOperationException($"{id}: no sample of the row kind {kind} is expected in the section.");
+            }
+
+            seen.Add(kind);
+        }
+
+        Check.SequenceEqual(new[] { "liveStarting", "drawingSwap", "liveStopped" }, seen);
+        return Task.CompletedTask;
     }
 }

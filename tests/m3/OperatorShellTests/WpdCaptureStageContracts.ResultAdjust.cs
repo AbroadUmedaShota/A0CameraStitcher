@@ -27,6 +27,7 @@ internal static partial class WpdCaptureStageContracts
         await ResultAdjustAnAgentWithoutThePartShowsNothingAsync();
         await ResultAdjustNextCaptureStartsOverAsync();
         await ResultAdjustNothingIsWrittenWhileANewVersionIsCheckedAsync();
+        await ResultAdjustTheCheckAloneHoldsOutputAsync();
         await ResultAdjustANewVersionDuringAPressAsync();
         await ResultAdjustAnswerAheadOfTheScreenHoldsOutputAsync();
         await ResultAdjustWindowAsync();
@@ -675,6 +676,94 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-result-adjust nothing is written while a new version is checked, and the new version is written after");
     }
 
+    // The check of a new version holds the output, the export and the retake by itself. The state that named the new version is let go
+    // while the check is under way (a read that brought no state), and the Agent's answer goes with it, so nothing but the check is left to
+    // hold them: they cannot be pressed, and a press made directly writes nothing and puts nothing away. The first version is adopted
+    // beforehand, so that the export has something it could write.
+    private static async Task ResultAdjustTheCheckAloneHoldsOutputAsync()
+    {
+        var client = new AdjustFake();
+        byte[] two = [0xff, 0xd8, 7, 0xff, 0xd9];
+        // Called once, inside the check of the new version. The checks are made outside: the decoder's caller turns an exception into a
+        // picture that cannot be decoded.
+        Action? whileChecked = null;
+        var (stage, root, _, first) = AdjustStage(client, bytes =>
+        {
+            if (whileChecked is { } once && bytes.SequenceEqual(two))
+            {
+                whileChecked = null;
+                once();
+            }
+
+            return PictureOf(bytes);
+        });
+        try
+        {
+            var runId = first.Capture.Result!.RunId;
+            await stage.ApplyStateAsync(first);
+            await ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
+            Check.True(AdjustRecordsOf(root.FullName).Single(record => record.ResultId == runId).State == "Accepted",
+                "The first version is adopted before the next one comes.");
+
+            // No state and no check under way: a missing state alone holds nothing.
+            await stage.ApplyStateAsync(null);
+            Check.True(stage.IsResultPanelVisible, "The result stays on the screen when a read brings no state.");
+            Check.True(stage.OutputCommand.CanExecute(null) && stage.ExportCommand.CanExecute(null) && stage.RetakeCommand.CanExecute(null),
+                "Without a state and without a check under way, the output, the export and the retake can be pressed.");
+
+            var destination = Path.Combine(root.FullName, "operator-copy.jpg");
+            var chosen = 0;
+            stage.ChooseExportFile = () =>
+            {
+                chosen++;
+                return destination;
+            };
+            var second = AdjustRemade(root.FullName, first, 2, two);
+            Task? withoutState = null;
+            bool? outputWhileChecked = null;
+            bool? exportWhileChecked = null;
+            bool? retakeWhileChecked = null;
+            Task? directOutput = null;
+            Task? directExport = null;
+            Task? directRetake = null;
+            whileChecked = () =>
+            {
+                // The state that named the new version is gone; the check of that version is still under way.
+                withoutState = stage.ApplyStateAsync(null);
+                outputWhileChecked = stage.OutputCommand.CanExecute(null);
+                exportWhileChecked = stage.ExportCommand.CanExecute(null);
+                retakeWhileChecked = stage.RetakeCommand.CanExecute(null);
+                directOutput = AdjustPressDirectlyAsync(stage, "OutputAsync");
+                directExport = AdjustPressDirectlyAsync(stage, "ExportAsync");
+                directRetake = AdjustPressDirectlyAsync(stage, "RetakeAsync");
+            };
+            await stage.ApplyStateAsync(second);
+            Check.True(whileChecked is null && withoutState is not null && directOutput is not null && directExport is not null &&
+                directRetake is not null, "The presses were made while the new version was checked, after its state was let go.");
+            await withoutState!;
+            Check.True(outputWhileChecked == false, "The output cannot be pressed while a new version is checked, also without a state.");
+            Check.True(exportWhileChecked == false, "The export cannot be pressed while a new version is checked, also without a state.");
+            Check.True(retakeWhileChecked == false, "The retake cannot be pressed while a new version is checked, also without a state.");
+            await directOutput!;
+            await directExport!;
+            await directRetake!;
+            Check.Equal(0, chosen);
+            Check.False(File.Exists(destination), "A press made directly writes nothing.");
+            Check.True(stage.IsResultPanelVisible, "A retake made directly puts nothing away.");
+            Check.True(AdjustRecordsOf(root.FullName).Where(record => record.ResultId != runId).All(record => record.State == "Pending"),
+                "A press made directly adopts nothing of the new version.");
+            Check.Equal(0, client.Calls.Count);
+            Check.True(stage.OutputCommand.CanExecute(null), "Once the check has ended, the output can be pressed again.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-adjust the check of a new version alone holds the output, the export and the retake");
+    }
+
     // The output is pressed on the version on the screen and the Agent's next version comes while it is under way: the press writes the
     // version it was made on, and the next version is taken after it and can be written. The export by name does the same when the next
     // version comes while its file is chosen: it writes nothing, and the next version can be written after.
@@ -690,18 +779,34 @@ internal static partial class WpdCaptureStageContracts
             byte[] two = [0xff, 0xd8, 7, 0xff, 0xd9];
             var second = AdjustRemade(root.FullName, first, 2, two);
 
+            // The next version comes while the press is under way. The press tells the controls as soon as it has begun, before it waits
+            // for anything, and the state is applied from there: the version arrives inside the press however fast the files are read.
+            Task? arrived = null;
+            bool? retakeWhilePressed = null;
+            var armed = true;
+            void OnPressBegan(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+            {
+                if (!armed)
+                    return;
+                armed = false;
+                retakeWhilePressed = stage.RetakeCommand.CanExecute(null);
+                arrived = stage.ApplyStateAsync(second);
+            }
+
+            Check.True(stage.RetakeCommand.CanExecute(null), "The retake can be pressed before the output is pressed.");
+            stage.PropertyChanged += OnPressBegan;
             var output = ((AsyncRelayCommand)stage.OutputCommand).ExecuteAsync(null);
-            await stage.ApplyStateAsync(second);
+            stage.PropertyChanged -= OnPressBegan;
+            Check.True(arrived is not null && retakeWhilePressed == false, "The next version came while the output press was under way.");
+            await arrived!;
             await output;
             Check.True(AdjustRecordsOf(root.FullName).Single(record => record.ResultId == runId).State == "Accepted",
                 "The press adopted the version that was on the screen when it was made.");
-            if (ReferenceEquals(shownOne, stage.ResultImage))
-            {
-                // The new version came while the press was under way and was left for the next state read.
-                Check.False(stage.OutputCommand.CanExecute(null) || stage.ExportCommand.CanExecute(null) || stage.RetakeCommand.CanExecute(null),
-                    "Nothing that writes or puts away the result can be pressed until the screen has taken the version the Agent holds.");
-                await stage.ApplyStateAsync(second with { });
-            }
+            // The new version came while the press was under way and was left for the next state read.
+            Check.True(ReferenceEquals(shownOne, stage.ResultImage), "A version that comes while a press is under way is not taken by it.");
+            Check.False(stage.OutputCommand.CanExecute(null) || stage.ExportCommand.CanExecute(null) || stage.RetakeCommand.CanExecute(null),
+                "Nothing that writes or puts away the result can be pressed until the screen has taken the version the Agent holds.");
+            await stage.ApplyStateAsync(second with { });
 
             Check.False(ReferenceEquals(shownOne, stage.ResultImage), "The new version is taken after the press.");
             Check.True(AdjustRecordsOf(root.FullName).Single(record => record.ResultId == $"{runId}-r0002").State == "Pending",

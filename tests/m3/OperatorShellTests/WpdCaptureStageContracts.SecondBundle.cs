@@ -222,7 +222,7 @@ internal static partial class WpdCaptureStageContracts
             ctx.Client.OnFocus = alias => alias == "CAM-A" ? JoinedPressRefusal("focusNotAllowed", "refused text") : null;
             var run = FocusCmd(ctx.Stage).ExecuteAsync(null);
             FocusSentAre(ctx.Client, "The first camera was sent.", "CAM-A");
-            ctx.Clock.Now += TimeSpan.FromSeconds(1.5);
+            ctx.Clock.Pass(TimeSpan.FromSeconds(1.5));
             await ctx.Stage.ApplyStateAsync(FocusState());
             await FocusWithinAsync(run, "The run ends.");
             FocusSentAre(ctx.Client, "The second camera was not sent.", "CAM-A");
@@ -239,7 +239,7 @@ internal static partial class WpdCaptureStageContracts
         try
         {
             var run = FocusCmd(both.Stage).ExecuteAsync(null);
-            both.Clock.Now += TimeSpan.FromSeconds(0.5);
+            both.Clock.Pass(TimeSpan.FromSeconds(0.5));
             await both.Stage.ApplyStateAsync(FocusState());
             await FocusWithinAsync(run, "The run ends.");
             FocusSentAre(both.Client, "Both cameras were sent.", "CAM-A", "CAM-B");

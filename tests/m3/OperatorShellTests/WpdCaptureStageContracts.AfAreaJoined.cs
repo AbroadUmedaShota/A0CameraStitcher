@@ -801,15 +801,22 @@ internal static partial class WpdCaptureStageContracts
             await System.Windows.Threading.Dispatcher.Yield();
             Check.True(client.Moves.Count == 1 && client.Focuses == 0, "The move was sent.");
 
-            // The second and later presses of a double click send nothing: the AF at the frames is Ctrl+F.
+            // The second and later presses of a double click send nothing: the AF at the frames is Ctrl+F. The picture takes them, so that
+            // nothing above it acts on them.
             foreach (var count in new[] { 2, 3, 4 })
             {
-                picture.RaiseEvent(Press(count));
+                var later = Press(count);
+                picture.RaiseEvent(later);
                 await System.Windows.Threading.Dispatcher.Yield();
+                Check.True(later.Handled, $"Press {count} of a click on the joined picture is taken by the picture.");
+                Check.Equal(1, client.Moves.Count);
             }
 
-            picture.RaiseEvent(Press(2, MouseButton.Right));
+            // A press of another button is not the picture's to take: it is left as it came.
+            var other = Press(2, MouseButton.Right);
+            picture.RaiseEvent(other);
             await System.Windows.Threading.Dispatcher.Yield();
+            Check.False(other.Handled, "A press of another button is left as it came.");
             Check.True(client.Focuses == 0 && client.Moves.Count == 1 && client.FocusAliases.Count == 0 && client.Calls.Count == 0,
                 "The second and later presses send no AF and no move.");
 

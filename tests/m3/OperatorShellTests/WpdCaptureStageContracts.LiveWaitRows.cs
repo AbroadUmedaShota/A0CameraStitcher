@@ -22,7 +22,53 @@ internal static partial class WpdCaptureStageContracts
         await LiveWaitRowsAreSaidAfterACaptureEndedAsync();
         await LiveWaitRowsAreLeftOutOfTheCaptureRowsAsync();
         await LiveWaitRowsChangeNothingForOtherStatesAsync();
+        await LiveWaitRowsOfTheSharedSamplesAsync();
         LiveWaitRowsSources();
+    }
+
+    // The same rows read from the samples that the Agent's side also compares with its session (#453, #304; the section liveRows of the
+    // index): the screen says the starting row in the place of the picture, shows the drawingSwap row among the capture rows, and leaves the
+    // liveStopped row of a result out of both.
+    private static async Task LiveWaitRowsOfTheSharedSamplesAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        var root = Directory.CreateTempSubdirectory("a0-wpd-live-wait-rows-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.SetScreenAllowsActions(true);
+        try
+        {
+            var starting = State("state-live-starting");
+            var startingRow = starting.Capture.Rows.Single(row => row.Kind == "liveStarting");
+            await OnePollAsync(client, stage, starting);
+            Check.Equal(startingRow.Text, stage.LivePlaceholderText);
+            Check.Equal("liveStarting", stage.LivePlaceholderAnnounceKey);
+            Check.False(stage.CaptureRows.Any(row => row.Kind == "liveStarting"), "The starting row of the sample is not said twice.");
+
+            var swap = State("state-capture-drawing-swap");
+            var swapRow = swap.Capture.Rows[^1];
+            Check.Equal("drawingSwap", swapRow.Kind);
+            await OnePollAsync(client, stage, swap);
+            Check.True(stage.CaptureRows.Any(row => row.Kind == "drawingSwap" && row.Text == swapRow.Text),
+                "The drawingSwap row of the sample is shown among the capture rows.");
+            Check.False(stage.LivePlaceholderText == swapRow.Text, "The drawingSwap row is not said in the place of the picture.");
+
+            var stopped = State("state-capture-composite-live-stopped");
+            var stoppedRow = stopped.Capture.Result!.Rows[^1];
+            Check.Equal("liveStopped", stoppedRow.Kind);
+            await OnePollAsync(client, stage, stopped);
+            Check.False(stage.CaptureRows.Any(row => row.Kind == "liveStopped"), "The liveStopped row of a result is not a capture row.");
+            Check.False(stage.LivePlaceholderText == stoppedRow.Text, "The liveStopped row is not said in the place of the picture.");
+
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-live-wait-rows the shared samples of the three rows are said where the rows belong");
     }
 
     private static WpdV3Row LiveWaitRow(string kind, string text) => new() { Kind = kind, Text = text };

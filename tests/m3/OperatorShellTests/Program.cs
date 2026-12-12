@@ -952,6 +952,17 @@ catch (Exception exception)
 
 try
 {
+    HardwareOperatorSessionLeaseIsClosedByADisposeThatThrows();
+    Console.WriteLine("PASS hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing");
+}
+catch (Exception exception)
+{
+    failures.Add("hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing");
+    Console.Error.WriteLine($"FAIL hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing: {exception}");
+}
+
+try
+{
     await HardwareExportVerificationFailureStaysUnpublishedAsync();
     Console.WriteLine("PASS verified export handle blocks writes and defeats path replacement");
 }
@@ -6197,6 +6208,49 @@ static void HardwareOperatorSessionLeaseIsExclusive()
     }
 
     using var reacquired = HardwareSingleAppSessionLease.Acquire();
+}
+
+// A lease that is disposed from a thread that did not take it: the release throws once, the exception reaches the caller, and the lease is
+// closed all the same, so a second dispose does nothing. The thread that took the lease ends before the test does.
+static void HardwareOperatorSessionLeaseIsClosedByADisposeThatThrows()
+{
+    using var acquired = new ManualResetEventSlim(false);
+    using var release = new ManualResetEventSlim(false);
+    HardwareSingleAppSessionLease? lease = null;
+    Exception? ownerFailure = null;
+    var owner = new Thread(() =>
+    {
+        try
+        {
+            lease = HardwareSingleAppSessionLease.Acquire();
+            acquired.Set();
+            release.Wait(TestWaits.Ceiling);
+        }
+        catch (Exception exception)
+        {
+            ownerFailure = exception;
+            acquired.Set();
+        }
+    });
+    owner.Start();
+    try
+    {
+        Check.True(acquired.Wait(TestWaits.Ceiling),
+            $"The hardware session lease owner did not start within {TestWaits.Ceiling.TotalSeconds:0.#} s.");
+        if (ownerFailure is not null || lease is not { } taken)
+        {
+            throw new InvalidOperationException("The hardware session lease owner failed.", ownerFailure);
+        }
+
+        Check.Throws<ApplicationException>(taken.Dispose);
+        taken.Dispose();
+    }
+    finally
+    {
+        release.Set();
+        Check.True(owner.Join(TestWaits.Ceiling),
+            $"The hardware session lease owner did not exit within {TestWaits.Ceiling.TotalSeconds:0.#} s.");
+    }
 }
 
 static async Task HardwareExportVerificationFailureStaysUnpublishedAsync()

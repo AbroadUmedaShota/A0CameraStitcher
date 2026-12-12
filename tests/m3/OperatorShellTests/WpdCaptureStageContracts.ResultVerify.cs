@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation.Hardware;
@@ -18,9 +19,11 @@ internal static partial class WpdCaptureStageContracts
     private static async Task ResultVerifyAllAsync()
     {
         await ResultVerifyRetriesAfterALockedRecordAsync();
+        await ResultVerifyKeepsAnotherPressNoticeAsync();
         await ResultVerifyStopsAfterThreeAsync();
         await ResultVerifyNewVersionIsTriedThreeTimesAsync();
         await ResultVerifyDecodesOffThreadAtNativeSizeAsync();
+        await ResultVerifyStageOpensARealCompositeAsync();
         await ResultVerifyAdjustFoldStaysFoldedAsync();
         await ResultVerifyNoticeAndPlaceholderAsync();
     }
@@ -75,6 +78,53 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-result-verify a composite that could not be checked is checked again at the next state read");
+    }
+
+    // A press that the Agent refused while the composite was not checked leaves its own sentence. The check that passes at the next state
+    // read takes away only the sentence about the check: the refusal stays on the screen until the next press.
+    private static async Task ResultVerifyKeepsAnotherPressNoticeAsync()
+    {
+        var client = new AdjustFake();
+        var (stage, root, _, first) = AdjustStage(client);
+        client.Answer = AdjustAnswerFor(first.Capture.Result!);
+        FileStream? held = null;
+        try
+        {
+            held = ResultVerifyHoldLock(root);
+            await stage.ApplyStateAsync(first);
+            await OnePollAsync(client, stage, first);
+            Check.Equal(WpdCaptureStageViewModel.ReviewUnavailable, stage.Notice);
+            Check.False(stage.OutputCommand.CanExecute(null), "The composite is not checked while its record is locked.");
+
+            client.OnAdjustPress = _ => OnePressNotAllowed("seenSerialChanged", "refusal-text");
+            Check.True(stage.AdjustResetCommand.CanExecute(null), "The Agent allows the reset, so there is a press to make.");
+            await ((AsyncRelayCommand)stage.AdjustResetCommand).ExecuteAsync(null);
+            Check.Equal(1, client.AdjustPresses.Count);
+            Check.Equal("refusal-text", stage.Notice);
+
+            held.Dispose();
+            held = null;
+            await OnePollAsync(client, stage, first);
+
+            Check.True(stage.OutputCommand.CanExecute(null), "The next state read checked the composite, and the output is offered.");
+            Check.Equal("refusal-text", stage.Notice);
+            Check.True(stage.ShowNoticeInResult, "The refusal is still shown with the result.");
+
+            // The next press clears it, as a press clears any notice, and nothing about the check comes back.
+            client.OnAdjustPress = null;
+            await ((AsyncRelayCommand)stage.AdjustResetCommand).ExecuteAsync(null);
+            Check.Equal(2, client.AdjustPresses.Count);
+            Check.Equal(string.Empty, stage.Notice);
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            held?.Dispose();
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-verify a check that passes keeps the sentence another press left");
     }
 
     // Three checks in all for one version. After the third the composite is left unchecked: it is not tried at every read for good, and the
@@ -264,6 +314,54 @@ internal static partial class WpdCaptureStageContracts
             "The composite is opened at the size of the file, never smaller.");
 
         Console.WriteLine("  wpd-result-verify the composite is opened off the screen's thread, frozen, at the size of the file");
+    }
+
+    // The evidence of a capture whose composite is the given JPEG, where the checks look for it. The state declares that file's length
+    // and digest.
+    private static WpdV3StateResult ResultVerifyEvidenceWith(string root, WpdV3StateResult state, byte[] compositeJpeg)
+    {
+        var written = WriteEvidence(root, state, out _);
+        var result = written.Capture.Result!;
+        File.WriteAllBytes(
+            Path.Combine(root, "A0CameraStitcher", "operator-wpd", "pairs", result.RunId, "review", "uncalibrated-review.jpg"), compositeJpeg);
+        var images = result.Images.Select(image => image.Role == WpdV3ImageRole.Composite
+            ? image with { Bytes = compositeJpeg.Length, Sha256 = Convert.ToHexString(SHA256.HashData(compositeJpeg)) }
+            : image).ToArray();
+        return written with { Capture = written.Capture with { Result = result with { Images = images } } };
+    }
+
+    // A stage that is given no decoder opens the composite as the product does: off the screen's thread, at the size of the file. The
+    // composite is a real JPEG, checked like any other, and the output is offered once its picture is on the screen.
+    private static async Task ResultVerifyStageOpensARealCompositeAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        var root = Directory.CreateTempSubdirectory("a0-wpd-result-verify-real-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
+        stage.SetScreenAllowsActions(true);
+        stage.Confirm = _ => true;
+        try
+        {
+            var first = ResultVerifyEvidenceWith(root.FullName, State("state-capture-composite-warning"), ResultVerifyJpeg(300, 200));
+            await stage.ApplyStateAsync(first);
+
+            Check.True(stage.IsResultPanelVisible && stage.ShowOutput, "The result is on the screen and offers the output.");
+            var bitmap = stage.ResultImage as BitmapSource;
+            Check.True(bitmap is not null, "The composite is opened without a decoder of the test.");
+            Check.True(bitmap!.IsFrozen, "The picture is frozen, so that the screen's thread may use it.");
+            Check.Equal(300, bitmap.PixelWidth);
+            Check.Equal(200, bitmap.PixelHeight);
+            Check.True(stage.OutputCommand.CanExecute(null), "The composite is checked, and the output is offered.");
+            Check.Equal(string.Empty, stage.Notice);
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-verify a stage without a test decoder opens a real composite at the size of the file");
     }
 
     // The folded part of the hand adjustment is opened when the Agent's state changes to one that is not idle, and not at every read of the

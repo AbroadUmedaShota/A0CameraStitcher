@@ -7,6 +7,7 @@ using System.Windows.Shapes;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.Controls;
+using A0CameraStitcher.M3.OperatorShell.Hardware;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 // The band over the joined live picture that shows the columns both cameras cover (#454). The Agent's optional answer compositeOverlap gives, for
@@ -32,6 +33,7 @@ internal static partial class WpdCaptureStageContracts
         await OverlapBandIsPaintedOnlyOverThePictureItNamesAsync();
         await OverlapBandReasonsAreTheFixedSentencesAsync();
         await OverlapBandUnsupportedIsAskedOnceAsync();
+        await OverlapBandIsAskedAgainOfAnAgentStartedAgainAsync();
         await OverlapBandOtherRefusalsOnlyTakeTheBandAwayAsync();
         await OverlapBandChangesNothingOfAClickAsync();
         OverlapBandSources();
@@ -379,6 +381,123 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-overlap-band an Agent that does not know the operation is asked once");
+    }
+
+    // An Agent of the lifecycle that has the overlap: it answers the hello, and the read with its answer or, with none, as an Agent that
+    // does not know the operation.
+    private sealed class OverlapRestartClient : JoinedFake, IWpdCompositeOverlapClient, IWpdCameraAgentClientV3
+    {
+        public WpdV3CompositeOverlap? Overlap { get; init; }
+        public int OverlapReads { get; private set; }
+
+        public Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default)
+        {
+            OverlapReads++;
+            return Task.FromResult(Overlap is { } answer
+                ? WpdV3Reply<WpdV3CompositeOverlap>.Accepted(answer)
+                : WpdV3Reply<WpdV3CompositeOverlap>.Refused(AfUnsupported()));
+        }
+
+        public new Task<WpdV3Reply<WpdV3HelloResult>> HelloAsync(CancellationToken cancellationToken = default)
+        {
+            AcceptHello();
+            return Task.FromResult(WpdV3Reply<WpdV3HelloResult>.Accepted(AcceptedHello!));
+        }
+    }
+
+    // That an Agent does not know the operation is remembered for that Agent only. An Agent that a person starts again is asked once more:
+    // one that does not know it either is asked that once and no more, and one that answers gets its band painted. The stage runs on the
+    // real lifecycle with a fake process, as the tests of the Agent that ended do, so the start is the lifecycle's own.
+    private static async Task OverlapBandIsAskedAgainOfAnAgentStartedAgainAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-overlap-band-restart-");
+        var appFolder = Directory.CreateTempSubdirectory("a0-wpd-overlap-band-restart-app-");
+        var agentPath = System.IO.Path.Combine(appFolder.FullName, "agent.exe");
+        File.WriteAllBytes(agentPath, [0x4d, 0x5a]);
+        var ready = State("state-live-ready");
+        var launcher = new RestartLauncher();
+        var clients = new List<OverlapRestartClient>();
+        // The first two Agents do not know the operation; the third answers the read.
+        var host = new WpdCameraAgentLifecycleV3(appFolder.FullName, agentPath, launcher,
+            () => new WpdParentIdentity(4321, 133_000_000_000_000_000), WpdCameraAgentLaunch.NewPipeName,
+            (_, _) => new UnusedTransport(), _ =>
+            {
+                var client = new OverlapRestartClient { Overlap = clients.Count < 2 ? null : OverlapOf(ready) };
+                client.StateReplyOverride = () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(ready));
+                clients.Add(client);
+                return client;
+            }, (_, _) => Task.CompletedTask, new WpdAgentLifecycleOptions { StartupAttempts = 2 });
+        var stage = new WpdCaptureStageViewModel(host, root.FullName, new WpdLiveStageOptions { RunPollLoop = false, FrameDecoder = PictureOf });
+        stage.SetScreenAllowsActions(true);
+        var frame = new WpdV3CompositeFrameResult
+        {
+            FrameNumber = ready.Composite.FrameNumber,
+            PlacementSerial = ready.Placement.Serial,
+            Width = JoinedWidth,
+            Height = JoinedHeight,
+            SeamColumn = 100,
+            Jpeg = AfJpeg(JoinedWidth, JoinedHeight),
+        };
+
+        // The picture comes, and the state is read three times.
+        async Task PictureAndThreeReadsAsync()
+        {
+            await stage.ApplyStateAsync(ready, frame);
+            for (var round = 0; round < 3; round++)
+                await stage.PollOnceAsync();
+        }
+
+        // The Agent's process ends, the stage reads that, and a person presses the button that starts it again.
+        async Task StartAgainAsync()
+        {
+            launcher.Processes[^1].Exit(1);
+            await stage.PollOnceAsync();
+            Check.True(stage.RestartAgentCommand.CanExecute(null), "The button that starts the Agent again is offered.");
+            await ((AsyncRelayCommand)stage.RestartAgentCommand).ExecuteAsync(null);
+        }
+
+        try
+        {
+            await stage.InitializeAsync(CancellationToken.None);
+            Check.Equal(1, clients.Count);
+            stage.IsOverlapBandSelected = true;
+            await PictureAndThreeReadsAsync();
+            Check.Equal(1, clients[0].OverlapReads);
+            Check.Equal(OverlapBandUnsupportedReason, stage.OverlapBandDisabledReason);
+
+            // The second Agent has no picture on the screen yet, so nothing is asked; what the first one said is not said about it.
+            await StartAgainAsync();
+            Check.Equal(2, clients.Count);
+            Check.True(stage.IsOverlapBandSelected, "The item stays chosen through the start.");
+            Check.Equal(0, clients[1].OverlapReads);
+            Check.Equal(OverlapBandWaitingReason, stage.OverlapBandDisabledReason);
+
+            // With a picture it is asked: once, as it does not know the operation either.
+            await PictureAndThreeReadsAsync();
+            Check.Equal(1, clients[1].OverlapReads);
+            Check.Equal(OverlapBandUnsupportedReason, stage.OverlapBandDisabledReason);
+            Check.False(stage.IsOverlapBandVisible, "Nothing is painted for an Agent that does not know the operation.");
+
+            // The third Agent answers: it is asked again, and its band is painted.
+            await StartAgainAsync();
+            Check.Equal(3, clients.Count);
+            Check.Equal(0, clients[2].OverlapReads);
+            await PictureAndThreeReadsAsync();
+            Check.Equal(3, clients[2].OverlapReads);
+            Check.True(stage.CanShowOverlapBand && stage.IsOverlapBandVisible, "The band of the Agent that answers is painted.");
+
+            Check.True(clients[0].OverlapReads == 1 && clients[1].OverlapReads == 1, "An Agent that ended is not asked again.");
+            Check.True(clients.All(client => client.Calls.Count == 0 && client.Moves.Count == 0 && client.Focuses == 0 && client.AfPresses.Count == 0),
+                "Nothing but reads was sent to any Agent.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+            appFolder.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-overlap-band an Agent that is started again is asked once more about the overlap");
     }
 
     // Every other refusal only takes the band away: the item stays available, the Agent is asked at the next state read, and the screen does

@@ -103,7 +103,13 @@ internal static partial class WpdCaptureStageContracts
             image.Freeze();
             return image;
         });
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -374,7 +380,13 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-recording-destination-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName);
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -491,7 +503,13 @@ internal static partial class WpdCaptureStageContracts
             image.Freeze();
             return image;
         });
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -561,10 +579,13 @@ internal static partial class WpdCaptureStageContracts
             client.StateReplyOverride = () => laterState.Task;
             var before = client.Calls.Count;
             var poll = stage.PollOnceAsync();
-            button.Command.Execute(null);
-            button.Command.Execute(null);
+            // The two presses are held, so that the press that waited for the read has ended before the reason is read.
+            var firstPress = ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            var secondPress = ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
             laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(refused));
             await poll;
+            await firstPress;
+            await secondPress;
             // Drained below every pending dispatcher step before judging, as for the focus press above.
             await window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             client.StateReplyOverride = null;

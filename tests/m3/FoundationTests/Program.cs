@@ -215,6 +215,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 DismissResult press answers are read against the press that was sent (#449)", WpdCameraAgentProtocolV3Tests.DismissResultAnswersAreReadAgainstThePressThatWasSentAsync),
     ("WPD dual v3 put-away sources hold no sentence of the refusal table (#449)", WpdCameraAgentProtocolV3Tests.TheResultDismissSourcesHoldNoSentenceAsync),
     ("WPD dual v3 DismissResult samples are read and their press requests written byte for byte (#449)", WpdCameraAgentProtocolV3Tests.ResultDismissSamplesAreReadAndWrittenAsync),
+    ("WPD dual v3 samples of the live rows are read and carry their row where the index says (#453, #304)", WpdCameraAgentProtocolV3Tests.LiveRowSamplesAreReadAsync),
     ("WPD dual v3 client presses the put-away once with a press ID of its own (#449)", WpdCameraAgentClientV3Tests.ResultDismissIsPressedOnceWithAPressIdOfItsOwnAsync),
     ("WPD dual v3 readSendsEnded names are the names of the agreement (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedNamesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 readSendsEnded request has an empty payload (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedRequestHasAnEmptyPayloadAsync),

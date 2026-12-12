@@ -496,7 +496,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // sent). The first camera is sent at once. The next one is sent only after the first state read that follows the first press, only when
     // that read comes within FocusSecondWindow, and only when its conditions still hold then; otherwise it is dropped, not kept for later and
     // not sent again. A press of any other kind, a closed window or a lost trust ends the wait. No timer is involved: the wait ends with the
-    // state read, which is what the screen reads at every poll.
+    // state read, which is what the screen reads at every poll. The window is measured on the clock that only moves forward (the options'
+    // Elapsed), so setting the PC's clock neither stretches nor shortens it.
 
     internal static readonly TimeSpan FocusSecondWindow = TimeSpan.FromSeconds(1);
     internal const string FocusGuideText = "Ctrl+F: 枠（□）の位置で 2 台とも AF";
@@ -521,7 +522,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (!CanFocusAtFrames)
             return;
         var targets = FocusTargets();
-        var run = new FocusAtFramesRun(_options.UtcNow);
+        var run = new FocusAtFramesRun(_options.Elapsed);
         _focusRun = run;
         try
         {
@@ -589,20 +590,20 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     // What one Ctrl+F holds between its presses. The wait for the next camera is opened by the answer to a press and ends with the first
     // state that is applied after it: true when that state came within the window and nothing has ended the run since.
-    private sealed class FocusAtFramesRun(Func<DateTimeOffset> now)
+    private sealed class FocusAtFramesRun(Func<TimeSpan> elapsed)
     {
         private TaskCompletionSource<bool>? _next;
-        private DateTimeOffset _offeredAt;
+        private TimeSpan _offeredAt;
 
         public bool Cancelled { get; private set; }
 
         public void Offer()
         {
-            _offeredAt = now();
+            _offeredAt = elapsed();
             _next = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        public bool WithinWindow() => now() - _offeredAt <= FocusSecondWindow;
+        public bool WithinWindow() => elapsed() - _offeredAt <= FocusSecondWindow;
 
         public Task<bool> NextStateAsync() => _next?.Task ?? Task.FromResult(false);
 
@@ -1362,10 +1363,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
         WpdPairReview? review = null;
         ImageSource? image = null;
-        _takingVersion = true;
-        NotifyControls();
         try
         {
+            // Raised inside the try, so that whatever stops the check (the redraw of the controls included) lets the mark go again.
+            _takingVersion = true;
+            NotifyControls();
             review = await _reviews.OpenAsync(ended, _lifetime.Token).ConfigureAwait(true);
             image = await DecodeResultAsync(review.CompositeJpeg).ConfigureAwait(true);
         }
@@ -1378,8 +1380,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _takingVersion = false;
         }
 
-        // A press that began while the version was checked (an output, an export, a press sent to the Agent) keeps the version it was made
-        // on. Nothing of the new version is taken now and it is not marked as refused, so the state read after the press takes it.
+        // A press that began while the version was checked keeps the version it was made on. Only a press sent to the Agent can begin then:
+        // the output, the export and the retake cannot be pressed while a version is checked (ShownVersionBehind). Nothing of the new
+        // version is taken now and it is not marked as refused, so the state read after the press takes it.
         if (_busy)
             return;
         if (_closed || _result is not { } shown || shown.RunId != ended.RunId)
@@ -1696,25 +1699,30 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // Agent's, read from the state that is held now; the screen makes none and counts no seconds.
     public string LivePlaceholderText =>
         !IsJoinedView || _liveImage is not null ? string.Empty :
-        _state?.Capture.Status switch
-        {
-            WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing =>
-                CaptureRows.FirstOrDefault(row => row.Kind == "progress")?.Text ?? OverallStateText,
+        PlaceholderShowsCaptureProgress
+            ? CaptureRows.FirstOrDefault(row => row.Kind == "progress")?.Text ?? OverallStateText
             // The Agent alone decides when it gives a wait row (it gives the starting row after a result is put away too, while the status of
             // the capture is still ended), so the row is shown whenever no capture is in progress.
-            _ => LiveWaitRow?.Text ?? string.Empty,
-        };
+            : LiveWaitRow?.Text ?? string.Empty;
+
+    // The one place that says which of the two the place of the picture shows: the progress of a capture that the Agent says is in progress,
+    // or the Agent's wait row. The sentence and the key it is read out on both ask here, so they cannot disagree.
+    private bool PlaceholderShowsCaptureProgress =>
+        _state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing;
 
     public bool HasLivePlaceholder => LivePlaceholderText.Length > 0;
 
     // What the place of the picture is read out on: the kind of the Agent's wait row while one is shown, so that the seconds in its sentence
-    // changing is not read again, and the sentence itself at other times, so that a new progress sentence is read as before.
+    // changing is not read again, and the sentence itself at other times, so that a new progress sentence is read as before. Which one it is
+    // comes from the state, as the sentence does, not from comparing the sentence with the row's.
     public string LivePlaceholderAnnounceKey
     {
         get
         {
             var text = LivePlaceholderText;
-            return text.Length > 0 && LiveWaitRow is { } row && ReferenceEquals(text, row.Text) ? row.Kind : text;
+            if (text.Length == 0)
+                return string.Empty;
+            return !PlaceholderShowsCaptureProgress && LiveWaitRow is { } row ? row.Kind : text;
         }
     }
 
@@ -1960,6 +1968,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
             var reply = await client.GetStateAsync(requests).ConfigureAwait(true);
             var state = reply.Value;
+            // Only the state read counts as a failed read when it is refused: the optional reads below are refused by an Agent
+            // that has no such operation, and say nothing about whether the state can be read.
+            var stateRefused = state is null && reply.Refusal is not null;
             if (state is not null && TrustedStage && CurrentAgentIsRunning() && !_closing)
                 _lastConfirmedCapture = state.Capture;
             else if (reply.Refusal is { } refusal)
@@ -2041,6 +2052,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 _lastStateCommunicationIssue = "agent unavailable";
                 ObserveAgentEnd();
                 state = null;
+                stateRefused = false;
             }
             checkpoint = "apply state";
             await ApplyStateAsync(state, frame).ConfigureAwait(true);
@@ -2055,6 +2067,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 if (_notice == WpdLiveStageText.AlertAgentGone)
                 {
                     _notice = string.Empty;
+                    NotifyControls();
+                }
+            }
+            else if (stateRefused && !_trustLost)
+            {
+                // A state read that a running Agent refuses is a failed read, as one that could not be completed is: without the count
+                // the screen stays without a picture and without a sentence for as long as the refusals go on.
+                _failedReads++;
+                if (_failedReads >= _options.MaxConsecutiveFailures)
+                {
+                    _notice = WpdLiveStageText.AlertAgentGone;
                     NotifyControls();
                 }
             }
@@ -2416,8 +2439,6 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _lastConfirmedCapture = _state.Capture;
         if (_state is null || !ReferenceEquals(_state, _sentAgainst))
             _sentAgainst = null;
-        // The first state applied after a press of Ctrl+F is the one that its next camera waits for.
-        _focusRun?.StateApplied(_state is not null);
 
         if (_state is null)
         {
@@ -2461,6 +2482,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 _state = null;
             }
         }
+
+        // The first state applied after a press of Ctrl+F is the one that its next camera waits for. It is told here, after the joined picture
+        // was checked, so that a state let go with a picture that was not trusted ends the wait as no state does; and before anything is
+        // awaited below (the check of a result, a new version), so that the next camera does not lose its window to that work.
+        _focusRun?.StateApplied(_state is not null);
 
         if (_state?.Capture.Status is null or WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing)
             _waitingForCapture = false;
@@ -2570,7 +2596,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _verifiedReview = image is null ? null : review;
             _exportedToFolder = false;
             _exportedByDialog = false;
-            if (_verifiedReview is not null)
+            // Only the sentence about the check itself is taken away by a check that passed. A sentence that another press left while the
+            // composite was unchecked (a refusal, a save that stopped) is not about the check and stays until the next press.
+            if (_verifiedReview is not null && _notice == ReviewUnavailable)
                 _notice = string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)

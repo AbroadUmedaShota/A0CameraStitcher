@@ -563,9 +563,16 @@ public partial class MainWindow : Window
     // Agent finds each camera's place and decides what applies.
     private void OnWpdJoinedPictureMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
     {
-        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+        if (eventArgs.ChangedButton != MouseButton.Left ||
             sender is not FrameworkElement picture || _viewModel.WpdCaptureStage is not { } stage)
         {
+            return;
+        }
+
+        // The second and later presses of a double click are taken here and send nothing, so that nothing above the picture acts on them.
+        if (eventArgs.ClickCount != 1)
+        {
+            eventArgs.Handled = true;
             return;
         }
 

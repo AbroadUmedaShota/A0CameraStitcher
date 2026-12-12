@@ -155,10 +155,14 @@ internal static partial class WpdCaptureStageContracts
     private static async Task WindowFillSetHostSizeAsync(MainWindow window, double width, double height)
     {
         var host = (Grid)window.FindName("CanvasHost");
+        var askedWidth = 0d;
+        var askedHeight = 0d;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            window.Width = width + (window.ActualWidth - host.ActualWidth);
-            window.Height = height + (window.ActualHeight - host.ActualHeight);
+            askedWidth = width + (window.ActualWidth - host.ActualWidth);
+            askedHeight = height + (window.ActualHeight - host.ActualHeight);
+            window.Width = askedWidth;
+            window.Height = askedHeight;
             await System.Windows.Threading.Dispatcher.Yield();
             window.UpdateLayout();
             window.UpdateLayout();
@@ -166,7 +170,13 @@ internal static partial class WpdCaptureStageContracts
                 return;
         }
 
-        throw new WindowRoomUnavailableException($"The window could not be given {width}x{height} of room; it has {host.ActualWidth}x{host.ActualHeight}.");
+        // Only a window that did not take the size it was asked for (a screen that is too small) is a test that could not be run. A window
+        // that took its size while the room under its frame did not is a fault of the layout, and fails as any other check does.
+        var sizes = $"the window was asked for {askedWidth}x{askedHeight} and is {window.ActualWidth}x{window.ActualHeight}, " +
+            $"and the room is {host.ActualWidth}x{host.ActualHeight}";
+        if (Math.Abs(window.ActualWidth - askedWidth) >= 0.01 || Math.Abs(window.ActualHeight - askedHeight) >= 0.01)
+            throw new WindowRoomUnavailableException($"The window could not be given {width}x{height} of room: {sizes}.");
+        Check.True(false, $"The window took its size, and the room under its frame is not {width}x{height}: {sizes}.");
     }
 
     // The canvas is the size the function gives for the room, and, scaled into the host, it fills the host: no band on any side.

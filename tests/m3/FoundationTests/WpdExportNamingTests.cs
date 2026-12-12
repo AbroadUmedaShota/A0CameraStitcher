@@ -324,6 +324,10 @@ static class WpdExportNamingTests
         // Values are brought into range when they are saved, and a folder that is not absolute is not kept.
         Check.True(store.Save(new WpdExportPreferences(@"relative\folder", new("", "", WpdExportNameCore.Sequence, 99, 0))), "Out-of-range values are normalized.");
         Check.Equal(new WpdExportPreferences(null, new("", "", WpdExportNameCore.Sequence, 6, 1)), store.Load());
+
+        // A folder with a control character is not kept either: it is written as "not chosen", and the rule beside it is kept.
+        Check.True(store.Save(new WpdExportPreferences(chosen + "\nx", new("P_", "", WpdExportNameCore.Date, 4, 3))), "The rule is still saved.");
+        Check.Equal(new WpdExportPreferences(null, new("P_", "", WpdExportNameCore.Date, 4, 3)), store.Load());
         return Task.CompletedTask;
     }
 
@@ -378,6 +382,21 @@ static class WpdExportNamingTests
         Check.Equal<string?>(null, store.Load().Folder);
         File.WriteAllText(path, Json(null));
         Check.Equal<string?>(null, store.Load().Folder);
+
+        // A folder with a control character (a line break, a tab, anything below U+0020) becomes "not chosen" as well, and the rest of the
+        // file is kept. The character is written the way JSON carries it, escaped; the path is absolute apart from it.
+        const string Mark = "@@CONTROL@@";
+        foreach (var escaped in new[] { "\\n", "\\r", "\\t", "\\u0000", "\\u0001", "\\u001f" })
+        {
+            File.WriteAllText(path, Json(Path.Combine(directory.Path, "line" + Mark + "break")).Replace(Mark, escaped, StringComparison.Ordinal));
+            Check.True(store.Load() == new WpdExportPreferences(null, new("A_", "_s", WpdExportNameCore.Date, 4, 12)),
+                "A folder with a control character reads as not chosen, and the rule is kept: " + escaped);
+        }
+
+        // A character that Windows allows in a folder name is kept, a direction mark among them.
+        var marked = Path.Combine(directory.Path, "right‮left");
+        File.WriteAllText(path, Json(marked));
+        Check.Equal<string?>(marked, store.Load().Folder);
 
         // A folder that does not exist is still returned: whether it exists is checked when it is used.
         var gone = Path.Combine(directory.Path, "gone");

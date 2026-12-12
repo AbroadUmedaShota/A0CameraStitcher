@@ -699,7 +699,13 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-calibration-window-");
         var client = new CalibratingFake();
         var stage = new WpdCaptureStageViewModel(client, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -803,7 +809,13 @@ internal static partial class WpdCaptureStageContracts
         root = Directory.CreateTempSubdirectory("a0-wpd-calibration-window-");
         var plain = new FakeClient();
         stage = new WpdCaptureStageViewModel(plain, root.FullName, options: new WpdLiveStageOptions { RunPollLoop = false });
-        window = new MainWindow(root.FullName, stage);
+        window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
