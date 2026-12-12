@@ -7,7 +7,10 @@
 //  - a pixel outside the picture, and a JPEG that is not the size the picture was drawn from, are told apart;
 //  - the way back: a rectangle of the JPEG around a forward point comes back to a rectangle of the picture that holds the pixel, within one pixel
 //    of its middle, in both mounts; a rectangle outside the JPEG or a middle that no pixel shows gives nothing;
-//  - LiveReducedDivisor is the divisor that ReduceLiveFrame reduces by (the same frame sizes).
+//  - LiveReducedDivisor is the divisor that ReduceLiveFrame reduces by (the same frame sizes);
+//  - the overlap rows of a plan (#454): the run of each row equals a brute-force search over both tables and MappedFixedSeamBand's own result;
+//    B moved by some columns moves B's edge by as many and leaves A's edge, a turn of B tilts B's edge; a plan with no picture, a seam that no
+//    run holds, a row without both sources, tables that throw or give no number have no rows, and never throw.
 // Camera free and window free; no file is read or written.
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/live_composite_point.hpp"
@@ -188,6 +191,208 @@ void DivisorTests(){
         CHECK(std::max(reduced.width,reduced.height)<=px::kLiveFrameReducedDimension);
     }
 }
+
+// ---- The overlap of the two sources, row by row (#454) ----
+// A plan-like made-up pair of tables on the picture above (300 x 100, reduced frames 640 x 400). A is x*3 (covered while the position is inside
+// the 640 x 400 frame: the columns up to 213). B is the picture shifted by `shift` columns and turned by `tilt` columns for each row about row 50,
+// (x-100+shift-tilt*(y-50))*3, so B covers the columns from 100-shift+tilt*(y-50). The left edge of the overlap is the edge of B, the right edge
+// the edge of A. The brute force below asks the two tables for every column, so it does not share the scan of the search.
+struct OverlapTables{double shift{},tilt{};};
+
+std::shared_ptr<const m2::MappedFixedSeamInput> MakeOverlapInput(const OverlapTables& tables){
+    auto mapped=std::make_shared<m2::MappedFixedSeamInput>();
+    mapped->width=kOutW;mapped->height=kOutH;
+    mapped->camera_a=[](render::Point p,render::Point& out){out={p.x*3.0,p.y*4.0};return true;};
+    mapped->camera_b=[tables](render::Point p,render::Point& out){
+        out={(p.x-100.0+tables.shift-tables.tilt*(p.y-50.0))*3.0,p.y*4.0};return true;
+    };
+    return mapped;
+}
+
+px::FixedPreviewPlan MakeOverlapPlan(std::shared_ptr<const m2::MappedFixedSeamInput> mapped){
+    px::FixedPreviewPlan plan;
+    plan.view_width=kViewW;plan.view_height=kViewH;
+    plan.output_width=kOutW;plan.output_height=kOutH;
+    plan.view.seam_column=kSeam;
+    plan.mapped=std::move(mapped);
+    return plan;
+}
+
+bool CoveredBy(const render::OutputToCamera& table,unsigned x,unsigned y,unsigned width,unsigned height){
+    render::Point raw{};
+    return table({double(x),double(y)},raw) && raw.x>=0.0 && raw.y>=0.0 && raw.x<double(width) && raw.y<double(height);
+}
+
+// Every column of every row is asked of both tables. Returns false when a row is not one run.
+bool BruteForceBand(const m2::MappedFixedSeamInput& input,unsigned view_w,unsigned view_h,std::vector<m2::MappedOverlapRow>& rows){
+    rows.assign(input.height,{});
+    for(std::uint32_t y=0;y<input.height;++y){
+        bool any=false;std::uint32_t first=0,end=0;
+        for(std::uint32_t x=0;x<input.width;++x){
+            if(!CoveredBy(input.camera_a,x,y,view_w,view_h) || !CoveredBy(input.camera_b,x,y,view_w,view_h))continue;
+            if(!any){any=true;first=x;end=x+1;}
+            else if(x==end)end=x+1;
+            else return false;
+        }
+        if(!any)return false;
+        rows[y]={first,end};
+    }
+    return true;
+}
+
+void OverlapRangeTests(){
+    // The range of every row is what the brute force finds, for tables that are straight, shifted and turned (the scan of the search steps by
+    // eight columns, so the edges are at every remainder over the rows of the turned pair).
+    const OverlapTables cases[]{{0.0,0.0},{4.0,0.0},{-4.0,0.0},{2.0,0.04},{-3.0,0.07},{0.0,-0.05},{11.0,0.0}};
+    for(const auto& tables:cases){
+        const auto input=MakeOverlapInput(tables);
+        std::vector<m2::MappedOverlapRow> expected;
+        CHECK(BruteForceBand(*input,kViewW,kViewH,expected));
+        const auto rows=px::LiveCompositeOverlapOf(MakeOverlapPlan(input));
+        CHECK(rows!=nullptr);
+        if(!rows)continue;
+        CHECK(rows->size()==kOutH);
+        bool same=rows->size()==expected.size();
+        for(std::size_t y=0;same && y<expected.size();++y)same=(*rows)[y].first==expected[y].first && (*rows)[y].end==expected[y].end;
+        CHECK(same);
+        // The two edges: both sources show the columns inside, and one of them does not show the column next to either edge.
+        for(std::uint32_t y=0;y<kOutH;y+=11){
+            const auto row=(*rows)[y];
+            CHECK(row.first<=kSeam && kSeam<row.end && row.end<=kOutW);
+            for(const std::uint32_t x:{row.first,row.end-1}){
+                CHECK(CoveredBy(input->camera_a,x,y,kViewW,kViewH) && CoveredBy(input->camera_b,x,y,kViewW,kViewH));
+            }
+            if(row.first>0)CHECK(!(CoveredBy(input->camera_a,row.first-1,y,kViewW,kViewH) && CoveredBy(input->camera_b,row.first-1,y,kViewW,kViewH)));
+            if(row.end<kOutW)CHECK(!(CoveredBy(input->camera_a,row.end,y,kViewW,kViewH) && CoveredBy(input->camera_b,row.end,y,kViewW,kViewH)));
+        }
+    }
+    // It is the search that the renderer makes, on frames of the size that the tables point into: the same rows as MappedFixedSeamBand.
+    {
+        const auto input=MakeOverlapInput({2.0,0.04});
+        render::BgrImage blank{kViewW,kViewH,{}};
+        blank.bgr.assign(static_cast<std::size_t>(kViewW)*kViewH*3,0);
+        const auto direct=m2::MappedFixedSeamBand(blank,blank,*input);
+        const auto rows=px::LiveCompositeOverlapOf(MakeOverlapPlan(input));
+        CHECK(rows!=nullptr && rows->size()==direct.size());
+        bool same=rows!=nullptr && rows->size()==direct.size();
+        for(std::size_t y=0;same && y<direct.size();++y)same=(*rows)[y].first==direct[y].first && (*rows)[y].end==direct[y].end;
+        CHECK(same);
+    }
+    // The size of the reduced frame is the size that the tables point into: a narrower frame ends A's run sooner (the position 3x must be
+    // inside it), and a frame that is not as high ends every row (no row is then covered, so there is nothing).
+    {
+        auto plan=MakeOverlapPlan(MakeOverlapInput({0.0,0.0}));
+        plan.view_width=600;
+        const auto rows=px::LiveCompositeOverlapOf(plan);
+        CHECK(rows!=nullptr && rows->front().first==100 && rows->front().end==200);
+        auto low=MakeOverlapPlan(MakeOverlapInput({0.0,0.0}));
+        low.view_height=100;
+        CHECK(px::LiveCompositeOverlapOf(low)==nullptr);
+    }
+}
+
+void OverlapMovesWithTheTablesTests(){
+    const auto straight=px::LiveCompositeOverlapOf(MakeOverlapPlan(MakeOverlapInput({0.0,0.0})));
+    CHECK(straight!=nullptr);
+    if(!straight)return;
+    // The straight pair: the same run on every row, B's edge at 100 and A's at 214.
+    for(const auto& row:*straight){CHECK(row.first==100 && row.end==214);}
+    // B moved by 4 columns: B's edge moves by the same amount in every row, A's edge does not move.
+    const auto shifted=px::LiveCompositeOverlapOf(MakeOverlapPlan(MakeOverlapInput({4.0,0.0})));
+    CHECK(shifted!=nullptr);
+    if(shifted){
+        for(std::size_t y=0;y<shifted->size();++y){
+            CHECK((*shifted)[y].first+4==(*straight)[y].first);
+            CHECK((*shifted)[y].end==(*straight)[y].end);
+        }
+    }
+    const auto other_way=px::LiveCompositeOverlapOf(MakeOverlapPlan(MakeOverlapInput({-6.0,0.0})));
+    CHECK(other_way!=nullptr);
+    if(other_way){
+        for(std::size_t y=0;y<other_way->size();++y){
+            CHECK((*other_way)[y].first==(*straight)[y].first+6);
+            CHECK((*other_way)[y].end==(*straight)[y].end);
+        }
+    }
+    // B turned: B's edge tilts, from row to row, by the tilt; A's edge stays straight.
+    const auto turned=px::LiveCompositeOverlapOf(MakeOverlapPlan(MakeOverlapInput({0.0,0.05})));
+    CHECK(turned!=nullptr);
+    if(turned){
+        bool non_decreasing=true;
+        for(std::size_t y=1;y<turned->size();++y)non_decreasing=non_decreasing && (*turned)[y].first>=(*turned)[y-1].first;
+        CHECK(non_decreasing);
+        CHECK(turned->back().first>turned->front().first+3);
+        for(std::size_t y=0;y<turned->size();++y)CHECK((*turned)[y].end==(*straight)[y].end);
+        // Turned the other way, the edge tilts the other way.
+        const auto back=px::LiveCompositeOverlapOf(MakeOverlapPlan(MakeOverlapInput({0.0,-0.05})));
+        CHECK(back!=nullptr && back->back().first+3<back->front().first);
+    }
+}
+
+void OverlapSharedAndRefusedTests(){
+    // A plan is never changed, and the same plan gives the same rows each time it is asked.
+    const auto plan=MakeOverlapPlan(MakeOverlapInput({2.0,0.04}));
+    const auto first=px::LiveCompositeOverlapOf(plan);
+    const auto second=px::LiveCompositeOverlapOf(plan);
+    CHECK(first!=nullptr && second!=nullptr);
+    if(first && second){
+        bool same=first->size()==second->size();
+        for(std::size_t y=0;same && y<first->size();++y)same=(*first)[y].first==(*second)[y].first && (*first)[y].end==(*second)[y].end;
+        CHECK(same);
+    }
+    // A plan that draws no picture, or has no tables, or whose tables are not the size of its picture, has no rows.
+    {
+        auto skipped=plan;skipped.skip=m2::FixedCompositeSkip::size_differs;
+        CHECK(px::LiveCompositeOverlapOf(skipped)==nullptr);
+        auto none=plan;none.mapped=nullptr;
+        CHECK(px::LiveCompositeOverlapOf(none)==nullptr);
+        CHECK(px::LiveCompositeOverlapOf(px::FixedPreviewPlan{})==nullptr);
+        auto wider=plan;wider.output_width=kOutW+1;
+        CHECK(px::LiveCompositeOverlapOf(wider)==nullptr);
+        auto taller=plan;taller.output_height=kOutH+1;
+        CHECK(px::LiveCompositeOverlapOf(taller)==nullptr);
+        auto no_frame=plan;no_frame.view_width=0;
+        CHECK(px::LiveCompositeOverlapOf(no_frame)==nullptr);
+        auto outside=plan;outside.view.seam_column=kOutW;
+        CHECK(px::LiveCompositeOverlapOf(outside)==nullptr);
+    }
+    // A seam that is not inside the run of a row is not a band that a screen can paint: no rows, and no exception.
+    {
+        auto left=plan;left.view.seam_column=90;           // B starts at about 100: the seam is left of the run
+        CHECK(px::LiveCompositeOverlapOf(left)==nullptr);
+        auto right=plan;right.view.seam_column=230;        // A ends at 213: the seam is right of the run
+        CHECK(px::LiveCompositeOverlapOf(right)==nullptr);
+        // The seam may sit on the last column of every run (A's edge is straight at 214) and not one column further.
+        auto last=plan;last.view.seam_column=213;
+        CHECK(px::LiveCompositeOverlapOf(last)!=nullptr);
+        auto past=plan;past.view.seam_column=214;
+        CHECK(px::LiveCompositeOverlapOf(past)==nullptr);
+    }
+    // A row that no column of both covers, tables that throw, and positions that are not numbers: no rows, and no exception.
+    {
+        auto input=std::make_shared<m2::MappedFixedSeamInput>(*MakeOverlapInput({0.0,0.0}));
+        input->camera_a=[](render::Point p,render::Point& out){
+            if(p.y==10.0)return false;
+            out={p.x*3.0,p.y*4.0};return true;
+        };
+        CHECK(px::LiveCompositeOverlapOf(MakeOverlapPlan(input))==nullptr);
+        auto throwing=std::make_shared<m2::MappedFixedSeamInput>(*MakeOverlapInput({0.0,0.0}));
+        throwing->camera_b=[](render::Point,render::Point&)->bool{throw std::runtime_error("table");};
+        CHECK(px::LiveCompositeOverlapOf(MakeOverlapPlan(throwing))==nullptr);
+        auto not_a_number=std::make_shared<m2::MappedFixedSeamInput>(*MakeOverlapInput({0.0,0.0}));
+        not_a_number->camera_a=[](render::Point,render::Point& out){out={std::numeric_limits<double>::quiet_NaN(),0.0};return true;};
+        CHECK(px::LiveCompositeOverlapOf(MakeOverlapPlan(not_a_number))==nullptr);
+        // A row that is two runs (a column of A missing between two that it shows) is not a band either.
+        auto gap=std::make_shared<m2::MappedFixedSeamInput>(*MakeOverlapInput({0.0,0.0}));
+        gap->camera_a=[](render::Point p,render::Point& out){
+            if(p.y==20.0 && p.x>=150.0 && p.x<154.0)return false;
+            out={p.x*3.0,p.y*4.0};return true;
+        };
+        const auto gap_rows=px::LiveCompositeOverlapOf(MakeOverlapPlan(gap));
+        // The search keeps the run that holds its first covered column (the coarse scan): row 20 then ends at 150, which is not past the seam.
+        CHECK(gap_rows==nullptr);
+    }
+}
 }
 
 int main(){
@@ -197,6 +402,9 @@ int main(){
     BackTests(false);
     BackTests(true);
     DivisorTests();
+    OverlapRangeTests();
+    OverlapMovesWithTheTablesTests();
+    OverlapSharedAndRefusedTests();
     std::cout<<"live composite point: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures==0?0:1;
 }

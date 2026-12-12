@@ -104,10 +104,14 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // and it changes no field, no press and no answer of the others. The operation `readSendsEnded` (#451: whether the Agent sends nothing
 // more to any camera, so that the operator app may close although StartLive is refused for good) is the last of the table; it takes no
 // field, has no press and no refusal of its own, and its answer is `{"ended": bool}` (WpdAgentV3SendsEnded, below). It changes no field,
-// no press, no answer and no refusal code of the others.
+// no press, no answer and no refusal code of the others. The operation `compositeOverlap` (#454: the columns of the joined live picture that
+// both cameras cover, row by row, for the band that a screen paints over that picture) is the last of the table; it takes no field, has no
+// press and no refusal code of its own (it refuses with CompositeFrameUnavailable and CompositeFrameTooLarge, the codes of compositeFrame),
+// and its answer is written by wpd_camera_agent_v3_composite_overlap.hpp. It changes no field, no press, no answer and no refusal code of
+// the others.
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview, ReadSendsEnded };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview, ReadSendsEnded, CompositeOverlap };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -305,9 +309,10 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 16> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 17> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
-    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview", "readSendsEnded"};
+    "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview", "readSendsEnded",
+    "compositeOverlap"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -331,6 +336,9 @@ inline constexpr std::string_view kWpdAgentV3ResultResultPreview = "ResultPrevie
 // Whether the Agent sends nothing more to any camera (optional, #451): the name of the answer to `readSendsEnded`, written by
 // BuildWpdAgentV3SendsEndedResponse in this header. The operation has no press.
 inline constexpr std::string_view kWpdAgentV3ResultSendsEnded = "SendsEnded";
+// The overlap of the joined live picture (optional, #454): the name of the answer to `compositeOverlap`, written by
+// wpd_camera_agent_v3_composite_overlap.hpp. The operation has no press.
+inline constexpr std::string_view kWpdAgentV3ResultCompositeOverlap = "CompositeOverlap";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -560,6 +568,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     case WpdAgentV3Operation::ResultAdjust: return kWpdAgentV3ResultResultAdjust;
     case WpdAgentV3Operation::ResultPreview: return kWpdAgentV3ResultResultPreview;
     case WpdAgentV3Operation::ReadSendsEnded: return kWpdAgentV3ResultSendsEnded;
+    case WpdAgentV3Operation::CompositeOverlap: return kWpdAgentV3ResultCompositeOverlap;
     }
     return {};
 }
@@ -584,9 +593,10 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) ==
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 8U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 3U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 2U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ReadSendsEnded) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 4U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 3U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ReadSendsEnded) + 2U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::CompositeOverlap) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -986,7 +996,8 @@ struct WpdAgentV3AdjustResultPress {
 // `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445). `result_preview` offers the operation
 // `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again). `result_dismiss`
 // offers the press DismissResult (#449); it has no operation. `sends_ended` offers the operation `readSendsEnded` (#451); it has no press
-// and takes no field.
+// and takes no field. `composite_overlap` offers the operation `compositeOverlap` (#454); it has no press and takes no field, and an Agent
+// offers it with the composite frame of its stage 2 (the caller's rule).
 struct WpdAgentV3OptionalParts {
     bool af_area{false};
     bool calibration{false};
@@ -998,6 +1009,7 @@ struct WpdAgentV3OptionalParts {
     bool result_preview{false};
     bool result_dismiss{false};
     bool sends_ended{false};
+    bool composite_overlap{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -1338,7 +1350,8 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::AfAreaMarks && !optional_parts.af_area_marks) ||
         (*known_operation == WpdAgentV3Operation::ResultAdjust && !optional_parts.result_adjust) ||
         (*known_operation == WpdAgentV3Operation::ResultPreview && !optional_parts.result_preview) ||
-        (*known_operation == WpdAgentV3Operation::ReadSendsEnded && !optional_parts.sends_ended)) {
+        (*known_operation == WpdAgentV3Operation::ReadSendsEnded && !optional_parts.sends_ended) ||
+        (*known_operation == WpdAgentV3Operation::CompositeOverlap && !optional_parts.composite_overlap)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1366,6 +1379,8 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::ResultAdjust:
     // Whether the Agent sends nothing more to a camera (#451) is read without a field too.
     case WpdAgentV3Operation::ReadSendsEnded:
+    // The overlap of the joined live picture (#454) is read without a field as well: the picture it speaks of is in its answer.
+    case WpdAgentV3Operation::CompositeOverlap:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -2834,6 +2849,7 @@ inline void AppendDismissResultPressFields(std::string& payload, std::string_vie
     case WpdAgentV3Operation::AfAreaMarks:
     case WpdAgentV3Operation::ResultAdjust:
     case WpdAgentV3Operation::ReadSendsEnded:
+    case WpdAgentV3Operation::CompositeOverlap:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:

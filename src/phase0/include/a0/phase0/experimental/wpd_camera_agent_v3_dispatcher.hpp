@@ -2,6 +2,7 @@
 
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
@@ -71,6 +72,7 @@ public:
             parts.result_preview = !stopping && ResultPreviewEnabled();
             parts.result_dismiss = !stopping && ResultDismissEnabled();
             parts.sends_ended = !stopping && SendsEndedEnabled();
+            parts.composite_overlap = !stopping && CompositeOverlapEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -330,6 +332,20 @@ private:
         return false;
     }
 
+    // The overlap of the joined live picture (optional, #454): offered only by a session that has it and says so; otherwise compositeOverlap
+    // is refused with UnsupportedOperation, as by an Agent built without it. Reading it sends nothing to a camera and changes nothing.
+    static constexpr bool kSessionSupportsCompositeOverlap = requires(Session& session) {
+        { session.SupportsCompositeOverlap() } -> std::same_as<bool>;
+        { session.CompositeOverlap() } -> std::same_as<WpdAgentV2Answer<WpdAgentV3CompositeOverlap>>;
+    };
+
+    bool CompositeOverlapEnabled() {
+        if constexpr (kSessionSupportsCompositeOverlap) {
+            return session_.SupportsCompositeOverlap();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -450,6 +466,22 @@ private:
                 if (ResultPreviewEnabled()) {
                     return BuildWpdAgentV3ResultPreviewResponse(request.request_id,
                         session_.ResultPreviewAnswer(request.preview_slot, request.preview_serial));
+                }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::CompositeOverlap:
+            if constexpr (kSessionSupportsCompositeOverlap) {
+                if (CompositeOverlapEnabled()) {
+                    const auto overlap = session_.CompositeOverlap();
+                    if (const auto* refusal = std::get_if<WpdAgentV3Rejection>(&overlap)) return reject(*refusal);
+                    const auto& payload = std::get<WpdAgentV3CompositeOverlap>(overlap);
+                    // The limits and the refusals of compositeFrame: a picture that it would not send gets no band either, and an answer that
+                    // breaks a rule of its own is not sent.
+                    if (payload.width > kWpdAgentV2MaxCompositeFrameDimension || payload.height > kWpdAgentV2MaxCompositeFrameDimension) {
+                        return reject(WpdAgentV3Rejection::CompositeFrameTooLarge);
+                    }
+                    if (CheckWpdAgentV3CompositeOverlap(payload) != nullptr) return reject(WpdAgentV3Rejection::CompositeFrameUnavailable);
+                    return BuildWpdAgentV3CompositeOverlapResponse(request.request_id, payload);
                 }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);

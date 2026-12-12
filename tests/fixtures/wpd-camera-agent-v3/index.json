@@ -4231,5 +4231,125 @@
         "note": "the operation has no press, so the refusal of a press is not one of its refusals"
       }
     ]
+  },
+  "compositeOverlap": {
+    "note": "the optional operation compositeOverlap, the columns of the joined live picture that both cameras cover, per row, for the band that a screen paints over that picture (#454); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. It has no press and takes no field. The answer names the picture it belongs to with the same frameNumber, placementSerial, width, height and seamColumn as the answer to compositeFrame: a screen paints the band only when placementSerial, width, height and seamColumn are those of the picture it shows. first and end have one entry per row of the picture, top to bottom: the columns [first, end) of that row are covered by both cameras, and 0 <= first <= seamColumn < end <= width in every row. There is no form for a row without an overlap: an Agent that has no such band for the picture it shows refuses with CompositeFrameUnavailable. The Agent computes nothing and sends nothing to a camera to answer it: it copies what it kept when it drew the picture. An Agent built without it does not know the operation. All numbers are synthetic and belong to the 32 x 16 picture of composite-frame.response.json.",
+    "operation": "compositeOverlap",
+    "resultCode": "CompositeOverlap",
+    "limits": {
+      "minSide": 1,
+      "maxSide": 1024,
+      "minFrameNumber": 1,
+      "maxFrameNumber": 2147483647,
+      "maxPlacementSerial": 2147483647
+    },
+    "refusals": [
+      "UnsupportedOperation",
+      "UnexpectedField",
+      "CompositeFrameUnavailable",
+      "CompositeFrameTooLarge"
+    ],
+    "cases": [
+      {
+        "id": "composite-overlap",
+        "operation": "compositeOverlap",
+        "kind": "accept",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap.response.json",
+        "resultCode": "CompositeOverlap",
+        "note": "the band of the picture of composite-frame.response.json (frameNumber 12, placementSerial 0, 32 x 16, seamColumn 16): the two edges differ from row to row"
+      },
+      {
+        "id": "composite-overlap-unavailable",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-unavailable.response.json",
+        "resultCode": "CompositeFrameUnavailable",
+        "note": "no joined picture is shown, or the picture that is shown has no band"
+      },
+      {
+        "id": "composite-overlap-too-large",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-too-large.response.json",
+        "resultCode": "CompositeFrameTooLarge",
+        "note": "the picture is larger than the limit of compositeFrame, so its band is not sent either"
+      },
+      {
+        "id": "composite-overlap-unsupported",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": false,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the band does not know the operation"
+      },
+      {
+        "id": "composite-overlap-extra-field",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap-extra-field.request.json",
+        "response": "composite-overlap-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a frame number is refused"
+      }
+    ],
+    "reader": {
+      "note": "answers that a reader must refuse (a violation), one rule each",
+      "cases": [
+        {
+          "response": "composite-overlap-invalid-row-count.response.json",
+          "readerVerdict": "violation",
+          "note": "first has 15 entries for a height of 16"
+        },
+        {
+          "response": "composite-overlap-invalid-end-count.response.json",
+          "readerVerdict": "violation",
+          "note": "end has 17 entries for a height of 16"
+        },
+        {
+          "response": "composite-overlap-invalid-first-past-seam.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose first is past seamColumn"
+        },
+        {
+          "response": "composite-overlap-invalid-end-at-seam.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose end is seamColumn, so the seam is not inside it"
+        },
+        {
+          "response": "composite-overlap-invalid-end-past-width.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose end is past width"
+        },
+        {
+          "response": "composite-overlap-invalid-seam-outside.response.json",
+          "readerVerdict": "violation",
+          "note": "seamColumn is not a column of the picture"
+        },
+        {
+          "response": "composite-overlap-invalid-frame-number-zero.response.json",
+          "readerVerdict": "violation",
+          "note": "frameNumber is 0"
+        },
+        {
+          "response": "composite-overlap-invalid-extra-field.response.json",
+          "readerVerdict": "violation",
+          "note": "a field that is not part of the answer (a width of the band)"
+        },
+        {
+          "response": "composite-overlap-invalid-end-missing.response.json",
+          "readerVerdict": "violation",
+          "note": "end is missing"
+        }
+      ]
+    }
   }
 }

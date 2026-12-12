@@ -15,15 +15,23 @@
 // Back: a rectangle of the JPEG -> the rectangle of the picture of C that holds it. Each corner and the middle go to the output pixel
 // whose table value is nearest (a coarse grid, then the neighbours of the best one at full resolution); the rectangle is their bounding
 // box, cut to the picture. A middle that finds no pixel gives nothing.
+//
+// Overlap (#454): the columns of the picture that both sources show, row by row (LiveCompositeOverlapOf). It is the same search that the
+// renderer makes for the run of each row (MappedFixedSeamBand on the plan's coordinate tables), run once on blank frames of the plan's size, so
+// it measures nothing of its own and reads no live pixel.
+#include "a0/m2/experimental/seam_blend.hpp"
+#include "a0/m2/render.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -239,6 +247,33 @@ namespace live_composite_point_detail {
     }
     high_x=std::min(high_x,geometry.output_width-1);high_y=std::min(high_y,geometry.output_height-1);
     return LiveCompositeRect{low_x,low_y,high_x-low_x+1,high_y-low_y+1};
+}
+
+// The overlap of the two sources of a picture of C: one entry for each row of the picture from the top, [first, end) being the columns that both
+// sources show on that row.
+using LiveCompositeOverlapRows=std::vector<a0::m2::experimental::MappedOverlapRow>;
+
+// The rows that the plan's picture has, from MappedFixedSeamBand on the plan's coordinate tables and blank frames of the size that the tables
+// point into (the reduced frame: the search reads only the sizes of the frames). Never throws. Nothing (null) for a plan that draws no picture
+// or has no tables, when the search fails, and when any row does not keep 0 <= first <= seam column < end <= width, so a caller never gets a
+// row that a seam cannot sit in. The plan is read, never changed; the result is immutable and may be shared between pictures that were drawn
+// with the same plan.
+[[nodiscard]] inline std::shared_ptr<const LiveCompositeOverlapRows> LiveCompositeOverlapOf(const FixedPreviewPlan& plan){
+    if(plan.skip || !plan.mapped || !plan.output_width || !plan.output_height || !plan.view_width || !plan.view_height)return nullptr;
+    if(plan.mapped->width!=plan.output_width || plan.mapped->height!=plan.output_height)return nullptr;
+    const std::uint32_t seam=plan.view.seam_column;
+    if(seam>=plan.output_width)return nullptr;
+    try{
+        a0::m2::render::BgrImage blank{plan.view_width,plan.view_height,{}};
+        blank.bgr.assign(static_cast<std::size_t>(plan.view_width)*plan.view_height*3,0);
+        auto rows=a0::m2::experimental::MappedFixedSeamBand(blank,blank,*plan.mapped);
+        if(rows.size()!=plan.output_height)return nullptr;
+        for(const auto& row:rows)
+            if(row.first>seam || row.end<=seam || row.end>plan.output_width)return nullptr;
+        return std::make_shared<const LiveCompositeOverlapRows>(std::move(rows));
+    }catch(...){
+        return nullptr;
+    }
 }
 
 } // namespace a0::phase0::experimental

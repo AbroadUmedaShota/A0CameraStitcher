@@ -37,6 +37,9 @@ struct WpdAgentStage2Boundaries {
     // A camera-free test only: called by each check of a hand step inside the gate, before the check runs (it may hold the check there). The
     // product leaves it empty.
     std::function<void()> check_hold;
+    // A camera-free test only: finds the overlap rows of a plan in place of LiveCompositeOverlapOf, so that a test can make the search fail or
+    // count it. The product leaves it empty.
+    std::function<std::shared_ptr<const LiveCompositeOverlapRows>(const FixedPreviewPlan&)> overlap_of;
     // The entrance of the estimate of the live C. Only the Agent's main gives the real one; this header never names it. Empty: nothing is ever
     // estimated and the Agent has no button "自動調整" (its sentences do not name it), as the stage 2 build.
     LiveEstimatorEntrance live_estimate;
@@ -180,6 +183,14 @@ public:
     [[nodiscard]] std::optional<AgentShownGeometry> ShownCompositeGeometry(){
         if(!lane_ || !base_.LiveRunning())return std::nullopt;
         return lane_->ShownGeometry();
+    }
+
+    // The overlap of the picture of C that is shown now (its number, the serial of P, its size, its seam column and the columns that both
+    // cameras cover on each row), while Live runs (#454). The rows were found when the picture's plan was drawn; this copies them and measures
+    // nothing. Empty: nothing is shown, or the picture shown has no overlap.
+    [[nodiscard]] std::optional<AgentShownOverlap> ShownCompositeOverlap(){
+        if(!lane_ || !base_.LiveRunning())return std::nullopt;
+        return lane_->ShownOverlap();
     }
 
     void Tick(){
@@ -498,6 +509,7 @@ private:
         if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;
         lane.frame_times=[this]{return ReadFrameTimes();};
         lane.worker_run=boundaries_.live_worker_run;
+        lane.overlap_of=boundaries_.overlap_of;
         lane_=std::make_unique<AgentCompositeLane>(std::move(lane));
         lane_->Start();
     }

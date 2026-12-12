@@ -10,6 +10,7 @@
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
@@ -542,6 +543,40 @@ public:
     std::vector<WpdAgentV2StepSizeText> StepSizes() { return stage2_.StepSizes(); }
     auto Frame(const std::string& alias) { return stage2_.Frame(alias); }
     auto CompositeFrame() { return stage2_.CompositeFrame(); }
+
+    // The optional compositeOverlap operation (#454): offered when the stage 2 session keeps the overlap of the picture it shows
+    // (ShownCompositeOverlap). A stage 2 session without it (a test double, or a build without the joined picture) does not offer it, and an Agent
+    // built on one refuses the operation as one it does not know. The answer only copies the rows that the picture was drawn with: it
+    // measures nothing, changes nothing in the session and sends nothing to a camera. It is refused with CompositeFrameUnavailable when no
+    // picture is shown, the picture shown has no rows, or a row breaks the rules of the answer, and with CompositeFrameTooLarge for a picture
+    // that compositeFrame would refuse for its size.
+    static constexpr bool kStage2OffersCompositeOverlap = requires(Stage2Session& stage) { stage.ShownCompositeOverlap(); };
+    bool SupportsCompositeOverlap() const noexcept { return kStage2OffersCompositeOverlap; }
+    WpdAgentV2Answer<WpdAgentV3CompositeOverlap> CompositeOverlap() {
+        if constexpr (kStage2OffersCompositeOverlap) {
+            const auto shown = stage2_.ShownCompositeOverlap();
+            if (!shown || !shown->rows) return WpdAgentV2Rejection::CompositeFrameUnavailable;
+            if (shown->width > kWpdAgentV2MaxCompositeFrameDimension || shown->height > kWpdAgentV2MaxCompositeFrameDimension) {
+                return WpdAgentV2Rejection::CompositeFrameTooLarge;
+            }
+            WpdAgentV3CompositeOverlap answer;
+            answer.frame_number = shown->frame_number;
+            answer.placement_serial = shown->placement_serial;
+            answer.width = shown->width;
+            answer.height = shown->height;
+            answer.seam_column = shown->seam_column;
+            answer.first.reserve(shown->rows->size());
+            answer.end.reserve(shown->rows->size());
+            for (const auto& row : *shown->rows) {
+                answer.first.push_back(row.first);
+                answer.end.push_back(row.end);
+            }
+            if (CheckWpdAgentV3CompositeOverlap(answer) != nullptr) return WpdAgentV2Rejection::CompositeFrameUnavailable;
+            return answer;
+        } else {
+            return WpdAgentV2Rejection::UnsupportedOperation;
+        }
+    }
     void Tick() {
         stage2_.Tick();
         // A focus press that ended gives the estimate its frames again (HoldEstimateForFocus).

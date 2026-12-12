@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8801",
+  "success": true,
+  "resultCode": "CompositeOverlap",
+  "payload": {
+    "frameNumber": 12,
+    "placementSerial": 0,
+    "width": 32,
+    "height": 16,
+    "seamColumn": 16,
+    "first": [10, 10, 10, 11, 11, 11, 12, 12, 12, 12, 11, 11, 11, 10, 10, 10]
+  }
+}

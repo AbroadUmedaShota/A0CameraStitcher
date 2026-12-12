@@ -3865,6 +3865,158 @@ void TestSendsEndedDispatch(const fs::path& source) {
             "the operation is refused as unknown, as the sample says");
     }
 }
+// #454: a stage 2 session that keeps the band of the picture it shows (ShownCompositeOverlap, as the product's stage 2 session has). The
+// test sets what is kept; the stage 3 session only copies it. The row type is the test's own (the session reads `first` and `end`).
+struct FakeOverlapRow {
+    std::uint32_t first{}, end{};
+};
+struct FakeShownOverlap {
+    std::uint32_t frame_number{}, placement_serial{}, width{}, height{}, seam_column{};
+    std::shared_ptr<const std::vector<FakeOverlapRow>> rows;
+};
+class FakeStage2WithOverlap final {
+public:
+    FakeStage2WithOverlap(FakeLive& live, std::optional<FakeShownOverlap>& shown, unsigned& reads) : base_(live), shown_(shown), reads_(reads) {}
+    std::vector<std::string> RegisteredAliases() { return base_.RegisteredAliases(); }
+    std::vector<WpdAgentV2StepSizeText> StepSizes() { return base_.StepSizes(); }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() { return base_.State(); }
+    bool Press(const WpdAgentV2Request& request) { return base_.Press(request); }
+    std::variant<WpdAgentFramePayload, WpdAgentV2Rejection> Frame(const std::string& alias) { return base_.Frame(alias); }
+    std::variant<WpdAgentV2CompositeFramePayload, WpdAgentV2Rejection> CompositeFrame() { return base_.CompositeFrame(); }
+    void Tick() { base_.Tick(); }
+    void RequestStop() { base_.RequestStop(); }
+    void StopAndClose() { base_.StopAndClose(); }
+    template<class Visit>
+    bool VisitRunningCameras(Visit&& visit) { return base_.VisitRunningCameras(std::forward<Visit>(visit)); }
+    template<class Visit>
+    bool VisitPresentCameras(Visit&& visit) { return base_.VisitPresentCameras(std::forward<Visit>(visit)); }
+    [[nodiscard]] std::optional<FakeShownOverlap> ShownCompositeOverlap() {
+        ++reads_;
+        return shown_;
+    }
+
+private:
+    FakeStage2 base_;
+    std::optional<FakeShownOverlap>& shown_;
+    unsigned& reads_;
+};
+
+// #454: the dispatcher answers compositeOverlap with the rows that the stage 2 session kept (nothing is computed or sent to a camera to
+// answer), refuses it with the codes of compositeFrame when it has none or the picture is too large, refuses it as unknown when the stage 2
+// session keeps no band, and the answers to hello and compositeFrame are the same bytes with and without the band.
+void TestCompositeOverlapDispatch(const fs::path& source) {
+    const auto fixtures = source / "tests/fixtures/wpd-camera-agent-v3";
+    const auto request = CompactJson(ReadAll(fixtures / "composite-overlap.request.json"));
+    const auto frame_request = CompactJson(ReadAll(fixtures / "composite-frame.request.json"));
+    const auto hello_request = CompactJson(ReadAll(fixtures / "hello.request.json"));
+    const auto unavailable = CompactJson(ReadAll(fixtures / "composite-overlap-unavailable.response.json"));
+    const auto too_large = CompactJson(ReadAll(fixtures / "composite-overlap-too-large.response.json"));
+    const auto unsupported = CompactJson(ReadAll(fixtures / "composite-overlap-unsupported.response.json"));
+    const auto answer = CompactJson(ReadAll(fixtures / "composite-overlap.response.json"));
+
+    // The numbers of the sample are read through the reader, so that the rows of this test are the sample's.
+    const auto sample = ParseWpdAgentV3Response(answer, Expect::ForCompositeOverlap("wd-8801"));
+    Check(sample.ok && sample.response.success, "the sample of the band is read");
+    const auto& sample_rows = std::get<WpdAgentV3CompositeOverlap>(sample.response.payload);
+    const auto kept_rows = [&] {
+        std::vector<FakeOverlapRow> rows;
+        for (std::size_t index = 0; index < sample_rows.first.size(); ++index) rows.push_back({sample_rows.first[index], sample_rows.end[index]});
+        return rows;
+    };
+    const auto shown_of_sample = [&] {
+        FakeShownOverlap shown;
+        shown.frame_number = sample_rows.frame_number;
+        shown.placement_serial = sample_rows.placement_serial;
+        shown.width = sample_rows.width;
+        shown.height = sample_rows.height;
+        shown.seam_column = sample_rows.seam_column;
+        shown.rows = std::make_shared<const std::vector<FakeOverlapRow>>(kept_rows());
+        return shown;
+    };
+
+    const Sandbox sandbox;
+    FakeLive live;
+    WpdAgentStage3Boundaries<FakeStage2WithOverlap> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    std::optional<FakeShownOverlap> shown;
+    unsigned reads = 0;
+    using OverlapSession = WpdCameraAgentV3Session<FakeStage2WithOverlap>;
+    using OverlapDispatcher = WpdCameraAgentV3Dispatcher<OverlapSession>;
+    OverlapSession session(boundaries, live, shown, reads);
+    OverlapDispatcher dispatcher(session, 1, [] { return true; });
+    Check(session.SupportsCompositeOverlap(), "a session whose stage 2 keeps a band offers compositeOverlap");
+
+    // Nothing is shown, or the picture shown has no rows: CompositeFrameUnavailable, the code of compositeFrame.
+    Check(dispatcher.Handle(request) == unavailable, "no picture is shown: the answer is the refusal of the sample");
+    shown = shown_of_sample();
+    shown->rows.reset();
+    Check(dispatcher.Handle(request) == unavailable, "a picture without rows is refused like no picture");
+
+    // The band of the picture shown is the sample's bytes, and reading it again gives the same bytes (it changes nothing).
+    shown = shown_of_sample();
+    const auto first_read = dispatcher.Handle(request);
+    Check(first_read == answer, "the band that is kept is the sample of the folder");
+    Check(dispatcher.Handle(request) == first_read, "reading the band again gives the same bytes");
+
+    // What is kept is what is answered: another set of rows is another answer, from the same call.
+    auto moved = shown_of_sample();
+    auto moved_rows = kept_rows();
+    for (auto& row : moved_rows) ++row.first;
+    moved.rows = std::make_shared<const std::vector<FakeOverlapRow>>(std::move(moved_rows));
+    moved.frame_number += 1U;
+    shown = moved;
+    const auto moved_read = ParseWpdAgentV3Response(dispatcher.Handle(request), Expect::ForCompositeOverlap("wd-8801"));
+    Check(moved_read.ok && moved_read.response.success, "the changed band is an answer");
+    if (moved_read.ok && moved_read.response.success) {
+        const auto& payload = std::get<WpdAgentV3CompositeOverlap>(moved_read.response.payload);
+        Check(payload.frame_number == sample_rows.frame_number + 1U && payload.first.size() == sample_rows.first.size() &&
+            payload.first[0] == sample_rows.first[0] + 1U && payload.end == sample_rows.end, "the rows that are kept are the rows that are sent");
+    }
+
+    // A row that breaks a rule of the answer is not sent: the refusal of the sample, and no exception.
+    {
+        auto broken = shown_of_sample();
+        auto rows = kept_rows();
+        rows[3].end = broken.seam_column;
+        broken.rows = std::make_shared<const std::vector<FakeOverlapRow>>(std::move(rows));
+        shown = broken;
+        Check(dispatcher.Handle(request) == unavailable, "a row that does not reach past the seam is refused");
+        auto short_rows = shown_of_sample();
+        auto fewer = kept_rows();
+        fewer.pop_back();
+        short_rows.rows = std::make_shared<const std::vector<FakeOverlapRow>>(std::move(fewer));
+        shown = short_rows;
+        Check(dispatcher.Handle(request) == unavailable, "a list shorter than the height is refused");
+    }
+    // A picture larger than compositeFrame allows is refused with the code of compositeFrame, the rows with it are never written.
+    {
+        auto large = shown_of_sample();
+        large.width = kWpdAgentV2MaxCompositeFrameDimension + 1U;
+        shown = large;
+        Check(dispatcher.Handle(request) == too_large, "a picture wider than the limit is refused as the sample says");
+        auto tall = shown_of_sample();
+        tall.height = kWpdAgentV2MaxCompositeFrameDimension + 1U;
+        shown = tall;
+        Check(dispatcher.Handle(request) == too_large, "a picture taller than the limit is refused as the sample says");
+    }
+    // The operation has no field.
+    shown = shown_of_sample();
+    Check(dispatcher.Handle(CompactJson(ReadAll(fixtures / "composite-overlap-extra-field.request.json"))) ==
+        CompactJson(ReadAll(fixtures / "composite-overlap-extra-field.response.json")), "a request with a field is refused as the sample says");
+
+    // hello and compositeFrame are the bytes of a session without the band.
+    FakeLive plain_live;
+    WpdAgentStage3Boundaries<FakeStage2> plain_boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    plain_boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    Session plain(plain_boundaries, plain_live);
+    Dispatcher plain_dispatcher(plain, 1, [] { return true; });
+    Check(!plain.SupportsCompositeOverlap(), "a session whose stage 2 keeps no band does not offer compositeOverlap");
+    Check(plain_dispatcher.Handle(request) == unsupported, "the operation is refused as unknown, as the sample says");
+    Check(dispatcher.Handle(hello_request) == plain_dispatcher.Handle(hello_request), "hello does not change with the band");
+    Check(dispatcher.Handle(frame_request) == plain_dispatcher.Handle(frame_request), "compositeFrame does not change with the band");
+    Check(reads > 0U, "the dispatcher asked the session for the band");
+}
+
 // M-2 (the Agent's side): what the pipe loop asks when an answer was written and not taken. The answer to a press ends the Agent as before;
 // the answer to any other request, or to a request that could not be read, lets it go on, up to kWpdAgentV3LostReadAnswersTolerated in a row.
 void TestV3DispatcherToleratesLostReadAnswers() {
@@ -3930,6 +4082,7 @@ int main(int argc, char** argv) {
         TestSendsEndedAfterStageOneBlock();
         TestPreparationReasonFollowsTheClose();
         TestSendsEndedDispatch(argv[1]);
+        TestCompositeOverlapDispatch(argv[1]);
         TestV3DispatcherToleratesLostReadAnswers();
         return 0;
     } catch (const std::exception& error) {

@@ -106,6 +106,75 @@ Gap GapOf(const FixedPreviewPlan& plan, const m2::RegisteredMapping& position, c
     return gap;
 }
 
+// The band of the joined picture (#454) against the JPEG maker's mapping with S applied. The rows that C was kept with are the columns that both
+// of C's tables cover inside the reduced live frame (view_width x view_height). The same columns are found here from the maker's mapping (written
+// out as in GapOf: the lens, then S, then the flip of a turned mount), with the same bounds of the live frame, for every `stride`-th row of C's
+// grid and every column of it. Compared: the first and the end of each row, in columns of C. The bounds are the live frame's, not the JPEG's: the
+// JPEG of a capture is bounded by the whole frame of the still camera, which S maps to other places of the live frame.
+struct BandGap {
+    int rows{}, skipped{};
+    double worst_first_px{}, worst_end_px{};
+};
+BandGap BandGapOf(const FixedPreviewPlan& plan, const LiveCompositeOverlapRows& kept, const m2::RegisteredMapping& position,
+    const m2::LoadedFixedCompositeConditionV3& loaded, bool turned, const LiveViewMaps& s, std::uint32_t stride) {
+    BandGap gap;
+    const auto& parameters = loaded.profile.parameters;
+    const auto& raster = loaded.condition.raster;
+    const cr::PoseModel model(parameters.camera_b);
+    auto mapping = position;
+    mapping.parallax.reset();
+    const auto jpeg = m2::RegisteredDocumentOutputToCamera(raster, parameters.camera_a, parameters.camera_b, model, mapping, loaded.condition.seam.column);
+    const auto& grid = plan.live->grid;
+    const double pitch_jpeg = 25.4 / raster.dpi, left = raster.region_um.left / 1000.0, top = raster.region_um.top / 1000.0;
+    const double vw = plan.view_width, vh = plan.view_height;
+    const auto expected = [&](const a0::m2::experimental::StillToLiveMapping& map, render::Point raw) {
+        render::Point want{raw.x * map.scale_x + map.offset_x, raw.y * map.scale_y + map.offset_y};
+        if (turned) want = {(vw - 1.0) - want.x, (vh - 1.0) - want.y};
+        return want;
+    };
+    const auto inside = [&](const render::Point& point) { return point.x >= 0.0 && point.y >= 0.0 && point.x < vw && point.y < vh; };
+    if (kept.size() != grid.height) {
+        gap.worst_first_px = gap.worst_end_px = 1e9;
+        return gap;
+    }
+    for (std::uint32_t y = 0; y < grid.height; y += stride) {
+        bool any = false, one_run = true;
+        std::uint32_t first = 0, end = 0;
+        for (std::uint32_t x = 0; x < grid.width; ++x) {
+            const render::Point drawing{grid.left_mm + (x + .5) * grid.pitch_mm, grid.top_mm + (y + .5) * grid.pitch_mm};
+            const render::Point at{(drawing.x - left) / pitch_jpeg - .5, (drawing.y - top) / pitch_jpeg - .5};
+            render::Point raw_b{}, raw_a{};
+            const bool covered_b = jpeg(at, raw_b) && inside(expected(s.camera_b, raw_b));
+            const bool covered_a = render::TryProjectDocument(parameters.camera_a, drawing, raw_a) && inside(expected(s.camera_a, raw_a));
+            if (!(covered_a && covered_b)) continue;
+            if (!any) {
+                any = true;
+                first = x;
+                end = x + 1;
+            } else if (x == end) {
+                end = x + 1;
+            } else {
+                one_run = false;
+            }
+        }
+        if (!any || !one_run) {
+            ++gap.skipped;
+            continue;
+        }
+        ++gap.rows;
+        gap.worst_first_px = std::max(gap.worst_first_px, std::abs(double(first) - double(kept[y].first)));
+        gap.worst_end_px = std::max(gap.worst_end_px, std::abs(double(end) - double(kept[y].end)));
+    }
+    return gap;
+}
+bool SameBandRows(const LiveCompositeOverlapRows& a, const LiveCompositeOverlapRows& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t y = 0; y < a.size(); ++y) {
+        if (a[y].first != b[y].first || a[y].end != b[y].end) return false;
+    }
+    return true;
+}
+
 // A position P of the Agent: the machine's own P, the picture that was drawn with it, and the plan of that picture.
 struct Drawn {
     m2::RegisteredMapping position;
@@ -142,6 +211,7 @@ void ComparePositions(const fs::path& folder, bool turned, bool edge, const Live
     if (!loaded) return;
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
+    std::vector<LiveCompositeOverlapRows> bands;   // the band of each look, in order
     const auto look = [&](const std::string& where) {
         const std::string label = mount + ", " + where;
         const auto drawn = DrawnOf(agent);
@@ -172,6 +242,21 @@ void ComparePositions(const fs::path& folder, bool turned, bool edge, const Live
             Expect(gap.worst_b_px > 0.5 && gap.worst_a_px > 0.5, "the nominal tables are not the made-up S's: " + label);
             Expect(std::max(gap.seam_mm, gap.last_mm) > kStretchLineMm, "the nominal tables leave the line at the seam or the last column: " + label);
         }
+        // The band (#454): the picture was kept with the rows of its plan, and those rows are the ones that the JPEG maker's mapping with S applied
+        // gives, within one column of C, for the sampled rows. The control (the nominal tables against the made-up S) only reports how far they are.
+        const auto shown = agent.session.LastPicture();
+        Expect(shown && shown->plan == drawn.plan && shown->overlap != nullptr, "the picture has the band of its plan: " + label);
+        if (!shown || shown->plan != drawn.plan || !shown->overlap) return;
+        const auto searched = LiveCompositeOverlapOf(*drawn.plan);
+        Expect(searched && SameBandRows(*shown->overlap, *searched), "the band is the search of the plan the picture carries: " + label);
+        bands.push_back(*shown->overlap);
+        const auto band_gap = BandGapOf(*drawn.plan, *shown->overlap, drawn.position, *loaded, turned, s, 1);
+        std::cerr << "  " << label << ": band, " << band_gap.rows << " rows compared (" << band_gap.skipped << " skipped), largest difference of the first column "
+                  << band_gap.worst_first_px << " and of the end " << band_gap.worst_end_px << " columns" << std::endl;
+        Expect(band_gap.rows > 20, "enough rows of the band were compared: " + label);
+        if (agree) {
+            Expect(band_gap.worst_first_px <= 1.0 && band_gap.worst_end_px <= 1.0, "the band is the maker's band with S, within one column: " + label);
+        }
     };
     look("condition's position");
     // Hand steps: right (coarse), up (fine) and a turn (coarse), one at a time against the picture on the screen.
@@ -183,6 +268,9 @@ void ComparePositions(const fs::path& folder, bool turned, bool edge, const Live
     }
     Expect(State(agent).placement.source == WpdAgentV2PlacementSource::Manual, "P is a hand position: " + mount);
     look("after hand steps");
+    // A band was kept for each look. The hand steps of these conditions move camera B by a fraction of a column of C, so the rows of the two looks
+    // need not differ; that the rows move with B's tables, by the same amount, is checked on the function (preview_live_composite_point_contracts).
+    Expect(bands.size() == 2U, "a band was kept for each look: " + mount);
     if (edge) {
         // On to the edge of the range: the last position that was taken is the one before the first refusal.
         for (int index = 0; index < 120; ++index) {

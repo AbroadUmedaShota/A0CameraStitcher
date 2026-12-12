@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8801",
+  "success": false,
+  "resultCode": "CompositeFrameTooLarge",
+  "payload": {
+    "detail": "the composite frame is larger than the limit"
+  }
+}
