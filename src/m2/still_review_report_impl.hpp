@@ -324,7 +324,7 @@ ColorMatchRecord ReadColorMatch(const ReviewValue& value,std::uint64_t cells_max
         const std::array<double,3> unit{1,1,1};
         if(c.global_limited || c.local_limited_rows || c.global_gain!=unit || c.local_minimum!=unit || c.local_maximum!=unit)ReviewReject();
     }else{
-        const auto needed=std::max<std::uint64_t>(1,static_cast<std::uint64_t>(std::ceil(kPaperSelectionDesign.minimum_cell_fraction*static_cast<double>(c.covered_cells))));
+        const auto needed=PaperCellsNeeded(c.covered_cells);
         if(c.paper_cells<needed)ReviewReject();
     }
     return c;

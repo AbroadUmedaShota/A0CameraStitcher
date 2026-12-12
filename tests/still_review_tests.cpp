@@ -12,6 +12,7 @@
 #include <Windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <source_location>
 #include <fstream>
@@ -818,8 +819,33 @@ int main(){
                     reject_with(set(object,"globalLimited","true"));
                     reject_with(set(object,"paperCells","0"));
                     reject_with(set(set(object,"paperCells","0"),"fallback","\"luminance-ratio\""));
+                    // The number of paper pixels that a measured report needs is the one the writer uses (PaperCellsNeeded): one less is refused, that many is read.
+                    {
+                        const auto needed=PaperCellsNeeded(w.covered_cells);
+                        check(needed>=1 && needed<=w.covered_cells && w.paper_cells>=needed);
+                        reject_with(set(object,"paperCells",std::to_string(needed-1)));
+                        const auto at_needed=load_with(set(object,"paperCells",std::to_string(needed)));
+                        check(at_needed.blend && at_needed.blend->color.global_measured && at_needed.blend->color.paper_cells==needed);
+                    }
                 }
             }
+            // The fallback as the writer writes it: A is clipped everywhere, so no paper pixel can be measured and the render uses the luminance ratio. The report
+            // is saved and read back, and its fallback mark and fields are what the writer recorded.
+            try{
+                const auto clipped_dir=fixed_root/"clipped";fs::create_directories(clipped_dir/"CAM-A");fs::create_directories(clipped_dir/"CAM-B");
+                auto clipped_a=similarity_scene::ViewA(world,sw,sh);std::fill(clipped_a.bgr.begin(),clipped_a.bgr.end(),static_cast<unsigned char>(255));
+                WriteJpeg(clipped_dir/"CAM-A/original.jpg",clipped_a);WriteJpeg(clipped_dir/"CAM-B/original.jpg",view_b(world,1.0));
+                const auto clipped_made=WriteUncalibratedStillReview(request_for(clipped_dir,"review",same_policy));
+                const auto clipped_saved=LoadSavedStillReview(clipped_made.report);
+                check(clipped_made.blend && clipped_saved.blend);
+                if(clipped_made.blend && clipped_saved.blend){
+                    const auto& written=clipped_made.blend->color;const auto& back=clipped_saved.blend->color;
+                    check(written.luminance_fallback && !written.global_measured && back.luminance_fallback && !back.global_measured);
+                    check(back.mode==written.mode && back.gain_limit_set==written.gain_limit_set && back.global_limited==written.global_limited && back.paper_cells==written.paper_cells &&
+                        back.covered_cells==written.covered_cells && back.local_limited_rows==written.local_limited_rows && back.measured_global==written.measured_global &&
+                        back.global_gain==written.global_gain && back.local_minimum==written.local_minimum && back.local_maximum==written.local_maximum);
+                }
+            }catch(const std::exception& error){std::cerr<<"the clipped pair: "<<error.what()<<'\n';check(false);}
             reject_text("\"geometryBasis\":\"fixed-composite\"","\"geometryBasis\":\"auto-still-translation\"");
             reject_text("\"method\":\"fixed-seam\"","\"method\":\"seam-cut\"");
             reject_text("\"policyLimit\":{\"check\":\"same\"","\"policyLimit\":{\"check\":\"differs\"");

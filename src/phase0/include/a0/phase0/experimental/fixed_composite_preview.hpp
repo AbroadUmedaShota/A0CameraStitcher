@@ -609,8 +609,10 @@ inline double LiveMappingDifferencePx(const FixedPreviewPlan& plan,const a0::m2:
 }
 
 // One frame pair of C. A and B are the oriented, reduced live frames of the
-// size the plan was made for. The brightness ratio is measured here, in every
-// call, from these two frames; the mapping and the seam column never move.
+// size the plan was made for. The colour match (the ratio of each channel, B, G
+// and R; the brightness ratio when the paper pixels cannot be measured) is
+// measured here, in every call, from these two frames; the mapping and the seam
+// column never move.
 inline a0::m2::experimental::SeamBlendResult RenderFixedPreview(const FixedPreviewPlan& plan,
     const a0::m2::render::BgrImage& a,const a0::m2::render::BgrImage& b){
     if(plan.skip)throw std::invalid_argument("fixed composite preview has no plan");

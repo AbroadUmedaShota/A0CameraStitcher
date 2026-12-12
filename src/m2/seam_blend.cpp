@@ -422,7 +422,7 @@ std::optional<ColorPlan> MeasureColorMatch(const BgrImage& a,const BgrImage& b,c
     auto sums=SumPaper(a,b,frame,band,levels,record.seam_x,settings.brightness_half_width_pixels,threads);
     cm.paper_cells=sums.cells;
     ColorPlan plan;
-    const auto needed=std::max<std::uint64_t>(1,static_cast<std::uint64_t>(std::ceil(kPaperSelectionDesign.minimum_cell_fraction*static_cast<double>(cm.covered_cells))));
+    const auto needed=PaperCellsNeeded(cm.covered_cells);
     cm.global_measured=sums.cells>=needed && sums.a[0]>0 && sums.a[1]>0 && sums.a[2]>0 && sums.b[0]>0 && sums.b[1]>0 && sums.b[2]>0;
     if(!cm.global_measured){cm.luminance_fallback=true;return std::nullopt;}
     for(int c=0;c<3;++c){

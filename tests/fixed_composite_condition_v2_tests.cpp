@@ -270,8 +270,9 @@ void ParseRejects(){
     bad("null","null");
     bad(std::string(kMaximumFixedCompositeConditionV2Bytes+1,' '),"oversize");
     bad(good.substr(0,good.size()-1),"truncated");
-    // Accepted forms.
+    // A fractional dpi is refused.
     CHECK(Throws([&]{(void)ParseFixedCompositeConditionV2(Replace(good,"\"dpi\":254","\"dpi\":254.0"));}));
+    // Accepted forms.
     CHECK(ParseFixedCompositeConditionV2(std::string("\xEF\xBB\xBF")+good).seam.column==50);
     CHECK(ParseFixedCompositeConditionV2(" \n"+good+"\n").seam.column==50);
     CHECK(ParseFixedCompositeConditionV2(Replace(good,"\"scaleAutoCorrectionMaxPercent\":1","\"scaleAutoCorrectionMaxPercent\":0")).scale_auto_correction_max_percent==0);
