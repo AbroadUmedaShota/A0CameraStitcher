@@ -12,6 +12,10 @@
 //   - the serials of holds and settings (random in the session) and the run id of a result (made by the session at the press).
 // The stage 2 parts and the capture result are given from the fixture: their comparison shows only that the stage 3 session passes
 // them on unchanged. The stage 2 session's own sentences are checked by its own tests, not here.
+//
+// The rows about the place of the live picture (#453) are the session's own and are never given from a fixture: liveStarting (a fixed
+// clock, state-live-starting), drawingSwap (the session marks the fake position machine when the result is put away,
+// state-capture-drawing-swap) and liveStopped (a capture that lets no start of Live View be kept, state-capture-composite-live-stopped).
 #include "a0/phase0/experimental/live_placement.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
@@ -114,6 +118,9 @@ WpdAgentV3StatePayload Fixture(const std::string& name) {
 struct Stage2View {
     WpdAgentV2StatePayload state;
     std::optional<LivePlacementView> placement;
+    // The mark of the position machine that a result of a pair capture was put away (#453). The session sets it and takes it off; no
+    // fixture carries it, so showing another fixture keeps it.
+    bool result_closed{};
 };
 
 Stage2View StageTwoViewOf(const WpdAgentV3StatePayload& fixture) {
@@ -162,7 +169,14 @@ public:
     void Tick() {}
     void RequestStop() {}
     void StopAndClose() {}
-    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return view_.placement; }
+    // The view of the position machine: the fixture's source and serial, with the mark that the session set or took off.
+    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const {
+        auto placement = view_.placement;
+        if (placement) placement->result_closed = view_.result_closed;
+        return placement;
+    }
+    void MarkPlacementResultClosed() { view_.result_closed = true; }
+    void ClearPlacementResultClosed() { view_.result_closed = false; }
 
 private:
     Stage2View& view_;
@@ -409,6 +423,10 @@ struct RigOptions {
     // The Agent keeps Live View stopped for a result that offers a retake (#449): the host lets the capture restart Live, and the session
     // holds that one start for the person who puts the result away.
     bool hold_live_for_result{};
+    // The worker of the capture does not let Live restart (as a capture past its deadline does not): the session keeps no start.
+    bool capture_keeps_no_start{};
+    // The clock of the Agent stands still, so the seconds of the liveStarting row are 0.
+    bool fixed_clock{};
 };
 
 // What a fake capture does after its shutters: the holds it records and the result and settings it hands back.
@@ -421,8 +439,12 @@ struct CaptureEnd {
 class Rig final {
 public:
     explicit Rig(RigOptions options = {})
-        : root_(records::TrustedRecordRoot::ForKnownFolder()), digest_(options.digest), hold_live_(options.hold_live_for_result) {
+        : root_(records::TrustedRecordRoot::ForKnownFolder()), digest_(options.digest),
+          capture_may_restart_(options.hold_live_for_result && !options.capture_keeps_no_start) {
         WpdAgentStage3Boundaries<FixtureStage2> boundaries{root_, [this] { return digest_; }};
+        if (options.fixed_clock) {
+            boundaries.clock = [] { return WpdAgentStillClock::time_point{} + std::chrono::hours{1}; };
+        }
         boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
         boundaries.return_to_automatic = [](FixtureStage2&, std::uint32_t) { return true; };
         // The fixtures' rule of "自動調整": an estimate can be asked for exactly when the condition was read (the stage 2 view has a position
@@ -460,7 +482,11 @@ public:
         dispatcher_.emplace(*session_, 1, [] { return true; });
     }
 
-    void Show(const std::string& fixture) { view_ = StageTwoViewOf(Fixture(fixture)); }
+    void Show(const std::string& fixture) {
+        const bool result_closed = view_.result_closed;
+        view_ = StageTwoViewOf(Fixture(fixture));
+        view_.result_closed = result_closed;
+    }
 
     WpdAgentV3StatePayload State() {
         WpdAgentV3Request request;
@@ -580,6 +606,23 @@ public:
         Check(holds_recorded_.load(), "the capture's holds were recorded");
     }
 
+    // A person puts the result on the screen away (#449): the press DismissResult with the run of the result that is shown, through the
+    // dispatcher. The session then sends the start it kept and marks the position machine (#453).
+    void PutResultAway() {
+        const auto shown = State();
+        Check(shown.capture.result.has_value(), "a result is shown before it is put away");
+        WpdAgentV3Request request;
+        request.request_id = "agreement-press";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = Press::DismissResult;
+        const auto id = std::to_string(++sequence_);
+        request.press_id = std::string(32 - id.size(), '0') + id;
+        request.dismiss_run_id = shown.capture.result->run_id;
+        const auto received = ParseWpdAgentV3Response(dispatcher_->Handle(BuildWpdAgentV3Request(request)),
+            Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+        Check(received.ok && received.response.success, "the put-away of the result is taken");
+    }
+
     void StartPreparation() { Check(SendPress(Press::PrepareRecordingDestination).success, "the preparation starts"); }
     void FinishPreparation() {
         gate_.Open();
@@ -615,7 +658,7 @@ private:
             WpdAgentStillCaptureCompletion completion;
             completion.result = end_.result;
             completion.result.run_id = run;
-            completion.may_restart = hold_live_;
+            completion.may_restart = capture_may_restart_;
             if (end_.settings) completion.settings = WpdAgentStillSettingsObservation{digest_, *end_.settings};
             return completion;
         };
@@ -626,7 +669,8 @@ private:
     Sandbox sandbox_;
     records::TrustedRecordRoot root_;
     std::string digest_;
-    bool hold_live_{};
+    // What the worker of the fake capture says about a restart of Live (the product: a complete camera side, no hold and no stop).
+    bool capture_may_restart_{};
     Stage2View view_;
     WpdAgentCaptureCloseProgress close_{WpdAgentCaptureCloseProgress::Waiting};
     StepGate gate_;
@@ -717,6 +761,21 @@ void AgreeLive() {
         rig.Agree("state-live-auto-adjusted.response.json");
         agreed += rig.agreed_fixtures;
     }
+    {
+        // A start of Live View is on its way (#453): the stage 2 view says that both cameras are starting, and the session adds the
+        // liveStarting row to capture.rows with the seconds of its own clock. The clock stands still, so the row says 0 seconds.
+        RigOptions options;
+        options.fixed_clock = true;
+        Rig rig(options);
+        rig.ReleaseHolds();
+        const auto starting = Fixture("state-live-starting.response.json");
+        Check(std::ranges::all_of(starting.cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Starting; }) &&
+                starting.capture.rows.size() == 1U && starting.capture.rows.front().kind == text::kLiveStartingRowKind &&
+                starting.capture.rows.front().text == text::LiveStartingRowText(text::LiveElapsedText(0.0)),
+            "state-live-starting: both cameras are starting and the one row of capture.rows is the liveStarting row of 0 seconds");
+        rig.Agree("state-live-starting.response.json");
+        agreed += rig.agreed_fixtures;
+    }
 }
 
 struct CaptureCase {
@@ -728,7 +787,18 @@ struct CaptureCase {
     std::vector<std::string> released;
     // The Agent keeps Live View stopped for the result (#449): the last row of the state's result is the liveHeld row the session adds.
     bool hold_live{};
+    // With hold_live: the capture lets no start of Live View be kept (#453), so the last row of the state's result is the liveStopped
+    // row instead.
+    bool no_start_kept{};
+    // With hold_live: the result is put away before the state is compared (#453). The kept start is sent, the session marks the position
+    // machine and adds the drawingSwap row to capture.rows. The Agent is one built with the focus entrance, so that the focus rows of the
+    // live cameras are decided.
+    bool put_away{};
 };
+
+bool HasRowOfKind(const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
+    return std::ranges::any_of(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
+}
 
 void AgreeCaptures() {
     CaptureHoldSignals unread;
@@ -766,27 +836,52 @@ void AgreeCaptures() {
         // A result on the screen while the Agent keeps the live stopped for it (#449): the cameras are stopped and the session adds the
         // liveHeld row to the state's copy of the result.
         {"state-capture-composite-live-held.response.json", cleared, true, std::array{SameSettings(), SameSettings()}, {}, true},
+        // A result of a capture past its deadline in an Agent that keeps the live for a result (#453): the capture lets no start be kept,
+        // the cameras are stopped and StartLive is allowed, so the session adds the liveStopped row to the state's copy of the result.
+        {"state-capture-composite-live-stopped.response.json", cleared, true, std::array{SameSettings(), SameSettings()}, {}, true, true},
+        // The result of a pair capture was put away (#453): the start that was kept is sent (the view shows the cameras live again), the
+        // result stays in the state, and the session adds the drawingSwap row to capture.rows from the mark of the position machine.
+        {"state-capture-drawing-swap.response.json", cleared, true, std::array{SameSettings(), SameSettings()}, {}, true, false, true},
     };
     bool first = true;
     for (const auto& item : cases) {
         RigOptions options;
         options.hold_live_for_result = item.hold_live;
+        options.capture_keeps_no_start = item.no_start_kept;
+        options.focus_offered = item.put_away;
         Rig rig(options);
         rig.ReleaseHolds();
         if (item.approve) rig.Approve(SameSettings());
         const auto ended = Fixture(item.fixture);
         Check(ended.capture.result.has_value(), std::string(item.fixture) + ": the fixture has a result");
-        // The row that says the live is held is the session's own: the capture hands its result back without it.
+        // The row that says the live is held, or that it stays stopped, is the session's own: the capture hands its result back without
+        // it. A result that was put away has neither (the kept start was sent).
         auto result = *ended.capture.result;
-        if (item.hold_live) {
-            Check(!result.rows.empty() && result.rows.back().kind == text::kLiveHeldRowKind && result.rows.back().text == text::kLiveHeldRowText,
-                std::string(item.fixture) + ": the last row of the result is the liveHeld row");
+        if (item.hold_live && !item.put_away) {
+            const auto kind = item.no_start_kept ? text::kLiveStoppedRowKind : text::kLiveHeldRowKind;
+            const auto sentence = item.no_start_kept ? text::kLiveStoppedRowText : text::kLiveHeldRowText;
+            Check(!result.rows.empty() && result.rows.back().kind == kind && result.rows.back().text == sentence,
+                std::string(item.fixture) + ": the last row of the result is the " + std::string(kind) + " row");
             result.rows.pop_back();
+        }
+        Check(!HasRowOfKind(result.rows, text::kLiveHeldRowKind) && !HasRowOfKind(result.rows, text::kLiveStoppedRowKind),
+            std::string(item.fixture) + ": the result that the capture hands back has no row of the live view");
+        if (item.put_away) {
+            Check(ended.capture.rows.size() == 1U && ended.capture.rows.front().kind == text::kDrawingSwapRowKind &&
+                    ended.capture.rows.front().text == text::kDrawingSwapRowText,
+                std::string(item.fixture) + ": the one row of capture.rows is the drawingSwap row");
         }
         rig.Capture({item.signals, std::move(result), item.settings}, first);
         if (!item.released.empty()) {
             rig.Show(item.fixture);
             for (const auto& alias : item.released) rig.ReleasePowerCycle(alias);
+        }
+        if (item.put_away) {
+            // Before the put-away the position machine has no mark: the session says no drawingSwap row for the same view.
+            rig.Show(item.fixture);
+            Check(!HasRowOfKind(rig.State().capture.rows, text::kDrawingSwapRowKind),
+                std::string(item.fixture) + ": no drawingSwap row before the result is put away");
+            rig.PutResultAway();
         }
         rig.Agree(item.fixture);
         agreed += rig.agreed_fixtures;

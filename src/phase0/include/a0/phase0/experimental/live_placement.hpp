@@ -584,6 +584,9 @@ public:
         prepared.outcome=LiveHandOutcome::accepted;
         return prepared;
     }
+    // "Live is running" is judged once, at the press (PrepareHandStep, context.live_running), and it means only that Live was not being stopped
+    // or closed then. It does not cover a camera that fell away so that the pictures stopped, and CommitHandStep does not ask again whether
+    // Live stopped while the check ran: a position that is accepted then waits, and is baked and drawn by the next session of Live.
     LiveHandResult CommitHandStep(const LiveHandProposal& proposal,const LiveHandCheck& check){
         LiveHandResult result;result.total=proposal.total;
         const auto refuse=[&](LiveHandOutcome outcome){++counters_.hand_refused;result.outcome=outcome;return result;};
@@ -602,6 +605,8 @@ public:
             case LiveHandCheck::Status::refused_unsolvable:return refuse(LiveHandOutcome::refused_unsolvable);
             case LiveHandCheck::Status::error:result.detail=check.detail;return refuse(LiveHandOutcome::refused_error);
             }
+            // A status that the switch does not name (one that is added later and forgotten here) is never taken as accepted.
+            if(check.status!=LiveHandCheck::Status::accepted)return refuse(LiveHandOutcome::refused_error);
             if(!Finite(check.mapping.pose) || !Finite(check.mapping.surface))return refuse(LiveHandOutcome::refused_unsolvable);
             mapping=a0::m2::experimental::RegisteredMapping{check.mapping.pose,check.mapping.surface,std::nullopt};
         }
@@ -890,6 +895,10 @@ private:
     std::uint64_t revision_{0},serial_{0},wanted_serial_{0},job_counter_{0},in_flight_id_{0};
     // Moves when a hand position starts to wait, is replaced or is dropped without being drawn (a press, a bake that failed). The other ways a
     // hand position that waits goes (a capture, a capture's result, a new condition) move revision_, and its drawing moves serial_.
+    // It does not move when an estimate's result takes the place of a hand position that waits (Accept). A press whose check runs then is
+    // not stale and still wins (CommitHandStep drops the estimate's result that waits); a press that comes after the estimate's result took
+    // the place builds on P, not on the hand position that went. The entrance refuses the estimate button while a hand position waits
+    // (LiveHandLane::PressEstimate), so this order is hard to reach from there.
     std::uint64_t hand_serial_{0};
     bool in_flight_{false};
     LivePlacementCounters counters_;

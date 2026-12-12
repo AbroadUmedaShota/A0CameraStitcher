@@ -1799,6 +1799,12 @@ function(a0_check_stage3_main text out)
             list(APPEND violations "the main gives the stage 2 session ${member}")
         endif()
     endforeach()
+    # The members above are seen by their names (`.member`, `->member`). An initializer with something between its braces gives members by
+    # their position, with no name to see: the boundaries are made empty and filled member by member, and nowhere made with contents.
+    a0_count("${text}" "WpdAgentStage2Boundaries([ \t\n]+[A-Za-z_][A-Za-z0-9_]*)?[ \t\n]*(=[ \t\n]*)?[{][ \t\n]*[^} \t\n]" by_position)
+    if(by_position GREATER 0)
+        list(APPEND violations "the main gives the stage 2 session members by position ${by_position} times (an initializer with contents)")
+    endif()
     foreach(call ApplyCapture BeginCapture)
         a0_count("${text}" "${a0_name_boundary_start}${call}${a0_name_boundary_end}" calls)
         if(calls GREATER 0)
@@ -3071,6 +3077,9 @@ foreach(change
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
         "overlap_of|boundaries.encoder =|boundaries.overlap_of = {}@SC@\n    boundaries.encoder =|gives the stage 2 session overlap_of"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
+        "boundaries_by_position|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries{{}, {}}@SC@|members by position 1 times"
+        "boundaries_by_position_assigned|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries = {nullptr}@SC@|members by position 1 times"
+        "boundaries_by_position_unnamed|return boundaries@SC@|return WpdAgentStage2Boundaries{nullptr}@SC@|members by position 1 times"
         "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture"
         "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|does not end before it serves"
         "entrance_twice|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@\n    boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|names ConnectedLiveEstimatorEntrance 2 times"

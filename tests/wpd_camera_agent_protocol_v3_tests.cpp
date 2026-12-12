@@ -785,13 +785,16 @@ void CheckFocusPressLedger(const std::vector<std::string>& aliases) {
     const auto busy = []() -> std::optional<Code> { return Code::FocusUnavailable; };
     const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
     std::uint32_t refused = 0;
-    for (std::uint32_t i = 0; i < 1032U; ++i) {
+    // As many refused focus presses as the control table holds: were they remembered there, it would be full and the capture and the start
+    // below would be refused. The focus table must hold that many for every one of them to be remembered.
+    static_assert(kWpdAgentV3ControlLedgerCapacity <= kWpdAgentV3FocusLedgerCapacity);
+    for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity; ++i) {
         press.press = i % 3 == 0 ? Press::AutoFocus : i % 3 == 1 ? Press::FocusNear : Press::FocusFar;
         press.press_id = PressId(0x100000U + i);
         const auto judged = WpdAgentV3JudgePress(press, ledger, aliases, busy);
         if (judged.rejection == Rejection::PressNotAllowed && judged.IdRemembered()) ++refused;
     }
-    Check(refused == 1032U && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
+    Check(refused == kWpdAgentV3ControlLedgerCapacity && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
         "refused focus presses are remembered in the focus table only");
     press.press = Press::CapturePair;
     press.press_id = PressId(1);
@@ -1088,11 +1091,13 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         WpdAgentV3PressLedger ledger;
         WpdAgentV3Request press = pick_request.request;
         const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
-        for (std::uint32_t i = 0; i < 1032U; ++i) {
+        // As many picks as the control table holds: were they remembered there, it would be full and the capture below would be refused.
+        static_assert(kWpdAgentV3ControlLedgerCapacity <= kWpdAgentV3SettingsLedgerCapacity);
+        for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity; ++i) {
             press.press_id = PressId(0x600000U + i);
             Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "fill with picks");
         }
-        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == 1032U,
+        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == kWpdAgentV3ControlLedgerCapacity,
             "the picks are in the settings table only");
         WpdAgentV3Request capture;
         capture.operation = Operation::Press;
@@ -6104,6 +6109,159 @@ void CheckResultDismissSamples(const JsonValue& index, const fs::path& fixtures,
     }
 }
 
+// The samples of the section `liveRows` of the index (#453): the states that carry a row about the place of the live picture. The rows
+// are copies in the state only (no press, field or table of v3 is theirs), so the samples are not among the cases and the counts stay.
+// Every sample is read as the client reads a state and written back as the Agent writes it; then the row of the sample is looked at
+// with the kinds and the sentences of capture_stage_text.
+void CheckLiveRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    namespace text = capture_stage_text;
+    const auto& section = index.object.at("liveRows").object;
+    const std::vector<std::string_view> kinds{
+        text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind, text::kLiveStoppedRowKind};
+    Check(std::ranges::equal(Strings(section.at("rowKinds")), kinds), "liveRows index row kinds");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("maxRows").string == std::to_string(kWpdAgentV3MaxRows) && limits.at("maxTextBytes").string == std::to_string(kWpdAgentMaxTextBytes),
+        "liveRows index limits");
+
+    // The fixed tables are the ones before, the samples are not among the cases, and hello names none of the kinds.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the rows of the live view are outside the fixed tables");
+    std::set<std::string> case_ids;
+    for (const auto& item : index.object.at("cases").array) case_ids.insert(item.object.at("id").string);
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    for (const auto kind : kinds) {
+        Check(hello.find(kind) == std::string::npos, "hello does not name a row kind of the live view", kind);
+    }
+
+    const auto count_of = [](const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
+        return std::ranges::count_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
+    };
+    const auto live_cameras = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::count_if(state.cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Live; });
+    };
+    const auto start_allowed = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::any_of(state.presses, [](const auto& press) { return press.press == Press::StartLive && press.allowed; });
+    };
+
+    // The liveIdle row has its samples among the cases (the stopped states before any capture); the section names one of them.
+    {
+        const auto& id = section.at("liveIdleSampleInCases").string;
+        Check(case_ids.contains(id), "the liveIdle sample of the section is one of the cases", id);
+        const auto received = ParseWpdAgentV3Response(ReadFile(fixtures / (id + ".response.json")), Expectation::ForState("wd-0002", aliases));
+        const auto* state = received.ok ? std::get_if<WpdAgentV3StatePayload>(&received.response.payload) : nullptr;
+        Check(state != nullptr, id, "the liveIdle sample is a state: " + received.violation);
+        if (state != nullptr) {
+            Check(state->capture.status == WpdAgentV3CaptureStatus::None && !state->capture.result && live_cameras(*state) == 0 &&
+                    std::ranges::all_of(state->cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Stopped; }) &&
+                    start_allowed(*state), id, "the liveIdle sample is stopped with no capture and a pressable StartLive");
+            Check(count_of(state->capture.rows, text::kLiveIdleRowKind) == 1 && !state->capture.rows.empty() &&
+                    state->capture.rows.back().kind == text::kLiveIdleRowKind && state->capture.rows.back().text == text::kLiveIdleRowText, id,
+                "capture.rows ends with the one liveIdle row, with the sentence of the table");
+            Check(count_of(state->capture.rows, text::kLiveStartingRowKind) == 0 && count_of(state->capture.rows, text::kDrawingSwapRowKind) == 0, id,
+                "the liveIdle sample has no other row of the live view");
+        }
+    }
+
+    std::set<std::string> ids;
+    std::set<std::string> sampled;
+    std::size_t states = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "liveRows sample id is unique", id);
+            Check(!case_ids.contains(id), "the liveRows samples are not among the cases", id);
+            Check(fields.at("operation").string == "state" && fields.at("kind").string == "accept" && fields.at("resultCode").string == "AgentState", id,
+                "a liveRows sample is an accepted state");
+            Check(fields.at("response").string == id + ".response.json", id, "the sample is named by its id");
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            Check(parsed.ok && parsed.request.operation == Operation::State, id, "the request is the state request");
+            if (!parsed.ok) continue;
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.success && received.response.result_code == "AgentState", id, "the state is accepted");
+            Check(Rewrite(received.response, expectation, aliases) == Compact(answer), id, "response byte round trip");
+            const auto* state = std::get_if<WpdAgentV3StatePayload>(&received.response.payload);
+            Check(state != nullptr, id, "the answer is a state");
+            if (state == nullptr) continue;
+            ++states;
+
+            const auto& row_kind = fields.at("rowKind").string;
+            sampled.insert(row_kind);
+            const auto& rows = state->capture.rows;
+            const std::vector<WpdAgentV3Row> none;
+            const auto& result_rows = state->capture.result ? state->capture.result->rows : none;
+            Check(rows.size() <= kWpdAgentV3MaxRows && result_rows.size() <= kWpdAgentV3MaxRows, id, "the rows are within the limit");
+            // No sample of this section keeps a start of Live View: the liveHeld row has its own sample in the section dismissResult.
+            Check(count_of(result_rows, text::kLiveHeldRowKind) == 0 && count_of(rows, text::kLiveHeldRowKind) == 0, id, "no liveHeld row");
+            // The rows of capture.rows never stand in a result, and the row of a result never stands in capture.rows.
+            Check(count_of(result_rows, text::kLiveStartingRowKind) == 0 && count_of(result_rows, text::kLiveIdleRowKind) == 0 &&
+                    count_of(result_rows, text::kDrawingSwapRowKind) == 0 && count_of(rows, text::kLiveStoppedRowKind) == 0, id,
+                "each row of the live view stands in its own list");
+
+            if (row_kind == text::kLiveStartingRowKind) {
+                // A start of Live View is on its way: no capture, a camera is starting and none is live yet.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::None && !state->capture.result, id, "no capture runs or is shown while Live starts");
+                Check(std::ranges::any_of(state->cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Starting; }) &&
+                        live_cameras(*state) == 0, id, "a camera is starting and none is live");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 1 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
+                        count_of(rows, text::kDrawingSwapRowKind) == 0, id, "capture.rows has the one liveStarting row and no other row of the live view");
+                const auto row = std::ranges::find_if(rows, [](const WpdAgentV3Row& item) { return item.kind == capture_stage_text::kLiveStartingRowKind; });
+                if (row != rows.end()) {
+                    // The seconds of the sample are 0 (the sample is written for a clock that stands still), in the words of LiveElapsedText.
+                    Check(row->text.starts_with(text::kLiveStartingRowHead) && row->text.ends_with(text::kLiveStartingRowTail) &&
+                            row->text == text::LiveStartingRowText(text::LiveElapsedText(0.0)), id,
+                        "the liveStarting sentence is the head, the words of 0 seconds and the tail of the table");
+                    Check(IsWpdAgentV3DisplayText(row->text), id, "the liveStarting sentence is a displayed sentence of the pipe");
+                }
+            } else if (row_kind == text::kDrawingSwapRowKind) {
+                // The result of a pair capture was put away: the result stays in the state (the status stays ended) and the advice is the
+                // last row of capture.rows. A position set by hand, or no position machine, is never advised away.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::Ended && state->capture.result.has_value() &&
+                        !state->capture.result->one_camera.has_value(), id, "the result of a pair capture is in the state");
+                Check(count_of(rows, text::kDrawingSwapRowKind) == 1 && !rows.empty() && rows.back().kind == text::kDrawingSwapRowKind &&
+                        rows.back().text == text::kDrawingSwapRowText, id,
+                    "capture.rows ends with the one drawingSwap row, with the sentence of the table");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0, id,
+                    "the sample has no other row of the live view in capture.rows");
+                Check(count_of(result_rows, text::kLiveStoppedRowKind) == 0, id, "the result that was put away has no liveStopped row");
+                Check(state->placement.source != WpdAgentV3PlacementSource::None && state->placement.source != WpdAgentV3PlacementSource::Manual, id,
+                    "the position is one of the position machine and is not set by hand");
+                if (!rows.empty()) Check(IsWpdAgentV3DisplayText(rows.back().text), id, "the drawingSwap sentence is a displayed sentence of the pipe");
+            } else if (row_kind == text::kLiveStoppedRowKind) {
+                // A result that keeps no start of Live View: no camera is live, StartLive can be pressed, and the last row of the result says
+                // that the retake does not bring the picture back.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::Ended && state->capture.result.has_value() && !result_rows.empty(), id,
+                    "the state has a result with rows");
+                if (!result_rows.empty()) {
+                    Check(result_rows.back().kind == text::kLiveStoppedRowKind && result_rows.back().text == text::kLiveStoppedRowText, id,
+                        "the last row of the result is the liveStopped row, with the sentence of the table");
+                    Check(IsWpdAgentV3DisplayText(result_rows.back().text), id, "the liveStopped sentence is a displayed sentence of the pipe");
+                }
+                Check(count_of(result_rows, text::kLiveStoppedRowKind) == 1, id, "the result has one liveStopped row");
+                Check(state->capture.result.has_value() &&
+                        std::ranges::find(state->capture.result->choices, WpdAgentV3Choice::Retake) != state->capture.result->choices.end(), id,
+                    "a result with a liveStopped row offers a retake");
+                Check(live_cameras(*state) == 0 && start_allowed(*state), id, "no camera is live and StartLive can be pressed");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
+                        count_of(rows, text::kDrawingSwapRowKind) == 0, id, "the result is shown, so capture.rows has no row of the live view");
+            } else {
+                Check(false, id, "the row kind of a liveRows sample is one of liveStarting, drawingSwap and liveStopped");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(states == 3U && sampled == std::set<std::string>{"drawingSwap", "liveStarting", "liveStopped"}, "liveRows sample counts",
+        std::to_string(states) + " states of " + std::to_string(sampled.size()) + " row kinds");
+}
+
 // The sentences of the hand adjustment of the result screen (#445), pinned as written: the Agent makes them with result_adjust_text and
 // the screen shows what it is given, so a change of a sentence is a change of these lines. Each is a displayed sentence of the pipe.
 void CheckResultAdjustSentences() {
@@ -6957,6 +7115,7 @@ int main(int argc, char** argv) {
         CheckResultAdjustSentences();
         CheckResultDismissPress(fixtures, aliases);
         CheckResultDismissSamples(index, fixtures, aliases);
+        CheckLiveRowSamples(index, fixtures, aliases);
         CheckResultPreviewOperation(aliases);
         CheckResultPreviewAnswer(fixtures, aliases);
         CheckResultPreviewSamples(index, fixtures, aliases);

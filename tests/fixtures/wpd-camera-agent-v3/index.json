@@ -4143,6 +4143,52 @@
       }
     ]
   },
+  "liveRows": {
+    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0.",
+    "rowKinds": [
+      "liveStarting",
+      "liveIdle",
+      "drawingSwap",
+      "liveStopped"
+    ],
+    "limits": {
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "liveIdleSampleInCases": "state-initial",
+    "cases": [
+      {
+        "id": "state-live-starting",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "liveStarting",
+        "request": "state.request.json",
+        "response": "state-live-starting.response.json",
+        "resultCode": "AgentState",
+        "note": "StartLive was pressed from the stopped state and the bodies are still being looked for: both cameras are starting, StartLive is refused and StopLive is allowed, and capture.rows has the liveStarting row with 0 seconds"
+      },
+      {
+        "id": "state-capture-drawing-swap",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "drawingSwap",
+        "request": "state.request.json",
+        "response": "state-capture-drawing-swap.response.json",
+        "resultCode": "AgentState",
+        "note": "the result of a pair capture was put away and the start that was kept was sent: both cameras are live again, the result stays in the state (status ended) without a liveHeld row, and capture.rows has the drawingSwap row; an Agent built with the focus entrance, so the focus rows are offered"
+      },
+      {
+        "id": "state-capture-composite-live-stopped",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "liveStopped",
+        "request": "state.request.json",
+        "response": "state-capture-composite-live-stopped.response.json",
+        "resultCode": "AgentState",
+        "note": "the result of a capture past its deadline in an Agent that keeps the live for a result: no start was kept, the cameras are stopped, StartLive is allowed, and the last row of the result is the liveStopped row"
+      }
+    ]
+  },
   "sendsEnded": {
     "note": "the optional operation readSendsEnded (#451): whether the Agent sends nothing more to any camera in this process, so that the operator app may close although StartLive is refused for good. It takes no field, has no press and no refusal code of its own, and its answer is the one field ended. ended is true only when a close that was not confirmed (a capture's, the settings screen's, a recording destination preparation's, or the Live session's) refuses StartLive for good AND nothing that sends to a camera or writes is running (no capture, no preparation worker, no settings read or write, no remake of the composite, no focus press, no calibration shot or flow that computes, writes or composes, no Live start, worker or close). Once true it never turns back to false in the same Agent process, and every press is refused or reaches no camera. state, the press table of hello and the refusal codes are not changed by it: an Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation). The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A sample whose id has violation in it is an answer that the reader must refuse.",
     "operation": "readSendsEnded",

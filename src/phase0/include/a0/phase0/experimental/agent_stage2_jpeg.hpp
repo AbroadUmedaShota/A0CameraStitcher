@@ -199,9 +199,10 @@ template<class Frame>
     return std::move(result.jpeg);
 }
 
-// The encoder that the camera program gives the lane of C: AgentCompositeJpeg, with COM started once on the calling thread (the lane's thread) at
-// its first picture and kept until that thread ends, instead of started and finished for every picture. A thread that already has COM keeps it
-// as it is.
+// The encoder that the camera program gives the lane of C and the preview of the result screen: AgentCompositeJpeg, with COM started once on
+// each calling thread at that thread's first picture and kept until that thread ends, instead of started and finished for every picture. It
+// is called from two kinds of thread: the lane's thread, and the thread that draws a preview of the result (a thread of std::async; the
+// session's result_preview_encoder). The name says only the first. A thread that already has COM keeps it as it is.
 template<class Frame>
 [[nodiscard]] std::vector<std::uint8_t> AgentCompositeJpegOnLaneThread(const Frame& frame) {
     thread_local const agent_stage2_jpeg_detail::ComScope lane_com;

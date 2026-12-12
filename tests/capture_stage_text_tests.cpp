@@ -331,11 +331,23 @@ void CheckCapture(const JsonValue& state) {
         expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
     }
     // M-18 (#453): a state with both cameras stopped, no capture status and a pressable StartLive carries the liveIdle row, after the
-    // settings warning. No decided fixture has a starting camera, so no liveStarting row is expected here.
-    if (status == "none" && AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean) {
+    // settings warning. A state with no capture under way and a camera that is still starting carries the liveStarting row in its place;
+    // the fixture is written at the moment the start was sent, so its seconds are 0.
+    bool starting = false;
+    for (const auto& camera : Field(state, "cameras").array) starting = starting || StringField(camera, "state") == "starting";
+    if (!CaptureInProgress(status) && starting) {
+        expected_rows.push_back({text::kLiveStartingRowKind, text::LiveStartingRowText(text::LiveElapsedText(0.0))});
+    } else if (status == "none" && AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean) {
         expected_rows.push_back({text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText)});
     }
-    CheckRows(expected_rows, Field(capture, "rows").array);
+    // The drawingSwap row follows the mark of the position machine, which the state does not carry. A fixture that has it has it as the
+    // last row, with no capture under way and with the one sentence of capture_stage_text; no other place and no other sentence passes.
+    const auto& written_rows = Field(capture, "rows").array;
+    if (!CaptureInProgress(status) && !written_rows.empty() &&
+        StringField(written_rows.back(), "kind") == text::kDrawingSwapRowKind) {
+        expected_rows.push_back({text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText)});
+    }
+    CheckRows(expected_rows, written_rows);
     CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
 
     const auto& result = Field(capture, "result");

@@ -428,6 +428,15 @@ void HandTexts(){
         CHECK(down.down_px==4 && down.right_px==0);
         CHECK(Near(turn.clockwise_deg,0.2,1e-15) && turn.right_px==0);
         CHECK(kLiveHandSeamDxScreenSign*kLiveHandSeamDxScreenSign==1 && kLiveHandSeamDyScreenSign*kLiveHandSeamDyScreenSign==1 && kLiveHandRotationScreenSign*kLiveHandRotationScreenSign==1);
+        // The values themselves, written here without the constants: the three signs, and the counts that one press to the right, downward
+        // and clockwise enters. A sign or a count that changes turns this red; which way the picture moves is held by the window smoke.
+        CHECK(kLiveHandSeamDxScreenSign==-1 && kLiveHandSeamDyScreenSign==-1 && kLiveHandRotationScreenSign==-1);
+        const auto right_coarse=LiveHandCountsOf(LiveHandButton::right,false),right_fine=LiveHandCountsOf(LiveHandButton::right,true);
+        const auto down_coarse=LiveHandCountsOf(LiveHandButton::down,false),down_fine=LiveHandCountsOf(LiveHandButton::down,true);
+        const auto turn_coarse=LiveHandCountsOf(LiveHandButton::turn_clockwise,false),turn_fine=LiveHandCountsOf(LiveHandButton::turn_clockwise,true);
+        CHECK(right_coarse.seam_dx==-3 && right_coarse.seam_dy==0 && right_coarse.rotation==0 && right_fine.seam_dx==-1 && right_fine.seam_dy==0 && right_fine.rotation==0);
+        CHECK(down_coarse.seam_dx==0 && down_coarse.seam_dy==-3 && down_coarse.rotation==0 && down_fine.seam_dx==0 && down_fine.seam_dy==-1 && down_fine.rotation==0);
+        CHECK(turn_coarse.seam_dx==0 && turn_coarse.seam_dy==0 && turn_coarse.rotation==-4 && turn_fine.seam_dx==0 && turn_fine.seam_dy==0 && turn_fine.rotation==-1);
     }
     // The sum as a sentence: zero is 0, the three parts are always there, and a degree has two decimals.
     CHECK(LiveHandMovesText({})=="左右 0 px・上下 0 px・回り 0°");

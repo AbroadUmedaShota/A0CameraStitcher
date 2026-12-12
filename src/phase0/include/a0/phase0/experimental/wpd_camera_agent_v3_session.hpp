@@ -844,7 +844,11 @@ public:
             // A start that the Agent did not send itself (one of the calibration, or of a host) is counted from the first state that shows it.
             if (!live_start_sent_at_) live_start_sent_at_ = Now();
             live_start_seen_ = true;
-        } else if (live_start_seen_) {
+        } else if (live_start_seen_ || (!state.cameras.empty() &&
+            std::ranges::all_of(state.cameras, [](const WpdAgentCameraStatus& camera) { return camera.state == WpdAgentCameraState::Live; }))) {
+            // The start is over: a camera was seen starting and none is now, or every camera is live although no state showed one starting.
+            // Without the second case the moment of a start that was never seen would stay, and a later start that the Agent did not send
+            // would be counted from it. A start that was sent and is not shown yet (the cameras are still stopped) keeps its moment.
             live_start_sent_at_.reset();
             live_start_seen_ = false;
         }
@@ -1954,7 +1958,9 @@ private:
     // A DismissResult press (#449): a person put the result on the screen away with the retake button. The press is always taken and never
     // refused with a code; what it does is the Agent's alone. When the start of Live View that was kept is for this very result, it is sent
     // now, once (UseLiveOwed: erased first, sent only when nothing blocks it). Otherwise (nothing was kept, or it is for another result)
-    // nothing is sent and nothing changes. It touches no result, record, photograph, condition, hold or calibration mark.
+    // nothing is sent. In both cases a press for the result that is shown changes two marks in memory and nothing else: the mark of the
+    // position machine (a result of a pair capture only) and the run that was put away. It touches no result, record, photograph,
+    // condition, hold or calibration mark.
     std::optional<Code> PressDismissResult(const WpdAgentV3Request& request) {
         if (!SupportsResultDismiss()) throw std::runtime_error("the put-away of the result is unavailable");
         // The result of a pair capture that is put away (#453): the position machine takes a mark, so that the capture rows can advise a new

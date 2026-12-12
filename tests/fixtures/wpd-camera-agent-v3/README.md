@@ -61,7 +61,7 @@
 - `AutoAdjust` は、ライブが止まっていれば「ライブは動いていません」、映像からの推定を頼めなければ（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）`autoAdjustUnavailable` の文（開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ文）。それ以外は許可（推定の途中・写真から直した位置を描いている途中・手で動かしている途中も許可で、押すと受けて、何をしたかは `composite.rows` が開発用の画面の文で言う）。見本の条件はどれも映像からの推定を持つ形で、条件が無い `state-capture-no-condition` だけが `autoAdjustUnavailable`
 - `ReleaseCameraHold` は、両台のセッションが閉じていなければ（ライブ中）「ライブを止めてから押してください」、止めが読めなければ「撮影を止める記録が読めません」、止めが無ければ「解く止めがありません」
 - `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
-- `capture.rows` は、撮影の途中の進みの行と、設定の警告の行だけ。止めが読めない時の行は書かない（`state-holds-unreadable`）
+- `capture.rows` は、撮影の途中の進みの行、設定の警告の行、ライブの場所を言う行（`liveStarting`・`liveIdle`・`drawingSwap`。下の「ライブの場所を言う行」）。止めが読めない時の行は書かない（`state-holds-unreadable`）
 - `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）。フォーカスを組み込んだ Agent では、映像からの推定が頼まれている・走っている間も「前の操作が終わるまで待ってください」で断る（見本はどれも推定が頼まれていない形なので、この文を持つ見本は無い）
 - 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
 
@@ -70,7 +70,7 @@
 試験:
 
 - `tests/capture_stage_text_tests.cpp`（`capture_stage_text_contracts`）: 見本の状態からセッションと同じ順で文の表を引き、段 3 のセッションが書く欄を比べる。段 2 のセッションが書く押下の行と、下の「決まらない」`focus` の行は数えて、比べない
-- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。31 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
+- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。35 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
 
 比べていない所（※決まらない）:
 
@@ -349,6 +349,21 @@
 | `state-capture-composite-live-held` | 結果の画面があり、Agent がライブを止めている状態。カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveHeld`（文は `capture_stage_text` の `kLiveHeldRowText`） |
 
 - `liveHeld` の行は、結果が `retake` の選択肢を持ち、Agent が始めるライブを取っておいている間だけ、状態の結果の最後の行に付く。記録した結果には入らない
+- 値は作り物（run は `run-111-1`）
+
+## ライブの場所を言う行（#453）
+
+`capture.rows` の `liveStarting`・`liveIdle`・`drawingSwap` と、結果の最後の行 `liveStopped` の見本。どれも Agent が状態の写しにだけ足す行で、押下・欄・符号・固定の表は増えない（`hello` にも出ない）。`index.json` の `cases` には入れず、別の節 `liveRows` に一覧と表（`rowKinds`・`limits`・`liveIdleSampleInCases`）を置く（`cases` の数と固定の表は変えない）。`liveIdle` の行を持つ見本は、撮影の前の止まっている状態の 7 本（`state-initial` ほか。節は `state-initial` を名指す）。`liveHeld` は上の節。C++ の codec の試験が、この節を読む。
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-starting` | 止まっている所から `StartLive` を押し、本体を探している間。両台が `starting`、`StartLive` は「ライブを開始しています。しばらくお待ちください」で断り、`StopLive` は押せる。`capture.rows` に `liveStarting`（「ライブを始めています（0 秒）」。秒は Agent が開始を送ってからの秒で、見本は 0） |
+| `state-capture-drawing-swap` | 両台の撮影の結果を片付け、取っておいたライブの開始が送られた後。両台が `live`、結果は状態に残り（`capture.status` は `ended`、`liveHeld` の行は無い）、`capture.rows` に `drawingSwap`。フォーカスを組み込んだ Agent の形（`focus` の行は許可） |
+| `state-capture-composite-live-stopped` | 時間の枠を過ぎた撮影の結果（`state-capture-deadline` と同じ結果）を、結果のあいだライブを止めておく Agent が出した状態。開始は取っておかれず、カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveStopped` |
+
+- 行が付く条件は `wpd_camera_agent_v3_session.hpp` の `State`・`AddLiveAndSwapRows`、文は `capture_stage_text.hpp`（`LiveStartingRowText`・`kLiveIdleRowText`・`kDrawingSwapRowText`・`kLiveStoppedRowText`）
+- `state-live-starting` の段 2 の部分（`StartLive`・`StopLive` の行、`composite` の「つないだ映像を待っています」）は、段 2 のセッションが本体を探している間に書く文
+- `tests/agent_stage3_fixture_agreement_tests.cpp` が 3 本とも本物の段 3 のセッションの状態と比べる。`liveStarting` は止めた時計、`drawingSwap` は片付けの押下でセッションが位置の機械に付ける印、`liveStopped` は開始を取っておけない撮影で出す
 - 値は作り物（run は `run-111-1`）
 
 ## もうカメラへ何も送らないことの読み取り（任意。#451）

@@ -728,14 +728,10 @@ void TestSession() {
     Refused(SendPress(dispatcher, Press::AutoAdjust, 43, 18), Code::AutoAdjustUnavailable);
 }
 
-// The rows of capture.rows that are not the row liveIdle (#453): a state with both cameras stopped, no capture and StartLive allowed says
-// liveIdle on top of what these tests look at, so they read the rows without it.
-std::vector<WpdAgentV3Row> RowsWithoutLiveIdle(const WpdAgentV3StatePayload& state) {
-    std::vector<WpdAgentV3Row> rows;
-    for (const auto& row : state.capture.rows) {
-        if (row.kind != "liveIdle") rows.push_back(row);
-    }
-    return rows;
+// The row liveIdle of capture.rows (#453): a state with both cameras stopped, no capture and StartLive allowed says it, after every other
+// row. The tests below expect capture.rows as it is, with this row at its end.
+bool IsLiveIdleRow(const WpdAgentV3Row& row) {
+    return row.kind == "liveIdle" && row.text == capture_stage_text::kLiveIdleRowText;
 }
 
 void TestSettingsPairApproval() {
@@ -759,7 +755,8 @@ void TestSettingsPairApproval() {
     session.ObservePreflightSettings(kRegistration, left, left);
     auto state = State(dispatcher);
     Check(state.settings.status == WpdAgentV3SettingsStatus::Approved && state.settings.rows.size() == 2 &&
-        RowsWithoutLiveIdle(state).empty(), "a legacy equal pair retains its old approval, display, and lack of warning");
+        state.capture.rows.size() == 1 && IsLiveIdleRow(state.capture.rows[0]),
+        "a legacy equal pair retains its old approval, display, and lack of warning (capture.rows is the row liveIdle alone)");
 
     session.ObservePreflightSettings(kRegistration, left, right);
     state = State(dispatcher);
@@ -773,8 +770,9 @@ void TestSettingsPairApproval() {
         "settings rows and the existing approval prompt show both complete summaries in camera order");
     const auto& warning = state.settings.rows[2];
     Check(warning.kind == "settingsWarning" && warning.text.find("ISO・シャッター・絞り・ホワイトバランス・測光") != std::string::npos &&
-        RowsWithoutLiveIdle(state).size() == 1 && RowsWithoutLiveIdle(state)[0].text == warning.text,
-        "all five differences are visible as one warning in the settings and capture panels");
+        state.capture.rows.size() == 2 && state.capture.rows[0].kind == "settingsWarning" && state.capture.rows[0].text == warning.text &&
+        IsLiveIdleRow(state.capture.rows[1]),
+        "all five differences are visible as one warning in the settings and capture panels (capture.rows: the warning, then liveIdle)");
     Check(SendPress(dispatcher, Press::ApproveCaptureSettings, state.settings.settings_serial, 1).success,
         "the existing confirmation accepts the observed distinct pair");
     session.ObservePreflightSettings(kRegistration, left, right);

@@ -1813,6 +1813,8 @@ void Sources(const fs::path& root) {
     CHECK(Count(agent_main, "boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
     CHECK(Count(agent_main,
               "boundaries.result_preview_encoder = [](const WpdAgentPreviewCropPixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
+    // The encoder of the crops is given once: no later line of the main puts another one in its place.
+    CHECK(Count(agent_main, "result_preview_encoder =") == 1);
     for (const char* word : {"check_hold", "overlap_of", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
         Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not name ") + word);
     }

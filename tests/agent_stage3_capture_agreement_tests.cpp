@@ -15,6 +15,9 @@
 //    as the expected form, the body of the shared function is read as a file against the copy, the window's source is read to see that it holds
 //    no definition of its own and calls the shared function, and the copy and the shared function are compared on every grant of every scene.
 //  - A capture given no position makes another JPEG than a hand position gives: the comparison sees the position.
+//  - The remake of a capture's composite from its two saved photos (#445), through what the capture leaves for it: with the capture's own
+//    position it is the capture's JPEG; with one more hand step it is the JPEG of the window's whole composition at that position and the JPEG
+//    of a capture made after the same step on the live view.
 //  - After the capture: the frozen runtime is free, P, its serial, its source and the amounts are as they were, the next StartLive carries P, and
 //    the picture that is drawn then is baked with the mapping that the JPEG was made with.
 //  - A freeze with a serial that is not the one of the picture on the screen (older or not yet reached) gives nothing and holds nothing. A press
@@ -51,6 +54,8 @@
 //  - Capturing again, with the same originals: the capture is given that P (after-capture, the new serial), the position is kept (the
 //    photos agree with it) and the JPEG is made with the same mapping.
 //  - Another drawing, P is the after-capture position (not by hand, so the photos may correct it again): corrected again, with another mapping.
+//    Live is started late after this capture, as when the result is kept on the screen (#449): the corrected mapping waits while Live is
+//    stopped, and the first settled picture after the start is baked with it and carries the serial one more.
 //  - Hand position, the same originals as the first scene: not corrected ("kept-by-hand"); P is not moved and the JPEG has the hand position.
 //  - A condition without the lower limit, the same originals: not corrected ("kept-not-enabled"). The scenes that expect a correction say
 //    plainly when the capture did not correct, and why (a condition without the limit and a capture that does not declare that its live view
@@ -428,6 +433,9 @@ struct CaptureOptions {
     // An estimate was running when the capture began (its result is dropped). After the answer and the restart of Live, the chain stops before it
     // looks at P of the next session: whether that session runs the estimate is the scene's to say (it depends on the answer).
     bool estimate_dropped{false};
+    // Live stays stopped for a while after the answer, as when the result is kept on the screen (#449), before it is started again. The stage 3
+    // session, which keeps the one start and sends it when the result is put away, is not in this file: here the start is only sent later.
+    bool live_stays_stopped{false};
 };
 struct CaptureAgreement {
     bool ok{false};
@@ -438,6 +446,15 @@ struct CaptureAgreement {
     std::string outcome;                      // the photo correction's outcome in the report ("none": the report has no record of it)
     m2::RegisteredMapping jpeg_mapping;       // the mapping of the JPEG (the report's level)
     std::optional<PositionSnapshot> after;    // P of the session after the capture, once it is drawn (a corrected scene)
+    // For the scene of the remake: what the capture left for remaking its composite, its run folder, its report and its run id, the setup it was
+    // given and the size of the view that the window's assembly is called with. Set when the capture ended in a verified composite, before its
+    // answer is given back.
+    std::optional<WpdAgentRemakeBasis> remake;
+    std::optional<records::RecordRun> run;
+    m2::SavedStillReview saved;
+    std::string run_id;
+    std::optional<WpdAgentStillCaptureSetup> setup;
+    unsigned view_width{}, view_height{};
 };
 
 const WpdAgentV3Warning* FindWarning(const WpdAgentV3Result& result, WpdAgentV3WarningCode code) {
@@ -729,6 +746,14 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
         }
     }
 
+    agreement.remake = captured->completion.remake;
+    agreement.run = captured->completion.run;
+    agreement.saved = captured->saved;
+    agreement.run_id = captured->run_id;
+    agreement.setup = setup;
+    agreement.view_width = view->drawn->view_width;
+    agreement.view_height = view->drawn->view_height;
+
     // The answer goes back to the frozen runtime, as the Agent's job does it; then Live starts again, as the host does.
     give_the_answer_back();
     Expect(!runtime->Status().placement.capturing, label + ": P is free after the answer");
@@ -741,6 +766,20 @@ CaptureAgreement CaptureHere(Agent& agent, StillRig& rig, const std::string& lab
                 label + ": the frozen runtime waits to draw the corrected mapping of the record");
         } else {
             Expect(!wanted.has_value(), label + ": the answer leaves no corrected position waiting");
+        }
+    }
+    if (options.live_stays_stopped) {
+        // Nothing is drawn while Live is stopped, so nothing is taken: P, its serial, its source and its amounts stay as they were, and a
+        // corrected mapping goes on waiting for the first picture of the next session (the checks after the start, below).
+        (void)PumpUntil(agent, [] { return false; }, 1500);
+        Expect(State(agent).presses[0].allowed, label + ": Live is still stopped (StartLive is allowed)");
+        Expect(SameSnapshot(SnapshotOf(*runtime), agreement.given), label + ": while Live stays stopped P, its serial, its source and its amounts are as they were");
+        const auto waiting = runtime->Status().placement.photo_corrected_wanted;
+        if (options.corrected) {
+            Expect(waiting.has_value() && SameMappingBits(*waiting, captured->verified->registration.level.mapping),
+                label + ": while Live stays stopped the corrected mapping of the record goes on waiting");
+        } else {
+            Expect(!waiting.has_value(), label + ": while Live stays stopped no corrected position waits");
         }
     }
     Expect(StartAndDrawOnThePipe(agent).has_value(), label + ": Live starts again with a picture");
@@ -865,6 +904,120 @@ void HandPositionInTheTurnedMount(const fs::path& folder, StillRig& rig) {
     const auto captured = CaptureHere(agent, rig, "rotated, hand position", options);
     Expect(captured.ok && captured.given.source == LivePlacementSource::manual, "rotated, hand position: P is a hand position");
     StopAndWait(agent);
+}
+
+// The remake of a capture's composite from its two saved photos (#445), with the product's writer. What the capture leaves for it
+// (WpdAgentStillCaptureCompletion::remake, made by RemakeBasisOf) is called as the stage 3 session calls it: the position of
+// WpdAgentRemakePositionOf, the intent record of WpdAgentRevisionIntentText, prepare and then compose (BeginRemake); an amount that is not
+// zero is solved from the root's base by the check of the product's result_hand_checker, which is MakeLiveHandChecker on the capture's own
+// condition (BeginResultStep). The stage 3 session itself is not in this file; its presses are held to made-up composites in
+// agent_stage3_capture_tests.cpp.
+//  - Amount 0 (the capture's own position again, as ResultAdjustOf keeps it): version 2 is the capture's JPEG, at the capture's level.
+//  - One coarse step down: version 3 is another JPEG than the capture's. It is the JPEG that the development window's assembly makes of the same
+//    originals with the same position (a whole composition, with no stage copied from the capture), and it is the JPEG of a capture that was
+//    made after the same step was entered on the live view: a step on the result screen and the same step on the live view give one composite.
+// The preview of a remake (#446) is held to the raster that the remake encodes in still_review_registration_tests.cpp, through the writer's
+// raster hook; this program is not linked with that hook, so the preview is not compared here.
+void RemadeCompositeIsTheCaptureOfThatPosition(const fs::path& folder, StillRig& rig) {
+    Agent agent(Boundaries(folder));
+    Expect(StartAndDrawOnThePipe(agent).has_value(), "remake: a picture of the condition's position");
+    MoveBy(agent, {{WpdAgentV2Direction::Right, kCoarse}, {WpdAgentV2Direction::Up, kFine}}, "remake, steps");
+    const auto first = CaptureHere(agent, rig, "remake, the capture", CaptureOptions{});
+    Expect(first.ok && first.given.source == LivePlacementSource::manual && first.given.entered.has_value(), "remake, the capture: P is a hand position");
+    // The same step that the result screen is given below, entered on the live view, and a capture there.
+    const auto step = LiveHandCountsOf(wpd_agent_v3_session_detail::ResultHandButtonOf(WpdAgentV2Direction::Down), false);
+    MoveBy(agent, {{WpdAgentV2Direction::Down, kCoarse}}, "remake, the same step on the live view");
+    const auto second = CaptureHere(agent, rig, "remake, the capture after the step on the live view", CaptureOptions{});
+    StopAndWait(agent);
+    Expect(second.ok && second.given.source == LivePlacementSource::manual && second.given.entered.has_value(),
+        "remake, the capture after the step on the live view: P is a hand position");
+    if (!first.ok || !second.ok || !first.given.entered || !second.given.entered) return;
+
+    Expect(first.remake.has_value() && first.run.has_value() && first.setup.has_value() && !first.run_id.empty(),
+        "remake: the capture leaves what its remake needs, and its run folder");
+    if (!first.remake || !first.run || !first.setup) return;
+    const auto& basis = *first.remake;
+    Expect(basis.run_id == first.run_id && basis.root.has_value() && basis.root->kind == WpdAgentResultRootKind::hand && basis.given.has_value() &&
+            basis.condition != nullptr && static_cast<bool>(basis.prepare) && static_cast<bool>(basis.compose),
+        "remake: the capture's result has a root of the kind hand, the position it was given, its condition and the two calls of a remake");
+    if (!basis.root || !basis.given || !basis.condition || !basis.prepare || !basis.compose) return;
+    const auto& root = *basis.root;
+    Expect(root.counts == *first.given.entered, "remake: the root's amount is the amount that the live view had entered at the capture");
+    const auto total = m2::AddHandCounts(root.counts, step);
+    Expect(*second.given.entered == total, "remake: the step on the live view made the amount that the root's amount and the step add up to");
+
+    // One version: its position, its intent record, its folder, the composition and the report read back from the version's own folder.
+    struct Version {
+        m2::ConfirmedPosition position;
+        m2::SavedStillReview saved;
+    };
+    const auto make = [&](std::uint32_t number, std::uint32_t shown, const m2::HandCounts& delta, const m2::RegisteredMapping& solved,
+                          const std::string& label) -> std::optional<Version> {
+        const auto revision = records::ReviewRevisionNumber::Check(number);
+        Expect(revision.has_value(), label + ": the version has a number of the record store");
+        if (!revision) return std::nullopt;
+        Version version;
+        version.position = WpdAgentRemakePositionOf(basis, root, delta, solved);
+        const auto intent = WpdAgentRevisionIntentText(basis, root, number, shown, delta);
+        const auto prepared = basis.prepare(*revision, std::vector<unsigned char>(intent.begin(), intent.end()));
+        Expect(prepared == WpdAgentRemakePrepared::created, label + ": the folder of the version and its intent record are made");
+        if (prepared != WpdAgentRemakePrepared::created) return std::nullopt;
+        const auto outcome = basis.compose(*revision, version.position, WpdAgentStillClock::now() + std::chrono::seconds{180});
+        Expect(outcome.end == WpdAgentRemakeEnd::saved && outcome.result.has_value(), label + ": the version is composed, saved and verified");
+        if (outcome.end != WpdAgentRemakeEnd::saved || !outcome.result) return std::nullopt;
+        Expect(outcome.result->kind == WpdAgentV3ResultKind::Composite && outcome.result->run_id == first.run_id &&
+                outcome.result->revision == std::optional<std::uint32_t>{number},
+            label + ": the result of the version is a composite of the capture's run and carries the version");
+        version.saved = m2::LoadSavedStillReview(records::RevisionReviewPath(*first.run, *revision) / "uncalibrated-review.json");
+        Expect(version.saved.fixed_composite_registration.has_value() && version.saved.pair_id == first.run_id,
+            label + ": the report of the version is the registered one of the capture's run");
+        if (!version.saved.fixed_composite_registration) return std::nullopt;
+        const auto& made = version.saved.fixed_composite_registration->registration;
+        Expect(made.confirmed_position.has_value() && SamePositionValue(*made.confirmed_position, version.position),
+            label + ": the report of the version holds the position that the remake was given");
+        return version;
+    };
+    const auto& capture_level = first.saved.fixed_composite_registration->registration.level;
+
+    // Amount 0: the position that the capture was given, as the session keeps it for a root of the kind hand (ResultAdjustOf).
+    const m2::RegisteredMapping capture_solved{basis.given->mapping.pose, basis.given->mapping.surface, std::nullopt};
+    const auto again = make(2, 1, m2::HandCounts{}, capture_solved, "remake, amount 0");
+    if (again) {
+        const auto& level = again->saved.fixed_composite_registration->registration.level;
+        Expect(SamePositionValue(again->position, *basis.given), "remake, amount 0: the position of the remake is the position that the capture was given");
+        Expect(again->saved.jpeg_sha256 == first.jpeg_sha256, "remake, amount 0: version 2 is the capture's JPEG");
+        Expect(level.level == capture_level.level && SameMappingValue(level.mapping, capture_level.mapping),
+            "remake, amount 0: version 2 is made at the capture's level with the capture's mapping");
+    }
+
+    // One step: solved from the root's base for the whole amount, as the check of a step on the result screen solves it.
+    LiveCoverGate gate;
+    LiveHandProposal proposal;
+    proposal.base = root.base;
+    proposal.total = total;
+    const auto check = EvaluateLiveHandCheck(MakeLiveHandChecker(*basis.condition, gate), proposal);
+    Expect(check.status == LiveHandCheck::Status::accepted, "remake, one step: the check of the step accepts the amount");
+    if (check.status != LiveHandCheck::Status::accepted) return;
+    Expect(SameMappingBits(check.mapping, second.given.mapping),
+        "remake, one step: the check of the result screen solves the position that the live view had after the same step, to the bit");
+    const auto moved = make(3, 2, step, check.mapping, "remake, one step");
+    if (!moved) return;
+    const auto& level = moved->saved.fixed_composite_registration->registration.level;
+    Expect(moved->position.source == m2::ConfirmedPositionSource::manual && moved->position.manual_entered == std::optional<m2::HandCounts>{total},
+        "remake, one step: the position of the remake is a hand position with the whole amount");
+    Expect(level.level == m2::GeometryLevel::confirmed && SameMappingValue(level.mapping, moved->position.mapping),
+        "remake, one step: version 3 is made at the level confirmed with the position of the remake");
+    Expect(moved->saved.jpeg_sha256 != first.jpeg_sha256, "remake, one step: version 3 is another JPEG than the capture's (the comparison sees the amount)");
+    const auto window = rig.ComposeAsTheWindow(*first.setup, first.view_width, first.view_height, first.saved, moved->position, "remake, one step");
+    if (window) {
+        const auto& other = window->saved.fixed_composite_registration->registration;
+        Expect(window->jpeg_sha256 == moved->saved.jpeg_sha256,
+            "remake, one step: version 3 is the JPEG of the window's whole composition of the same originals with the same position");
+        Expect(other.level.level == level.level && SameMappingValue(other.level.mapping, level.mapping),
+            "remake, one step: the window's report says the level and the mapping that the report of version 3 says");
+    }
+    Expect(moved->saved.jpeg_sha256 == second.jpeg_sha256,
+        "remake, one step: version 3 is the JPEG of the capture that was made after the same step on the live view");
 }
 
 // A serial that is not the one of the picture on the screen, and a press that is on its way when the capture asks.
@@ -1345,6 +1498,9 @@ void PhotoCorrectedPositionAfterCapture() {
                 CaptureOptions other;
                 other.corrected = true;
                 other.level = m2::GeometryLevel::photo_corrected;
+                // This capture's Live is started late (#449): the corrected mapping waits while Live is stopped, and the first settled picture
+                // after the start is baked with it and carries the serial one more (the checks of CaptureHere for a corrected scene).
+                other.live_stays_stopped = true;
                 const auto three = CaptureHere(agent, rig, "photo, another drawing", other);
                 Expect(three.ok && three.given.source == LivePlacementSource::after_capture && SameMappingBits(three.given.mapping, one.after->mapping) &&
                         three.after.has_value() && three.after->source == LivePlacementSource::after_capture,
@@ -1476,6 +1632,8 @@ int main(int argc, char* argv[]) {
             HandPositionsInTheNormalMount(normal, rig);
             step("hand position, turned mount");
             HandPositionInTheTurnedMount(rotated, rig);
+            step("the remake of a capture's composite");
+            RemadeCompositeIsTheCaptureOfThatPosition(normal, rig);
             step("stale serials and a press on its way");
             StaleSerialsAndAPressOnItsWay(normal, rig);
             step("a position that the cover check refuses");

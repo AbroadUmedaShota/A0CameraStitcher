@@ -857,6 +857,29 @@ void TestUnknownPeerIsDroppedAndServingContinues() {
         CloseHandle(fourth);
     }
     Check(WaitUntil([&] { return server.dispatcher.PeerRefusedCount() == 4U; }, 3000ms), "four refusals counted");
+    // A fifth peer connects and goes away at once. The Agent may or may not have taken its connection before it was closed (see above), so
+    // it is counted or it is not: the count is not held to one number here.
+    {
+        const HANDLE fifth = ConnectClient(server.name, 5000ms);
+        Check(fifth != INVALID_HANDLE_VALUE, "a fifth connection is accepted");
+        if (fifth != INVALID_HANDLE_VALUE) CloseHandle(fifth);
+    }
+    // A sixth peer waits like the fourth and is dropped with no answer: the Agent went on accepting after the peer that left at once.
+    const HANDLE sixth = ConnectClient(server.name, 5000ms);
+    Check(sixth != INVALID_HANDLE_VALUE, "a sixth connection is accepted");
+    if (sixth != INVALID_HANDLE_VALUE) {
+        unsigned char byte = 0;
+        DWORD read = 0;
+        const BOOL ok = ReadFile(sixth, &byte, 1, &read, nullptr);
+        Check(!(ok && read > 0), "the sixth refused peer gets no answer");
+        CloseHandle(sixth);
+    }
+    Check(WaitUntil([&] {
+        const auto refused = server.dispatcher.PeerRefusedCount();
+        return refused == 5U || refused == 6U;
+    }, 3000ms), "five or six refusals counted after a peer that left at once");
+    Check(!server.finished, "the Agent kept serving after a peer that left at once");
+    Check(server.session.Count("StopAndClose") == 0, "a peer that left at once does not close the session");
 }
 
 void TestLifetimeEnd() {

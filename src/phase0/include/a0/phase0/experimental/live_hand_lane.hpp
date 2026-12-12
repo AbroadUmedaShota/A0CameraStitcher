@@ -343,6 +343,8 @@ public:
         check_runtime=runtime;last_delta=delta;last_presses=presses;
         const auto drawn=DrawnPlan();
         began_drawn=check_runtime->DrawnWithPlacement(drawn);began_serial=check_runtime->Status().placement.serial;
+        // "Running" here is only that Live is not being stopped and the host is not closing. A camera that fell away, so that the pictures
+        // stopped, is not looked at: a step that is accepted then is a position that waits, and the next session of Live bakes and draws it.
         const bool running=!Stopping() && !Closing();
         future=std::async(std::launch::async,[runtime,delta,drawn,running,log=host_.log,redact=host_.redact]{
             try{return runtime->HandStep(delta,drawn,running);}

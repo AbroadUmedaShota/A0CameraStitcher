@@ -347,16 +347,25 @@ std::string Lower(std::string text) {
     for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return text;
 }
-void FindNone(const std::string& where, const std::vector<double>& numbers, const std::vector<std::string>& texts, const std::vector<std::string>& other_needles) {
-    for (const auto& text : texts) {
-        const auto lower = Lower(text);
+// A text that the canary searches, with the name of its kind (an answer on the pipe, a row of the screen, a log line). A hit names the kind;
+// the text itself and the folder it may hold are never printed.
+struct SearchedText {
+    std::string kind;
+    std::string text;
+};
+void FindNone(const std::string& where, const std::vector<double>& numbers, const std::vector<SearchedText>& texts, const std::vector<std::string>& other_needles) {
+    for (const auto& searched : texts) {
+        const auto lower = Lower(searched.text);
         for (const double value : numbers) {
             for (const auto& spelling : Spellings(value)) {
                 // A one-digit "0.3000" can be a coincidence of an unrelated amount; the numbers of the canary have no such short spelling.
-                Expect(lower.find(Lower(spelling)) == std::string::npos, where + ": a number of S is in a text: " + spelling);
+                Expect(lower.find(Lower(spelling)) == std::string::npos,
+                    where + ": a number of S is in a text (" + searched.kind + "): " + spelling);
             }
         }
-        for (const auto& needle : other_needles) Expect(lower.find(Lower(needle)) == std::string::npos, where + ": a needle is in a text: " + needle);
+        for (const auto& needle : other_needles) {
+            Expect(lower.find(Lower(needle)) == std::string::npos, where + ": a needle is in a text (" + searched.kind + "): " + needle);
+        }
     }
 }
 // True when `text` holds a run of `length` or more hexadecimal digits.
@@ -411,14 +420,14 @@ void Canary(const fs::path& folder_without_needle) {
     for (const bool given : {false, true}) {
         ClearLog();
         answers_seen.clear();
-        std::vector<std::string> texts;
+        std::vector<SearchedText> texts;
         Agent agent(Boundaries(root, given ? std::optional<LiveViewMaps>(canary) : std::nullopt));
         std::string raw_hello;
         (void)Hello(agent, &raw_hello);
-        texts.push_back(raw_hello);
+        texts.push_back({"the answer to hello", raw_hello});
         std::string raw_state;
         (void)State(agent, &raw_state);
-        texts.push_back(raw_state);
+        texts.push_back({"the answer to state before Live", raw_state});
         CHECK(StartAndDraw(agent).has_value());
         // A press, a stale press, a press that is not allowed, a camera that cannot move, a frame, a composite, and a few seconds of level rows.
         const auto serial = State(agent).placement.serial;
@@ -433,31 +442,31 @@ void Canary(const fs::path& folder_without_needle) {
         }, 10000), where_now(given) + ": the level row of CAM-A is shown");
         std::string raw_after;
         const auto state = State(agent, &raw_after);
-        texts.push_back(raw_after);
-        for (const auto& row : state.composite.rows) texts.push_back(row.text);
-        for (const auto& entry : state.level) texts.push_back(entry.text);
+        texts.push_back({"the answer to state with Live", raw_after});
+        for (const auto& row : state.composite.rows) texts.push_back({"a row of the composite on the screen", row.text});
+        for (const auto& entry : state.level) texts.push_back({"a row of the level on the screen", entry.text});
         {
             WpdAgentV2Request request;
             request.request_id = NextId();
             request.operation = WpdAgentV2Operation::Frame;
             request.camera_alias = "CAM-A";
-            texts.push_back(agent.dispatcher.Handle(BuildWpdAgentV2Request(request)));
+            texts.push_back({"the answer to frame", agent.dispatcher.Handle(BuildWpdAgentV2Request(request))});
         }
         {
             WpdAgentV2Request request;
             request.request_id = NextId();
             request.operation = WpdAgentV2Operation::CompositeFrame;
-            texts.push_back(agent.dispatcher.Handle(BuildWpdAgentV2Request(request)));
+            texts.push_back({"the answer to compositeFrame", agent.dispatcher.Handle(BuildWpdAgentV2Request(request))});
         }
         StopAndWait(agent);
         (void)agent.dispatcher.Shutdown();
-        for (const auto& answer : answers_seen) texts.push_back(answer);
+        for (const auto& answer : answers_seen) texts.push_back({"an answer on the pipe", answer});
         // The lines as the Agent writes them: through its own filter (AgentLogLine), as the main's Log does. The lines before the filter are
         // searched too (stricter).
         for (const auto& line : LogCopy()) {
-            texts.push_back(line);
+            texts.push_back({"a log line before the filter", line});
             const auto written = AgentLogLine(line);
-            texts.push_back(written);
+            texts.push_back({"a log line as written", written});
             Expect(!HasHexRun(written, 64), where_now(given) + ": a written line holds no whole SHA-256");
             Expect(written.find('/') == std::string::npos && written.find('\\') == std::string::npos, where_now(given) + ": a written line holds no path");
         }

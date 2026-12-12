@@ -168,6 +168,14 @@ inline constexpr std::string_view kLiveEstimateRefusedReason="estimate-refused";
     // One line of the log is one line: a control character (a line break above all) becomes a space.
     std::string safe(text);
     for(auto& c:safe)if(static_cast<unsigned char>(c)<0x20 || static_cast<unsigned char>(c)==0x7f)c=' ';
+    // The same for what UTF-8 writes in several bytes: the C1 control characters (U+0080 to U+009F: C2 80 to C2 9F, the next line U+0085
+    // among them) and the line and paragraph separators (U+2028 and U+2029: E2 80 A8 and E2 80 A9). Every byte of such a character becomes
+    // a space, so the length stays.
+    const auto at=[&safe](std::size_t index){return static_cast<unsigned char>(safe[index]);};
+    for(std::size_t i=0;i+1<safe.size();++i){
+        if(at(i)==0xc2 && at(i+1)>=0x80 && at(i+1)<=0x9f){safe[i]=' ';safe[i+1]=' ';++i;}
+        else if(i+2<safe.size() && at(i)==0xe2 && at(i+1)==0x80 && (at(i+2)==0xa8 || at(i+2)==0xa9)){safe[i]=' ';safe[i+1]=' ';safe[i+2]=' ';i+=2;}
+    }
     return safe;
 }
 

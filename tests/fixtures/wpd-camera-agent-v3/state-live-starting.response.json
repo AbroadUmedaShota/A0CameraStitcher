@@ -1,0 +1,219 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-0002",
+  "success": true,
+  "resultCode": "AgentState",
+  "payload": {
+    "cameras": [
+      {
+        "alias": "CAM-A",
+        "state": "starting",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      },
+      {
+        "alias": "CAM-B",
+        "state": "starting",
+        "frameCount": 0,
+        "frameAgeMs": null,
+        "failureText": ""
+      }
+    ],
+    "presses": [
+      {
+        "press": "StartLive",
+        "allowed": false,
+        "reason": "ライブを開始しています。しばらくお待ちください"
+      },
+      {
+        "press": "StopLive",
+        "allowed": true,
+        "reason": ""
+      },
+      {
+        "press": "StepPosition",
+        "allowed": false,
+        "reason": "ライブが動いている時だけ、位置を動かせます"
+      },
+      {
+        "press": "CapturePair",
+        "allowed": false,
+        "reason": "ライブを始めてから撮影できます"
+      },
+      {
+        "press": "ReturnToAutomatic",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      },
+      {
+        "press": "ReleaseCameraHold",
+        "allowed": false,
+        "reason": "ライブを止めてから押してください"
+      },
+      {
+        "press": "ApproveCaptureSettings",
+        "allowed": false,
+        "reason": "承認する撮影の設定はありません"
+      },
+      {
+        "press": "AutoFocus",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusNear",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "FocusFar",
+        "allowed": false,
+        "reason": "今はピントを合わせられません。フォーカス欄の理由を確認してください"
+      },
+      {
+        "press": "AutoAdjust",
+        "allowed": false,
+        "reason": "ライブは動いていません"
+      }
+    ],
+    "focus": [
+      {
+        "alias": "CAM-A",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
+      },
+      {
+        "alias": "CAM-B",
+        "autoFocus": {
+          "press": "AutoFocus",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "near": {
+          "press": "FocusNear",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "far": {
+          "press": "FocusFar",
+          "allowed": false,
+          "reason": "ライブが停止しています"
+        },
+        "status": "idle",
+        "text": ""
+      }
+    ],
+    "composite": {
+      "status": "unavailable",
+      "unconfirmed": true,
+      "frameNumber": 0,
+      "rows": [
+        {
+          "kind": "unconfirmed",
+          "text": "未確認　正式の校正がまだ無いため、品質の保証には使えません"
+        },
+        {
+          "kind": "position",
+          "text": "位置: 校正の時のまま"
+        },
+        {
+          "kind": "seamStill",
+          "text": "継ぎ目の線 約 0.11 mm（1 px）: まだ撮影していません"
+        },
+        {
+          "kind": "status",
+          "text": "つないだ映像を待っています"
+        }
+      ]
+    },
+    "placement": {
+      "source": "fixed-condition",
+      "serial": 0
+    },
+    "level": [
+      {
+        "alias": "CAM-A",
+        "position": "左側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      },
+      {
+        "alias": "CAM-B",
+        "position": "右側のカメラ",
+        "mark": "none",
+        "text": "本体の水準器: 値は出ていません（本体の値は、カメラが水平に近い時だけ出します）",
+        "photoTilt": {
+          "state": "none",
+          "figure": "none",
+          "old": false,
+          "text": []
+        }
+      }
+    ],
+    "stepPosition": {
+      "cameras": [
+        {
+          "alias": "CAM-B",
+          "text": "右側の映像"
+        }
+      ]
+    },
+    "capture": {
+      "status": "none",
+      "rows": [
+        {
+          "kind": "liveStarting",
+          "text": "ライブを始めています（0 秒）"
+        }
+      ],
+      "allowed": {
+        "allowed": false,
+        "code": "liveNotRunning",
+        "reason": "ライブを始めてから撮影できます"
+      },
+      "result": null
+    },
+    "holds": [],
+    "holdsReadable": true,
+    "settings": {
+      "status": "unread",
+      "settingsSerial": 0,
+      "rows": [
+        {
+          "kind": "settingsUnread",
+          "text": "撮影の設定は、撮影を押した時に読みます"
+        }
+      ],
+      "action": "この設定で承認",
+      "confirm": {
+        "text": "読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        "accept": "承認する",
+        "cancel": "やめる"
+      }
+    }
+  }
+}
