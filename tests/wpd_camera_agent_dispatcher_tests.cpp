@@ -720,6 +720,18 @@ void TestRequestDuringClosing() {
     Check(server.result.session_closed, "closed");
 }
 
+// Waits until the first bytes of the answer are in the pipe, without reading them. A client that closes before the Agent has taken its
+// connection is never seen by the Agent (ConnectNamedPipe answers ERROR_NO_DATA), and one that closes before its request was read is not a
+// lost answer; once the answer is there, the Agent has dispatched the request and is waiting for the acknowledgment.
+bool AnswerIsWaiting(HANDLE pipe, std::chrono::milliseconds timeout) {
+    return WaitUntil(
+        [&] {
+            DWORD available = 0;
+            return PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) != FALSE && available >= 4U;
+        },
+        timeout);
+}
+
 // The pipe is cut after a request was dispatched: the entry ends, closing first.
 void TestPipeCutAfterDispatch() {
     Server server("cut");
@@ -727,6 +739,7 @@ void TestPipeCutAfterDispatch() {
     Check(pipe != INVALID_HANDLE_VALUE, "connect");
     if (pipe != INVALID_HANDLE_VALUE) {
         (void)SendFrame(pipe, HelloRequest(1));
+        Check(AnswerIsWaiting(pipe, 3000ms), "the answer was written before the cut");
         CloseHandle(pipe);  // never reads the answer, never sends the acknowledgment
     }
     Check(server.WaitFinished(6000ms), "the entry ends when an answer could not be delivered");
@@ -743,6 +756,7 @@ void CutAfterHello(const std::string& name, int number) {
     Check(pipe != INVALID_HANDLE_VALUE, "connect for a cut");
     if (pipe == INVALID_HANDLE_VALUE) return;
     (void)SendFrame(pipe, HelloRequest(number));
+    Check(AnswerIsWaiting(pipe, 3000ms), "the answer was written before the cut");
     CloseHandle(pipe);
 }
 

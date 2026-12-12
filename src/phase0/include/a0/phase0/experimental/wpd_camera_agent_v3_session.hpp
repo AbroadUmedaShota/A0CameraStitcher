@@ -656,6 +656,7 @@ public:
         } else {
             state.capture.allowed = {!capture, capture, std::string(capture_reason)};
         }
+        bool result_shown = false;
         if (capture_) {
             state.capture.status = capture_->control->stage.load();
             const auto progress = state.capture.status == WpdAgentV3CaptureStatus::StoppingLive
@@ -672,6 +673,7 @@ public:
             state.capture.rows.push_back({std::string(row.kind), std::move(row.text)});
             state.holds.clear();
         } else if (capture_result_) {
+            result_shown = true;
             state.capture.status = WpdAgentV3CaptureStatus::Ended;
             state.capture.result = capture_result_;
             // The row of the kept start of Live View (#449) is only in this copy: capture_result_ itself, the records and the fixtures that
@@ -767,6 +769,18 @@ public:
             }
             // The row and the press are judged by one function (AutoAdjustRefusal), as ReturnToAutomatic's are.
             add(WpdAgentV3Press::AutoAdjust, AutoAdjustRefusal(*live));
+        }
+        // The row that says the retake does not bring Live View back for this result: a copy only, like the row of the kept start above, and
+        // placed after the table of presses is complete because it is true only while StartLive is allowed. It is the last row, never drops
+        // another row, and never stands with the kept-start row (a result that keeps the start is excluded by the fourth condition).
+        if (result_shown && state.capture.result && SupportsResultDismiss() &&
+            std::ranges::find(state.capture.result->choices, WpdAgentV3Choice::Retake) != state.capture.result->choices.end() &&
+            !(live_owed_run_ && *live_owed_run_ == state.capture.result->run_id) &&
+            std::ranges::none_of(state.cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Live; }) &&
+            std::ranges::any_of(state.presses, [](const auto& item) { return item.press == WpdAgentV3Press::StartLive && item.allowed; }) &&
+            state.capture.result->rows.size() < kWpdAgentV3MaxRows) {
+            state.capture.result->rows.push_back(
+                {std::string(text::kLiveStoppedRowKind), std::string(text::kLiveStoppedRowText)});
         }
         if (CheckWpdAgentV3State(state, &aliases)) return WpdAgentV3Rejection::AgentFailure;
         if (!WpdAgentV3HoldsInOrder(state)) return WpdAgentV3Rejection::AgentFailure;
@@ -947,6 +961,14 @@ public:
         return SupportsResultAdjust() && static_cast<bool>(boundaries_.result_preview_encoder);
     }
 
+    // The sentence of a read of the two saved photos: the first read for a result says that it is the first, a read after the photos were
+    // let go of (the same result, another version or a later press) says that they are read again. A result of another run reads as the first.
+    std::string PreviewLoadingText() const {
+        namespace say = result_preview_text;
+        return capture_result_ && !preview_loaded_run_.empty() && preview_loaded_run_ == capture_result_->run_id
+            ? say::ReloadingText() : say::LoadingText();
+    }
+
     // The answer to resultPreview for the result that State shows: the number of the preview, what is being done for it and its sentences,
     // and the crop `slot` of the preview only when it is shown and `asked_serial` is its number. Reads no file and no camera, starts
     // nothing and changes nothing (the saved photos are read only after a press, by Tick).
@@ -979,7 +1001,7 @@ public:
         // Δ moved since the last tick: the preview of the new Δ is not asked for yet, and the pictures held are not of it.
         if (wanted != preview_.target) {
             answer.status = preview_source_ ? Status::Drawing : Status::Loading;
-            answer.rows.push_back(preview_source_ ? say::DrawingText(preview_.shown_delta.has_value()) : say::LoadingText());
+            answer.rows.push_back(preview_source_ ? say::DrawingText(preview_.shown_delta.has_value()) : PreviewLoadingText());
             return answer;
         }
         answer.status = preview_.status;
@@ -988,7 +1010,7 @@ public:
             answer.rows.push_back(say::SavedText(revision));
             break;
         case Status::Loading:
-            answer.rows.push_back(say::LoadingText());
+            answer.rows.push_back(PreviewLoadingText());
             break;
         case Status::Drawing:
             answer.rows.push_back(say::DrawingText(preview_.shown_delta.has_value()));
@@ -1040,7 +1062,12 @@ public:
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&state);
         if (!live) return idle("カメラの状態を確認できませんでした。");
         const auto refusal = PreparationRefusal(*live, RegisteredAliases(), MapDigest());
-        return idle(refusal ? std::string(wpd_agent_v3_session_detail::RefusalText(*refusal)) : std::string{});
+        if (!refusal) return idle(std::string{});
+        // A close that was not confirmed, the stop of stage 1 and the end of sends share the code of a running Live View in the press's
+        // refusal. Stopping Live View does not make the preparation possible then, so the reason says what is true: the close.
+        if (*refusal == Code::LiveRunning && (LiveRestartBlocked() || Stage1LiveBlocked() || sends_ended_))
+            return idle(std::string(capture_stage_text::DescribePreparationBlock(capture_stage_text::PreparationBlock::CloseUnconfirmed)));
+        return idle(std::string(wpd_agent_v3_session_detail::RefusalText(*refusal)));
     }
 
     // Called only by the future non-shooting preflight while the host lock is held. Pipe input never supplies these values.
@@ -2787,6 +2814,10 @@ private:
                 } else {
                     adjust.status = WpdAgentV3ResultAdjustStatus::Failed;
                     adjust.failure = wpd_agent_v3_session_detail::RemakeFailureOf(outcome.end);
+                    // The remake let the saved photos go when it began. When the amounts entered differ from the shown version's, the preview
+                    // of those amounts is asked for again without waiting for a press: it reads the photos again and draws, and sends nothing
+                    // to a camera and writes nothing.
+                    if (adjust.delta != adjust.delta_shown) preview_wanted_ = true;
                 }
             }
             MoveAdjustBasis();
@@ -3058,6 +3089,8 @@ private:
         }
         if (ended.load) {
             preview_source_ = std::move(end.source);
+            // The photos of this result were read once: a later read of them says so (the run id is held in memory only).
+            if (capture_result_) preview_loaded_run_ = capture_result_->run_id;
             if (preview_.status == WpdAgentV3ResultPreviewStatus::Loading) preview_.status = WpdAgentV3ResultPreviewStatus::Drawing;
             return;
         }
@@ -3166,6 +3199,8 @@ private:
     std::optional<ResultPreviewJob> preview_job_;
     std::chrono::steady_clock::time_point preview_last_used_{};
     bool preview_wanted_{false};
+    // The run whose two saved photos were read once (kept across the release of the photos; another run does not match it). Memory only.
+    std::string preview_loaded_run_;
     std::uint64_t preview_generation_{0};
     bool preview_stopping_{false};
 };

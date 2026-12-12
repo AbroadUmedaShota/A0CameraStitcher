@@ -363,10 +363,15 @@ void CheckCapture(const JsonValue& state) {
     std::size_t unconfirmed_rows = 0;
     std::size_t revision_rows = 0;
     std::size_t live_held_rows = 0;
+    std::size_t live_stopped_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
         if (row_kind == text::kLiveHeldRowKind) {
             ++live_held_rows;
+            continue;
+        }
+        if (row_kind == text::kLiveStoppedRowKind) {
+            ++live_stopped_rows;
             continue;
         }
         if (row_kind == "unconfirmed") {
@@ -388,6 +393,15 @@ void CheckCapture(const JsonValue& state) {
         const auto& rows = Field(result, "rows").array;
         Require(StringField(rows.back(), "kind") == text::kLiveHeldRowKind, "the liveHeld row is the last row of the result");
         CheckText(text::kLiveHeldRowText, StringField(rows.back(), "text"));
+    }
+
+    // The row that says Live View stays stopped (#453) is added the same way, as the last row, and never beside the liveHeld row.
+    Require(live_stopped_rows <= 1U, "the liveStopped row stands at most once in a result");
+    Require(live_held_rows + live_stopped_rows <= 1U, "the liveHeld row and the liveStopped row stand in the same result");
+    if (live_stopped_rows == 1U) {
+        const auto& rows = Field(result, "rows").array;
+        Require(StringField(rows.back(), "kind") == text::kLiveStoppedRowKind, "the liveStopped row is the last row of the result");
+        CheckText(text::kLiveStoppedRowText, StringField(rows.back(), "text"));
     }
 
     // A result that shows a composite image says that the composite is unconfirmed, in the row after the result sentence, with the sentence
@@ -554,6 +568,25 @@ void CheckLiveHeldRow() {
     Require(text::kLiveHeldRowKind != text::kNoCompositeRowKind, "the liveHeld row has the kind of another row");
 }
 
+// The row of a result that leaves Live View stopped and keeps no start (#453): the kind and the sentence are the ones of the document, the
+// sentence is a displayed sentence of the pipe, no alias or run id is in it, and the kind is not the kind of another row of a result.
+void CheckLiveStoppedRow() {
+    Require(text::kLiveStoppedRowKind == "liveStopped", "the kind of the row that says Live View stays stopped changed");
+    CheckText(std::string(text::kLiveStoppedRowText),
+        "この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。");
+    Require(IsWpdAgentV3DisplayText(std::string(text::kLiveStoppedRowText)), "the liveStopped row is not a displayed sentence of the pipe");
+    Require(text::kLiveStoppedRowText.find("CAM-") == std::string_view::npos && text::kLiveStoppedRowText.find("run-") == std::string_view::npos,
+        "the liveStopped row names a camera or a run");
+    // A row kind of the pipe is 1 to 32 ASCII letters.
+    Require(!text::kLiveStoppedRowKind.empty() && text::kLiveStoppedRowKind.size() <= 32U &&
+            std::all_of(text::kLiveStoppedRowKind.begin(), text::kLiveStoppedRowKind.end(),
+                [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+        "the liveStopped kind is not the shape of a row kind of the pipe");
+    Require(text::kLiveStoppedRowKind != text::kLiveHeldRowKind && text::kLiveStoppedRowKind != text::kNoCompositeRowKind,
+        "the liveStopped row has the kind of another row");
+    Require(text::kLiveStoppedRowText != text::kLiveHeldRowText, "the liveStopped row has the sentence of the liveHeld row");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -682,6 +715,7 @@ int main(int argc, char** argv) {
         CheckAdditionalText();
         CheckOneCameraText();
         CheckLiveHeldRow();
+        CheckLiveStoppedRow();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

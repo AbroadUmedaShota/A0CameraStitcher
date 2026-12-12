@@ -6296,6 +6296,9 @@ void CheckResultPreviewSentences() {
     sentence(result_preview_text::DrawingText(false), "下見を描いています…", "drawing");
     sentence(result_preview_text::DrawingText(true), "下見を描き直しています。いま見えているのは前の位置の下見です", "drawing again");
     sentence(result_preview_text::LoadingText(), "保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）…", "loading");
+    sentence(result_preview_text::ReloadingText(), "保存した 2 枚の写真をもう一度読み込んでいます…", "reloading");
+    Check(result_preview_text::ReloadingText() != result_preview_text::LoadingText(), "the sentence of a second read is not the sentence of the first read",
+        "reloading");
     sentence(result_preview_text::FailureReasonText(Failure::photos_changed), "保存した写真が撮影の時と違います", "failure: photos changed");
     sentence(result_preview_text::FailureReasonText(Failure::memory), "メモリが足りません", "failure: memory");
     sentence(result_preview_text::FailureReasonText(Failure::internal), "内部のエラーです（詳細はログ）", "failure: internal");

@@ -3748,9 +3748,77 @@ void TestSendsEndedAfterStageOneBlock() {
     rig.SweepPresses();
     Refused(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()), Code::LiveRunning);
     Check(rig.prepare_calls.load() == 0U, "the recording destination preparation does not begin");
+    // #451: the code of the press's refusal stays liveRunning, but the reason that the preparation gives says the close, which stopping
+    // Live View does not change. The same sentence is the one the table of the capture stage has for the block of a close.
+    {
+        const auto preparation = Preparation(dispatcher);
+        Check(preparation.status == WpdAgentV3RecordingDestinationPreparationStatus::Idle && !preparation.allowed &&
+            preparation.reason == capture_stage_text::DescribePreparationBlock(capture_stage_text::PreparationBlock::CloseUnconfirmed),
+            "after the block of the stage 1 session the preparation is idle, not allowed, and says that the close was not confirmed");
+        Check(preparation.reason != wpd_agent_v3_session_detail::RefusalText(Code::LiveRunning),
+            "the reason is not the sentence that asks for Live View to be stopped");
+    }
     Refused(SendRecalibrationPress(dispatcher, WpdAgentV3RecalibrationAction::Open, 0, rig.Next()), Code::CaptureRunning);
     Check(rig.probe.actions.empty() && !rig.probe.open, "no action of the calibration reaches its flow after the answer");
     Check(rig.live.start_count == 0 && rig.live.stop_count == 0, "Live is neither started nor stopped");
+}
+
+// #451 LOW: the reason that the recording destination preparation gives follows what is true. A Live View that runs: stopping it makes the
+// preparation possible, so the reason asks for that. A close that was not confirmed (a capture's, or the stage 1 session's block) and the end
+// of sends: stopping Live View does not help, so the reason says that the close was not confirmed. The code of the press's refusal is
+// liveRunning in every case and does not change.
+void TestPreparationReasonFollowsTheClose() {
+    using Status = WpdAgentV3RecordingDestinationPreparationStatus;
+    const std::string close_text(capture_stage_text::DescribePreparationBlock(capture_stage_text::PreparationBlock::CloseUnconfirmed));
+    const std::string live_text(wpd_agent_v3_session_detail::RefusalText(Code::LiveRunning));
+    Check(!close_text.empty() && close_text != live_text, "the two sentences are different and not empty");
+    SendsEndedOptions options;
+    options.preparation = true;
+    {
+        SendsEndedRig rig(options);
+        rig.live.camera = WpdAgentCameraState::Live;
+        rig.live.start_allowed = false;
+        const auto preparation = Preparation(*rig.dispatcher);
+        Check(preparation.status == Status::Idle && !preparation.allowed && preparation.reason == live_text,
+            "a Live View that runs keeps the reason that asks for it to be stopped");
+        Refused(SendPress(*rig.dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()), Code::LiveRunning);
+    }
+    {
+        // The stage 1 session's block, before the Agent has been asked whether it sends nothing more.
+        SendsEndedRig rig(options);
+        rig.live.stage1_blocked = true;
+        const auto preparation = Preparation(*rig.dispatcher);
+        Check(preparation.status == Status::Idle && !preparation.allowed && preparation.reason == close_text,
+            "the block of the stage 1 session gives the sentence of the close");
+        Refused(SendPress(*rig.dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()), Code::LiveRunning);
+        Check(rig.prepare_calls.load() == 0U, "the press that is refused begins nothing");
+    }
+    {
+        // A capture whose close was not confirmed, with its work over.
+        SendsEndedRig rig(options);
+        rig.close_unconfirmed = true;
+        rig.BeginCapture();
+        Check(rig.TickUntil([&] { return rig.finished; }), "the capture ends");
+        rig.dispatcher->Tick();
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        const auto preparation = Preparation(*rig.dispatcher);
+        Check(preparation.status == Status::Idle && !preparation.allowed && preparation.reason == close_text,
+            "a capture whose close was not confirmed gives the sentence of the close");
+        Refused(SendPress(*rig.dispatcher, Press::PrepareRecordingDestination, 0, rig.Next()), Code::LiveRunning);
+        Check(rig.prepare_calls.load() == 0U, "the press that is refused begins nothing after the capture either");
+        // After the Agent has said that it sends nothing more, the reason stays the same.
+        Check(ReadSendsEnded(*rig.dispatcher).ended, "the Agent says that it sends nothing more");
+        Check(Preparation(*rig.dispatcher).reason == close_text, "the reason is the same after the answer");
+    }
+    {
+        // A capture whose close was confirmed does not give the sentence of the close.
+        SendsEndedRig rig(options);
+        rig.close_unconfirmed = false;
+        rig.BeginCapture();
+        Check(rig.TickUntil([&] { return rig.finished; }), "the capture ends with its close confirmed");
+        rig.dispatcher->Tick();
+        Check(Preparation(*rig.dispatcher).reason != close_text, "a close that was confirmed never gives the sentence of the close");
+    }
 }
 
 // C-9: the entrance. The dispatcher answers when the session offers the operation, refuses it as unknown when the stage 2 session cannot
@@ -3850,6 +3918,7 @@ int main(int argc, char** argv) {
         TestSendsEndedWaitsForEveryKindOfWork();
         TestSendsEndedWaitsForACalibrationShot();
         TestSendsEndedAfterStageOneBlock();
+        TestPreparationReasonFollowsTheClose();
         TestSendsEndedDispatch(argv[1]);
         TestV3DispatcherToleratesLostReadAnswers();
         return 0;

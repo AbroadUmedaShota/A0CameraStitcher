@@ -448,6 +448,13 @@ inline constexpr std::string_view kNoCompositeRowKind = "noComposite";
 inline constexpr std::string_view kLiveHeldRowKind = "liveHeld";
 inline constexpr std::string_view kLiveHeldRowText = "確認の間はカメラを止めています。［撮り直す］で映像に戻ります。";
 
+// The row of the kind "liveStopped" (#453): a result that keeps no start of Live View (a failed, expired, stopped or undecided capture) leaves
+// Live View stopped, so [Retake] does not bring the picture back. The camera agent says so in the state as the last row of that result for as
+// long as Live View is stopped and the start of Live View is allowed. It never stands in the same result as the "liveHeld" row. The screen shows
+// the row as it is and draws no sentence of its own for it.
+inline constexpr std::string_view kLiveStoppedRowKind = "liveStopped";
+inline constexpr std::string_view kLiveStoppedRowText = "この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。";
+
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
 // that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed
