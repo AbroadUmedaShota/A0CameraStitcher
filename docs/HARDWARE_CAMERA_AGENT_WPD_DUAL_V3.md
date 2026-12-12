@@ -1058,7 +1058,7 @@ Agent は `state` を作る時、残した 1 回がその結果の物である�
 - ［撮り直す］は、今どおり結果をその場で片付けてから、`DismissResult` を 1 回だけ送る。送り直さない。送るかどうかを結果の種類（成功・失敗・片台）で分けない
 - 1 回目に `UnknownPress` が返ったら（部品の無い Agent）、その接続では以後送らない。文は出さない
 - 結果から［校正］を開いた時は、今どおり `open` だけを送り、`DismissResult` は送らない。撮らずに戻って同じ run の結果を出し直す時は、結果の行だけを Agent の今の行に取り替える（`liveHeld` が残らないように）。ほかの欄（記録・画像・選び・版）は替えない
-- 片付けた後、ライブが上がるまでは、準備の画面に今の文（「ライブを開始しています。しばらくお待ちください」など）が出る。新しい文は無い
+- 片付けた後、ライブが上がるまでは、準備の画面に今の文（「ライブを開始しています。しばらくお待ちください」など）が出る。#453 の 3 つ目の束から、「つないだ映像」の表示の映像の場所に `liveStarting` の行（「ライブを始めています（{経過}）」）も出る（下の「#453 の 3 つ目の束」）
 - 出力していない結果を［撮り直す］で片付ける時は、片付ける前に確かめの窓を 1 回出す（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。「戻る」を選ぶか窓を閉じた時は、結果を片付けず `DismissResult` も送らない。確かめの間に画面の結果の版が変わった時も片付けない。結果を片付けて `DismissResult` を 1 回送る順は変えない（下の「撮影の画面の Agent の終わりと閉じ方」）
 - Agent を［カメラ用のプログラムを起動する］で起動し直した後、前の Agent が作った結果を［撮り直す］で片付ける時は、`DismissResult` を送らない（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。残した 1 回は前の Agent と一緒に消えていて、新しい Agent はその run を知らないため。ライブは人が［ライブを始める］で始める
 
@@ -1262,6 +1262,85 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品�
 - 画面の側の文とボタンは `docs/OPERATOR_GUIDE.md`・`docs/OPERATOR_UI_SPEC.md` に書いた。閉じを確かめられなかった後に、準備のボタンの理由の欄に `reason` の文が出る事は、画面ではまだ確かめていない（※要確認）
 - 決まり（`AGENTS.md`・`docs/DECISIONS.md`）は変えない。L-8 は、この文書の「それ以外は下見も忘れ、次の押下まで下見を描かない」の取り決めを、作り直しの失敗の時だけ変える
 
+#### #453 の 3 つ目の束（ライブの待ちの行と、図面を入れ替えた時のすすめの行）
+
+状態（2026-12-12）: 書いて、組み立ては通った（`cmake --build build\wt-result-preview-agent --config Release`。カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と試験のプログラム 12 本。終了コード 0）。作業木（枝 `claude/issue-453-tier2-texts`）にだけあり、main には入っていない。実機は※未検証。取り決め（パイプの形）で増えるものは無い（行の種類は開いた集合）。決まり（`AGENTS.md`・`docs/DECISIONS.md`）は変えない。
+
+所有者の決定（2026-12-12）: 図面を入れ替えた時、アプリは自分では自動調整しない。すすめる文だけを出す。決まりは変えない。この束の `drawingSwap` の行も A-1 の文も、すすめるだけで、推定を頼まず位置を動かさない。［自動調整］は人が押す（上の「自動調整（`AutoAdjust`）」のまま）。
+
+文の表は所有者に見せ、書いたとおりに入れると決まった（2026-12-12）。決まったのは、映像の場所の 2 つの文（`liveStarting`・`liveIdle`）と、図面の入れ替えのすすめの 2 つの文（A-1・A-2 = `drawingSwap`）。
+
+試験は 2026-12-12 に 1 本ずつ流した（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^<名前>$"`。実機なし）。
+
+- 1 回目で `Passed`: `capture_stage_text_contracts`（0.13 秒）・`preview_live_placement_contracts`（0.07 秒）・`wpd_camera_agent_protocol_v3_contracts`（2.77 秒）・`agent_stage3_session_contracts`（3.42 秒）・`agent_stage3_fixture_agreement_contracts`（3.25 秒）・`agent_stage4_session_contracts`（2.70 秒）・`agent_stage3_capture_contracts`（36.93 秒）
+- 1 回目は `Failed`、直して 2 回目で `Passed`: `preview_live_registration_display_contracts`（0.22 秒）・`preview_live_registration_runtime_contracts`（6.61 秒）。A-1 で文の中のボタンの書き方が変わったのに、試験が古い書き方（「自動調整」）を期待していた。検査は緩めず、「入っている」検査 2 つを新しい書き方に移し、「入っていない」検査 3 つは新旧の両方が無い事を見る形にした
+- 1 回目で `Passed`（下の「秒の言い方」の置き直しの前のプログラムで流した）: `wpd_camera_agent_session_contracts`（0.71 秒）・`live_estimate_dev_operator_agreement_contracts`（12.40 秒）・`agent_stage3_capture_agreement_contracts`（328.83 秒）・`agent_stage4_live_agreement_contracts`（311.67 秒）。置き直しの後は、この 4 本は組み立て直しただけで、流し直していない（※未検証。置き直しは文を作る関数の置き場所だけで、合成と位置の計算には触れていない）
+- `wpd_camera_agent_source_contracts`: 1 回目は `Failed`（410.10 秒）。秒の言い方を `recalibration_text.hpp` から借りたため、カメラ用プログラムの本体が一覧に無いファイル（`recalibration_text.hpp` と、それが読む 2 つ）を読む形になっていた。検査は変えず、秒の言い方を `capture_stage_text.hpp` の `LiveElapsedText` に置き直した。直した後に、この試験だけを流し直して `Passed`（525.41 秒）
+- 置き直しの後に流し直して `Passed`: `capture_stage_text_contracts`（0.17 秒）・`agent_stage3_session_contracts`（6.91 秒）・`agent_stage3_fixture_agreement_contracts`（5.47 秒）・`agent_stage4_session_contracts`（4.53 秒）・`agent_stage3_capture_contracts`（39.88 秒）。2 つの言い方が同じである事は `recalibration_text_contracts` が値ごとに比べる（`ctest --test-dir build\wt-result-preview -C Release -R "^recalibration_text_contracts$"`、`Passed`、0.40 秒）
+- 撮影用アプリ（C#）の組み立てと試験の結果は、`docs/OPERATOR_UI_SPEC.md` の「映像の場所の待ちの文と、図面を入れ替えた時のすすめ（#453 の 3 つ目の束）」の状態に書く
+- 読み: 承認、HIGH 0 件（2026-12-12）。MEDIUM・LOW は #304
+
+##### `capture.rows` に足す 3 つの行
+
+文は `capture_stage_text.hpp` の定数。画面は言い換えない。
+
+| 種類 | 文 | 定数 |
+| --- | --- | --- |
+| `liveStarting` | ライブを始めています（{経過}） | `kLiveStartingRowHead`・`kLiveStartingRowTail`（`LiveStartingRowText(elapsed)` が組む） |
+| `liveIdle` | ライブは止まっています。［ライブを始める］で始まります | `kLiveIdleRowText` |
+| `drawingSwap` | 図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください | `kDrawingSwapRowText` |
+
+- {経過}は `LiveElapsedText`（`capture_stage_text.hpp`）の言い方。校正の経過の文（`recalibration_text.hpp` の `RecalibrationElapsedText`）と同じ言い方で、同じである事は `recalibration_text_contracts` が値ごとに比べる。カメラ用プログラムの本体は校正のファイルを読まないので、関数は別に置いてある。60 秒未満は「12 秒」、60 秒以上は「1 分 5 秒」の形で、1 秒未満は切り捨てる
+- 足す所は `wpd_camera_agent_v3_session.hpp` の `AddLiveAndSwapRows`。`state` を作る時、押下の表（`presses`）ができた後に呼ぶ。足す先は `state.capture.rows` の今ある行の後ろ
+- 順は `liveStarting` か `liveIdle`（同時には立たない）、その後に `drawingSwap`。行が 16 行（`kWpdAgentV3MaxRows`）に達していれば、その行は足さない
+- `state` を作る時だけ足す写し。行は覚えず、押下では作らず、カメラへ送る物は増えない（`liveHeld`・`liveStopped` と同じ形）。`hello` の押下の表（11 個）・断りの符号の表（17 個）・`state` の欄・`index.json` の `cases` の数は変えない
+- 行の種類は開いた集合（英字 1〜32 字）なので、C++ の読み手・検査と C# の codec は 3 つの種類をそのまま 1 行として読む。`capture.status` が `none` の見本 7 本に `liveIdle` の行が入った形で、`wpd_camera_agent_protocol_v3_contracts` と `agent_stage3_fixture_agreement_contracts` が `Passed`（2026-12-12。上の試験）。C# の codec が `capture.status` `none` で行を持つ `state` を拒まない事を、この見本で確かめた試験の名前は※要確認
+
+出る条件（`AddLiveAndSwapRows` の式のとおり。どれも、Agent の中で撮影が走っていない時だけ）:
+
+- `liveStarting`: どれかのカメラの状態が `starting`。秒は、Agent がライブの開始を送った時から、カメラ用プログラムの時計（`WpdAgentStillClock::now()`。試験は `WpdAgentStage3Boundaries::clock` で差し替える）で数える。送った時の印を付けるのは、人の `StartLive` の押下が受けられた時と、`ResumeLiveOnce` が開始を送れた時（結果に残した 1 回を［撮り直す］か校正を開く事で送った時を含む）。Agent が自分で送っていない開始（校正の側や host の開始）は、カメラが `starting` と出た最初の `state` から数える。`starting` のカメラが無い `state` を、`starting` を見た後に一度作ると、印を消す
+- `liveIdle`: `starting` のカメラが無く、カメラが 1 台以上あって全部 `stopped`、何も出していない、`state` の押下の表で `StartLive` が許されている。「何も出していない」は、`capture.status` が `none` の時か、`ended` で、今の結果を人が `DismissResult` で片付けた時（`result_put_away_run_` が今の結果の run と同じ）。`StartLive` が許されていない時は行を作らない（押下の理由の文が出る）
+  - ※要確認: 出る時を広げた。設計（M-18）では `capture.status` が `none` の時だけだった。一度でも撮ると、次の撮影まで `capture.status` は `ended` のまま（上の `capture` の表）なので、結果を［撮り直す］で片付けた後も出るようにした
+- `drawingSwap`: 位置の機械の印 `result_closed` が立っていて（下の「`DismissResult` で付く 2 つの印」）、手で直す途中でなく（`hand_wanted` が偽）、位置の出どころが手（`manual`）でない。手で直した位置の時は出さない（［自動調整］を押すと手の位置が置き換わるため）。位置の機械を持たない 2 段目のセッションでは出ない
+  - 条件に `registration.live` が無く［自動調整］が効かない時も、今はこの行が出る（直していない。読みの MEDIUM として #304）
+
+##### `DismissResult` で付く 2 つの印
+
+`PressDismissResult` が、今までの動き（残した 1 回を使うかどうか。上の「`DismissResult`（押す）」）の前に付ける。どちらも推定を頼まず、位置を動かさず、カメラへ何も送らない。
+
+- 位置の印（`LivePlacementMachine::MarkResultClosed`）: 押下の `runId` が今の結果の run と同じで、その結果が片台の撮影でなく、目的が両台の撮影（校正の撮影でない）時に付ける。付ける先は、ライブの係（runtime）があればその機械、無ければ次のセッションが引き継ぐ機械。runtime の側はログにも書かない
+  - 印は付けた時の改訂の数（`revision_`）と推定を頼んだ数を覚え、`ResultClosed()` は、その後に次のどれも無かった間だけ真: ［自動調整］の押下（受けても断っても `RequestEstimate` が数える）、手の刻みが受けられた時（自動に戻すのを含む）、両台撮影の受け付け、撮影の結果の位置の反映、条件の変化
+  - 撮影（片台を含む）を受け付けた時は、`ClearResultClosed` で印を外す
+  - 印を読むのは `drawingSwap` の判断（`LivePlacementView::result_closed`）だけ。位置の機械のほかの道は読まず書かない
+- `result_put_away_run_`: 押下の `runId` が今の結果の run と同じなら、結果の種類を問わず、その run を覚える。読むのは `liveIdle` の判断だけ。次の結果は別の run なので、外す事はしない
+
+##### A-1: 位置の行の後ろの文
+
+`live_registration_display.hpp` の `Body` が、条件に `registration.live` がある時（`view.live_enabled`）に位置の行（`composite.rows` の `placementNote`）の後ろに付ける文の言葉だけを替えた。付く時は変えていない。開発用の画面と同じ部品なので、開発用の画面の文も替わる（`docs/WPD_DUAL_PREVIEW.md`）。
+
+| 前 | 今 |
+| --- | --- |
+| 。紙を替えた時は「自動調整」を押してください | 。図面を入れ替えた時は［自動調整］を押してください |
+
+##### 見本の変更
+
+- `capture.status` が `none` の 7 本（`state-initial`・`state-hold-record-unreadable`・`state-hold-records-missing`・`state-hold-registration-changed`・`state-hold-same-camera`・`state-hold-unknown-record`・`state-holds-unreadable`）の `capture.rows` に、`liveIdle` の行を 1 つ足した（前は空）
+- `state-live-auto-adjusted` の `placementNote` の文を A-1 の文に替えた
+- 見本は足していない。設計にあった `state-live-starting`・`state-live-idle` は作っていない。`index.json` は変えていない
+
+##### この束に入っていない物
+
+- 撮影の間の秒（設計の表の「{進みの文}（{n} 秒）」）。撮影の間の映像の場所は、今までどおり進みの行だけ
+- 設計 M-6 の案 B（結果を閉じた後に自動調整を 1 回する）。所有者の決定（上）により入れない
+
+##### 試験
+
+- 文と種類: `capture_stage_text_contracts`（`CheckLiveStateRows`）
+- `state` に足す条件・順・秒: `agent_stage3_capture_contracts`（`LiveRowsFollowTheStateOfLive`・`LiveIdleRowIsNotMadeWhileAResultIsShown`・`DrawingSwapRowFollowsAClosedResult`）
+- 位置の印: `preview_live_placement_contracts`（`ResultClosedMark`）
+- A-1 の文: `preview_live_registration_display_contracts`・`preview_live_registration_runtime_contracts`
+- 見本との食い違いの守り: `agent_stage3_fixture_agreement_contracts`。`agent_stage3_session_contracts` は、`liveIdle` を除いた行を見る形に直した
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -1330,7 +1409,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | 欄 | 中身 |
 | --- | --- |
 | `status` | `none`・`stoppingLive`・`capturing`・`composing`・`ended`（成功に見える語を持たない）。`ended` は、次の `CapturePair` を受けるまで続く（その間にライブを始め直しても変わらない） |
-| `rows` | 進みの行 `[{kind, text}]`（C++ の文） |
+| `rows` | 進みの行 `[{kind, text}]`（C++ の文）。#453 の 3 つ目の束から、ライブの待ちの行（`liveStarting`・`liveIdle`）と図面の入れ替えのすすめ（`drawingSwap`）も、`state` を作る時に後ろへ足す（上の「#453 の 3 つ目の束」） |
 | `allowed` | `{allowed, code, reason}`。`CapturePair` の可否で、`presses[]` の `CapturePair` の行と同じ。断る時の `code` は上の符号、`reason` はその時の文 |
 | `result` | `status` が `ended` の時だけ（それ以外は `null`） |
 
