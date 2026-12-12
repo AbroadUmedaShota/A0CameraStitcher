@@ -93,6 +93,10 @@
     <SolidColorBrush x:Key="OverlapBandFillBrush" Color="#1A2E7D63" />
     <SolidColorBrush x:Key="OverlapBandEdgeBrush" Color="#A67CC4A8" />
     <SolidColorBrush x:Key="OverlapBandTextBrush" Color="#999CD3BB" />
+    <!-- つないだライブの映像の上の「重なりの範囲」（両方のカメラが写っている所）: 水色の半透明の塗り（不透明度 25%）と、
+         同じ色の不透明な左右の端の線。実機で見て変えるのは、この2行だけ。 -->
+    <SolidColorBrush x:Key="LiveOverlapRangeFillBrush" Color="#4033B5E5" />
+    <SolidColorBrush x:Key="LiveOverlapRangeEdgeBrush" Color="#33B5E5" />
     <SolidColorBrush x:Key="StageScrimBrush" Color="#B80B0C0D" />
     <SolidColorBrush x:Key="StageChipBrush" Color="#B80D0F10" />
     <SolidColorBrush x:Key="ReticleIdleBrush" Color="#B39AA3A8" />

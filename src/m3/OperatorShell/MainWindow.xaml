@@ -302,6 +302,12 @@
                                           ToolTip="{Binding WpdCaptureStage.SeamLineDisabledReason}" ToolTipService.ShowOnDisabled="True"
                                           AutomationProperties.HelpText="{Binding WpdCaptureStage.SeamLineDisabledReason}"
                                           AutomationProperties.Name="表示 継ぎ目の線表示切替" />
+                                <MenuItem x:Name="WpdCaptureStage_OverlapMenu" Header="重なりの範囲" IsCheckable="True"
+                                          IsEnabled="{Binding WpdCaptureStage.CanShowOverlapBand, FallbackValue=False}"
+                                          IsChecked="{Binding WpdCaptureStage.IsOverlapBandSelected, Mode=TwoWay}"
+                                          ToolTip="{Binding WpdCaptureStage.OverlapBandDisabledReason}" ToolTipService.ShowOnDisabled="True"
+                                          AutomationProperties.HelpText="{Binding WpdCaptureStage.OverlapBandDisabledReason}"
+                                          AutomationProperties.Name="表示 重なりの範囲表示切替" />
                             </MenuItem>
                             <MenuItem Header="ツール(_T)" AutomationProperties.Name="ツールメニュー 設置校正 再合成別job 保存診断"
                                       Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -1378,6 +1384,20 @@
                                                               MouseLeftButtonDown="OnWpdJoinedPictureMouseLeftButtonDown">
                                                             <Image x:Name="WpdCaptureStage_LiveImage" Source="{Binding LiveImage}" Stretch="Fill"
                                                                    AutomationProperties.Name="つないだ映像" />
+                                                            <!-- 重なりの範囲（#454）: 映像の上、継ぎ目の線の下。座標は映像の JPEG の画素。クリックは取らず、絵の大きさ・位置・変換は変えない。 -->
+                                                            <Polygon x:Name="WpdCaptureStage_OverlapBand" IsHitTestVisible="False"
+                                                                     Fill="{StaticResource LiveOverlapRangeFillBrush}"
+                                                                     Points="{Binding OverlapBandPolygon}"
+                                                                     AutomationProperties.Name="重なりの範囲（両方のカメラが写っている所）"
+                                                                     Visibility="{Binding IsOverlapBandVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Polyline x:Name="WpdCaptureStage_OverlapBandLeftEdge" IsHitTestVisible="False"
+                                                                      Stroke="{StaticResource LiveOverlapRangeEdgeBrush}" StrokeThickness="1"
+                                                                      Points="{Binding OverlapBandLeftEdge}"
+                                                                      Visibility="{Binding IsOverlapBandVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Polyline x:Name="WpdCaptureStage_OverlapBandRightEdge" IsHitTestVisible="False"
+                                                                      Stroke="{StaticResource LiveOverlapRangeEdgeBrush}" StrokeThickness="1"
+                                                                      Points="{Binding OverlapBandRightEdge}"
+                                                                      Visibility="{Binding IsOverlapBandVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                             <Line x:Name="WpdCaptureStage_SeamLine" IsHitTestVisible="False" Stroke="#FF00FF" StrokeThickness="1"
                                                                   X1="{Binding SeamLineCenter}" X2="{Binding SeamLineCenter}"
                                                                   Y1="0" Y2="{Binding LivePictureHeight}"
@@ -2400,7 +2420,7 @@
                                                                   ToolTip="刻み" AutomationProperties.Name="刻み" />
                                                     </Grid>
                                                     <!-- 手で動かす: 矢印は記号だけ。向きの言葉はツールチップと読み上げの名前に残す。押せない理由は HelpText と、下の文。
-                                                         十字（3×3、真ん中は空き）。Tab の順は見たままの読みの順（↺ ↑ ↻ ← → ↓）なので、子はその順に書く。 -->
+                                                         十字（3×3）。真ん中のマスには左右の AF の2つ。Tab の順は見たままの読みの順（↺ ↑ ↻ ← 左AF 右AF → ↓）なので、子はその順に書く。 -->
                                                     <Grid Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
@@ -2421,7 +2441,7 @@
                                                                     Content="↺" Command="{Binding StepCommand}" CommandParameter="RotateCcw"
                                                                     ToolTip="左に回す" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左に回す" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <Button Grid.Row="0" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                            <Button Grid.Row="0" Grid.Column="1" Width="100" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="↑" Command="{Binding StepCommand}" CommandParameter="Up"
                                                                     ToolTip="上へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="上へ" AutomationProperties.HelpText="{Binding StepReason}" />
@@ -2433,11 +2453,22 @@
                                                                     Content="←" Command="{Binding StepCommand}" CommandParameter="Left"
                                                                     ToolTip="左へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左へ" AutomationProperties.HelpText="{Binding StepReason}" />
+                                                            <!-- 1台だけ AF: 真ん中のマスに左右2つ。1回押すとそのカメラだけに AF の押しを1回送る。左は状態の1台目、右は2台目。文と押せる・押せないはカメラ用プログラムの答え。 -->
+                                                            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
+                                                                <Button x:Name="WpdCaptureStage_AfLeft" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                        Content="左AF" Command="{Binding AfOneCommand}" CommandParameter="Left" AutomationProperties.AutomationId="WpdAfLeft"
+                                                                        ToolTip="{Binding AfLeftToolTip}" ToolTipService.ShowOnDisabled="True"
+                                                                        AutomationProperties.Name="{Binding AfLeftName}" AutomationProperties.HelpText="{Binding AfLeftHelp}" />
+                                                                <Button x:Name="WpdCaptureStage_AfRight" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                                        Content="右AF" Command="{Binding AfOneCommand}" CommandParameter="Right" AutomationProperties.AutomationId="WpdAfRight"
+                                                                        ToolTip="{Binding AfRightToolTip}" ToolTipService.ShowOnDisabled="True"
+                                                                        AutomationProperties.Name="{Binding AfRightName}" AutomationProperties.HelpText="{Binding AfRightHelp}" />
+                                                            </StackPanel>
                                                             <Button Grid.Row="1" Grid.Column="2" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="→" Command="{Binding StepCommand}" CommandParameter="Right"
                                                                     ToolTip="右へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="右へ" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <Button Grid.Row="2" Grid.Column="1" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
+                                                            <Button Grid.Row="2" Grid.Column="1" Width="100" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"
                                                                     Content="↓" Command="{Binding StepCommand}" CommandParameter="Down"
                                                                     ToolTip="下へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="下へ" AutomationProperties.HelpText="{Binding StepReason}" />

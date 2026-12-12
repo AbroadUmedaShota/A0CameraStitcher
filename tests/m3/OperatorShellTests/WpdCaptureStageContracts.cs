@@ -71,6 +71,7 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaWindowAsync();
         await AfAreaJoinedAllAsync();
         await FocusAtFramesAllAsync();
+        await AfButtonsWindowAsync();
         await CaptureKeyAllAsync();
         await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
@@ -81,6 +82,7 @@ internal static partial class WpdCaptureStageContracts
         await AgentRestartAllAsync();
         await RunCloseWhenSendsEndedAsync();
         await MagnifierAllAsync();
+        await OverlapBandWindowAsync();
         await ReadGuardAllAsync();
         await ResultVerifyAllAsync();
         await ReviewWindowAllAsync();
@@ -905,10 +907,19 @@ internal static partial class WpdCaptureStageContracts
         public List<string> FocusAliases { get; } = [];
         public Func<string, WpdV3Refusal?>? OnFocus { get; set; }
         public Func<string, Exception?>? FocusFailure { get; set; }
+
+        // An answer that comes later, as the test lets it: set, a press is sent and then waits for the task this returns.
+        public Func<string, Task<WpdV3Reply<WpdV3PressResult>>?>? OnFocusReply { get; set; }
         public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default)
         {
             LastFocusAlias = alias;
             FocusAliases.Add(alias);
+            if (OnFocusReply?.Invoke(alias) is { } later)
+            {
+                Calls.Add((action, -1));
+                return later;
+            }
+
             if (FocusFailure?.Invoke(alias) is { } failure)
             {
                 Calls.Add((action, -1));

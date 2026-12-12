@@ -183,6 +183,21 @@ public interface IWpdAfAreaMarksClient
 }
 
 /// <summary>
+/// The overlap of the joined live picture of an Agent built with it (#454, optional): the columns of each row that both cameras cover,
+/// for the band that a screen paints over that picture. It is a separate interface so that a client that does not read it does not have to
+/// implement it. A refusal with <c>UnsupportedOperation</c> means this Agent has no overlap, and the screen paints no band. The read has
+/// no press and changes nothing in the Agent, and the Agent sends nothing to a camera to answer it.
+/// </summary>
+public interface IWpdCompositeOverlapClient
+{
+    /// <summary>
+    /// The overlap of the picture the Agent shows, with the numbers that name that picture. A screen paints it only over a picture that
+    /// has the same placement serial, size and seam column, and uses it for nothing else.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The hand adjustment of the result screen (#445, optional). A refusal with UnsupportedOperation means the Agent has no such part, and
 /// the screen shows no hand adjustment. Reading changes nothing in the Agent; the Agent sends nothing to a camera for it.
 /// </summary>
@@ -294,8 +309,8 @@ public interface IWpdOneCameraClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-    IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient, IWpdOneCameraClient,
+    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -683,6 +698,18 @@ public sealed class WpdCameraAgentClientV3 :
             request,
             _requestTimeout,
             json => WpdCameraAgentProtocolV3Codec.DeserializeAfAreaMarksResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    public Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default)
+    {
+        RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateCompositeOverlapRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeCompositeOverlapResponse(json, requestId),
             cancellationToken);
     }
 

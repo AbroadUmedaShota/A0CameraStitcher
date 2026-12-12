@@ -90,6 +90,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private readonly AsyncRelayCommand _automatic;
     private readonly AsyncRelayCommand _autoAdjust;
     private readonly AsyncRelayCommand _focusAtFrames;
+    private readonly AsyncRelayCommand<string> _afOne;
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
     private readonly AsyncRelayCommand<WpdJoinedAfClick> _joinedMove;
     private readonly AsyncRelayCommand<string> _oneCamera;
@@ -133,6 +134,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // The focus marks of the frames on the cameras' own pictures (#442, optional): an Agent without them answers UnsupportedOperation and the
     // frames are drawn grey. Read beside the AF area, at the same pass; the marks are kept by the panes.
     private bool? _supportsAfAreaMarks;
+
+    // The overlap of the joined live picture (#454, optional): the columns of each row that both cameras cover, painted as a band over the
+    // picture and used for nothing else. It is chosen from the menu, starts off at every launch and is kept in memory only: no file, registry
+    // value, environment variable or command line sets it. It is read only while it is chosen, the joined picture is shown and live, and a
+    // picture is on the screen, once at each state read. An Agent without it answers UnsupportedOperation once and is not asked again. The
+    // answer is painted only over the picture it names (placement serial, size and seam column), and it is never saved, exported, logged or
+    // shown as a number.
+    private bool _overlapBandSelected;
+    private bool? _supportsCompositeOverlap;
+    private WpdV3CompositeOverlap? _overlapAnswer;
+    private WpdOverlapBandShape? _overlapShape;
 
     // The AF frame move of both cameras from the joined picture (#442, optional): the Agent's answer as it came.
     private WpdV3AfAreaJoined? _joinedAfAnswer;
@@ -293,6 +305,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _decode = options.FrameDecoder ?? DecodeJpeg;
         _decodeOriginal = options.FrameDecoder ?? DecodeBoundedJpeg;
         _focusAtFrames = new AsyncRelayCommand(FocusAtFramesAsync, () => CanFocusAtFrames);
+        _afOne = new AsyncRelayCommand<string>(FocusOneAsync, side => CanFocusOne(side));
         _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
         _joinedMove = new AsyncRelayCommand<WpdJoinedAfClick>(JoinedMoveAsync, _ => !_busy && JoinedMoveAllowed());
         _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
@@ -547,6 +560,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _notice = _notice.Length == 0 ? text : _notice + "\n" + text;
     }
 
+    // The one place that sends an AF press: Ctrl+F and the AF button of one camera both go through it.
+    private static Task<WpdV3Reply<WpdV3PressResult>> AutoFocusOf(IWpdCameraAgentClientV3 client, string alias, CancellationToken token) =>
+        client.FocusAsync(WpdV3Press.AutoFocus, alias, token);
+
     private enum FocusSend { NotSent, NotAnswered, Answered }
 
     // Answered: the Agent answered the press: it took it, or it refused it as not allowed in its own state. An answer that did not come,
@@ -558,7 +575,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         await SendAsync(async (client, token) =>
             {
                 dispatched = true;
-                var reply = await client.FocusAsync(WpdV3Press.AutoFocus, alias, token).ConfigureAwait(true);
+                var reply = await AutoFocusOf(client, alias, token).ConfigureAwait(true);
                 answered = reply.Succeeded || reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed;
                 // Opened while the Agent lock is still held, so that no read of the state can come between the answer and the wait.
                 if (answered && offerNext)
@@ -596,6 +613,62 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             Cancelled = true;
             _next?.TrySetResult(false);
         }
+    }
+
+    // ---- The AF button of one camera ----
+    // One press asks for one AF on that camera only: the same AutoFocus press as Ctrl+F sends to it, through the same send, so the same
+    // checks apply (the Agent's row allows it, the preparation screen is shown, nothing else is being sent or under way). Left is the first
+    // camera of the Agent's state and right the second (the state lists the cameras in the order of the registered identities). The name
+    // of the camera is the alias that the state gives. The Agent's row decides whether the press is allowed and says why not; the screen
+    // judges nothing of focus. A press sends once: nothing is sent again, and nothing is kept for later when the press cannot be sent.
+
+    internal const string AfSideLeft = "Left";
+    internal const string AfSideRight = "Right";
+
+    /// <summary>The AF press of one camera alone. It takes <see cref="AfSideLeft"/> or <see cref="AfSideRight"/>.</summary>
+    public ICommand AfOneCommand => _afOne;
+
+    public string AfLeftName => AfOneName(AfSideLeft);
+    public string AfRightName => AfOneName(AfSideRight);
+    public string AfLeftToolTip => AfOneToolTip(AfSideLeft);
+    public string AfRightToolTip => AfOneToolTip(AfSideRight);
+    public string AfLeftHelp => AfOneHelp(AfSideLeft);
+    public string AfRightHelp => AfOneHelp(AfSideRight);
+
+    internal static string AfOneNameText(string side, string alias) =>
+        $"{(side == AfSideLeft ? "左" : "右")}のカメラ（{alias}）だけ AF";
+
+    private WpdV3FocusRow? AfOneRow(string? side) => _state?.Focus is { } rows
+        ? side switch
+        {
+            AfSideLeft => rows.Count > 0 ? rows[0] : null,
+            AfSideRight => rows.Count > 1 ? rows[1] : null,
+            _ => null,
+        }
+        : null;
+
+    private string AfOneName(string side) => AfOneRow(side) is { } row ? AfOneNameText(side, row.Alias) : string.Empty;
+
+    // The Agent's reason while its row does not allow the press; otherwise the name of the button.
+    private string AfOneToolTip(string side) => AfOneRow(side) is { } row
+        ? row.AutoFocus.Allowed ? AfOneNameText(side, row.Alias) : row.AutoFocus.Reason
+        : string.Empty;
+
+    private string AfOneHelp(string side) => AfOneRow(side) is { AutoFocus.Allowed: false } row ? row.AutoFocus.Reason : string.Empty;
+
+    // The press is the Ctrl+F press for one camera. The state the last press was sent against must have been replaced, as for every press.
+    private bool CanFocusOne(string? side) =>
+        !_busy && _sentAgainst is null && AfOneRow(side) is { } row && FocusAllowedFor(row.Alias);
+
+    private Task FocusOneAsync(string? side)
+    {
+        if (!CanFocusOne(side) || AfOneRow(side) is not { } row)
+            return Task.CompletedTask;
+        var alias = row.Alias;
+        // A press of another kind ends a Ctrl+F that waits for its next camera (SendAsync), and a press sent while another is being
+        // answered is dropped, not kept: the check is made again where the send starts.
+        return SendAsync((client, token) => AutoFocusOf(client, alias, token),
+            canSend: () => _sentAgainst is null && FocusAllowedFor(alias));
     }
 
     // The Agent's sentences of each camera's AF: the row's own text and, while AF is not allowed, the reason of the press. The list keeps
@@ -1450,6 +1523,35 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 OnPropertyChanged(nameof(IsSeamLineVisible));
         }
     }
+    public string OverlapBandDisabledReason =>
+        !IsPreparationVisible || IsPerCameraView ? OperatorIntegrationSlots.OverlapBandDisabledReason :
+        _state?.Cameras.Any(camera => camera.State == WpdCameraState.Live) != true ? OperatorIntegrationSlots.OverlapBandLiveStopped :
+        _liveFrame is null ? OperatorIntegrationSlots.OverlapBandWaitingForPicture :
+        _supportsCompositeOverlap == false ? OperatorIntegrationSlots.OverlapBandUnsupported : string.Empty;
+    public bool CanShowOverlapBand => OverlapBandDisabledReason.Length == 0;
+    public bool IsOverlapBandSelected
+    {
+        get => _overlapBandSelected;
+        set
+        {
+            if (!SetProperty(ref _overlapBandSelected, value))
+                return;
+            // The answer is let go when the band is turned off, so that turning it on again paints only what is read after that.
+            if (!value)
+                SetOverlapAnswer(null);
+            OnPropertyChanged(nameof(IsOverlapBandVisible));
+        }
+    }
+
+    // True only for an answer that names the picture on the screen: the placement serial, the size and the seam column must all be the
+    // picture's own. An answer of another picture is never painted over this one.
+    private bool OverlapMatchesPicture => _overlapAnswer is { } answer && _liveFrame is { } frame &&
+        answer.PlacementSerial == frame.PlacementSerial && answer.Width == frame.Width && answer.Height == frame.Height &&
+        answer.SeamColumn == frame.SeamColumn;
+    public bool IsOverlapBandVisible => _overlapBandSelected && CanShowOverlapBand && _overlapShape is not null && OverlapMatchesPicture;
+    public PointCollection? OverlapBandPolygon => _overlapShape?.Polygon;
+    public PointCollection? OverlapBandLeftEdge => _overlapShape?.LeftEdge;
+    public PointCollection? OverlapBandRightEdge => _overlapShape?.RightEdge;
     public ImageSource? ResultImage => _resultImage;
 
     // A result of one camera (#351) has no composite: the composite's picture is not shown for it, and its one original is, when it was saved.
@@ -1752,6 +1854,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _supportsRecordingDestinationPreparation = null;
         _supportsAfArea = null;
         _supportsAfAreaMarks = null;
+        _supportsCompositeOverlap = null;
+        SetOverlapAnswer(null);
         _supportsAfAreaJoined = null;
         _supportsOneCamera = null;
         _supportsResultAdjust = null;
@@ -1915,6 +2019,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                     checkpoint = "read one camera capture";
                     await ReadOneCameraAsync(client, requests).ConfigureAwait(true);
                 }
+            }
+            if (state is not null && !_trustLost)
+            {
+                checkpoint = "read composite overlap";
+                await ReadCompositeOverlapAsync(client, state, frame, requests).ConfigureAwait(true);
             }
             if (state is not null && !_trustLost && WantsResultAdjustRead(state) && ResultAdjustReadIsDue())
             {
@@ -2147,6 +2256,60 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _supportsAfAreaMarks = true;
         foreach (var pane in _panes)
             pane.ApplyAfAreaMark(marks.Cameras.FirstOrDefault(camera => camera.Alias == pane.Alias));
+    }
+
+    // The overlap of the joined picture is optional (#454). It is read once at a state read, and only while all of these hold: it is chosen
+    // from the menu, the joined picture is shown, a camera is live and a picture is on the screen (or was read in this pass). Otherwise
+    // nothing is asked and the answer is let go. An Agent without it answers UnsupportedOperation, and is then never asked again (the memory
+    // goes with the Agent: a new Agent is asked again). Every other refusal only takes the band away: it is not counted as a failed read
+    // and it does not touch the trust in the Agent. An answer that breaks the agreement is a violation thrown by the reader, as for every
+    // other read. Nothing is sent but the read, and no value of the answer is written anywhere.
+    private async Task ReadCompositeOverlapAsync(
+        IWpdCameraAgentClientV3 client,
+        WpdV3StateResult state,
+        WpdV3CompositeFrameResult? frame,
+        CancellationToken token)
+    {
+        var wanted = _overlapBandSelected && _supportsCompositeOverlap != false && !_closing && IsPreparationVisible && IsJoinedView &&
+            state.Composite.Status != WpdV3CompositeStatus.Unavailable &&
+            state.Cameras.Any(camera => camera.State == WpdCameraState.Live) &&
+            (frame is not null || _liveFrame is not null);
+        if (!wanted)
+        {
+            SetOverlapAnswer(null);
+            return;
+        }
+
+        // A client that has no such part is an Agent built without it: nothing is sent, and it is not asked again.
+        if (client is not IWpdCompositeOverlapClient overlapClient)
+        {
+            _supportsCompositeOverlap = false;
+            SetOverlapAnswer(null);
+            return;
+        }
+
+        var reply = await overlapClient.ReadCompositeOverlapAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsCompositeOverlap = false;
+            SetOverlapAnswer(null);
+            return;
+        }
+
+        _supportsCompositeOverlap = true;
+        SetOverlapAnswer(answer);
+    }
+
+    // The shape is made again only when the rows, the size or the seam column differ from the shape that is kept: the state is read about
+    // ten times a second, and an answer that is the same as the last one keeps its frozen points.
+    private void SetOverlapAnswer(WpdV3CompositeOverlap? answer)
+    {
+        _overlapAnswer = answer;
+        if (answer is null)
+            _overlapShape = null;
+        else if (_overlapShape is null || !_overlapShape.IsShapeOf(answer))
+            _overlapShape = WpdOverlapBandShape.Create(answer);
     }
 
     // The joined AF frame move is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again, and
@@ -2581,6 +2744,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _liveFrame = null;
         _liveImage = null;
         _displayedPlacementSerial = null;
+        SetOverlapAnswer(null);
         SetJoinedAfAnswer(null);
         foreach (var pane in _panes)
             pane.Close(WpdLivePaneState.NoAgent);
@@ -3130,6 +3294,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         ExportNaming.SetEditable(!_busy && !_waitingForCapture && !_closed);
         OnPropertyChanged(string.Empty);
         _focusAtFrames.NotifyCanExecuteChanged();
+        _afOne.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _oneCamera.NotifyCanExecuteChanged();
         _adjustStep.NotifyCanExecuteChanged();

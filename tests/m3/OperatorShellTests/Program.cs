@@ -276,6 +276,34 @@ if (args is ["--wpd-live-wait-rows"])
         return 1;
     }
 }
+if (args is ["--wpd-overlap-band"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOverlapBandAsync);
+        Console.WriteLine("PASS the band over the joined live picture is off at first, is read once at each state read only while it is chosen, is painted only over the picture the answer names, and sends and saves nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the band over the joined live picture: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-af-buttons"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunAfButtonsAsync);
+        Console.WriteLine("PASS the AF button of each camera beside the position arrows sends one AF press to its own camera only, follows the Agent's row and its sentence, sends nothing while another press is under way and nothing again, and Ctrl+F's wait ends when it is pressed (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the AF button of each camera: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-close-when-sends-ended"])
 {
     try

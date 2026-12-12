@@ -63,7 +63,7 @@ internal static partial class WpdCaptureStageContracts
     };
 
     // A client that has the AF area (for the hint of the joined picture and the per-camera click) and the joined AF frame move.
-    private sealed class JoinedFake : FakeClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient
+    private class JoinedFake : FakeClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient
     {
         public WpdV3AfArea? CameraAnswer { get; set; }
         public WpdV3AfAreaJoined? Answer { get; set; }
