@@ -13,8 +13,32 @@ using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 internal static partial class WpdCaptureStageContracts
 {
+    // Groups of the window run that could not be run because the screen gave too little room for the window. The checks of such a group are
+    // not loosened: the group is reported as not run, the groups after it still run, and the run ends with GroupsNotRunException (exit code 2),
+    // which is neither a pass nor a failure.
+    internal sealed class GroupsNotRunException(IReadOnlyList<string> groups) : Exception("Not run: " + string.Join("; ", groups))
+    {
+        public IReadOnlyList<string> Groups { get; } = groups;
+    }
+
+    private static readonly List<string> NotRun = [];
+
+    private static async Task RunUnlessRoomIsShortAsync(string group, Func<Task> run)
+    {
+        try
+        {
+            await run();
+        }
+        catch (WindowRoomUnavailableException room)
+        {
+            NotRun.Add($"{group}: {room.Message}");
+            Console.WriteLine($"  NOT RUN {group}: {room.Message}");
+        }
+    }
+
     public static async Task RunWindowAsync()
     {
+        NotRun.Clear();
         PhotoTiltFigureContracts.RunGeometry();
         PhotoTiltFigureContracts.RunRender();
         await ShutdownWaitsForCaptureAsync();
@@ -47,6 +71,7 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaWindowAsync();
         await AfAreaJoinedAllAsync();
         await FocusAtFramesAllAsync();
+        await AfButtonsWindowAsync();
         await CaptureKeyAllAsync();
         await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
@@ -55,7 +80,12 @@ internal static partial class WpdCaptureStageContracts
         await ResultLiveHoldAllAsync();
         await ResultPutAwayAllAsync();
         await AgentRestartAllAsync();
+        await RunCloseWhenSendsEndedAsync();
         await MagnifierAllAsync();
+        await OverlapBandWindowAsync();
+        await ReadGuardAllAsync();
+        await ResultVerifyAllAsync();
+        await ReviewWindowAllAsync();
         await WindowFillAllAsync();
         await CalibrationClientShapesAsync();
         await CalibrationStageAsync();
@@ -73,7 +103,13 @@ internal static partial class WpdCaptureStageContracts
             image.Freeze();
             return image;
         });
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -333,6 +369,10 @@ internal static partial class WpdCaptureStageContracts
             stage.Close();
             root.Delete(recursive: true);
         }
+
+        // Every group has been run by now; the ones that could not be run for want of room are named, and the run is not a pass.
+        if (NotRun.Count > 0)
+            throw new GroupsNotRunException(NotRun.ToArray());
     }
 
     private static async Task RecordingDestinationPreparationWindowAsync()
@@ -340,7 +380,13 @@ internal static partial class WpdCaptureStageContracts
         var root = Directory.CreateTempSubdirectory("a0-wpd-recording-destination-screen-");
         var client = new FakeClient();
         var stage = new WpdCaptureStageViewModel(client, root.FullName);
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -457,7 +503,13 @@ internal static partial class WpdCaptureStageContracts
             image.Freeze();
             return image;
         });
-        var window = new MainWindow(root.FullName, stage);
+        var window = new MainWindow(root.FullName, stage)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
         try
         {
             window.Show();
@@ -527,10 +579,13 @@ internal static partial class WpdCaptureStageContracts
             client.StateReplyOverride = () => laterState.Task;
             var before = client.Calls.Count;
             var poll = stage.PollOnceAsync();
-            button.Command.Execute(null);
-            button.Command.Execute(null);
+            // The two presses are held, so that the press that waited for the read has ended before the reason is read.
+            var firstPress = ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
+            var secondPress = ((AsyncRelayCommand)button.Command).ExecuteAsync(null);
             laterState.SetResult(WpdV3Reply<WpdV3StateResult>.Accepted(refused));
             await poll;
+            await firstPress;
+            await secondPress;
             // Drained below every pending dispatcher step before judging, as for the focus press above.
             await window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             client.StateReplyOverride = null;
@@ -873,10 +928,19 @@ internal static partial class WpdCaptureStageContracts
         public List<string> FocusAliases { get; } = [];
         public Func<string, WpdV3Refusal?>? OnFocus { get; set; }
         public Func<string, Exception?>? FocusFailure { get; set; }
+
+        // An answer that comes later, as the test lets it: set, a press is sent and then waits for the task this returns.
+        public Func<string, Task<WpdV3Reply<WpdV3PressResult>>?>? OnFocusReply { get; set; }
         public Task<WpdV3Reply<WpdV3PressResult>> FocusAsync(WpdV3Press action, string alias, CancellationToken cancellationToken = default)
         {
             LastFocusAlias = alias;
             FocusAliases.Add(alias);
+            if (OnFocusReply?.Invoke(alias) is { } later)
+            {
+                Calls.Add((action, -1));
+                return later;
+            }
+
             if (FocusFailure?.Invoke(alias) is { } failure)
             {
                 Calls.Add((action, -1));

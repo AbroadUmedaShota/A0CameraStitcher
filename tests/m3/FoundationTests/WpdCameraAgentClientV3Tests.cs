@@ -929,13 +929,14 @@ static partial class WpdCameraAgentClientV3Tests
             pressTimeout: long5,
             stage3PressTimeout: long5,
             quickCalls: ["state", "StepPosition", "ReturnToAutomatic", "AutoAdjust", "AutoFocus", "FocusNear", "FocusFar", "frame", "compositeFrame",
-                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea", "oneCameraCapture", "DismissResult"]);
+                "cameraSettings", "CameraSettings", "seamView", "calibration", "afArea", "MoveAfArea", "oneCameraCapture"]);
+        // The put-away of the result may start Live View before the Agent answers, so it waits as long as a Live press.
         await CheckWaitsAsync(
-            "start and stop",
+            "start, stop and the put-away of the result",
             requestTimeout: long5,
             pressTimeout: quick,
             stage3PressTimeout: long5,
-            quickCalls: ["StartLive", "StopLive"]);
+            quickCalls: ["StartLive", "StopLive", "DismissResult"]);
     }
 
     private static async Task CheckWaitsAsync(

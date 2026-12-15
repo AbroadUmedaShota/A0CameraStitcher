@@ -919,6 +919,19 @@ void OverlapOnThreads() {
     for (const auto t : counts)
         Check(ThrownBy([&] { (void)rg::OverlapBandOnThreads(bad, 880, 690, 820, 700, 0, t); }) == expected,
             "the overlap on "+std::to_string(t)+" threads throws OverlapBand's exception");
+    // The mapping above fails with one message on every row, so it cannot tell whose exception came back. This one throws its own
+    // exception, with the row in the message, on the same rows: the one kept is the lowest row's, on one thread and on several.
+    auto named = g;
+    named.camera_b = [](Point o, Point& raw) {
+        const int y = static_cast<int>(o.y);
+        if (y == 523 || (y >= 211 && y < 215)) throw std::runtime_error("test mapping failed at row "+std::to_string(y));
+        raw = {o.x-500, o.y}; return true;
+    };
+    const std::string lowest = "exception:test mapping failed at row 211";
+    Check(ThrownBy([&] { (void)gate::OverlapBand(named, 880, 690, 820, 700, 0); }) == lowest, "OverlapBand throws the exception of the lowest failing row");
+    for (const auto t : counts)
+        Check(ThrownBy([&] { (void)rg::OverlapBandOnThreads(named, 880, 690, 820, 700, 0, t); }) == lowest,
+            "the overlap on "+std::to_string(t)+" threads throws the exception of the lowest failing row");
     auto missing = g; missing.camera_a = {};
     Check(ThrownBy([&] { (void)rg::OverlapBandOnThreads(missing, 880, 690, 820, 700, 0, 2); }) ==
         ThrownBy([&] { (void)gate::OverlapBand(missing, 880, 690, 820, 700, 0); }), "a missing mapping is refused as OverlapBand refuses it");

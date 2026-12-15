@@ -151,7 +151,9 @@ enum class RemakeFailure { prior_changed, composite_unavailable, write_failed, i
     return "つなぎ目が合っていない時だけ、位置を手で直して作り直せます";
 }
 
-// The amount entered so far on the result screen (the sum of the steps since the version on the screen was made).
+// The amount entered so far on the result screen: the sum of the steps taken from the position that the capture's own composite was made
+// with. A remake does not set it back to zero (the remade version is made with this whole amount, and later steps are added to it); only
+// the reset, or steps that add up to nothing, bring it back to "none".
 [[nodiscard]] inline std::string EnteredText(const a0::m2::experimental::HandCounts& delta) {
     if (delta.IsZero()) return "手直し: なし";
     return "手直し: " + LiveHandMovesText(delta);

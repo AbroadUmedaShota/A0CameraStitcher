@@ -222,6 +222,7 @@ int main(){
         CHECK(FixedScaleNotice(FixedScaleStatus::applied).empty() && !FixedScaleNotice(FixedScaleStatus::exceeded).empty());
         for(const auto s:{FixedCompositeSkip::condition_absent,FixedCompositeSkip::condition_invalid,FixedCompositeSkip::orientation_differs,FixedCompositeSkip::size_differs,FixedCompositeSkip::seam_outside_overlap,FixedCompositeSkip::profile_absent,FixedCompositeSkip::profile_differs,FixedCompositeSkip::pose_outside_envelope})
             CHECK(!FixedCompositeSkipText(s).empty() && !FixedCompositeSkipCode(s).empty());
+        CHECK(FixedCompositeSkipText(FixedCompositeSkip::pose_outside_envelope)=="固定の合成条件の手直しが、範囲の外です。校正をやり直してください");
 
         // End to end on a generated scene: the estimator's tiles, then the
         // scale-only fit. B differs from the condition by a scale k about P.

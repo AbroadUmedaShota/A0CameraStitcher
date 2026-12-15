@@ -129,6 +129,13 @@ public static partial class WpdCameraAgentProtocolV3
         public const string AfAreaMarks = "afAreaMarks";
 
         /// <summary>
+        /// Optional (#454): for each row of the joined live picture, the columns that both cameras cover, for the band that a screen paints
+        /// over that picture. It takes no field and has no press. An Agent built without it refuses with <c>UnsupportedOperation</c>, and
+        /// the app then shows no such band.
+        /// </summary>
+        public const string CompositeOverlap = "compositeOverlap";
+
+        /// <summary>
         /// Optional (#445): the hand adjustment of the result screen (whether it is offered for the result on the screen, what the Agent
         /// is doing, the amount entered, the sentences and which buttons may be pressed). It takes no field. An Agent built without it
         /// refuses with <c>UnsupportedOperation</c>, and the app then shows no hand adjustment on the result screen.
@@ -258,6 +265,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string OneCameraCapture = "OneCameraCapture";
         public const string AfAreaJoined = "AfAreaJoined";
         public const string AfAreaMarks = "AfAreaMarks";
+        public const string CompositeOverlap = "CompositeOverlap";
         public const string ResultAdjust = "ResultAdjust";
         public const string ResultPreview = "ResultPreview";
         public const string SendsEnded = "SendsEnded";
@@ -535,6 +543,7 @@ public static partial class WpdCameraAgentProtocolV3
         "position-by-hand",
         "position-from-live",
         "estimate-beyond-envelope",
+        "seam-unused-rows-beyond",
     ]);
 
     /// <summary>The limit of warnings in one result: one per code, since a code is not listed twice.</summary>

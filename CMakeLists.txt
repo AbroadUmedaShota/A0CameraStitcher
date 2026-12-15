@@ -1342,6 +1342,14 @@ if(BUILD_TESTING)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+    # How long the v3 dispatcher holds its lock for state, compositeFrame, DismissResult and tick (#304, a measurement, not a test: no add_test).
+    add_executable(a0_agent_lock_hold_bench EXCLUDE_FROM_ALL tests/agent_lock_hold_bench.cpp)
+    target_include_directories(a0_agent_lock_hold_bench PRIVATE src/common/include src/m2/include)
+    target_link_libraries(a0_agent_lock_hold_bench PRIVATE a0_phase0_record_store_test_root shell32 ole32)
+    target_compile_definitions(a0_agent_lock_hold_bench PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        target_compile_options(a0_agent_lock_hold_bench PRIVATE /EHsc /utf-8)
+    endif()
 
     # The tilt against the mat that the camera agent keeps (#440): the board without a window (mat_tilt_board.hpp, the part the development
     # preview uses as well). The measuring is a made-up function, so this does not link the component's library (a0_m2_grid_sheet_tilt, which
@@ -2710,6 +2718,14 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME agent_stage2_host_contracts COMMAND a0_agent_stage2_host_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(agent_stage2_host_contracts PROPERTIES TIMEOUT 1800)
+        # The same lock measurement on the real stage 2 lanes: compositeFrame, StartLive and a press behind a running hand check (#304; no add_test).
+        add_executable(a0_agent_lock_hold_bench_stage2 EXCLUDE_FROM_ALL tests/agent_lock_hold_bench_stage2.cpp)
+        target_include_directories(a0_agent_lock_hold_bench_stage2 PRIVATE src/phase0/include src/common/include tests)
+        target_compile_definitions(a0_agent_lock_hold_bench_stage2 PRIVATE UNICODE _UNICODE NOMINMAX)
+        target_link_libraries(a0_agent_lock_hold_bench_stage2 PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        if(MSVC)
+            target_compile_options(a0_agent_lock_hold_bench_stage2 PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
         # What the stage 2 Camera Agent says is what the development preview says (#351): the picture of C, the position after the same presses, what a
         # capture is given, the level rows and the band's rows, a new session and the serial of the picture a press was made on, the long run of step
         # presses, a condition that cannot be read, the names of the folder and the files, a press that sends nothing to a body, and the two stages that

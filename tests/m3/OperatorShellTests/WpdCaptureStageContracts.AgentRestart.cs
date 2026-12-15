@@ -26,6 +26,7 @@ internal static partial class WpdCaptureStageContracts
         await AgentRestartAFailedStartKeepsTheButtonAsync();
         await AgentRestartNothingIsOfferedWhileTheWindowClosesAsync();
         await AgentRestartTheLoopThatEndsDoesNotLeaveTheScreenWaitingAsync();
+        await AgentRestartAsksTheCalibrationAndTheSettingsAgainAsync();
     }
 
     private sealed class RestartProcess(int id) : IWpdAgentProcess
@@ -432,5 +433,45 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(2, rig.Launcher.Processes.Count);
 
         Console.WriteLine("  wpd-agent-restart the loop that reads the state shows the end and does not leave the screen waiting");
+    }
+
+    // Whether the Agent has the calibration and the settings screen is a fact of that Agent. The Agent that ended answered both reads as
+    // unsupported and was not asked again; the one started in its place is asked once for each, and not again after it has refused.
+    private static async Task AgentRestartAsksTheCalibrationAndTheSettingsAgainAsync()
+    {
+        using var rig = new GuardRig(pollLoop: false);
+        await rig.StartAsync();
+        var stage = rig.Stage;
+        var old = rig.Clients[0];
+        Check.Equal(1, old.CalibrationReads);
+
+        // The settings screen is read while the panel is open; the Agent has none.
+        Check.True(stage.OpenSettingsCommand.CanExecute(null), "The panel can be opened.");
+        stage.OpenSettingsCommand.Execute(null);
+        await stage.PollOnceAsync();
+        await stage.PollOnceAsync();
+        Check.Equal(1, old.SettingsReads);
+        Check.Equal(1, old.CalibrationReads);
+
+        rig.Process.Exit(1);
+        await stage.PollOnceAsync();
+        Check.True(stage.ShowRestartAgent, "The button is offered.");
+        await rig.PressRestartAsync();
+        Check.Equal(2, rig.Clients.Count);
+        var next = rig.Clients[1];
+        Check.Equal(1, next.CalibrationReads);
+        Check.Equal(0, next.SettingsReads);
+
+        stage.OpenSettingsCommand.Execute(null);
+        await stage.PollOnceAsync();
+        await stage.PollOnceAsync();
+        await stage.PollOnceAsync();
+        Check.Equal(1, next.SettingsReads);
+        Check.Equal(1, next.CalibrationReads);
+        Check.Equal(1, old.SettingsReads);
+        Check.Equal(1, old.CalibrationReads);
+        Check.Equal(0, next.Calls.Count);
+
+        Console.WriteLine("  wpd-agent-restart the calibration and the settings screen are asked of the new Agent once each");
     }
 }

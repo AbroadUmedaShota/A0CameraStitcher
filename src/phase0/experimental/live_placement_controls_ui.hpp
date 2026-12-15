@@ -90,7 +90,7 @@ bool LiveHandBusy(){return live_hand.Busy();}
 // The live pixel in the JPEG's pixels (the grid's pitch over the raster's pitch), from the plan that C is drawn with; 0 when there is none.
 double LivePixelInOutputPx(const std::shared_ptr<const FixedPreviewPlan>& plan){
     if(!plan || !plan->live || !plan->live->raster.dpi)return 0;
-    return plan->grid.pitch_mm/(25.4/plan->live->raster.dpi);
+    return LivePixelInOutputPxOf(plan->grid.pitch_mm,static_cast<double>(plan->live->raster.dpi));
 }
 // ---- The press ------------------------------------------------------------------------------------------------------------------------
 // Presses that Live's stop dropped are said in the row of the stop (the state row is not drawn while Live is stopped): at once when the stop is complete,

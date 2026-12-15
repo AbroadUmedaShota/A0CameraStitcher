@@ -244,6 +244,134 @@ internal static class LiveRegionContracts
             LiveRegion.RaiseLiveRegionChanged = originalRaise;
             window?.Close();
         }
+
+        RunAnnounceKey();
+    }
+
+    // A region with an AnnounceKey is announced when the key changes, not when only its text does (a sentence whose seconds count down).
+    // An empty text forgets the key, whatever key the source gives with it, so the same key after an empty text is announced again. The
+    // source below tells the text before the key, as a view model that tells all of its properties in turn does. A region without a key is
+    // announced at every change of its text, as before.
+    private static void RunAnnounceKey()
+    {
+        var originalListenerExists = LiveRegion.ListenerExists;
+        var originalRaise = LiveRegion.RaiseLiveRegionChanged;
+        var raised = new List<AutomationPeer>();
+        LiveRegion.ListenerExists = static () => true;
+        LiveRegion.RaiseLiveRegionChanged = peer => raised.Add(peer);
+        Window? window = null;
+        try
+        {
+            var keyed = new TextBlock();
+            AutomationProperties.SetLiveSetting(keyed, AutomationLiveSetting.Polite);
+            LiveRegion.SetAnnounce(keyed, true);
+            keyed.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(KeyedSource.Message)));
+            keyed.SetBinding(LiveRegion.AnnounceKeyProperty, new System.Windows.Data.Binding(nameof(KeyedSource.Key)));
+
+            var unkeyed = new TextBlock();
+            AutomationProperties.SetLiveSetting(unkeyed, AutomationLiveSetting.Polite);
+            LiveRegion.SetAnnounce(unkeyed, true);
+            unkeyed.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(KeyedSource.Message)));
+
+            var panel = new StackPanel();
+            panel.Children.Add(keyed);
+            panel.Children.Add(unkeyed);
+            var source = new KeyedSource();
+            window = new Window
+            {
+                Content = panel,
+                DataContext = source,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+            };
+            window.Show();
+            window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, static () => { });
+            Check.True(window.IsLoaded && keyed.IsLoaded, "The test window must be loaded before text changes are observed.");
+            Check.Equal(0, raised.Count);
+
+            int RaisedFor(TextBlock element) =>
+                raised.Count(peer => peer is UIElementAutomationPeer { Owner: var owner } && ReferenceEquals(owner, element));
+
+            // The first text with its key: announced, from the region's own peer.
+            source.Set("starting, 3 seconds", "starting");
+            Check.Equal("starting, 3 seconds", keyed.Text);
+            Check.Equal(1, RaisedFor(keyed));
+            Check.Equal(1, RaisedFor(unkeyed));
+
+            // The text changes and the key does not: nothing is announced for the keyed region. The region without a key is announced.
+            source.Set("starting, 2 seconds", "starting");
+            Check.Equal(1, RaisedFor(keyed));
+            Check.Equal(2, RaisedFor(unkeyed));
+            source.Set("starting, 1 second", "starting");
+            Check.Equal(1, RaisedFor(keyed));
+
+            // The key changes: announced once, and not again while only the text changes.
+            source.Set("stopped, 9 seconds", "stopped");
+            Check.Equal(2, RaisedFor(keyed));
+            source.Set("stopped, 8 seconds", "stopped");
+            Check.Equal(2, RaisedFor(keyed));
+
+            // An empty text with an empty key, then the same key as before it: announced again.
+            source.Set(string.Empty, string.Empty);
+            Check.Equal(2, RaisedFor(keyed));
+            source.Set("stopped, 7 seconds", "stopped");
+            Check.Equal(3, RaisedFor(keyed));
+
+            // An empty text while the source keeps the key, then the same key: announced again. The region forgets the key by itself.
+            source.Set(string.Empty, "stopped");
+            Check.Equal(3, RaisedFor(keyed));
+            source.Set("stopped, 6 seconds", "stopped");
+            Check.Equal(4, RaisedFor(keyed));
+
+            // The key changes while the region is not shown: announced once when it is shown, however often the text changed meanwhile.
+            keyed.Visibility = Visibility.Collapsed;
+            source.Set("starting, 5 seconds", "starting");
+            source.Set("starting, 4 seconds", "starting");
+            Check.Equal(4, RaisedFor(keyed));
+            keyed.Visibility = Visibility.Visible;
+            Check.Equal(5, RaisedFor(keyed));
+            keyed.Visibility = Visibility.Collapsed;
+            keyed.Visibility = Visibility.Visible;
+            Check.Equal(5, RaisedFor(keyed));
+
+            // Only the text changes while the region is not shown: nothing waits for it to be shown.
+            keyed.Visibility = Visibility.Collapsed;
+            source.Set("starting, 3 seconds", "starting");
+            keyed.Visibility = Visibility.Visible;
+            Check.Equal(5, RaisedFor(keyed));
+
+            // The region without a key was announced at every change to a text that is not empty: ten in all.
+            Check.Equal(10, RaisedFor(unkeyed));
+        }
+        finally
+        {
+            LiveRegion.ListenerExists = originalListenerExists;
+            LiveRegion.RaiseLiveRegionChanged = originalRaise;
+            window?.Close();
+        }
+    }
+
+    // A source that tells its text before its key when both change together.
+    private sealed class KeyedSource : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public string Message { get; private set; } = string.Empty;
+
+        public string Key { get; private set; } = string.Empty;
+
+        public void Set(string message, string key)
+        {
+            Message = message;
+            Key = key;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Message)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Key)));
+        }
     }
 
     private sealed class TraceCapture : TraceListener

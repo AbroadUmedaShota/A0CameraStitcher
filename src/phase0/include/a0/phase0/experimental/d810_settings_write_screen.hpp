@@ -25,6 +25,7 @@
 // through its entry, src/phase0/experimental/wpd_settings_write_preview_entry.hpp, which refuses to compile without
 // A0_ENABLE_WPD_SETTINGS_WRITE.
 #include "a0/phase0/experimental/wpd_settings_write.hpp"
+#include <algorithm>
 #include <future>
 #include <string_view>
 
@@ -68,14 +69,33 @@ inline const wchar_t* D810WriteVerdictText(D810WriteVerdict verdict) {
     }
     return L"不明";
 }
-inline std::wstring D810CaptureBlockBaseText(D810CaptureBlock block, bool chosen_history) {
+// The labels of the items that are known to differ, joined with the middle dot ("ISO感度・絞り"); a label that is already in is not said twice.
+// A list longer than kD810MaxJoinedItemLabels characters is not said (the result is empty and the sentence names what the stop is about):
+// the stop sentence with the advice for a damaged record has to stay within the 512 bytes the Agent carries in one field.
+inline constexpr std::size_t kD810MaxJoinedItemLabels = 30;
+inline std::wstring D810JoinItemLabels(const std::vector<std::wstring>& labels) {
+    std::wstring out;
+    std::vector<const std::wstring*> seen;
+    for (const auto& label : labels) {
+        if (label.empty() || std::any_of(seen.begin(), seen.end(), [&](const std::wstring* other) { return *other == label; })) continue;
+        seen.push_back(&label);
+        if (!out.empty()) out += L"・";
+        out += label;
+    }
+    return out.size() > kD810MaxJoinedItemLabels ? std::wstring() : out;
+}
+// `differing_items`: the items that are known to differ between the cameras, as D810JoinItemLabels says them; empty when they are not known
+// (the sentence then names what the stop is about, not the items).
+inline std::wstring D810CaptureBlockBaseText(D810CaptureBlock block, bool chosen_history, const std::wstring& differing_items = {}) {
     switch (block) {
     case D810CaptureBlock::None: return {};
     case D810CaptureBlock::Mismatch:
         if (chosen_history)
             return L"撮影を止めています（不一致）: 書いた値が、読み戻しで確かめられていません。"
                    L"ライブを止めて「設定を読み直す」を押すと、各台が書いた値のまま読めた時に撮影できます。";
-        return L"撮影を止めています（不一致）: 設定の書き込みのあと、CAM-B の露出の設定が CAM-A と合っていません。"
+        return L"撮影を止めています（不一致）: 設定の書き込みのあと、CAM-B の" +
+               (differing_items.empty() ? std::wstring(L"撮影を止める対象の設定") : differing_items) +
+               L"が CAM-A と合っていません。"
                L"ライブを止めて「設定を読み直す」を押し、両台が同じと確かめると撮影できます。";
     case D810CaptureBlock::Unknown:
         return L"撮影を止めています（不明）: 設定の書き込みの結果を確かめられていません。"
@@ -94,8 +114,9 @@ inline constexpr const wchar_t* kD810RecordDamagedAdvice = L"操作の記録の�
 // Why capture is held, in the words of docs/WPD_DUAL_PREVIEW.md. Empty when it is not. `chosen_history`: the record holds
 // a plan of picked values that is read back against the values written (not a difference of the two cameras).
 // `history_damaged`: part of the record cannot be read; the cameras are then compared as for a copy, and the advice says so.
-inline std::wstring D810CaptureBlockText(D810CaptureBlock block, bool chosen_history = false, bool history_damaged = false) {
-    auto text = D810CaptureBlockBaseText(block, chosen_history);
+inline std::wstring D810CaptureBlockText(D810CaptureBlock block, bool chosen_history = false, bool history_damaged = false,
+    const std::wstring& differing_items = {}) {
+    auto text = D810CaptureBlockBaseText(block, chosen_history, differing_items);
     if (history_damaged && !text.empty() && block != D810CaptureBlock::Unreadable) text += std::wstring(L" ") + kD810RecordDamagedAdvice;
     return text;
 }
@@ -832,7 +853,13 @@ private:
         bool close_failed{};
         std::string error;
     };
-    std::wstring BlockText() const { return D810CaptureBlockText(status_.block, status_.chosen_history, status_.history_damaged); }
+    // The items that this screen knows differ between the cameras: from the last copy that ended with a mismatch, or from the last reread that
+    // compared the cameras and found a difference. A screen that was built after the record was written knows none, and the sentence then
+    // does not name them. Said only while the block is a mismatch of the cameras.
+    std::wstring BlockText() const {
+        return D810CaptureBlockText(status_.block, status_.chosen_history, status_.history_damaged,
+            status_.block == D810CaptureBlock::Mismatch && !status_.chosen_history ? mismatch_items_ : std::wstring());
+    }
     static bool WriteAllowedByBlock(D810CaptureBlock block) { return block == D810CaptureBlock::None || block == D810CaptureBlock::Mismatch; }
     void Say(const std::string& line) const { if (options_.log) options_.log(line); }
     void ResetView() { view_.reset(); ++view_serial_; }
@@ -914,7 +941,8 @@ private:
                 controller_.Discard();
                 const auto dropped = MarkPanelOld();
                 lines.push_back(L"書き込みの途中で止まった可能性があります。書いたかもしれないので、「設定を読み直す」で確かめてください。");
-                if (dropped) lines.push_back(L"設定の画面で選んでいた変更 " + std::to_wstring(dropped) + L" 件の下書きは捨てました。");
+                // A run of picked values used the picks up: they were sent, not dropped, so only another kind of run says they were dropped.
+                if (dropped && run_source_ != D810PlanSource::Chosen) lines.push_back(L"設定の画面で選んでいた変更 " + std::to_wstring(dropped) + L" 件の下書きは捨てました。");
             }
             Finish(L"設定の処理を最後まで終えられませんでした。", std::move(lines));
             Say("settings_write_ui_failure reason=" + outcome.error);
@@ -1062,6 +1090,14 @@ private:
         Say("settings_write_ui_result verdict=" + std::string(D810WriteVerdictToken(run.verdict)) + " sent=" + std::to_string(run.sent) +
             " reason=" + (run.reason.empty() ? std::string("none") : run.reason));
         const bool chosen = run_source_ == D810PlanSource::Chosen;
+        // The items of a copy whose read-back did not match the value written: they are the items that differ now. Another verdict knows none.
+        mismatch_items_.clear();
+        if (!chosen && run.verdict == D810WriteVerdict::Mismatch) {
+            std::vector<std::wstring> labels;
+            for (const auto& outcome : run.steps)
+                if (outcome.verdict == D810WriteVerdict::Mismatch) labels.push_back(D810WriteItemLabel(outcome.step.item));
+            mismatch_items_ = D810JoinItemLabels(labels);
+        }
         std::vector<std::wstring> lines;
         if (chosen) {
             lines = D810ChosenRunLines(run);
@@ -1135,6 +1171,16 @@ private:
             finish(L"読み直しの結果を記録に書けなかったため、撮影の止めは解いていません。", {D810WriteReasonText(reread.reason)});
             return;
         }
+        // A reread that compared the cameras names the items that read differently (a plain item name: not one that could not be read or
+        // compared, which is not a difference of values); any other result knows none.
+        mismatch_items_.clear();
+        if (!reread.check.released && !reread.by_planned_values) {
+            std::vector<std::wstring> labels;
+            for (const auto& difference : reread.check.differences)
+                if (difference.find(':') == std::string::npos && difference != "record_unreadable" && difference != "nothing_planned")
+                    labels.push_back(D810WriteItemNameLabel(difference));
+            mismatch_items_ = D810JoinItemLabels(labels);
+        }
         if (reread.check.released) {
             finish(reread.by_planned_values ? L"読み直しました: 書いた値は、各台でそのまま読めました。" : L"読み直しました: 止めの対象の項目は CAM-A と CAM-B で同じです。", {});
             return;
@@ -1189,6 +1235,8 @@ private:
     std::uint64_t generation_{}, panel_serial_{}, draft_serial_{};
     // The source of the plan the last confirmation ran.
     D810PlanSource run_source_{D810PlanSource::CopyAToB};
+    // The items known to differ, said as D810JoinItemLabels says them (see BlockText); empty when not known.
+    std::wstring mismatch_items_;
     // The picks the plan in the making is built from (a copy of the draft taken when "N 件を書き込む…" was pressed).
     std::vector<D810CameraChoice> choices_;
     // The last thing the panel did with the cameras ended (a read or a reread that did not finish, or a run stopped before it

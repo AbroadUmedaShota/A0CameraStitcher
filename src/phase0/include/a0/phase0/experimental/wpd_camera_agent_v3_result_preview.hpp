@@ -198,6 +198,11 @@ enum class Failure { photos_changed, memory, internal };
     return "保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）…";
 }
 
+// The two saved photos are read again for the same result (they were let go of since they were first read).
+[[nodiscard]] inline std::string ReloadingText() {
+    return "保存した 2 枚の写真をもう一度読み込んでいます…";
+}
+
 // The words of the three reasons of a failed preview. Nothing else is said about a failure: an exception's own words can carry a path.
 [[nodiscard]] inline std::string FailureReasonText(Failure failure) {
     switch (failure) {

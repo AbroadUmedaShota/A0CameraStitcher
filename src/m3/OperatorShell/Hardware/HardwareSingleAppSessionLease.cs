@@ -54,8 +54,16 @@ public sealed class HardwareSingleAppSessionLease : IDisposable
             return;
         }
 
-        _mutex.ReleaseMutex();
-        _owned = false;
-        _mutex.Dispose();
+        // A release from a thread that does not own the mutex throws. The handle is closed all the same and a second call does nothing;
+        // the exception still reaches the caller.
+        try
+        {
+            _mutex.ReleaseMutex();
+        }
+        finally
+        {
+            _owned = false;
+            _mutex.Dispose();
+        }
     }
 }

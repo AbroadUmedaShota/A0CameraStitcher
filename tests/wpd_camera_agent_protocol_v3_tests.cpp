@@ -335,6 +335,8 @@ Expectation Expect(const WpdAgentV3Request& request, const std::vector<std::stri
         return Expectation::ForResultPreview(request.request_id);
     case Operation::ReadSendsEnded:
         return Expectation::ForSendsEnded(request.request_id);
+    case Operation::CompositeOverlap:
+        return Expectation::ForCompositeOverlap(request.request_id);
     }
     throw std::logic_error("unknown fixture operation");
 }
@@ -385,6 +387,9 @@ std::string Rewrite(const WpdAgentV3Response& response, const Expectation& expec
     }
     if (const auto* sends_ended = std::get_if<WpdAgentV3SendsEnded>(&response.payload)) {
         return BuildWpdAgentV3SendsEndedResponse(response.request_id, *sends_ended);
+    }
+    if (const auto* overlap = std::get_if<WpdAgentV3CompositeOverlap>(&response.payload)) {
+        return BuildWpdAgentV3CompositeOverlapResponse(response.request_id, *overlap);
     }
     if (const auto* frame = std::get_if<WpdAgentFramePayload>(&response.payload)) {
         return BuildWpdAgentV3FrameResponse(response.request_id, frame->camera_alias, frame->frame_number,
@@ -749,7 +754,7 @@ void CheckPressLedger(const std::vector<std::string>& aliases) {
     for (std::uint32_t i = 0; i + 1 < kWpdAgentV3StepLedgerCapacity; ++i) {
         Check(ledger.Remember(Press::StepPosition, PressId(70000U + i)) == Outcome::Fresh, "fill step ledger");
     }
-    Check(ledger.ControlSize() == 1024U && ledger.StepSize() == 65536U, "ledger capacities");
+    Check(ledger.ControlSize() == 65536U && ledger.StepSize() == 65536U, "ledger capacities");
     press.press_id = PressId(3);
     Check(WpdAgentV3JudgePress(press, ledger, aliases, refuse).rejection == Rejection::PressIdTableFull,
         "full step ledger rejects new steps");
@@ -780,13 +785,16 @@ void CheckFocusPressLedger(const std::vector<std::string>& aliases) {
     const auto busy = []() -> std::optional<Code> { return Code::FocusUnavailable; };
     const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
     std::uint32_t refused = 0;
-    for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+    // As many refused focus presses as the control table holds: were they remembered there, it would be full and the capture and the start
+    // below would be refused. The focus table must hold that many for every one of them to be remembered.
+    static_assert(kWpdAgentV3ControlLedgerCapacity <= kWpdAgentV3FocusLedgerCapacity);
+    for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity; ++i) {
         press.press = i % 3 == 0 ? Press::AutoFocus : i % 3 == 1 ? Press::FocusNear : Press::FocusFar;
         press.press_id = PressId(0x100000U + i);
         const auto judged = WpdAgentV3JudgePress(press, ledger, aliases, busy);
         if (judged.rejection == Rejection::PressNotAllowed && judged.IdRemembered()) ++refused;
     }
-    Check(refused == kWpdAgentV3ControlLedgerCapacity + 8U && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
+    Check(refused == kWpdAgentV3ControlLedgerCapacity && ledger.FocusSize() == refused && ledger.ControlSize() == 0U,
         "refused focus presses are remembered in the focus table only");
     press.press = Press::CapturePair;
     press.press_id = PressId(1);
@@ -1083,11 +1091,13 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         WpdAgentV3PressLedger ledger;
         WpdAgentV3Request press = pick_request.request;
         const auto allowed = []() -> std::optional<Code> { return std::nullopt; };
-        for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity + 8U; ++i) {
+        // As many picks as the control table holds: were they remembered there, it would be full and the capture below would be refused.
+        static_assert(kWpdAgentV3ControlLedgerCapacity <= kWpdAgentV3SettingsLedgerCapacity);
+        for (std::uint32_t i = 0; i < kWpdAgentV3ControlLedgerCapacity; ++i) {
             press.press_id = PressId(0x600000U + i);
             Check(!WpdAgentV3JudgePress(press, ledger, aliases, allowed).rejection, "fill with picks");
         }
-        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == kWpdAgentV3ControlLedgerCapacity + 8U,
+        Check(ledger.ControlSize() == 0U && ledger.SettingsSize() == kWpdAgentV3ControlLedgerCapacity,
             "the picks are in the settings table only");
         WpdAgentV3Request capture;
         capture.operation = Operation::Press;
@@ -1203,7 +1213,7 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         Check(thrown, "the writer does not write a stop sentence of 513 bytes");
     }
     // The sample of the panel that opens with the capture held: the line and the stop sentence are two fields that both arrive whole
-    // (557 bytes joined with a space, each alone under 512), and a state with none has the stop sentence empty.
+    // (575 bytes joined with a space, each alone under 512), and a state with none has the stop sentence empty.
     {
         const auto held = ParseWpdAgentV3Response(
             ReadFile(fixtures / "camera-settings-panel-opened-held.response.json"), Expectation::ForCameraSettings("wd-0901", aliases));
@@ -1211,8 +1221,8 @@ void CheckCameraSettings(const JsonValue& index, const fs::path& fixtures, const
         const auto& held_settings = std::get<WpdAgentV3CameraSettings>(held.response.payload);
         Check(held_settings.capture_held && !held_settings.notice.empty() && !held_settings.stop_notice.empty() &&
             held_settings.notice.size() <= 512U && held_settings.stop_notice.size() <= 512U &&
-            held_settings.notice.size() + 1U + held_settings.stop_notice.size() == 557U,
-            "the held sample carries the line and the stop sentence in two fields, 557 bytes joined");
+            held_settings.notice.size() + 1U + held_settings.stop_notice.size() == 575U,
+            "the held sample carries the line and the stop sentence in two fields, 575 bytes joined");
         Check(std::get<WpdAgentV3CameraSettings>(read_state.response.payload).stop_notice.empty(), "a line without a stop sentence has the field empty");
     }
     // A sentence may name a camera (the panel's words do): the rule is the one of a hold, not of the display.
@@ -1597,13 +1607,13 @@ void CheckSeamView(const JsonValue& index, const fs::path& fixtures, const std::
     }
 }
 
-// The warning codes are the 24 codes of the registration record and the code of the deadline: 25 names, each name once and in the
+// The warning codes are the 25 codes of the registration record and the code of the deadline: 26 names, each name once and in the
 // order of the enum, and the limit of warnings of one result is the number of codes. The first ten keep their place.
 void CheckWarningCodes() {
     constexpr std::size_t count = kWpdAgentV3WarningCodeNames.size();
-    Check(count == 25U && kWpdAgentV3MaxWarnings == count, "the limit of warnings is the number of codes");
-    Check(static_cast<std::size_t>(WpdAgentV3WarningCode::EstimateBeyondEnvelope) + 1U == count &&
-        WpdAgentV3WarningCodeName(WpdAgentV3WarningCode::EstimateBeyondEnvelope) == "estimate-beyond-envelope",
+    Check(count == 26U && kWpdAgentV3MaxWarnings == count, "the limit of warnings is the number of codes");
+    Check(static_cast<std::size_t>(WpdAgentV3WarningCode::SeamUnusedRowsBeyond) + 1U == count &&
+        WpdAgentV3WarningCodeName(WpdAgentV3WarningCode::SeamUnusedRowsBeyond) == "seam-unused-rows-beyond",
         "the last code of the enum is the last name");
     constexpr std::array<std::string_view, 10> first_ten{"seam-displacement", "seam-dx-unmeasured", "seam-unmeasurable",
         "placement-unverified", "placement-mismatch", "gate-configuration", "gate-not-run", "geometry-level", "time-budget",
@@ -1794,13 +1804,15 @@ void CheckRecalibrationLedger(const std::vector<std::string>& aliases) {
         ledger.Remember(Press::Recalibration, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
     Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh &&
         ledger.Remember(Press::Recalibration, PressId(2)) == Outcome::AlreadySeen, "an id of another table is not reused");
+    // The ids that follow the filled range (the control table holds 65,536 ids, so a fixed small id would already be in it).
+    const std::uint32_t after_filled_ids = 1000U + static_cast<std::uint32_t>(kWpdAgentV3ControlLedgerCapacity) + 1U;
     for (std::uint32_t i = 0; ledger.ControlSize() < kWpdAgentV3ControlLedgerCapacity; ++i) {
         if (ledger.Remember(Press::Recalibration, PressId(1000U + i)) != Outcome::Fresh) break;
     }
     Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity &&
-        ledger.Remember(Press::Recalibration, PressId(5000)) == Outcome::TableFull,
+        ledger.Remember(Press::Recalibration, PressId(after_filled_ids)) == Outcome::TableFull,
         "a full control table refuses a Recalibration press");
-    Check(ledger.Remember(Press::StopLive, PressId(5001)) == Outcome::FreshNotRemembered,
+    Check(ledger.Remember(Press::StopLive, PressId(after_filled_ids + 1U)) == Outcome::FreshNotRemembered,
         "a full control table still lets a StopLive through");
 
     // The judgement: a refusal of the press is one of its seven codes, and another code is a failure that is never sent.
@@ -3772,7 +3784,7 @@ void CheckAfAreaMarksOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::AfAreaMarks) == "afAreaMarks" && WpdAgentV3OperationFromName("afAreaMarks") == Operation::AfAreaMarks &&
         WpdAgentV3SuccessCode(Operation::AfAreaMarks) == "AfAreaMarks" && kWpdAgentV3ResultAfAreaMarks == "AfAreaMarks" &&
         !WpdAgentV3OperationFromName("AfAreaMarks") && !WpdAgentV3OperationFromName("afareamarks"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
+    Check(kWpdAgentV3OperationNames.size() == 17U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
         static_cast<std::size_t>(Operation::AfAreaMarks) == static_cast<std::size_t>(Operation::AfAreaJoined) + 1U,
         "the new operation follows afAreaJoined and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4040,6 +4052,356 @@ void CheckAfAreaMarksSamples(const JsonValue& index, const fs::path& fixtures, c
 }
 
 // ---------------------------------------------------------------------------
+// The band of the joined live picture (optional, #454): the operation `compositeOverlap` and its answer
+// ---------------------------------------------------------------------------
+
+constexpr WpdAgentV3OptionalParts kOverlapParts{.composite_overlap = true};
+
+// A small answer of made-up numbers: four rows of a 32 x 4 picture whose seam column is 16.
+WpdAgentV3CompositeOverlap OverlapAnswer() {
+    WpdAgentV3CompositeOverlap overlap;
+    overlap.frame_number = 12U;
+    overlap.placement_serial = 0U;
+    overlap.width = 32U;
+    overlap.height = 4U;
+    overlap.seam_column = 16U;
+    overlap.first = {10U, 11U, 12U, 11U};
+    overlap.end = {22U, 23U, 24U, 23U};
+    return overlap;
+}
+
+bool OverlapWriterRefuses(const WpdAgentV3CompositeOverlap& overlap) {
+    return CalThrows([&] { static_cast<void>(BuildWpdAgentV3CompositeOverlapResponse("wd-8801", overlap)); });
+}
+
+void CheckCompositeOverlapOperation(const std::vector<std::string>& aliases) {
+    // The names. The operation is outside the fixed tables: no press, and the eleven presses and the seventeen codes stay.
+    Check(WpdAgentV3OperationName(Operation::CompositeOverlap) == "compositeOverlap" &&
+        WpdAgentV3OperationFromName("compositeOverlap") == Operation::CompositeOverlap &&
+        WpdAgentV3SuccessCode(Operation::CompositeOverlap) == "CompositeOverlap" && kWpdAgentV3ResultCompositeOverlap == "CompositeOverlap" &&
+        !WpdAgentV3OperationFromName("CompositeOverlap") && !WpdAgentV3OperationFromName("compositeoverlap"),
+        "the names of the operation and of its answer");
+    Check(kWpdAgentV3OperationNames.size() == 17U && kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
+        kWpdAgentV3OperationNames.back() == "compositeOverlap" &&
+        static_cast<std::size_t>(Operation::CompositeOverlap) == static_cast<std::size_t>(Operation::ReadSendsEnded) + 1U,
+        "the new operation follows readSendsEnded and the others keep their numbers");
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
+        "the band is outside the fixed tables");
+    for (std::size_t index = 0; index + 1U < kWpdAgentV3OperationNames.size(); ++index) {
+        Check(WpdAgentV3SuccessCode(static_cast<Operation>(index)) != WpdAgentV3SuccessCode(Operation::CompositeOverlap),
+            "the answer has a name of its own", kWpdAgentV3OperationNames[index]);
+    }
+
+    // The operation takes no field and is opened by its own part only.
+    const std::string id = "wd-8801";
+    const auto request = RecalOperationRequest("compositeOverlap", "{}", id);
+    const auto read = ParseWpdAgentV3Request(request, aliases, false, false, false, kOverlapParts);
+    Check(read.ok && read.request.operation == Operation::CompositeOverlap && read.request.request_id == id &&
+        BuildWpdAgentV3Request(read.request) == request, "the operation is read and round trips to the same bytes");
+    const auto none = ParseWpdAgentV3Request(request, aliases);
+    Check(!none.ok && none.rejection == Rejection::UnsupportedOperation && none.request_id == id,
+        "an Agent without the band does not know the operation");
+    Check(!ParseWpdAgentV3Request(request, aliases, true, true, true).ok, "the three flags do not open the operation");
+    for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
+             WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true},
+             WpdAgentV3OptionalParts{.af_area_marks = true}, WpdAgentV3OptionalParts{.result_preview = true},
+             WpdAgentV3OptionalParts{.sends_ended = true}}) {
+        const auto wrong = ParseWpdAgentV3Request(request, aliases, true, true, true, other);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "another part does not open the operation");
+    }
+    // The band part opens nothing else.
+    for (const std::string_view other : {"afArea", "afAreaJoined", "afAreaMarks", "calibration", "oneCameraCapture", "resultPreview",
+             "readSendsEnded"}) {
+        const auto wrong = ParseWpdAgentV3Request(RecalOperationRequest(other, "{}", id), aliases, false, false, false, kOverlapParts);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "the band part does not open another operation", other);
+    }
+    // No field is accepted, whatever it is called.
+    for (const std::string_view payload : {"{\"frameNumber\":12}", "{\"cameraAlias\":\"CAM-A\"}", "{\"x\":1}"}) {
+        const auto wrong = ParseWpdAgentV3Request(RecalOperationRequest("compositeOverlap", payload, id), aliases, false, false, false, kOverlapParts);
+        Check(!wrong.ok && wrong.rejection == Rejection::UnexpectedField, "a payload that is not {} is refused", payload);
+    }
+    const auto extra = ParseWpdAgentV3Request(RecalOperationRequest("compositeOverlap", "{\"frameNumber\":12}", id), aliases, false, false, false,
+        kOverlapParts);
+    Check(!extra.ok && extra.rejection == Rejection::UnexpectedField && extra.request_id == id, "a field is an UnexpectedField");
+
+    // The writer of the request refuses a request id of the wrong shape.
+    WpdAgentV3Request built;
+    built.request_id = "bad id";
+    built.operation = Operation::CompositeOverlap;
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(built)); }), "a request id of the wrong shape is not written");
+}
+
+void CheckCompositeOverlapAnswer(const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const std::string id = "wd-8801";
+    const auto expectation = Expectation::ForCompositeOverlap(id);
+
+    // A valid answer is written, read and written back to the same bytes, and it has the seven items and no more.
+    const auto good = OverlapAnswer();
+    Check(CheckWpdAgentV3CompositeOverlap(good) == nullptr, "the answer of the test passes the check");
+    const auto bytes = BuildWpdAgentV3CompositeOverlapResponse(id, good);
+    Check(bytes.find("\"payload\":{\"frameNumber\":12,\"placementSerial\":0,\"width\":32,\"height\":4,\"seamColumn\":16,"
+                     "\"first\":[10,11,12,11],\"end\":[22,23,24,23]}}") != std::string::npos,
+        "the answer carries the picture, the seam column and the two lists, and nothing else");
+    const auto read = ParseWpdAgentV3Response(bytes, expectation);
+    Check(read.ok && read.response.success && read.response.result_code == "CompositeOverlap", "a compositeOverlap answer is read", read.violation);
+    if (read.ok) {
+        const auto* payload = std::get_if<WpdAgentV3CompositeOverlap>(&read.response.payload);
+        Check(payload != nullptr && *payload == good, "the answer is read as it was written");
+        Check(Rewrite(read.response, expectation, aliases) == bytes, "a compositeOverlap answer round trips to the same bytes");
+    }
+    Check(!ParseWpdAgentV3Response(bytes, Expectation::ForCompositeFrame(id)).ok && !ParseWpdAgentV3Response(bytes, Expectation::ForAfAreaMarks(id, aliases)).ok &&
+        !ParseWpdAgentV3Response(bytes, Expectation::ForSendsEnded(id)).ok, "the answer is not the answer of another operation");
+    Check(!ParseWpdAgentV3Response(bytes, Expectation::ForCompositeOverlap("wd-8802")).ok, "an answer for another request id is refused");
+
+    // The answer of compositeFrame is not the answer of this operation, and its bytes are what they were.
+    const auto frame_bytes = ReadFile(fixtures / "composite-frame.response.json");
+    const auto frame = ParseWpdAgentV3Response(frame_bytes, Expectation::ForCompositeFrame("wd-0007"));
+    Check(frame.ok && frame.response.success && std::holds_alternative<WpdAgentV2CompositeFramePayload>(frame.response.payload),
+        "the compositeFrame sample is still read as before", frame.violation);
+    Check(!ParseWpdAgentV3Response(frame_bytes, Expectation::ForCompositeOverlap("wd-0007")).ok, "an answer of compositeFrame is not this answer");
+
+    // The edges of the range: the smallest and the largest picture are inside, one more is not.
+    WpdAgentV3CompositeOverlap smallest;
+    smallest.frame_number = 1U;
+    smallest.width = 1U;
+    smallest.height = 1U;
+    smallest.seam_column = 0U;
+    smallest.first = {0U};
+    smallest.end = {1U};
+    Check(!OverlapWriterRefuses(smallest) && ParseWpdAgentV3Response(BuildWpdAgentV3CompositeOverlapResponse(id, smallest), expectation).ok,
+        "the smallest picture is an answer");
+    WpdAgentV3CompositeOverlap largest;
+    largest.frame_number = kWpdAgentV3MaxCounter;
+    largest.placement_serial = kWpdAgentV3MaxCounter;
+    largest.width = kWpdAgentV2MaxCompositeFrameDimension;
+    largest.height = kWpdAgentV2MaxCompositeFrameDimension;
+    largest.seam_column = kWpdAgentV2MaxCompositeFrameDimension - 1U;
+    largest.first.assign(largest.height, 0U);
+    largest.end.assign(largest.height, largest.width);
+    const auto largest_bytes = BuildWpdAgentV3CompositeOverlapResponse(id, largest);
+    const auto largest_read = ParseWpdAgentV3Response(largest_bytes, expectation);
+    Check(largest_bytes.size() <= kWpdAgentMaxResponseBytes && largest_read.ok, "the largest picture is an answer", largest_read.violation);
+    if (largest_read.ok) {
+        Check(Rewrite(largest_read.response, expectation, aliases) == largest_bytes, "the largest answer round trips to the same bytes");
+    }
+
+    // The rules that the answer decides alone are refused by the writer, one by one.
+    const std::vector<std::pair<std::string, std::function<void(WpdAgentV3CompositeOverlap&)>>> breaks{
+        {"a frame number of 0", [](auto& a) { a.frame_number = 0U; }},
+        {"a frame number past the limit", [](auto& a) { a.frame_number = kWpdAgentV3MaxCounter + 1U; }},
+        {"a placement serial past the limit", [](auto& a) { a.placement_serial = kWpdAgentV3MaxCounter + 1U; }},
+        {"a width of 0", [](auto& a) { a.width = 0U; }},
+        {"a width past the limit", [](auto& a) { a.width = kWpdAgentV2MaxCompositeFrameDimension + 1U; }},
+        {"a height of 0", [](auto& a) { a.height = 0U; a.first.clear(); a.end.clear(); }},
+        {"a height past the limit", [](auto& a) {
+             a.height = kWpdAgentV2MaxCompositeFrameDimension + 1U;
+             a.first.assign(a.height, 10U);
+             a.end.assign(a.height, 22U);
+         }},
+        {"a seam column that is not a column", [](auto& a) { a.seam_column = a.width; }},
+        {"a first list that is a row short", [](auto& a) { a.first.pop_back(); }},
+        {"an end list that is a row long", [](auto& a) { a.end.push_back(22U); }},
+        {"a row that starts past the seam", [](auto& a) { a.first[2] = a.seam_column + 1U; }},
+        {"a row that ends at the seam", [](auto& a) { a.end[1] = a.seam_column; }},
+        {"a row that ends before the seam", [](auto& a) { a.end[1] = a.first[1]; }},
+        {"a row that ends past the picture", [](auto& a) { a.end[3] = a.width + 1U; }},
+    };
+    for (const auto& [name, change] : breaks) {
+        auto answer = OverlapAnswer();
+        change(answer);
+        Check(CheckWpdAgentV3CompositeOverlap(answer) != nullptr && OverlapWriterRefuses(answer), "the writer refuses", name);
+    }
+    // A row that starts at the seam and one that ends one past it are inside.
+    auto tight = OverlapAnswer();
+    tight.first[0] = tight.seam_column;
+    tight.end[0] = tight.seam_column + 1U;
+    Check(CheckWpdAgentV3CompositeOverlap(tight) == nullptr && !OverlapWriterRefuses(tight), "a row of one column at the seam is inside");
+    // A request id of the wrong shape is not written.
+    Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3CompositeOverlapResponse("bad id", OverlapAnswer())); }),
+        "a request id of the wrong shape is not written in the answer");
+    // The sentences of the check name no value.
+    for (const auto& [name, change] : breaks) {
+        auto answer = OverlapAnswer();
+        change(answer);
+        const std::string_view sentence = CheckWpdAgentV3CompositeOverlap(answer);
+        Check(std::ranges::none_of(sentence, [](char c) { return c >= '0' && c <= '9'; }), "a sentence of the check holds no digit", name);
+    }
+
+    // The reader does not trust the writer: breaks written by hand are violations, one by one.
+    const std::vector<std::pair<std::string, std::string>> by_hand{
+        {"an unknown field in the payload", AfBreak(bytes, "\"first\"", "\"extra\":1,\"first\"")},
+        {"a field of the band that is not documented", AfBreak(bytes, ",\"seamColumn\":16", ",\"seamColumn\":16,\"bandWidth\":10")},
+        {"a missing end", AfBreak(bytes, ",\"end\":[22,23,24,23]", "")},
+        {"a missing first", AfBreak(bytes, "\"first\":[10,11,12,11],", "")},
+        {"a missing seam column", AfBreak(bytes, ",\"seamColumn\":16", "")},
+        {"a first list that is a row short", AfBreak(bytes, "[10,11,12,11]", "[10,11,12]")},
+        {"an end list that is a row long", AfBreak(bytes, "[22,23,24,23]", "[22,23,24,23,23]")},
+        {"a row that starts past the seam", AfBreak(bytes, "[10,11,12,11]", "[10,11,17,11]")},
+        {"a row that ends at the seam", AfBreak(bytes, "[22,23,24,23]", "[22,16,24,23]")},
+        {"a row that ends before the seam", AfBreak(bytes, "[22,23,24,23]", "[22,23,15,23]")},
+        {"a row that ends past the picture", AfBreak(bytes, "[22,23,24,23]", "[22,23,33,23]")},
+        {"a seam column outside the picture", AfBreak(bytes, "\"seamColumn\":16", "\"seamColumn\":32")},
+        {"a frame number of 0", AfBreak(bytes, "\"frameNumber\":12", "\"frameNumber\":0")},
+        {"a frame number as a string", AfBreak(bytes, "\"frameNumber\":12", "\"frameNumber\":\"12\"")},
+        {"a frame number past the limit", AfBreak(bytes, "\"frameNumber\":12", "\"frameNumber\":2147483648")},
+        {"a negative placement serial", AfBreak(bytes, "\"placementSerial\":0", "\"placementSerial\":-1")},
+        {"a width of 0", AfBreak(bytes, "\"width\":32", "\"width\":0")},
+        {"a width past the limit", AfBreak(bytes, "\"width\":32", "\"width\":1025")},
+        {"a fractional height", AfBreak(bytes, "\"height\":4", "\"height\":4.5")},
+        {"a height past the limit", AfBreak(bytes, "\"height\":4", "\"height\":1025")},
+        {"a first that is not a list", AfBreak(bytes, "[10,11,12,11]", "10")},
+        {"an element that is a string", AfBreak(bytes, "[10,11,12,11]", "[10,\"11\",12,11]")},
+        {"an element that is null", AfBreak(bytes, "[22,23,24,23]", "[22,null,24,23]")},
+        {"a negative element", AfBreak(bytes, "[10,11,12,11]", "[10,-1,12,11]")},
+        {"a fractional element", AfBreak(bytes, "[10,11,12,11]", "[10,11.5,12,11]")},
+    };
+    for (const auto& [name, text] : by_hand) {
+        Check(!ParseWpdAgentV3Response(text, expectation).ok, "the reader refuses", name);
+    }
+
+    // A refusal of the operation: the codes of the form of a request, UnsupportedOperation, AgentFailure and the two codes of compositeFrame.
+    // A refusal of a press or of a camera is not its own.
+    for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
+             Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
+             Rejection::UnsupportedOperation, Rejection::AgentFailure, Rejection::CompositeFrameUnavailable,
+             Rejection::CompositeFrameTooLarge}) {
+        const auto refusal = ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation);
+        Check(refusal.ok && !refusal.response.success && refusal.response.result_code == WpdAgentV3RejectionCode(code),
+            "a refusal of the operation is read", WpdAgentV3RejectionCode(code));
+    }
+    for (const auto code : {Rejection::UnknownPress, Rejection::InvalidPressId, Rejection::PressAlreadySeen, Rejection::PressIdTableFull,
+             Rejection::UnknownCameraAlias, Rejection::LiveViewFrameUnavailable}) {
+        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation).ok, "a refusal of another operation is refused",
+            WpdAgentV3RejectionCode(code));
+    }
+}
+
+// The samples of the section `compositeOverlap` of the index (#454): the tables against the codec's, then every sample read and written back
+// the way the Agent and the client do, and every file of `reader` refused. The samples are not among the cases, so that the counts and the
+// fixed tables of v3 stay as they were.
+void CheckCompositeOverlapSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("compositeOverlap").object;
+    Check(section.at("operation").string == WpdAgentV3OperationName(Operation::CompositeOverlap) &&
+        section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::CompositeOverlap), "compositeOverlap index names");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("minSide").string == "1" && limits.at("maxSide").string == std::to_string(kWpdAgentV2MaxCompositeFrameDimension),
+        "compositeOverlap index limits minSide and maxSide");
+    Check(limits.at("minFrameNumber").string == "1" && limits.at("maxFrameNumber").string == std::to_string(kWpdAgentV3MaxCounter) &&
+        limits.at("maxPlacementSerial").string == std::to_string(kWpdAgentV3MaxCounter), "compositeOverlap index limits of the counters");
+    std::set<std::string> refusal_names;
+    for (const auto& item : section.at("refusals").array) refusal_names.insert(item.string);
+    Check(refusal_names == std::set<std::string>{"UnsupportedOperation", "UnexpectedField", "CompositeFrameUnavailable", "CompositeFrameTooLarge"},
+        "compositeOverlap index refusals");
+
+    // The samples are not among the cases, and hello does not name the operation.
+    for (const auto& item : index.object.at("cases").array) {
+        Check(item.object.at("id").string.rfind("composite-overlap", 0) != 0U, "the compositeOverlap samples are not among the cases",
+            item.object.at("id").string);
+    }
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    Check(hello.find("CompositeOverlap") == std::string::npos && hello.find("compositeOverlap") == std::string::npos,
+        "hello does not name the band");
+
+    // Every composite-overlap file of the folder is listed once, and every listed file is there.
+    std::set<std::string> listed;
+    for (const auto& item : section.at("cases").array) {
+        listed.insert(item.object.at("request").string);
+        listed.insert(item.object.at("response").string);
+    }
+    const auto& reader_cases = section.at("reader").object.at("cases").array;
+    for (const auto& item : reader_cases) listed.insert(item.object.at("response").string);
+    std::set<std::string> in_folder;
+    for (const auto& file : fs::directory_iterator(fixtures)) {
+        const auto name = file.path().filename().string();
+        if (name.starts_with("composite-overlap")) in_folder.insert(name);
+    }
+    Check(listed == in_folder, "the compositeOverlap files of the folder are the files of the section", std::to_string(listed.size()) +
+        " listed, " + std::to_string(in_folder.size()) + " in the folder");
+
+    std::set<std::string> ids;
+    std::set<std::string> refused_results;
+    std::size_t accepts = 0, refusals = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "compositeOverlap sample id is unique", id);
+            const auto& kind = fields.at("kind").string;
+            const WpdAgentV3OptionalParts parts{.composite_overlap = fields.at("offered").boolean};
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            const auto compact_answer = Compact(answer);
+            const std::string result_code = fields.at("resultCode").string;
+            Check(fields.at("operation").string == "compositeOverlap", id, "the sample is of the operation");
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases, false, false, false, parts);
+
+            if (!parsed.ok) {
+                // A request the Agent refuses by its form: the refusal is the one of the sample, in the bytes the Agent writes it.
+                Check(kind == "refuse", id, "an accepted request is read");
+                Check(WpdAgentV3RejectionCode(parsed.rejection) == result_code, id, "the refusal of the request");
+                Check(BuildWpdAgentV3Rejection(parsed.rejection, parsed.request_id) == compact_answer, id, "rejection bytes");
+                const auto received = ParseWpdAgentV3Response(answer, Expectation::ForCompositeOverlap(parsed.request_id));
+                Check(received.ok && !received.response.success && received.response.result_code == result_code, id,
+                    "the refusal is read: " + received.violation);
+                ++refusals;
+                refused_results.insert(result_code);
+                continue;
+            }
+
+            // A request that is read: the answer is the band or a refusal that the Agent answers with when it holds none.
+            Check(parsed.request.operation == Operation::CompositeOverlap, id, "request operation");
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.result_code == result_code, id, "response code");
+            Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
+            if (kind == "accept") {
+                ++accepts;
+                Check(received.response.success, id, "the answer is a success");
+                const auto* payload = std::get_if<WpdAgentV3CompositeOverlap>(&received.response.payload);
+                Check(payload != nullptr && CheckWpdAgentV3CompositeOverlap(*payload) == nullptr, id, "the answer passes the check");
+                if (payload != nullptr) {
+                    Check(payload->first.size() == payload->height && payload->end.size() == payload->height, id, "one entry for each row");
+                    // The rows of the sample differ from row to row, as the rows of a tilted pair do.
+                    Check(std::set<std::uint32_t>(payload->first.begin(), payload->first.end()).size() > 1U &&
+                        std::set<std::uint32_t>(payload->end.begin(), payload->end.end()).size() > 1U, id, "the two edges differ from row to row");
+                }
+            } else {
+                ++refusals;
+                refused_results.insert(result_code);
+                Check(!received.response.success, id, "the answer is a refusal");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(accepts == 1U && refusals == 4U, "compositeOverlap sample counts", std::to_string(accepts) + "/" + std::to_string(refusals));
+    for (const char* needed : {"UnexpectedField", "UnsupportedOperation", "CompositeFrameUnavailable", "CompositeFrameTooLarge"}) {
+        Check(refused_results.contains(needed), "a refusal of every kind has a sample", needed);
+    }
+
+    // The files of `reader`: each is refused by the reader, one rule each.
+    Check(reader_cases.size() == 9U, "compositeOverlap reader case count", std::to_string(reader_cases.size()));
+    const auto expectation = Expectation::ForCompositeOverlap("wd-8801");
+    for (const auto& item : reader_cases) {
+        const auto& file = item.object.at("response").string;
+        try {
+            Check(item.object.at("readerVerdict").string == "violation", file, "the verdict of the sample");
+            const auto text = ReadFile(fixtures / file);
+            Check(FixtureTextIsClean(Parse(text)), file, "fixture text");
+            const auto received = ParseWpdAgentV3Response(text, expectation);
+            Check(!received.ok, file, "the reader refuses the answer");
+        } catch (const std::exception& error) {
+            Check(false, file, error.what());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The capture of one camera (optional, #351): the press CaptureOne, the answer to `oneCameraCapture` and the field `oneCamera` of a result
 // ---------------------------------------------------------------------------
 
@@ -4160,12 +4522,14 @@ void CheckOneCameraPress(const std::vector<std::string>& aliases) {
         "an id is single-use across the presses");
     Check(ledger.Remember(Press::StepPosition, PressId(2)) == Outcome::Fresh && ledger.Remember(Press::CaptureOne, PressId(2)) == Outcome::AlreadySeen,
         "an id of another table is not reused");
+    // The ids that follow the filled range (the control table holds 65,536 ids, so a fixed small id would already be in it).
+    const std::uint32_t after_filled_ids = 1000U + static_cast<std::uint32_t>(kWpdAgentV3ControlLedgerCapacity) + 1U;
     for (std::uint32_t i = 0; ledger.ControlSize() < kWpdAgentV3ControlLedgerCapacity; ++i) {
         if (ledger.Remember(Press::CaptureOne, PressId(1000U + i)) != Outcome::Fresh) break;
     }
-    Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity && ledger.Remember(Press::CaptureOne, PressId(5000)) == Outcome::TableFull &&
-        ledger.Remember(Press::CapturePair, PressId(5001)) == Outcome::TableFull, "a full control table refuses the press and the control presses");
-    Check(ledger.Remember(Press::StepPosition, PressId(5002)) == Outcome::Fresh, "a full control table leaves the step table alone");
+    Check(ledger.ControlSize() == kWpdAgentV3ControlLedgerCapacity && ledger.Remember(Press::CaptureOne, PressId(after_filled_ids)) == Outcome::TableFull &&
+        ledger.Remember(Press::CapturePair, PressId(after_filled_ids + 1U)) == Outcome::TableFull, "a full control table refuses the press and the control presses");
+    Check(ledger.Remember(Press::StepPosition, PressId(after_filled_ids + 2U)) == Outcome::Fresh, "a full control table leaves the step table alone");
 
     // The judgement: the alias is registered, a refusal is one of the seven codes, and another code is a failure that is never sent.
     WpdAgentV3PressLedger fresh;
@@ -4777,7 +5141,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultAdjust) == "resultAdjust" && WpdAgentV3OperationFromName("resultAdjust") == Operation::ResultAdjust &&
         WpdAgentV3SuccessCode(Operation::ResultAdjust) == "ResultAdjust" && kWpdAgentV3ResultResultAdjust == "ResultAdjust" &&
         !WpdAgentV3OperationFromName("ResultAdjust") && !WpdAgentV3OperationFromName("AdjustResult"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
+    Check(kWpdAgentV3OperationNames.size() == 17U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
         static_cast<std::size_t>(Operation::ResultAdjust) == static_cast<std::size_t>(Operation::AfAreaMarks) + 1U,
         "the new operation follows afAreaMarks and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
@@ -5745,6 +6109,203 @@ void CheckResultDismissSamples(const JsonValue& index, const fs::path& fixtures,
     }
 }
 
+// The samples of the section `liveRows` of the index (#453): the states that carry a row about the place of the live picture. The rows
+// are copies in the state only (no press, field or table of v3 is theirs), so the samples are not among the cases and the counts stay.
+// Every sample is read as the client reads a state and written back as the Agent writes it; then the row of the sample is looked at
+// with the kinds and the sentences of capture_stage_text.
+// The row of composite.rows that says the scale of a position set by hand (R-1 of #456): the section positionRows has one sample.
+void CheckPositionRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    const auto& section = index.object.at("positionRows").object;
+    Check(Strings(section.at("rowKinds")) == std::vector<std::string>{"livePixelScale"}, "positionRows index row kinds");
+    std::set<std::string> case_ids;
+    for (const auto& item : index.object.at("cases").array) case_ids.insert(item.object.at("id").string);
+    std::size_t states = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(!case_ids.contains(id), "the positionRows sample is not among the cases", id);
+            Check(fields.at("response").string == id + ".response.json" && fields.at("rowKind").string == "livePixelScale", id, "the sample is named by its id");
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            Check(parsed.ok && parsed.request.operation == Operation::State, id, "the request is the state request");
+            if (!parsed.ok) continue;
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(Rewrite(received.response, expectation, aliases) == Compact(answer), id, "response byte round trip");
+            const auto* state = std::get_if<WpdAgentV3StatePayload>(&received.response.payload);
+            Check(state != nullptr, id, "the answer is a state");
+            if (state == nullptr) continue;
+            ++states;
+            std::vector<std::string> kinds;
+            for (const auto& row : state->composite.rows) kinds.push_back(row.kind);
+            Check(kinds == std::vector<std::string>({"unconfirmed", "position", "livePixelScale", "seamVideo", "seamStill"}), id,
+                "the row stands after the position row and before the seam rows");
+            Check(state->placement.source == WpdAgentV3PlacementSource::Manual, id, "the row is said for a position set by hand");
+            const auto row = std::ranges::find_if(state->composite.rows, [](const auto& item) { return item.kind == "livePixelScale"; });
+            Check(row != state->composite.rows.end() && row->text.starts_with("ライブの 1 画素は撮影の約 ") && row->text.ends_with(" 画素に当たります。") &&
+                    row->text.find("拡大確認") == std::string::npos && row->text.size() <= kWpdAgentMaxTextBytes, id,
+                "the row is the first sentence of the preview's scale text alone");
+        } catch (const std::exception& error) {
+            Check(false, id, std::string("unexpected exception: ") + error.what());
+        }
+    }
+    Check(states == 1U, "positionRows has its one sample");
+}
+
+void CheckLiveRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
+    namespace text = capture_stage_text;
+    const auto& section = index.object.at("liveRows").object;
+    const std::vector<std::string_view> kinds{
+        text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind, text::kLiveStoppedRowKind};
+    Check(std::ranges::equal(Strings(section.at("rowKinds")), kinds), "liveRows index row kinds");
+    const auto& limits = section.at("limits").object;
+    Check(limits.at("maxRows").string == std::to_string(kWpdAgentV3MaxRows) && limits.at("maxTextBytes").string == std::to_string(kWpdAgentMaxTextBytes),
+        "liveRows index limits");
+
+    // The fixed tables are the ones before, the samples are not among the cases, and hello names none of the kinds.
+    Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U, "the rows of the live view are outside the fixed tables");
+    std::set<std::string> case_ids;
+    for (const auto& item : index.object.at("cases").array) case_ids.insert(item.object.at("id").string);
+    const auto hello = ReadFile(fixtures / "hello.response.json");
+    for (const auto kind : kinds) {
+        Check(hello.find(kind) == std::string::npos, "hello does not name a row kind of the live view", kind);
+    }
+
+    const auto count_of = [](const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
+        return std::ranges::count_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
+    };
+    const auto live_cameras = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::count_if(state.cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Live; });
+    };
+    const auto start_allowed = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::any_of(state.presses, [](const auto& press) { return press.press == Press::StartLive && press.allowed; });
+    };
+
+    // The liveIdle row has its samples among the cases (the stopped states before any capture); the section names one of them.
+    {
+        const auto& id = section.at("liveIdleSampleInCases").string;
+        Check(case_ids.contains(id), "the liveIdle sample of the section is one of the cases", id);
+        const auto received = ParseWpdAgentV3Response(ReadFile(fixtures / (id + ".response.json")), Expectation::ForState("wd-0002", aliases));
+        const auto* state = received.ok ? std::get_if<WpdAgentV3StatePayload>(&received.response.payload) : nullptr;
+        Check(state != nullptr, id, "the liveIdle sample is a state: " + received.violation);
+        if (state != nullptr) {
+            Check(state->capture.status == WpdAgentV3CaptureStatus::None && !state->capture.result && live_cameras(*state) == 0 &&
+                    std::ranges::all_of(state->cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Stopped; }) &&
+                    start_allowed(*state), id, "the liveIdle sample is stopped with no capture and a pressable StartLive");
+            Check(count_of(state->capture.rows, text::kLiveIdleRowKind) == 1 && !state->capture.rows.empty() &&
+                    state->capture.rows.back().kind == text::kLiveIdleRowKind && state->capture.rows.back().text == text::kLiveIdleRowText, id,
+                "capture.rows ends with the one liveIdle row, with the sentence of the table");
+            Check(count_of(state->capture.rows, text::kLiveStartingRowKind) == 0 && count_of(state->capture.rows, text::kDrawingSwapRowKind) == 0, id,
+                "the liveIdle sample has no other row of the live view");
+        }
+    }
+
+    std::set<std::string> ids;
+    std::set<std::string> sampled;
+    std::size_t states = 0;
+    for (const auto& item : section.at("cases").array) {
+        const auto& fields = item.object;
+        const auto& id = fields.at("id").string;
+        try {
+            Check(ids.insert(id).second, "liveRows sample id is unique", id);
+            Check(!case_ids.contains(id), "the liveRows samples are not among the cases", id);
+            Check(fields.at("operation").string == "state" && fields.at("kind").string == "accept" && fields.at("resultCode").string == "AgentState", id,
+                "a liveRows sample is an accepted state");
+            Check(fields.at("response").string == id + ".response.json", id, "the sample is named by its id");
+            const auto request = ReadFile(fixtures / fields.at("request").string);
+            const auto answer = ReadFile(fixtures / fields.at("response").string);
+            Check(FixtureTextIsClean(Parse(request)), id, "request fixture text");
+            Check(FixtureTextIsClean(Parse(answer)), id, "response fixture text");
+            const auto parsed = ParseWpdAgentV3Request(request, aliases);
+            Check(parsed.ok && parsed.request.operation == Operation::State, id, "the request is the state request");
+            if (!parsed.ok) continue;
+            Check(BuildWpdAgentV3Request(parsed.request) == Compact(request), id, "request byte round trip");
+            const auto expectation = Expect(parsed.request, aliases);
+            const auto received = ParseWpdAgentV3Response(answer, expectation);
+            Check(received.ok, id, received.violation);
+            if (!received.ok) continue;
+            Check(received.response.success && received.response.result_code == "AgentState", id, "the state is accepted");
+            Check(Rewrite(received.response, expectation, aliases) == Compact(answer), id, "response byte round trip");
+            const auto* state = std::get_if<WpdAgentV3StatePayload>(&received.response.payload);
+            Check(state != nullptr, id, "the answer is a state");
+            if (state == nullptr) continue;
+            ++states;
+
+            const auto& row_kind = fields.at("rowKind").string;
+            sampled.insert(row_kind);
+            const auto& rows = state->capture.rows;
+            const std::vector<WpdAgentV3Row> none;
+            const auto& result_rows = state->capture.result ? state->capture.result->rows : none;
+            Check(rows.size() <= kWpdAgentV3MaxRows && result_rows.size() <= kWpdAgentV3MaxRows, id, "the rows are within the limit");
+            // No sample of this section keeps a start of Live View: the liveHeld row has its own sample in the section dismissResult.
+            Check(count_of(result_rows, text::kLiveHeldRowKind) == 0 && count_of(rows, text::kLiveHeldRowKind) == 0, id, "no liveHeld row");
+            // The rows of capture.rows never stand in a result, and the row of a result never stands in capture.rows.
+            Check(count_of(result_rows, text::kLiveStartingRowKind) == 0 && count_of(result_rows, text::kLiveIdleRowKind) == 0 &&
+                    count_of(result_rows, text::kDrawingSwapRowKind) == 0 && count_of(rows, text::kLiveStoppedRowKind) == 0, id,
+                "each row of the live view stands in its own list");
+
+            if (row_kind == text::kLiveStartingRowKind) {
+                // A start of Live View is on its way: no capture, a camera is starting and none is live yet.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::None && !state->capture.result, id, "no capture runs or is shown while Live starts");
+                Check(std::ranges::any_of(state->cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Starting; }) &&
+                        live_cameras(*state) == 0, id, "a camera is starting and none is live");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 1 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
+                        count_of(rows, text::kDrawingSwapRowKind) == 0, id, "capture.rows has the one liveStarting row and no other row of the live view");
+                const auto row = std::ranges::find_if(rows, [](const WpdAgentV3Row& item) { return item.kind == capture_stage_text::kLiveStartingRowKind; });
+                if (row != rows.end()) {
+                    // The seconds of the sample are 0 (the sample is written for a clock that stands still), in the words of LiveElapsedText.
+                    Check(row->text.starts_with(text::kLiveStartingRowHead) && row->text.ends_with(text::kLiveStartingRowTail) &&
+                            row->text == text::LiveStartingRowText(text::LiveElapsedText(0.0)), id,
+                        "the liveStarting sentence is the head, the words of 0 seconds and the tail of the table");
+                    Check(IsWpdAgentV3DisplayText(row->text), id, "the liveStarting sentence is a displayed sentence of the pipe");
+                }
+            } else if (row_kind == text::kDrawingSwapRowKind) {
+                // The result of a pair capture was put away: the result stays in the state (the status stays ended) and the advice is the
+                // last row of capture.rows. A position set by hand, or no position machine, is never advised away.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::Ended && state->capture.result.has_value() &&
+                        !state->capture.result->one_camera.has_value(), id, "the result of a pair capture is in the state");
+                Check(count_of(rows, text::kDrawingSwapRowKind) == 1 && !rows.empty() && rows.back().kind == text::kDrawingSwapRowKind &&
+                        rows.back().text == text::kDrawingSwapRowText, id,
+                    "capture.rows ends with the one drawingSwap row, with the sentence of the table");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0, id,
+                    "the sample has no other row of the live view in capture.rows");
+                Check(count_of(result_rows, text::kLiveStoppedRowKind) == 0, id, "the result that was put away has no liveStopped row");
+                Check(state->placement.source != WpdAgentV3PlacementSource::None && state->placement.source != WpdAgentV3PlacementSource::Manual, id,
+                    "the position is one of the position machine and is not set by hand");
+                if (!rows.empty()) Check(IsWpdAgentV3DisplayText(rows.back().text), id, "the drawingSwap sentence is a displayed sentence of the pipe");
+            } else if (row_kind == text::kLiveStoppedRowKind) {
+                // A result that keeps no start of Live View: no camera is live, StartLive can be pressed, and the last row of the result says
+                // that the retake does not bring the picture back.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::Ended && state->capture.result.has_value() && !result_rows.empty(), id,
+                    "the state has a result with rows");
+                if (!result_rows.empty()) {
+                    Check(result_rows.back().kind == text::kLiveStoppedRowKind && result_rows.back().text == text::kLiveStoppedRowText, id,
+                        "the last row of the result is the liveStopped row, with the sentence of the table");
+                    Check(IsWpdAgentV3DisplayText(result_rows.back().text), id, "the liveStopped sentence is a displayed sentence of the pipe");
+                }
+                Check(count_of(result_rows, text::kLiveStoppedRowKind) == 1, id, "the result has one liveStopped row");
+                Check(state->capture.result.has_value() &&
+                        std::ranges::find(state->capture.result->choices, WpdAgentV3Choice::Retake) != state->capture.result->choices.end(), id,
+                    "a result with a liveStopped row offers a retake");
+                Check(live_cameras(*state) == 0 && start_allowed(*state), id, "no camera is live and StartLive can be pressed");
+                Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
+                        count_of(rows, text::kDrawingSwapRowKind) == 0, id, "the result is shown, so capture.rows has no row of the live view");
+            } else {
+                Check(false, id, "the row kind of a liveRows sample is one of liveStarting, drawingSwap and liveStopped");
+            }
+        } catch (const std::exception& error) {
+            Check(false, id, error.what());
+        }
+    }
+    Check(states == 3U && sampled == std::set<std::string>{"drawingSwap", "liveStarting", "liveStopped"}, "liveRows sample counts",
+        std::to_string(states) + " states of " + std::to_string(sampled.size()) + " row kinds");
+}
+
 // The sentences of the hand adjustment of the result screen (#445), pinned as written: the Agent makes them with result_adjust_text and
 // the screen shows what it is given, so a change of a sentence is a change of these lines. Each is a displayed sentence of the pipe.
 void CheckResultAdjustSentences() {
@@ -5840,7 +6401,7 @@ void CheckResultPreviewOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultPreview) == "resultPreview" && WpdAgentV3OperationFromName("resultPreview") == Operation::ResultPreview &&
         WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" && kWpdAgentV3ResultResultPreview == "ResultPreview" &&
         !WpdAgentV3OperationFromName("ResultPreview") && !WpdAgentV3OperationFromName("resultpreview"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames.back() == "readSendsEnded" &&
+    Check(kWpdAgentV3OperationNames.size() == 17U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames.back() == "compositeOverlap" &&
         static_cast<std::size_t>(Operation::ResultPreview) == static_cast<std::size_t>(Operation::ResultAdjust) + 1U,
         "the new operation follows resultAdjust and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -6292,6 +6853,9 @@ void CheckResultPreviewSentences() {
     sentence(result_preview_text::DrawingText(false), "下見を描いています…", "drawing");
     sentence(result_preview_text::DrawingText(true), "下見を描き直しています。いま見えているのは前の位置の下見です", "drawing again");
     sentence(result_preview_text::LoadingText(), "保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）…", "loading");
+    sentence(result_preview_text::ReloadingText(), "保存した 2 枚の写真をもう一度読み込んでいます…", "reloading");
+    Check(result_preview_text::ReloadingText() != result_preview_text::LoadingText(), "the sentence of a second read is not the sentence of the first read",
+        "reloading");
     sentence(result_preview_text::FailureReasonText(Failure::photos_changed), "保存した写真が撮影の時と違います", "failure: photos changed");
     sentence(result_preview_text::FailureReasonText(Failure::memory), "メモリが足りません", "failure: memory");
     sentence(result_preview_text::FailureReasonText(Failure::internal), "内部のエラーです（詳細はログ）", "failure: internal");
@@ -6329,13 +6893,14 @@ void CheckSendsEndedOperation(const std::vector<std::string>& aliases) {
         WpdAgentV3SuccessCode(Operation::ReadSendsEnded) == "SendsEnded" && kWpdAgentV3ResultSendsEnded == "SendsEnded" &&
         !WpdAgentV3OperationFromName("ReadSendsEnded") && !WpdAgentV3OperationFromName("readsendsended") &&
         !WpdAgentV3OperationFromName("sendsEnded"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 16U && kWpdAgentV3OperationNames[15] == "readSendsEnded" &&
-        kWpdAgentV3OperationNames.back() == "readSendsEnded" &&
+    Check(kWpdAgentV3OperationNames.size() == 17U && kWpdAgentV3OperationNames[15] == "readSendsEnded" &&
+        kWpdAgentV3OperationNames.back() == "compositeOverlap" &&
         static_cast<std::size_t>(Operation::ReadSendsEnded) == static_cast<std::size_t>(Operation::ResultPreview) + 1U,
         "the new operation follows resultPreview and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
         "the read is outside the fixed tables");
-    for (std::size_t index = 0; index + 1U < kWpdAgentV3OperationNames.size(); ++index) {
+    for (std::size_t index = 0; index < kWpdAgentV3OperationNames.size(); ++index) {
+        if (static_cast<Operation>(index) == Operation::ReadSendsEnded) continue;
         Check(WpdAgentV3SuccessCode(static_cast<Operation>(index)) != WpdAgentV3SuccessCode(Operation::ReadSendsEnded),
             "the answer has a name of its own", kWpdAgentV3OperationNames[index]);
     }
@@ -6594,6 +7159,8 @@ int main(int argc, char** argv) {
         CheckResultAdjustSentences();
         CheckResultDismissPress(fixtures, aliases);
         CheckResultDismissSamples(index, fixtures, aliases);
+        CheckLiveRowSamples(index, fixtures, aliases);
+        CheckPositionRowSamples(index, fixtures, aliases);
         CheckResultPreviewOperation(aliases);
         CheckResultPreviewAnswer(fixtures, aliases);
         CheckResultPreviewSamples(index, fixtures, aliases);
@@ -6601,6 +7168,9 @@ int main(int argc, char** argv) {
         CheckSendsEndedOperation(aliases);
         CheckSendsEndedAnswer();
         CheckSendsEndedSamples(index, fixtures, aliases);
+        CheckCompositeOverlapOperation(aliases);
+        CheckCompositeOverlapAnswer(fixtures, aliases);
+        CheckCompositeOverlapSamples(index, fixtures, aliases);
     } catch (const std::exception& error) {
         Check(false, "unexpected exception", error.what());
     }

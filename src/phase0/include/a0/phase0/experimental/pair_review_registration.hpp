@@ -188,7 +188,7 @@ enum class ReportlessCleanup {no_composite, removed, complete_kept, not_removed}
     return ReportlessCleanup::not_removed;
 }
 
-// ---- What is said after the shot (v8 only) ----
+// ---- What is said after the shot (a review that holds fixed_composite_registration: the reports v8 to v11) ----
 struct RegistrationReviewLines {
     // The status row, one sentence per line (UTF-8, LF between lines when joined by the caller).
     std::vector<std::string> status;

@@ -29,11 +29,24 @@ internal static partial class WpdCaptureStageContracts
         FocusAtFramesSources();
     }
 
+    // The two clocks of a stage, both the test's own: the PC's clock, which a person can set, and the clock that only moves forward, which
+    // the window of the second camera is measured on.
     private sealed class FocusClock
     {
         public DateTimeOffset Now { get; set; } = new(2026, 12, 10, 9, 0, 0, TimeSpan.Zero);
 
+        public TimeSpan Elapsed { get; set; } = TimeSpan.FromHours(1);
+
         public DateTimeOffset Read() => Now;
+
+        public TimeSpan ReadElapsed() => Elapsed;
+
+        // Time that passes moves both clocks by the same amount.
+        public void Pass(TimeSpan time)
+        {
+            Now += time;
+            Elapsed += time;
+        }
     }
 
     private sealed record FocusCtx(WpdCaptureStageViewModel Stage, FakeClient Client, FocusClock Clock, DirectoryInfo Root);
@@ -74,7 +87,13 @@ internal static partial class WpdCaptureStageContracts
     {
         var client = new FakeClient();
         var clock = new FocusClock();
-        var (stage, root) = AfStage(client, perCamera: false, clock.Read);
+        // The stage that AfStage makes for the joined view, made here so that both of its clocks are the test's own.
+        var root = Directory.CreateTempSubdirectory("a0-wpd-focus-at-frames-");
+        client.FrameFor = AfFrames();
+        client.AcceptHello();
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf,
+            new WpdLiveStageOptions { RunPollLoop = false, UtcNow = clock.Read, Elapsed = clock.ReadElapsed });
+        stage.SetScreenAllowsActions(true);
         if (state is not null)
             await stage.ApplyStateAsync(state);
         return new FocusCtx(stage, client, clock, root);
@@ -124,7 +143,7 @@ internal static partial class WpdCaptureStageContracts
             await FocusSettleAsync();
             FocusSentAre(client, "A second Ctrl+F while one runs sends nothing.", "CAM-A");
 
-            clock.Now += TimeSpan.FromSeconds(0.9);
+            clock.Pass(TimeSpan.FromSeconds(0.9));
             await stage.ApplyStateAsync(FocusState());
             await FocusWithinAsync(run, "The second camera is sent or dropped by the first state read.");
             FocusSentAre(client, "The second camera follows the first state read within the window.", "CAM-A", "CAM-B");
@@ -237,7 +256,9 @@ internal static partial class WpdCaptureStageContracts
     // The second camera is dropped, never kept for later and never sent again, when anything of its conditions fails.
     private static async Task FocusSecondCameraIsDroppedAsync()
     {
-        async Task Dropped(string why, Func<FocusCtx, Task> between, bool closes = false)
+        // says: true when the screen dropped the second camera and says so, false when another press or the closing of the window ended the
+        // run (that press's own sentence is the one that shows), null when the case does not look at the sentence.
+        async Task Dropped(string why, Func<FocusCtx, Task> between, bool closes = false, bool? says = null)
         {
             var ctx = await FocusStageAsync(FocusState());
             try
@@ -249,6 +270,13 @@ internal static partial class WpdCaptureStageContracts
                 await FocusWithinAsync(run, why + ": the run ends.");
                 await FocusSettleAsync();
                 FocusSentAre(ctx.Client, why + ": the second camera is not sent.", "CAM-A");
+                if (says is { } said)
+                {
+                    var focusSentence = WpdCaptureStageViewModel.FocusNotSentText("CAM-B");
+                    Check.True(ctx.Stage.Notice.Contains(focusSentence, StringComparison.Ordinal) == said,
+                        why + (said ? ": the screen says that the second camera's AF was not sent." : ": the screen does not say it."));
+                }
+
                 if (!closes)
                 {
                     await ctx.Stage.ApplyStateAsync(FocusState());
@@ -272,14 +300,42 @@ internal static partial class WpdCaptureStageContracts
             Check.True(ctx.Stage.LiveCommand.CanExecute(null), "The Agent offers a Live press now.");
             ctx.Stage.LiveCommand.Execute(null);
             await applied;
-        });
+        }, says: false);
         await Dropped("a state read after the window", async ctx =>
         {
-            ctx.Clock.Now += TimeSpan.FromSeconds(1.5);
+            ctx.Clock.Pass(TimeSpan.FromSeconds(1.5));
             await ctx.Stage.ApplyStateAsync(FocusState());
+        }, says: true);
+        // The window is measured on the clock that only moves forward: a PC clock that stood still, or was set back, does not stretch it.
+        await Dropped("a state read after the window while the PC's clock stood still", async ctx =>
+        {
+            ctx.Clock.Elapsed += TimeSpan.FromSeconds(1.5);
+            await ctx.Stage.ApplyStateAsync(FocusState());
+        }, says: true);
+        await Dropped("a state read after the window while the PC's clock was set back", async ctx =>
+        {
+            ctx.Clock.Now -= TimeSpan.FromHours(1);
+            ctx.Clock.Elapsed += TimeSpan.FromSeconds(1.5);
+            await ctx.Stage.ApplyStateAsync(FocusState());
+        }, says: true);
+        // The state is let go when its joined picture is not the size the Agent declared. That is no state for the camera that waits.
+        await Dropped("the joined picture of the next state is not trusted", async ctx =>
+        {
+            var next = FocusState();
+            await ctx.Stage.ApplyStateAsync(next, new WpdV3CompositeFrameResult
+            {
+                FrameNumber = next.Composite.FrameNumber,
+                PlacementSerial = next.Placement.Serial,
+                Width = JoinedWidth + 1,
+                Height = JoinedHeight,
+                SeamColumn = 100,
+                Jpeg = AfJpeg(JoinedWidth, JoinedHeight),
+            });
+            Check.False(ctx.Stage.LiveCommand.CanExecute(null),
+                "A joined picture of another size than declared lets the state go: no press is offered.");
         });
         await Dropped("a capture is under way in the next state", ctx =>
-            ctx.Stage.ApplyStateAsync(FocusState("state-capture-capturing", a: true, b: true)));
+            ctx.Stage.ApplyStateAsync(FocusState("state-capture-capturing", a: true, b: true)), says: true);
         await Dropped("the result screen is shown", async ctx =>
         {
             var ended = WriteEvidence(ctx.Root.FullName, State("state-capture-composite-warning"), out _);
@@ -291,7 +347,7 @@ internal static partial class WpdCaptureStageContracts
             await ctx.Stage.ApplyStateAsync(FocusState());
         });
         await Dropped("the next state does not allow the second camera", ctx =>
-            ctx.Stage.ApplyStateAsync(FocusState(b: false)));
+            ctx.Stage.ApplyStateAsync(FocusState(b: false)), says: true);
         await Dropped("the Agent is no longer trusted", async ctx =>
         {
             ctx.Client.IsDistrusted = true;
@@ -307,14 +363,14 @@ internal static partial class WpdCaptureStageContracts
         {
             ctx.Stage.Close();
             return Task.CompletedTask;
-        }, closes: true);
+        }, closes: true, says: false);
 
         // Inside the window the second camera is sent: the same wait, only shorter than the limit.
         var inside = await FocusStageAsync(FocusState());
         try
         {
             var run = FocusCmd(inside.Stage).ExecuteAsync(null);
-            inside.Clock.Now += TimeSpan.FromSeconds(0.99);
+            inside.Clock.Pass(TimeSpan.FromSeconds(0.99));
             await inside.Stage.ApplyStateAsync(FocusState());
             await FocusWithinAsync(run, "The run ends.");
             FocusSentAre(inside.Client, "A state read just inside the window sends the second camera.", "CAM-A", "CAM-B");
@@ -322,6 +378,27 @@ internal static partial class WpdCaptureStageContracts
         finally
         {
             FocusDone(inside);
+        }
+
+        // A PC clock that was set while the second camera waited, forward or back, does not shorten the window: the state read came half a
+        // second after the first press, and the second camera is sent.
+        foreach (var set in new[] { TimeSpan.FromHours(2), TimeSpan.FromHours(-2) })
+        {
+            var jumped = await FocusStageAsync(FocusState());
+            try
+            {
+                var run = FocusCmd(jumped.Stage).ExecuteAsync(null);
+                jumped.Clock.Now += set;
+                jumped.Clock.Elapsed += TimeSpan.FromSeconds(0.5);
+                await jumped.Stage.ApplyStateAsync(FocusState());
+                await FocusWithinAsync(run, "The run ends.");
+                FocusSentAre(jumped.Client, $"A PC clock set by {set.TotalHours} hours inside the window still sends the second camera.",
+                    "CAM-A", "CAM-B");
+            }
+            finally
+            {
+                FocusDone(jumped);
+            }
         }
 
         Console.WriteLine("  wpd-focus-at-frames the second camera is dropped and never kept");
@@ -413,7 +490,7 @@ internal static partial class WpdCaptureStageContracts
         var clock = new FocusClock();
         var root = Directory.CreateTempSubdirectory("a0-wpd-focus-window-");
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf,
-            new WpdLiveStageOptions { RunPollLoop = false, UtcNow = clock.Read });
+            new WpdLiveStageOptions { RunPollLoop = false, UtcNow = clock.Read, Elapsed = clock.ReadElapsed });
         // A result that was not output is put away by the retake or by closing the window only after the screen asks once (#451). It is
         // set before the window, which would otherwise take the asking dialog; the person answers yes.
         stage.Confirm = _ => true;

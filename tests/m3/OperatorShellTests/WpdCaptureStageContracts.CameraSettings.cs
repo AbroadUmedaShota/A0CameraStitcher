@@ -564,7 +564,13 @@ internal static partial class WpdCaptureStageContracts
             var root = Directory.CreateTempSubdirectory("a0-wpd-camera-settings-screen-");
             var client = new FakeClient { CurrentSettings = settings };
             var stage = new WpdCaptureStageViewModel(client, root.FullName, options: options);
-            var window = new MainWindow(root.FullName, stage);
+            var window = new MainWindow(root.FullName, stage)
+            {
+                Left = -10000,
+                Top = -10000,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+            };
             window.Show();
             await System.Windows.Threading.Dispatcher.Yield();
             var shell = (OperatorShellViewModel)window.DataContext;

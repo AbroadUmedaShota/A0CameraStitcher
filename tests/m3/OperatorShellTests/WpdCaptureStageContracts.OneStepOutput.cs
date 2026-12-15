@@ -96,7 +96,7 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(0, rig.WindowChoices);
         Check.True(SameItems(rig.FileNames(), "A0_0001.jpg"), "One press writes the one file under the name the card showed.");
         Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg"), "The file is the verified composite: its SHA-256 is the record's.");
-        Check.Equal("書き出しました: A0_0001.jpg", stage.Notice);
+        Check.Equal("出力しました: A0_0001.jpg", stage.Notice);
         Check.True(stage.HasAcceptedReview, "The result was adopted by the same press.");
         Check.Equal(2, rig.Naming.NextNumber);
         Check.Equal("A0_0002.jpg", rig.Naming.Preview);
@@ -149,7 +149,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(rig.Stage.OutputCommand.CanExecute(null), "The same button is offered again.");
             rig.ChooseFolder();
             await rig.PressOutputAsync();
-            Check.Equal("書き出しました: A0_0001.jpg", rig.Stage.Notice);
+            Check.Equal("出力しました: A0_0001.jpg", rig.Stage.Notice);
             Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg") && rig.Naming.NextNumber == 2, "Choosing the folder and pressing again writes.");
         }
 
@@ -168,7 +168,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(rig.Stage.OutputCommand.CanExecute(null), "The same button is offered again.");
             rig.Naming.NextNumberUpCommand.Execute(null);
             await rig.PressOutputAsync();
-            Check.Equal("書き出しました: A0_0002.jpg", rig.Stage.Notice);
+            Check.Equal("出力しました: A0_0002.jpg", rig.Stage.Notice);
             Check.True(rig.WasWrittenFromTheComposite("A0_0002.jpg") && File.ReadAllBytes(taken).SequenceEqual(other),
                 "Changing the number writes the result and still leaves the other file alone.");
             Check.Equal(3, rig.Naming.NextNumber);
@@ -184,7 +184,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(rig.Stage.HasAcceptedReview && rig.Naming.NextNumber == 1 && rig.Saved.Count == 0, "The adoption stays and the number does not move.");
             Directory.CreateDirectory(rig.Folder.FullName);
             await rig.PressOutputAsync();
-            Check.Equal("書き出しました: A0_0001.jpg", rig.Stage.Notice);
+            Check.Equal("出力しました: A0_0001.jpg", rig.Stage.Notice);
             Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg"), "The folder is back and the next press writes.");
         }
     }
@@ -223,7 +223,7 @@ internal static partial class WpdCaptureStageContracts
         naming.Prefix = "A0_";
         Check.False(naming.HasNameProblem, "A name without a problem has no sentence.");
         await rig.PressOutputAsync();
-        Check.Equal("書き出しました: A0_0001.jpg", rig.Stage.Notice);
+        Check.Equal("出力しました: A0_0001.jpg", rig.Stage.Notice);
         Check.True(rig.WasWrittenFromTheComposite("A0_0001.jpg"), "The same button writes once the name is fixed.");
     }
 
@@ -353,7 +353,7 @@ internal static partial class WpdCaptureStageContracts
 
         // The next number moved by a written file is kept too.
         await rig.PressOutputAsync();
-        Check.Equal("書き出しました: Plan-00003-v2.jpg", rig.Stage.Notice);
+        Check.Equal("出力しました: Plan-00003-v2.jpg", rig.Stage.Notice);
         var third = new WpdCaptureStageViewModel(new FakeClient(), rig.Root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
         try
         {

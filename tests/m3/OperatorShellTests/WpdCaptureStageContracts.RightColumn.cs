@@ -23,6 +23,7 @@ internal static partial class WpdCaptureStageContracts
         await RightColumnWindowAsync();
         await RightColumnOrdinaryMaterialsWindowAsync();
         await RightColumnOtherRouteWindowAsync();
+        await RightColumnSingleCameraRouteWindowAsync();
     }
 
     private static async Task RightColumnWindowlessAsync()
@@ -77,15 +78,23 @@ internal static partial class WpdCaptureStageContracts
     }
 
     // A cross of six buttons: the symbols alone as content, the words in the tooltip and the name, in the cells and the order of the table.
-    private static void RightColumnRequireCross(XElement cross, string command, bool withIds, bool withHelp, string what)
+    // With withAf (the position card of the two-camera route) the middle cell of the middle row holds the two AF buttons, one for each camera,
+    // and the up and the down arrow are as wide as the middle column; the other cross keeps its middle cell empty.
+    private static void RightColumnRequireCross(XElement cross, string command, bool withIds, bool withHelp, string what, bool withAf = false)
     {
         var buttons = RightColumnChildren(cross, "Button").ToArray();
-        Check.True(buttons.Length == RightColumnArrows.Length && cross.Elements().Count(child => child.Name.LocalName != "Grid.ColumnDefinitions" &&
-                child.Name.LocalName != "Grid.RowDefinitions") == RightColumnArrows.Length,
-            $"{what}: the cross holds the six step buttons and nothing else.");
+        var cells = cross.Elements().Where(child => child.Name.LocalName != "Grid.ColumnDefinitions" &&
+            child.Name.LocalName != "Grid.RowDefinitions").ToArray();
+        Check.True(buttons.Length == RightColumnArrows.Length && cells.Length == RightColumnArrows.Length + (withAf ? 1 : 0),
+            $"{what}: the cross holds the six step buttons and {(withAf ? "the cell of the two AF buttons" : "nothing else")}.");
         Check.True(RightColumnChildren(cross, "Grid.ColumnDefinitions").Single().Elements().Count() == 3 &&
                 RightColumnChildren(cross, "Grid.RowDefinitions").Single().Elements().Count() == 3,
-            $"{what}: the cross is three columns by three rows, and the middle cell is empty.");
+            $"{what}: the cross is three columns by three rows.");
+        if (withAf)
+            RightColumnRequireAfCell(cells, buttons, what);
+        else
+            Check.True(cells.All(cell => RightColumnAttribute(cell, "Grid.Row") != "1" || RightColumnAttribute(cell, "Grid.Column") != "1"),
+                $"{what}: the middle cell is empty.");
         for (var at = 0; at < buttons.Length; at++)
         {
             var arrow = RightColumnArrows[at];
@@ -98,14 +107,55 @@ internal static partial class WpdCaptureStageContracts
             Check.True(RightColumnAttribute(button, "ToolTip") == arrow.Words && RightColumnAttribute(button, "AutomationProperties.Name") == arrow.Words,
                 $"{what}: the words {arrow.Words} stay in the tooltip and in the name of {arrow.Symbol}.");
             Check.Equal("True", RightColumnAttribute(button, "ToolTipService.ShowOnDisabled"));
-            Check.True(RightColumnAttribute(button, "Width") == "48" && RightColumnAttribute(button, "Height") == "34",
-                $"{what}: {arrow.Symbol} is the size of the other arrows.");
+            var wide = withAf && arrow.Symbol is "↑" or "↓";
+            Check.True(RightColumnAttribute(button, "Width") == (wide ? "168" : "48") && RightColumnAttribute(button, "Height") == "34",
+                $"{what}: {arrow.Symbol} is the size of the other arrows{(wide ? ", as wide as the three AF buttons with the gaps between them" : string.Empty)}.");
             Check.True(RightColumnAttribute(button, "Content").All(letter => letter is '↺' or '↻' or '↑' or '↓' or '←' or '→'),
                 $"{what}: the content of {arrow.Words} is the symbol alone.");
             if (withIds)
                 Check.Equal("WpdAdjust" + arrow.Id, RightColumnAttribute(button, "AutomationProperties.AutomationId"));
             if (withHelp)
                 Check.Equal("{Binding StepReason}", RightColumnAttribute(button, "AutomationProperties.HelpText"));
+        }
+    }
+
+    // The three AF buttons in the middle of the cross (#455, #456): left, both, right, in the order of the keyboard between the left arrow and the
+    // right arrow, 4 apart. The left and the right one are the size of an arrow and bound to one command with the side as the parameter; the
+    // one of both cameras is wider and bound to the command of Ctrl+F. The words are the stage's.
+    private static void RightColumnRequireAfCell(XElement[] cells, XElement[] buttons, string what)
+    {
+        var at = Array.FindIndex(cells, cell => cell.Name.LocalName == "StackPanel");
+        Check.True(at >= 0 && cells.Count(cell => cell.Name.LocalName == "StackPanel") == 1, $"{what}: the three AF buttons are in one cell.");
+        var cell = cells[at];
+        Check.True(RightColumnAttribute(cell, "Grid.Row") == "1" && RightColumnAttribute(cell, "Grid.Column") == "1" &&
+                RightColumnAttribute(cell, "Orientation") == "Horizontal",
+            $"{what}: the AF buttons are side by side in the middle cell.");
+        string[] order = ["↺", "↑", "↻", "←", "AF", "→", "↓"];
+        Check.True(cells.Select(child => child.Name.LocalName == "StackPanel" ? "AF" : RightColumnAttribute(child, "Content")).SequenceEqual(order),
+            $"{what}: the keyboard order is the reading order, with the three AF buttons between the left and the right arrow.");
+        var af = RightColumnChildren(cell, "Button").ToArray();
+        Check.True(af.Length == 3 && cell.Elements().Count() == 3, $"{what}: the middle cell holds three buttons and nothing else.");
+        (string Content, string Command, string Side, string Id, string Tip, string Name, string Help, string Width)[] expected =
+        [
+            ("左AF", "AfOneCommand", "Left", "WpdAfLeft", "AfLeftToolTip", "AfLeftName", "AfLeftHelp", "48"),
+            ("両方AF", "AfBothCommand", string.Empty, "WpdAfBoth", "AfBothToolTip", "AfBothName", "AfBothHelp", "64"),
+            ("右AF", "AfOneCommand", "Right", "WpdAfRight", "AfRightToolTip", "AfRightName", "AfRightHelp", "48"),
+        ];
+        for (var index = 0; index < 3; index++)
+        {
+            var button = af[index];
+            var (content, command, side, id, tip, name, help, width) = expected[index];
+            Check.Equal(content, RightColumnAttribute(button, "Content"));
+            Check.Equal("{Binding " + command + "}", RightColumnAttribute(button, "Command"));
+            Check.Equal(side, RightColumnAttribute(button, "CommandParameter"));
+            Check.Equal(id, RightColumnAttribute(button, "AutomationProperties.AutomationId"));
+            Check.Equal("{Binding " + tip + "}", RightColumnAttribute(button, "ToolTip"));
+            Check.Equal("{Binding " + name + "}", RightColumnAttribute(button, "AutomationProperties.Name"));
+            Check.Equal("{Binding " + help + "}", RightColumnAttribute(button, "AutomationProperties.HelpText"));
+            Check.Equal("True", RightColumnAttribute(button, "ToolTipService.ShowOnDisabled"));
+            Check.True(RightColumnAttribute(button, "Width") == width && RightColumnAttribute(button, "Height") == "34" &&
+                    RightColumnAttribute(button, "Margin") == "0,0,4,4",
+                $"{what}: {content} has its width and is 4 from the next one.");
         }
     }
 
@@ -173,7 +223,7 @@ internal static partial class WpdCaptureStageContracts
                 choices.Select(choice => RightColumnAttribute(choice, "ToolTip")).SequenceEqual(new[] { "動かす映像", "刻み" }),
             "The camera choice and the step size are two combo boxes, each named by its tooltip and its automation name.");
 
-        RightColumnRequireCross(cross, "StepCommand", withIds: false, withHelp: true, "position card");
+        RightColumnRequireCross(cross, "StepCommand", withIds: false, withHelp: true, "position card", withAf: true);
 
         // The AF block keeps what the screen showed before, in the same elements.
         var afBlock = RightColumnNamed(markup, "WpdCaptureStage_AfBlock");
@@ -266,6 +316,22 @@ internal static partial class WpdCaptureStageContracts
                 RightColumnAttribute(restart, "AutomationProperties.AutomationId") == "WpdRestartAgent" &&
                 RightColumnAttribute(restart, "Visibility") == "{Binding ShowRestartAgent, Converter={StaticResource BoolToVisibilityConverter}}",
             "The button that starts the Agent again is in the band, with its command, its id and its flag.");
+
+        // The arrow buttons of the other two screens (the composite stage and the integration slot) keep the label of each arrow as it was:
+        // the symbol is in the label, on the side that the arrow points to.
+        foreach (var prefix in new[] { "WpdCompositeStage_", "IntegrationSlot_" })
+        {
+            foreach (var (suffix, label) in new[]
+            {
+                ("StepLeft", "← 左へ"), ("StepRight", "右へ →"), ("StepUp", "↑ 上へ"), ("StepDown", "下へ ↓"),
+                ("RotateLeft", "↺ 左に回す"), ("RotateRight", "右に回す ↻"),
+            })
+            {
+                var arrow = RightColumnNamed(markup, prefix + suffix);
+                Check.True(arrow.Name.LocalName == "Button" && RightColumnAttribute(arrow, "Content") == label,
+                    $"{prefix}{suffix} keeps its label {label}.");
+            }
+        }
 
         Console.WriteLine("  wpd-right-column the markup puts the position card in the right column and leaves the level beside the picture");
     }
@@ -599,5 +665,47 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-right-column another route keeps the setup judgement and shows no position card");
+    }
+
+    // The ordinary route (one camera at a time, which is the window without the two-camera capture screen) keeps the camera choice and the
+    // sentence of the operating mode that the capture screen collapses: the list is shown, its label is shown, and the sentence is not empty.
+    private static async Task RightColumnSingleCameraRouteWindowAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("a0-wpd-right-column-single-");
+        var window = new MainWindow(root.FullName)
+        {
+            Left = -10000,
+            Top = -10000,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+        };
+        try
+        {
+            window.Show();
+            await System.Windows.Threading.Dispatcher.Yield();
+            var shell = (OperatorShellViewModel)window.DataContext;
+            shell.IsPhysicalShutterAckAccepted = true;
+            shell.IsExclusiveUseAckAccepted = true;
+            shell.AcceptSafetyCommand.Execute(null);
+            window.UpdateLayout();
+            Check.False(shell.IsWpdCaptureStageVisible, "The ordinary composition is not the two-camera capture screen.");
+
+            var choice = VisualDescendants<ListBox>(window).Single(list => AutomationProperties.GetName(list) == "運用対象カメラの選択");
+            Check.True(choice.IsVisible, "The camera choice is shown on the route of one camera.");
+            Check.True(shell.CameraSelectionLabel.Length > 0 &&
+                    VisualDescendants<TextBlock>(window).Any(text => text.IsVisible && text.Text == shell.CameraSelectionLabel),
+                "The label of the camera choice is shown.");
+            Check.True(shell.OperatingModeDescription.Length > 0, "The sentence of the operating mode is not empty.");
+            Check.True(VisualDescendants<TextBlock>(window).Count(text => text.IsVisible && text.Text == shell.OperatingModeDescription) == 1,
+                "The sentence of the operating mode is shown once.");
+        }
+        finally
+        {
+            window.Close();
+            await System.Windows.Threading.Dispatcher.Yield();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-right-column the route of one camera keeps the camera choice and the sentence of the operating mode");
     }
 }

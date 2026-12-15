@@ -158,9 +158,15 @@ internal static partial class WpdCaptureStageContracts
         ShowInTaskbar = false,
     };
 
-    private static async Task<MagnifierRig> MagnifierShowAsync(WpdCaptureStageViewModel stage, DirectoryInfo root, Func<Task> arrange)
+    // keepMouseAway: nothing of the window takes the mouse while it is set up. The dispatcher runs during the set-up, and a real mouse
+    // event that reached a picture then would show the callout before the test points at anything. The window takes the mouse again when
+    // the set-up has ended; the checks of the callout that follow are made without the dispatcher running in between.
+    private static async Task<MagnifierRig> MagnifierShowAsync(WpdCaptureStageViewModel stage, DirectoryInfo root, Func<Task> arrange,
+        bool keepMouseAway = false)
     {
         var window = MagnifierWindow(root.FullName, stage);
+        if (keepMouseAway)
+            window.IsHitTestVisible = false;
         window.Show();
         await System.Windows.Threading.Dispatcher.Yield();
         var shell = (OperatorShellViewModel)window.DataContext;
@@ -170,6 +176,8 @@ internal static partial class WpdCaptureStageContracts
         stage.SetScreenAllowsActions(true);
         await arrange();
         window.UpdateLayout();
+        if (keepMouseAway)
+            window.IsHitTestVisible = true;
         return new MagnifierRig { Stage = stage, Window = window, Root = root };
     }
 
@@ -218,7 +226,12 @@ internal static partial class WpdCaptureStageContracts
         var image = MagnifierImageOf(picture);
         var callout = rig.Callout;
         Check.True(WpdPictureMagnifier.GetIsEnabled(picture), $"{named}: the picture carries the callout.");
-        Check.True(callout.Visibility == Visibility.Collapsed, $"{named}: nothing is shown before the cursor comes.");
+        // What the mouse is over and where the window is are said with a failure, so that a callout shown by a real mouse event can be told
+        // from one that the part itself showed.
+        var window = rig.Window;
+        Check.True(callout.Visibility == Visibility.Collapsed,
+            $"{named}: nothing is shown before the cursor comes (the mouse is over {Mouse.DirectlyOver?.GetType().Name ?? "nothing"} of this " +
+            $"process; the window is at {window.Left},{window.Top}, {window.ActualWidth}x{window.ActualHeight}, {window.WindowState}).");
 
         Check.True(WpdPictureMagnifier.Update(picture, inside), $"{named}: a cursor on the picture shows the callout.");
         rig.Window.UpdateLayout();
@@ -347,7 +360,7 @@ internal static partial class WpdCaptureStageContracts
                 Jpeg = AfJpeg(JoinedWidth, JoinedHeight),
             });
             await AfPollAsync(client, stage);
-        });
+        }, keepMouseAway: true);
 
         MagnifierRequireQuietCallout(rig);
         var picture = VisualDescendants<Grid>(rig.Window)
@@ -384,7 +397,7 @@ internal static partial class WpdCaptureStageContracts
         {
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
             await AfPollAsync(client, stage);
-        });
+        }, keepMouseAway: true);
 
         MagnifierRequireQuietCallout(rig);
         var grids = VisualDescendants<Grid>(rig.Window)
@@ -427,7 +440,7 @@ internal static partial class WpdCaptureStageContracts
         {
             stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
             await AfPollAsync(client, stage);
-        });
+        }, keepMouseAway: true);
 
         var pictures = VisualDescendants<Image>(rig.Window)
             .Where(image => WpdPictureMagnifier.GetIsEnabled(image) && image.IsVisible && image.Source is BitmapSource).ToArray();

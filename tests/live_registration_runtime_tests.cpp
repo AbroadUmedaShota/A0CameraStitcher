@@ -528,7 +528,7 @@ void Disabled(){
     CHECK(!shot.job_ran && rig.runtime->Status().placement.serial==serial && rig.runtime->Status().placement.source==LivePlacementSource::fixed_condition);
     CHECK(Contains(rig.runtime->Status().state_text,"ライブで見ていた条件の位置で JPEG を作りました（自動では測れませんでした）。ライブの位置は変えていません") && rig.jobs.empty());
     // The button is refused for this condition, so the sentence does not tell the person to press it.
-    CHECK(!Contains(rig.runtime->Status().state_text,"「自動調整」"));
+    CHECK(!Contains(rig.runtime->Status().state_text,"「自動調整」") && !Contains(rig.runtime->Status().state_text,"［自動調整］"));
 }
 
 // A new plan for another frame size drops the baked plan; P stays and is baked into the new plan, and no estimate is asked for.
@@ -619,7 +619,7 @@ void AfterCapture(){
     CHECK(status.placement.capture && status.placement.capture->made_with_placement && status.placement.capture->difference_px==0.5 && !status.placement.capture->layer_two_dropped);
     CHECK(Contains(status.state_text,"ライブで決めていた位置で JPEG を作りました（撮った写真から測った位置とは、継ぎ目で最大 0.5 px 違います）。ライブの位置は変えていません") &&
         !Contains(status.state_text,"撮影の後の自動調整") && !Contains(status.state_text,"移しました") && !Contains(status.state_text,"局所の補正") &&
-        Contains(status.state_text,"「自動調整」"));
+        Contains(status.state_text,"［自動調整］"));
     // The table on the screen stays P's: no new bake and nothing asked for.
     CHECK(rig.runtime->CurrentPlan()==before_plan && rig.runtime->DrawnWithPlacement(before_plan) && rig.jobs.size()==1);
     for(int k=0;k<100;++k){const auto idle=rig.Pass();CHECK(!idle.job_ran && !idle.rebaked);}
@@ -1550,6 +1550,14 @@ void AppliedSurfaceAtTheSeam(){
 void LogSafeText(){
     CHECK(LiveLogSafeText("a\nb\r\tc")=="a b  c");
     CHECK(LiveLogSafeText(std::string("x\x01y\x7fz",5))=="x y z");
+    // What UTF-8 writes in several bytes: a C1 control character (both ends of C2 80 to C2 9F, and the next line C2 85) and the line and
+    // paragraph separators (E2 80 A8, E2 80 A9). Every byte becomes a space.
+    CHECK(LiveLogSafeText("p\xc2\x80" "q\xc2\x85" "r\xc2\x9f" "s")=="p  q  r  s");
+    CHECK(LiveLogSafeText("p\xe2\x80\xa8" "q\xe2\x80\xa9" "r")=="p   q   r");
+    // Their neighbours are kept: U+00A0 (C2 A0), U+2027 and U+202A (E2 80 A7, E2 80 AA), and a sequence that the end of the text cuts.
+    CHECK(LiveLogSafeText("p\xc2\xa0" "q\xe2\x80\xa7" "r\xe2\x80\xaa" "s")=="p\xc2\xa0" "q\xe2\x80\xa7" "r\xe2\x80\xaa" "s");
+    CHECK(LiveLogSafeText("p\xc2")=="p\xc2");
+    CHECK(LiveLogSafeText("p\xe2\x80")=="p\xe2\x80");
     CHECK(LiveLogSafeText("no pixel was drawn")=="no pixel was drawn");
     CHECK(LiveLogSafeText("C:\\folder\nfile")=="(message withheld: it may hold a path)");
     CHECK(LiveLogSafeText(std::string(201,'a'))=="(message withheld: it may hold a path)");

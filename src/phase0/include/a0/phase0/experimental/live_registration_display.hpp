@@ -176,7 +176,7 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     if (reason == kLiveEstimatorUnavailableReason) return "映像からの推定は未接続です";
     if (reason == "bake-failed") return "推定した位置ではCを描けませんでした";
     if (reason == kLivePositionSeamOutsideOverlapReason) return "継ぎ目が重なりの外に出ます";
-    if (reason == kLivePositionOutputUncoveredReason) return "出力の端が覆われません";
+    if (reason == kLivePositionOutputUncoveredReason) return "合成の端に、どちらのカメラにも写っていない所が出ます";
     if (reason == "estimate-refused" || reason == "estimator-exception") return "推定の処理が途中で失敗しました";
     return "推定が確かではありません";
 }
@@ -236,7 +236,7 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
         text = std::string(condition ? "ライブで見ていた条件の位置" : "ライブで決めていた位置") + "で JPEG を作りました（" +
             LivePlacementSeamDifferenceText(note, SeamDifferenceSubject::used) + "）。ライブの位置は変えていません";
     } else if (note.level == "G4") {
-        text = "ライブで決めていた位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです";
+        text = "ライブで決めていた位置では継ぎ目が重なりの外に出るか合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです";
         if (note.difference_px) text += "（" + LivePlacementSeamDifferenceText(note, SeamDifferenceSubject::given) + "）";
     } else {
         text = "撮影の JPEG は位置合わせの段 " + note.level + " で作りました。ライブの位置は変えていません";
@@ -296,10 +296,21 @@ inline std::string Amount(double value, const char* positive, const char* negati
         (move.clockwise_deg == 0.0 ? std::string("0°") : std::string(move.clockwise_deg > 0 ? "時計回りに " : "反時計回りに ") + Fixed(std::abs(move.clockwise_deg), 2) + "°");
 }
 // One live pixel of C is this many pixels of the JPEG (the grid's pitch over the raster's pitch); the hand steps are counted in the JPEG's.
-[[nodiscard]] inline std::string LiveHandScaleText(double live_pixel_in_output_px) {
+// The pitch of the live grid in millimetres over the raster's pitch (25.4 / dpi); 0 when either is not a positive number.
+[[nodiscard]] inline double LivePixelInOutputPxOf(double grid_pitch_mm, double raster_dpi) {
+    if (!std::isfinite(grid_pitch_mm) || !(grid_pitch_mm > 0) || !std::isfinite(raster_dpi) || !(raster_dpi > 0)) return 0;
+    return grid_pitch_mm / (25.4 / raster_dpi);
+}
+// The first sentence of LiveHandScaleText alone, for a host that has no "拡大確認・再Merge" (the operator app): empty when the value is unknown.
+[[nodiscard]] inline std::string LiveHandScaleFirstText(double live_pixel_in_output_px) {
     if (!std::isfinite(live_pixel_in_output_px) || !(live_pixel_in_output_px > 0)) return {};
-    return "ライブの 1 画素は撮影の約 " + live_hand_detail::Fixed(live_pixel_in_output_px, 1) +
-        " 画素に当たります。細かく合わせる時は、撮影してから「拡大確認・再Merge」で見てください";
+    return "ライブの 1 画素は撮影の約 " + live_hand_detail::Fixed(live_pixel_in_output_px, 1) + " 画素に当たります。";
+}
+// The development preview's sentence: the first sentence and what to do for a finer fit there (the window has the button).
+[[nodiscard]] inline std::string LiveHandScaleText(double live_pixel_in_output_px) {
+    const auto first = LiveHandScaleFirstText(live_pixel_in_output_px);
+    if (first.empty()) return {};
+    return first + "細かく合わせる時は、撮影してから「拡大確認・再Merge」で見てください";
 }
 // Why a press changed nothing, in words that say what to do next. `placement_beyond_envelope`: P itself is outside the pose envelope (an
 // estimate was applied beyond it), so a step that leaves it outside is refused for that reason. `bake_failed`: the last bake of P failed.
@@ -315,7 +326,7 @@ inline std::string Amount(double value, const char* positive, const char* negati
     case LiveHandOutcome::refused_stopped: return "ライブを止めている間は位置を動かせません。「ライブ再開」を押してから動かしてください";
     case LiveHandOutcome::refused_not_drawn:
         if (bake_failed && !estimate_button) return "ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。ライブを止めて再開してください";
-        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。「自動調整」を押すか、ライブを止めて再開してください"
+        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、位置を動かせません。［自動調整］を押すか、ライブを止めて再開してください"
                            : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
     case LiveHandOutcome::refused_zero: return "動かす量が 0 です。" + kept;
     case LiveHandOutcome::refused_range: return "これ以上は動かせません（入れた量が大きすぎます）。" + kept;
@@ -323,13 +334,13 @@ inline std::string Amount(double value, const char* positive, const char* negati
         const std::string components = LiveExceededComponentsText(result.exceeded);
         if (placement_beyond_envelope)
             return std::string("今の位置は範囲の外で、この押し方では範囲の内に入りません。範囲の外の位置を直すのは") +
-                (estimate_button ? "「自動調整」か校正の取り直しです。" : "校正の取り直しです。") + kept;
+                (estimate_button ? "［自動調整］か校正の取り直しです。" : "校正の取り直しです。") + kept;
         return "範囲の端です。これ以上は動かせません" + (components.empty() ? std::string() : "（超える項目: " + components + "）") +
             "。設置が動いた時は、校正の取り直しが要ります。" + kept;
     }
     case LiveHandOutcome::refused_cover:
         if (!result.seam_covered) return "この位置では継ぎ目が重なりの外に出るため、動かせません。" + kept;
-        if (!result.output_covered) return "この位置では出力の端が覆われないため、動かせません。" + kept;
+        if (!result.output_covered) return "この位置では合成の端に、どちらのカメラにも写っていない所が出るため、動かせません。" + kept;
         return "この位置では合成が成り立たないため、動かせません。" + kept;
     case LiveHandOutcome::refused_unsolvable: return "この量では位置を計算できないため、動かせません。向きや刻みを変えて試してください。" + kept;
     case LiveHandOutcome::refused_error: return "位置の確かめでエラーが起きたため、動かせません（詳細はログ）。" + kept;
@@ -454,7 +465,7 @@ struct LiveHandRetryContext {
     case LiveHandOutcome::refused_not_drawn:
         if (photo_corrected_waiting) return LiveEstimateRefusedByPhotoCorrectionText();
         if (bake_failed && !estimate_button) return "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。ライブを止めて再開してください";
-        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。「自動調整」を押すか、ライブを止めて再開してください"
+        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、自動に戻せません。［自動調整］を押すか、ライブを止めて再開してください"
                            : "位置を画面に描いている途中です。描き終わるまで少し待ってから押してください";
     case LiveHandOutcome::refused_zero:
         return returning ? "手で直す前の位置に戻している途中です。描き終わるまで少し待ってください"
@@ -470,7 +481,7 @@ struct LiveHandRetryContext {
     case LiveAskResult::accepted: return {};
     case LiveAskResult::busy: return "自動合成中です…";
     case LiveAskResult::disabled: return "この固定の合成条件では、映像からの自動調整は無効です";
-    case LiveAskResult::capturing: return "撮影中は「自動調整」を押せません。撮影が終わってから押してください";
+    case LiveAskResult::capturing: return "撮影中は［自動調整］を押せません。撮影が終わってから押してください";
     }
     return {};
 }
@@ -481,7 +492,7 @@ struct LiveHandRetryContext {
     case LiveCaptureAdmission::not_configured: return "ライブが始まっていないので、両台撮影を始められません";
     case LiveCaptureAdmission::already_capturing: return "前の撮影の結果を待っています。終わるまで、もう一度押さないでください";
     case LiveCaptureAdmission::not_drawn:
-        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、撮影できません。「自動調整」を押すか、ライブを止めて再開してください"
+        return bake_failed ? "ライブの合成がまだ確定した位置で描けていないので、撮影できません。［自動調整］を押すか、ライブを止めて再開してください"
                            : "ライブの合成がまだ確定した位置で描けていないので、撮影できません。少し待ってからもう一度押してください";
     }
     return {};
@@ -495,7 +506,8 @@ struct LiveHandRetryContext {
 // The amounts of a position that a person set by hand, in one sentence. The state row says it and so does the window that opens a saved review
 // (the record's manual amounts are the same counts).
 [[nodiscard]] inline std::string LiveHandSumText(const std::optional<a0::m2::experimental::HandCounts>& entered) {
-    return "手で直しました（Bの絵の動き " + (entered ? LiveHandMovesText(*entered) : std::string("合計は不明")) + "、撮影の画素。合計）。";
+    if (!entered) return "手で直しました（Bの絵の動きの合計は不明です）。";
+    return "手で直しました（Bの絵の動きの合計: " + LiveHandMovesText(*entered) + "。px は撮影の JPEG の画素です）。";
 }
 
 // What the state row says of a position that a person set by hand: the amounts, what the shot did with it, and the way back to an estimate.
@@ -504,11 +516,11 @@ struct LiveHandRetryContext {
     if (view.capture && view.capture->level == kLiveCaptureConfirmedLevel)
         text += "手で直した位置で JPEG を作りました（" + LivePlacementSeamDifferenceText(*view.capture, SeamDifferenceSubject::used) + "）。ライブは手で直した位置のままです";
     else if (view.capture && view.capture->level == "G4") {
-        text += "手で直した位置では継ぎ目が重なりの外に出るか出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです";
+        text += "手で直した位置では継ぎ目が重なりの外に出るか合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです";
         if (view.capture->difference_px) text += "（" + LivePlacementSeamDifferenceText(*view.capture, SeamDifferenceSubject::given) + "）";
     } else
         text += "この位置で撮影します";
-    if (view.live_enabled) text += "。自動で測り直すには「自動調整」を押してください（手で直した位置は置き換わります）";
+    if (view.live_enabled) text += "。自動で測り直すには［自動調整］を押してください（手で直した位置は置き換わります）";
     return text;
 }
 
@@ -531,7 +543,7 @@ inline std::string NotDecidedText(const LivePlacementView& view, bool photo_corr
 }
 inline std::string Body(const LivePlacementView& view, bool bake_failed, bool photo_correction_offered) {
     // The button is refused when the condition has no registration.live, so it is named only when it works.
-    const std::string hint = view.live_enabled ? "。紙を替えた時は「自動調整」を押してください" : std::string();
+    const std::string hint = view.live_enabled ? "。図面を入れ替えた時は［自動調整］を押してください" : std::string();
     if (view.capturing) return "撮影中は位置を動かせません。撮影が終わると動かせます";
     if (view.activity != LivePlacementActivity::idle) return "自動合成中です…";
     // A position corrected from the photos waits to be drawn: the live position is about to become it.

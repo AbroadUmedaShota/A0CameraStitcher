@@ -219,12 +219,70 @@ static class WpdExportNamingTests
             () => fixture.Service.ExportToFolderAsync(fixture.Accepted, evidence, "A0_0001.jpg"));
         Check.False(File.Exists(Path.Combine(evidence, "A0_0001.jpg")), "Nothing is written into the evidence.");
 
+        // A folder that is, or lies below, a reparse point (a symbolic link, a junction) is named as that kind, and nothing is written through it. The rule that refuses it is the one the export had; only its name is new (#453).
+        var linkTarget = fixture.MakeFolder("reparse-target");
+        System.IO.Directory.CreateDirectory(Path.Combine(linkTarget, "child"));
+        var link = Path.Combine(fixture.Directory, "reparse-link");
+        System.IO.Directory.CreateSymbolicLink(link, linkTarget);
+        try
+        {
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.ReparsePoint, fixture.Service.FolderProblem(link));
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.ReparsePoint, fixture.Service.FolderProblem(Path.Combine(link, "child")));
+            await ExpectFailureAsync(WpdExportFailure.ReparsePoint,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, link, "A0_0001.jpg"));
+            await ExpectFailureAsync(WpdExportFailure.ReparsePoint,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, Path.Combine(link, "child"), "A0_0001.jpg"));
+            Check.False(File.Exists(Path.Combine(linkTarget, "A0_0001.jpg")) || File.Exists(Path.Combine(linkTarget, "child", "A0_0001.jpg")),
+                "Nothing is written through a reparse point.");
+        }
+        finally
+        {
+            System.IO.Directory.Delete(link);
+        }
+
         // A name of the longest allowed length makes the whole path pass 259 characters in any folder, so nothing is written.
         var longName = new string('a', 251) + ".jpg";
         Check.Equal(WpdExportNameProblem.None, WpdExportNaming.ProblemOfFileName(longName));
         await ExpectFailureAsync(WpdExportFailure.Other,
             () => fixture.Service.ExportToFolderAsync(fixture.Accepted, folder, longName));
         Check.False(Directory.EnumerateFileSystemEntries(folder).Any(), "A too-long path writes nothing.");
+    }
+
+    // The app's own records folder and its settings folder are refused like the evidence folder: the folder itself and anything below it,
+    // both when the folder is chosen and when a file is written. A folder that only starts with the same letters is still allowed (#456).
+    internal static async Task ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync()
+    {
+        using var fixture = await ExportFixture.CreateAsync();
+        var app = Path.Combine(fixture.Directory, "A0CameraStitcher");
+        var records = System.IO.Directory.CreateDirectory(Path.Combine(app, "operator-wpd-review")).FullName;
+        var settings = System.IO.Directory.CreateDirectory(Path.Combine(app, WpdExportPreferencesStore.FolderName)).FullName;
+        var recordsChild = System.IO.Directory.CreateDirectory(Path.Combine(records, "child")).FullName;
+        var settingsChild = System.IO.Directory.CreateDirectory(Path.Combine(settings, "child")).FullName;
+
+        foreach (var refused in new[] { records, recordsChild, settings, settingsChild })
+        {
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(refused));
+            await ExpectFailureAsync(WpdExportFailure.Other,
+                () => fixture.Service.ExportToFolderAsync(fixture.Accepted, refused, "A0_0001.jpg"));
+            Check.False(File.Exists(Path.Combine(refused, "A0_0001.jpg")), "Nothing is written into the app's own folders.");
+
+            // The write of a chosen file path is refused with the same rule.
+            await Check.ThrowsAsync<InvalidDataException>(
+                () => fixture.Service.ExportAsync(fixture.Accepted, Path.Combine(refused, "chosen.jpg")));
+            Check.False(File.Exists(Path.Combine(refused, "chosen.jpg")), "A chosen file is not written into the app's own folders.");
+        }
+
+        // The case of the letters does not matter on Windows.
+        Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(records.ToUpperInvariant()));
+
+        // Folders beside them, with a name that starts the same way, are still places to export to.
+        foreach (var beside in new[] { "operator-wpd-review-copy", WpdExportPreferencesStore.FolderName + "-copy" })
+        {
+            var folder = System.IO.Directory.CreateDirectory(Path.Combine(app, beside)).FullName;
+            Check.Equal<WpdExportFailure?>(null, fixture.Service.FolderProblem(folder));
+            var written = await fixture.Service.ExportToFolderAsync(fixture.Accepted, folder, "A0_0001.jpg");
+            Check.SequenceEqual(fixture.Composite, File.ReadAllBytes(written));
+        }
     }
 
     internal static async Task ExportToFolderRefusesNamesThatAreNotPlainNamesAsync()
@@ -303,6 +361,10 @@ static class WpdExportNamingTests
         // Values are brought into range when they are saved, and a folder that is not absolute is not kept.
         Check.True(store.Save(new WpdExportPreferences(@"relative\folder", new("", "", WpdExportNameCore.Sequence, 99, 0))), "Out-of-range values are normalized.");
         Check.Equal(new WpdExportPreferences(null, new("", "", WpdExportNameCore.Sequence, 6, 1)), store.Load());
+
+        // A folder with a control character is not kept either: it is written as "not chosen", and the rule beside it is kept.
+        Check.True(store.Save(new WpdExportPreferences(chosen + "\nx", new("P_", "", WpdExportNameCore.Date, 4, 3))), "The rule is still saved.");
+        Check.Equal(new WpdExportPreferences(null, new("P_", "", WpdExportNameCore.Date, 4, 3)), store.Load());
         return Task.CompletedTask;
     }
 
@@ -357,6 +419,21 @@ static class WpdExportNamingTests
         Check.Equal<string?>(null, store.Load().Folder);
         File.WriteAllText(path, Json(null));
         Check.Equal<string?>(null, store.Load().Folder);
+
+        // A folder with a control character (a line break, a tab, anything below U+0020) becomes "not chosen" as well, and the rest of the
+        // file is kept. The character is written the way JSON carries it, escaped; the path is absolute apart from it.
+        const string Mark = "@@CONTROL@@";
+        foreach (var escaped in new[] { "\\n", "\\r", "\\t", "\\u0000", "\\u0001", "\\u001f" })
+        {
+            File.WriteAllText(path, Json(Path.Combine(directory.Path, "line" + Mark + "break")).Replace(Mark, escaped, StringComparison.Ordinal));
+            Check.True(store.Load() == new WpdExportPreferences(null, new("A_", "_s", WpdExportNameCore.Date, 4, 12)),
+                "A folder with a control character reads as not chosen, and the rule is kept: " + escaped);
+        }
+
+        // A character that Windows allows in a folder name is kept, a direction mark among them.
+        var marked = Path.Combine(directory.Path, "right‮left");
+        File.WriteAllText(path, Json(marked));
+        Check.Equal<string?>(marked, store.Load().Folder);
 
         // A folder that does not exist is still returned: whether it exists is checked when it is used.
         var gone = Path.Combine(directory.Path, "gone");

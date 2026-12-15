@@ -1793,12 +1793,18 @@ function(a0_check_stage3_main text out)
     if(NOT made EQUAL 1)
         list(APPEND violations "the boundaries of the stage 2 session are made ${made} times (once)")
     endif()
-    foreach(member view_maps hash composite_period check_hold)
+    foreach(member view_maps hash composite_period check_hold overlap_of)
         a0_count("${text}" "[.>][ \t\n]*${member}${a0_name_boundary_end}" given)
         if(given GREATER 0)
             list(APPEND violations "the main gives the stage 2 session ${member}")
         endif()
     endforeach()
+    # The members above are seen by their names (`.member`, `->member`). An initializer with something between its braces gives members by
+    # their position, with no name to see: the boundaries are made empty and filled member by member, and nowhere made with contents.
+    a0_count("${text}" "WpdAgentStage2Boundaries([ \t\n]+[A-Za-z_][A-Za-z0-9_]*)?[ \t\n]*(=[ \t\n]*)?[{][ \t\n]*[^} \t\n]" by_position)
+    if(by_position GREATER 0)
+        list(APPEND violations "the main gives the stage 2 session members by position ${by_position} times (an initializer with contents)")
+    endif()
     foreach(call ApplyCapture BeginCapture)
         a0_count("${text}" "${a0_name_boundary_start}${call}${a0_name_boundary_end}" calls)
         if(calls GREATER 0)
@@ -1979,6 +1985,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp
@@ -3068,7 +3075,11 @@ foreach(change
         "second_session|using ProductSession =|using OtherSession = WpdCameraAgentV3Session<int>@SC@\nusing ProductSession =|the stage 3 session 2"
         "view_maps|boundaries.encoder =|boundaries.view_maps = {}@SC@\n    boundaries.encoder =|gives the stage 2 session view_maps"
         "check_hold|boundaries.encoder =|boundaries.check_hold = {}@SC@\n    boundaries.encoder =|gives the stage 2 session check_hold"
+        "overlap_of|boundaries.encoder =|boundaries.overlap_of = {}@SC@\n    boundaries.encoder =|gives the stage 2 session overlap_of"
         "second_boundaries|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries@SC@\n    WpdAgentStage2Boundaries other@SC@|made 2 times"
+        "boundaries_by_position|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries{{}, {}}@SC@|members by position 1 times"
+        "boundaries_by_position_assigned|WpdAgentStage2Boundaries boundaries@SC@|WpdAgentStage2Boundaries boundaries = {nullptr}@SC@|members by position 1 times"
+        "boundaries_by_position_unnamed|return boundaries@SC@|return WpdAgentStage2Boundaries{nullptr}@SC@|members by position 1 times"
         "capture|return boundaries@SC@|session.ApplyCapture()@SC@\n    return boundaries@SC@|names ApplyCapture"
         "abandoned_served|EndWithoutReleasingLease(kExitLeaseFailed)@SC@|Log(\"lease=abandoned\")@SC@|does not end before it serves"
         "entrance_twice|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@\n    boundaries.live_estimate = ConnectedLiveEstimatorEntrance()@SC@|names ConnectedLiveEstimatorEntrance 2 times"

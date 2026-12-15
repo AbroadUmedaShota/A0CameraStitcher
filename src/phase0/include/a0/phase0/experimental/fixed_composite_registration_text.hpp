@@ -62,6 +62,9 @@ namespace a0::phase0::experimental {
 //                        whether the estimate on the originals could be put against it, come from RegistrationTextContext::level_situation
 //  position-by-hand, position-from-live, estimate-beyond-envelope (report v9, #437)
 //                        no value; estimate-beyond-envelope names the pose components that exceeded in `interpretations` (camera-position ...)
+//  seam-unused-rows-beyond (report v12, #456)
+//                        value: the largest displacement of the rows the seam gate did not use plus the measurement uncertainty U, px;
+//                        limit: the line L (what seam-displacement compares)
 
 // What the sentence of the geometry level needs besides the decision. A capture that was given a position (the live view's) is made with it, whatever
 // the estimate on the originals says; the level is then G4 for the condition's own position, and "the estimate was not trusted" is not why.
@@ -284,7 +287,7 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
     for (const auto& code : level.reasons) {
         std::string text;
         if (code == "seam-outside-overlap-at-level") text = "継ぎ目が重なりの外に出るため";
-        else if (code == "output-uncovered-at-level") text = "出力の端にどちらのカメラも写していない所が残るため";
+        else if (code == "output-uncovered-at-level") text = "合成の端に、どちらのカメラにも写っていない所が出るため";
         else if (code == "surface-rule-failed") text = "推定した紙面の傾きが大きく、継ぎ目の線で水平にした紙面を作れなかったため";
         if (!text.empty() && std::find(reasons.begin(), reasons.end(), text) == reasons.end()) reasons.push_back(text);
     }
@@ -544,6 +547,23 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
         return "位置合わせは、推定が確かでない部分を当てない段で行いました" + why;
     }
     case C::time_budget: return "時間が足りなかったため、一部の処理を省きました";
+    case C::seam_unused_rows_beyond: {
+        // The largest displacement of the rows the seam gate's pass or fail did not use, against the same line, in mm when the pitch is known.
+        std::string measured;
+        const auto value_mm = ToMm(warning.value, warning.unit, context.pitch_mm);
+        const auto limit_mm = warning.limit ? ToMm(*warning.limit, warning.unit, context.pitch_mm) : std::nullopt;
+        if (value_mm && limit_mm) {
+            const auto shown = AgainstLimit(std::abs(*value_mm), *limit_mm, Unit::mm);
+            measured = "（最大 約 " + shown.first + "、基準 " + shown.second + "）";
+        } else if (warning.limit) {
+            const auto shown = AgainstLimit(std::abs(warning.value), *warning.limit, unit);
+            measured = "（最大 約 " + shown.first + "、基準 " + shown.second + "）";
+        } else {
+            measured = "（最大 約 " + Q(std::abs(warning.value), unit) + "）";
+        }
+        return "継ぎ目の合否に使わなかった所で、ずれが基準を越えています" + measured +
+            "。継ぎ目がずれているかもしれません。合成を見て、撮り直すか出力するかを選んでください";
+    }
     case C::position_by_hand: return "手で直した位置で作りました";
     case C::position_from_live: return "ライブで決めた位置で作りました";
     case C::estimate_beyond_envelope: {
@@ -775,6 +795,13 @@ inline std::string OwnGateFindingText(const std::string& reason) {
 inline bool TurnsPassUndecided(const std::string& reason) {
     return reason == "dx-unmeasured" || reason == "placement-unverified" || reason == "transition-outside-band";
 }
+// True when the gate's own findings or the seam gate's say that the composite mixes outside the band the gate measured (the settings of the
+// gate's check conflict with the composite). The gate then cannot decide, and the sentence for "could not decide" names that reason.
+inline bool GateSettingsConflict(const ex::registration_gate::RegistrationGateResult& gate) {
+    for (const auto& finding : gate.gate_findings) if (finding.reason == "transition-outside-band") return true;
+    for (const auto& finding : gate.findings) if (finding.reason == "transition-outside-band") return true;
+    return false;
+}
 inline bool DxUnmeasured(const ex::registration_gate::RegistrationGateResult& gate) {
     using S = ex::registration_gate::GateState;
     if (gate.state == S::not_run) return false;
@@ -974,7 +1001,7 @@ struct ConfirmedSeamDifference {
     const std::string difference = say(SeamDifferenceSubject::used);
     const bool asks_again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond;
     const std::string again = !asks_again ? std::string()
-        : estimate_button ? std::string("。合わせ直してください（「自動調整」を押す）")
+        : estimate_button ? std::string("。合わせ直してください（［自動調整］を押す）")
         : by_hand ? std::string("。合わせ直してください（位置を手で直すか、「自動に戻す」を押すか、撮り直す）")
                   : std::string("。合わせ直してください（位置を手で直すか、撮り直す）");
     // The JPEG was made with the position the live view drew: the level confirmed, or G4 for the condition's own position.
@@ -987,7 +1014,7 @@ struct ConfirmedSeamDifference {
     // The cheap check refused the position: G4. The live view keeps the position.
     std::string why = "安い検査に通らないため";
     if (!capture.level.reasons.empty()) {
-        why = capture.level.reasons.back() == "output-uncovered-at-level" ? "出力の端が覆われないため" : "継ぎ目が重なりの外に出るため";
+        why = capture.level.reasons.back() == "output-uncovered-at-level" ? "合成の端に、どちらのカメラにも写っていない所が出るため" : "継ぎ目が重なりの外に出るため";
     }
     const std::string measured = check.seam_difference_px ? "。" + say(SeamDifferenceSubject::given) : std::string{};
     if (by_hand) return "手で直した位置では" + why + "、JPEG は条件の位置で作りました。ライブは手で直した位置のままです" + measured + again;
@@ -1063,7 +1090,11 @@ struct ConfirmedSeamDifference {
         }
         if (gate.state == S::fail)
             return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。継ぎ目の確かめは基準を外れています" + (given_contradicted ? "。" + contradicted : std::string{});
-        return "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
+        // The reason is read from the report's gate only when the composite was not made by a last resort (that gate is another composite's).
+        std::string undetermined = "位置はそのままです（測れた所の継ぎ目のずれ " + measured + "）。" + std::string(kGateUndeterminedPhrase);
+        if (!capture.composite_fallback.has_value() && GateSettingsConflict(capture.gate))
+            undetermined += "（理由: " + OwnGateFindingText("transition-outside-band") + "）";
+        return undetermined;
     }
     if (code == "kept-difference-within-band") {
         std::string text = "位置はそのままです。撮った写真から測った位置との差は、継ぎ目で最大 " + difference() + " で、直す下限（" +
@@ -1103,7 +1134,7 @@ struct ConfirmedSeamDifference {
 [[nodiscard]] inline std::string CompositeFallbackText(std::string_view code) {
     if (code == "position-refused") return "渡された位置を使えなかったため、条件の位置で作りました";
     if (code == "condition-mapping-uncovered")
-        return "条件の位置では継ぎ目が重なりの外に出るか、出力の端が覆われないため、撮った写真から測った位置（紙の浮きは補正しない）で作りました";
+        return "条件の位置では継ぎ目が重なりの外に出るか、合成の端に、どちらのカメラにも写っていない所が出るため、撮った写真から測った位置（紙の浮きは補正しない）で作りました";
     if (code == "base-pose-beyond-range") return "条件の位置が許される範囲の外です。校正をやり直してください";
     if (code == "record-rederived") return "記録を作る途中で問題が起きたため、継ぎ目のずれの測定を外して記録を作り直しました";
     if (code == "redrawn") return "描く途中で問題が起きたため、写真からの推定を使わずに条件の位置で描き直しました";

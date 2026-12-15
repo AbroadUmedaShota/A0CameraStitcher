@@ -277,8 +277,8 @@ internal static partial class WpdCaptureStageContracts
     }
 
     // A retake that the guards do not allow sends nothing and puts nothing away, also when it is made directly, without the command's check
-    // (a press that came between the check and its execution): while the Agent makes the composite again, and while the Agent holds a version
-    // that the screen has not taken.
+    // (a press that came between the check and its execution): while the Agent makes the composite again, while the Agent holds a version
+    // that the screen has not taken, and while a step of the hand adjustment is being sent.
     private static async Task ResultLiveHoldAGuardedRetakeSendsNothingAsync()
     {
         var client = new DismissFake();
@@ -310,6 +310,39 @@ internal static partial class WpdCaptureStageContracts
         {
             stage.Close();
             root.Delete(recursive: true);
+        }
+
+        // A step of the hand adjustment is being sent: its answer has not come yet.
+        var stepping = new DismissFake();
+        var (steppingStage, steppingRoot, _, steppingFirst) = AdjustStage(stepping);
+        try
+        {
+            await steppingStage.ApplyStateAsync(steppingFirst);
+            stepping.Answer = AdjustAnswerFor(steppingFirst.Capture.Result!, serial: 5);
+            await OnePollAsync(stepping, steppingStage, steppingFirst);
+            Check.True(steppingStage.RetakeCommand.CanExecute(null), "The retake can be pressed before a step is sent.");
+
+            var hold = new TaskCompletionSource();
+            stepping.HoldPress = hold;
+            steppingStage.AdjustStepCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal(1, stepping.AdjustPresses.Count);
+            Check.False(steppingStage.RetakeCommand.CanExecute(null), "The retake cannot be pressed while a step is being sent.");
+            await AdjustPressDirectlyAsync(steppingStage, "RetakeAsync");
+            Check.True(steppingStage.IsResultPanelVisible, "A retake made directly puts nothing away while a step is being sent.");
+            Check.Equal(0, stepping.Dismiss.Presses.Count);
+
+            // The answer to the step sends nothing of the put-away either: the retake that was held is not kept for later.
+            hold.SetResult();
+            stepping.HoldPress = null;
+            await OneSettleAsync();
+            Check.True(steppingStage.IsResultPanelVisible, "The result is still on the screen after the step was answered.");
+            Check.Equal(0, stepping.Dismiss.Presses.Count);
+        }
+        finally
+        {
+            steppingStage.Close();
+            steppingRoot.Delete(recursive: true);
         }
 
         Console.WriteLine("  wpd-result-live-hold a retake that the guards do not allow sends nothing");

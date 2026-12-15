@@ -83,7 +83,7 @@ std::string base_profile;
 
 void Written(const Outcome& o,const Settings& s,const char* name){
     std::cout<<name<<": "<<Describe(o)<<'\n';
-    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos);
+    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos);
     CHECK(o.text.find("\"translation\"")==std::string::npos && o.text.find("\"geometryBasis\":\"fixed-composite-registration\"")!=std::string::npos);
     CHECK(o.saved.width==s.loaded.condition.raster.width_pixels && o.saved.height==s.loaded.condition.raster.height_pixels);
     const auto& f=*o.saved.fixed_composite_registration;
@@ -91,7 +91,7 @@ void Written(const Outcome& o,const Settings& s,const char* name){
     CHECK(f.registration.gate.state!=registration_gate::GateState::not_run);   // 900 s is time for every stage
     CHECK(o.result.registration_milliseconds.has_value() && o.result.fixed_composite_registration.has_value());
     // What the writer kept is what the reader reads.
-    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration,RegistrationReportFormat::v11)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11));
+    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration,RegistrationReportFormat::v12)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12));
 }
 
 // `flat` is a capture of flat frames (G4), whose report v11 can be told as a v8 one.
@@ -124,7 +124,7 @@ void Tamper(const Outcome& o,const Outcome& flat){
         if(written && written->registration.seam_line_lambda)
             remove_once(v8,",\"surfaceRule\":{\"rule\":\"level-through-seam-line\",\"lambda\":"+FormatRecordNumber(*written->registration.seam_line_lambda)+"}",
                 "the v11 file has its surface rule once",__LINE__);
-        const std::string v11_schema="a0.uncalibrated-still-review.v11";
+        const std::string v11_schema="a0.uncalibrated-still-review.v12";
         const auto schema=v8.find(v11_schema);
         Check(schema!=std::string::npos,"the v11 file names its schema",__LINE__);
         if(schema!=std::string::npos)v8.replace(schema,v11_schema.size(),"a0.uncalibrated-still-review.v8");
@@ -157,10 +157,10 @@ void Tamper(const Outcome& o,const Outcome& flat){
     };
 #define REJECTED(a,b) rejected(a,b,__LINE__)
     const auto& f=*o.saved.fixed_composite_registration;
-    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v7");
-    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
-    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v9");
-    REJECTED("a0.uncalibrated-still-review.v11","a0.uncalibrated-still-review.v10");  // v10 has no photoCorrection members
+    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v7");
+    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
+    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v9");
+    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v10");  // v10 has no photoCorrection members
     REJECTED("\"productQualityAccepted\":false","\"productQualityAccepted\":true");
     REJECTED("\"geometryBasis\":\"fixed-composite-registration\"","\"geometryBasis\":\"fixed-composite-lens\"");
     REJECTED("\"fixedCompositeRegistration\":{","\"fixedCompositeRegistration\":{\"extra\":0,");
@@ -176,23 +176,23 @@ void Tamper(const Outcome& o,const Outcome& flat){
 #undef REJECTED
 }
 
-// The capture writes a v11 report (v10's surface rule of the G1 and G2 mappings, and the photo correction), and the loader opens it. The lambda it wrote is the one of the
+// The capture writes a v12 report (v10's surface rule of the G1 and G2 mappings, and the photo correction), and the loader opens it. The lambda it wrote is the one of the
 // profile's camera A and the condition's raster and seam column, bit for bit; the G1 or G2 plane is the estimated one turned about the seam line.
 void ReadsWritten(const Outcome& o,const Settings& s){
-    std::cout<<"the capture writes v11\n";
+    std::cout<<"the capture writes v12\n";
     const auto folder=root/"v11-written";fs::create_directories(folder);
     fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     const auto report=folder/"uncalibrated-review.json";
     const auto& f=*o.saved.fixed_composite_registration;
     const double lambda=content_registration::SeamLineLambda(content_registration::PoseModel(s.loaded.profile.parameters.camera_a).Centre({}),
         content_registration::SurfaceOriginMm(s.loaded.condition.raster,s.loaded.condition.seam.column));
-    CHECK(o.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos);
+    CHECK(o.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos);
     // The writer's lambda bit for bit; the one read back by value (the record writes -0 as 0).
     const auto& written=o.result.fixed_composite_registration;
     CHECK(written && written->registration.seam_line_lambda && std::memcmp(&*written->registration.seam_line_lambda,&lambda,sizeof lambda)==0);
     CHECK(f.registration.seam_line_lambda && *f.registration.seam_line_lambda==lambda);
     // What the writer kept and what the loader read are the same v11 record.
-    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v11)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11));
+    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v12)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12));
     const auto level=f.registration.level.level;
     if(level==GeometryLevel::g1 || level==GeometryLevel::g2){
         const auto estimated=f.registration.surface.state==SurfaceState::estimated?f.registration.surface.plane:SurfacePlane{};
@@ -210,8 +210,8 @@ void ReadsWritten(const Outcome& o,const Settings& s){
     const auto loads=[&](const std::string& t){WriteText(report,t);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
     CHECK(loads(o.text));
     CHECK(!loads(replaced(o.text,rule,"")));
-    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v9\"")));
-    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v10\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v9\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v10\"")));
 }
 
 // The capture's v11 members (#437): a capture that was not given a position records the outcome not-given, the gate on its composite as its
@@ -247,10 +247,10 @@ void ReadsV11(const Outcome& o){
         auto older=f;
         older.registration.photo_correction.reset();older.registration.composite_fallback.reset();older.registration.warning_tolerance.reset();
         older.registration.refused_position.reset();
-        const auto v10=replaced(replaced(o.text,FixedCompositeRegistrationJson(f,RegistrationReportFormat::v11),FixedCompositeRegistrationJson(older,RegistrationReportFormat::v10)),
-            "\"a0.uncalibrated-still-review.v11\"","\"a0.uncalibrated-still-review.v10\"");
+        const auto v10=replaced(replaced(o.text,FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12),FixedCompositeRegistrationJson(older,RegistrationReportFormat::v10)),
+            "\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v10\"");
         CHECK(loads(v10));
-        CHECK(!loads(replaced(v10,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v11\"")));
+        CHECK(!loads(replaced(v10,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v12\"")));
     }
     // A member that does not fit the record, or a code that is not one.
     CHECK(!loads(replaced(o.text,"\"outcome\":\"not-given\"","\"outcome\":\"corrected\"")));
@@ -313,7 +313,7 @@ void SameAsV7(const Settings& s){
 void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Outcome& plain){
     std::cout<<"a confirmed position through the writer\n";
     const auto& base=s.loaded.condition.base_pose;
-    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v11\"")!=std::string::npos &&
+    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos &&
         plain.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"photoCorrection\":{\"outcome\":\"not-given\"")!=std::string::npos &&
         plain.text.find("\"refusedPosition\":null,\"geometryLevel\":{\"level\":\"G1\"")!=std::string::npos);
     CHECK(!plain.saved.fixed_composite_registration->registration.confirmed_position && !plain.saved.fixed_composite_registration->registration.confirmed_check);
@@ -493,7 +493,7 @@ void EntranceRefusesSlopedPosition(const Settings& s){
 //  T2: the first composite's own position gives the first composite again.
 //  T9: the remake's report is read by the strict reader; a first composite of another condition, profile, seam, raster, originals or pair is refused
 //      (std::invalid_argument) before anything is created.
-std::string RecordJson(const Outcome& o){return FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v11);}
+std::string RecordJson(const Outcome& o){return FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v12);}
 bool ReadStrictly(const Outcome& o){try{(void)ReadFixedCompositeRegistrationReport(o.text,kHash);}catch(const std::exception&){return false;}return true;}
 bool RefusedBeforeOutput(const StillReviewRequest& q){
     bool refused=false;

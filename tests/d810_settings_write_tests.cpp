@@ -2179,6 +2179,11 @@ void PlanReadChecksTheBody() {
         {"both differ", other, other, "model_match=0 firmware_match=0"},
         {"model could not be read", "", firmware, "model_match=0 firmware_match=1"},
         {"firmware could not be read", model, "", "model_match=1 firmware_match=0"},
+        // The comparison is of the whole text: the table's text with a character added or with its last character dropped is not the same body.
+        {"model has a character added", model + "0", firmware, "model_match=0 firmware_match=1"},
+        {"model lacks its last character", model.substr(0, model.size() - 1), firmware, "model_match=0 firmware_match=1"},
+        {"firmware has a character added", model, firmware + "0", "model_match=1 firmware_match=0"},
+        {"firmware lacks its last character", model, firmware.substr(0, firmware.size() - 1), "model_match=1 firmware_match=0"},
     };
     for (const auto& c : cases) {
         Bench bench;
@@ -2267,8 +2272,22 @@ void BodyAndConfirmation() {
         Bench bench;
         const auto plan = bench.Copy();
         check(bench.controller->Execute(plan.plan->id, bench.access, bench.options).reason == "plan_not_confirmed", "not confirmed");
-        check(std::string(bench.controller->Confirm(plan.plan->id + 1)) == "plan_not_pending", "unknown id");
+        const char* unknown = bench.controller->Confirm(plan.plan->id + 1);
+        check(unknown != nullptr && std::string(unknown) == "plan_not_pending", "unknown id");
         check(bench.Writes() == 0, "nothing sent");
+    }
+    {
+        // A plan that was made again replaces the first: the older number is not pending any more, the newer one confirms, nothing is sent.
+        Bench bench;
+        const auto first = bench.Copy();
+        const auto second = bench.Copy();
+        check(first.plan && second.plan && first.plan->id != second.plan->id, "replaced plan: two plans, two numbers");
+        if (first.plan && second.plan) {
+            const char* old_number = bench.controller->Confirm(first.plan->id);
+            check(old_number != nullptr && std::string(old_number) == "plan_not_pending", "replaced plan: the older number is not pending");
+            check(bench.controller->Confirm(second.plan->id) == nullptr, "replaced plan: the newer number confirms");
+        }
+        check(bench.Writes() == 0, "replaced plan: nothing sent");
     }
     {
         // A table that fails its own checks refuses everything.
@@ -4236,6 +4255,19 @@ void ScreenProductRows() {
         check(Shows(view, L"ホワイトバランス: 本体に登録した内容") && Shows(view, L"B の本体で合わせてください") && !Shows(view, L"ホワイトバランス: CAM-B の今の値"), "product screen, Preset: listed with the reason");
         check(s.Confirm() && s.bench.Writes() == 4 && s.bench.b.begins_by_code.count(0x5005) == 0, "product screen, Preset: written without the white balance");
     }
+    {
+        // A is on Automatic and B on a kind with a name: the notice is on the white balance line, once, and the value to write is Automatic.
+        ScreenBench s(kProduct);
+        PrepareProductBench(s.bench);
+        s.bench.a.props[0x5005].current = 2;
+        s.bench.b.props[0x5005].current = 4;
+        check(s.Copy() && s.screen->ConfirmationShown(), "product screen, Automatic: the confirmation is up");
+        const auto* view = s.screen->View();
+        check(view && view->lines.size() == 9 && Shows(view, L"ホワイトバランス: CAM-B の今の値 Daylight → 書く値 Automatic"), "product screen, Automatic: the white balance step names Automatic as the value to write");
+        check(count_note(view) == 1 && view && view->lines.size() > 6 && view->lines[6].find(L"ホワイトバランス:") != std::wstring::npos && view->lines[6].find(note) != std::wstring::npos,
+            "product screen, Automatic: the notice is on the white balance line, once");
+        check(s.Confirm() && s.bench.Writes() == 5 && s.bench.b.props[0x5005].current == 2, "product screen, Automatic: written, B is on Automatic");
+    }
 }
 // --- The settings panel (the screen's panel model, the drop-down picks and the draft) --------------------------------
 bool OpenPanel(ScreenBench& s) { return s.screen->RequestPanelOpen(true) && s.WaitIdle() && s.screen->PanelOpen(); }
@@ -4831,6 +4863,20 @@ void ScreenChosenRefusals() {
         check(D810CaptureBlockText(D810CaptureBlock::Mismatch).find(L"CAM-A と合っていません") != std::wstring::npos && D810CaptureBlockText(D810CaptureBlock::Mismatch, true).find(L"CAM-A と合っていません") == std::wstring::npos &&
                 D810CaptureBlockText(D810CaptureBlock::Unknown, true) == D810CaptureBlockText(D810CaptureBlock::Unknown),
             "words: only a mismatch of picked values is told differently");
+        {
+            // The stop of a mismatch names what differs when it is known, and not the exposure settings alone (white balance and metering are items too).
+            const auto unnamed = D810CaptureBlockText(D810CaptureBlock::Mismatch);
+            const auto named = D810CaptureBlockText(D810CaptureBlock::Mismatch, false, false, D810JoinItemLabels({L"ホワイトバランス", L"測光", L"ホワイトバランス"}));
+            check(unnamed.find(L"CAM-B の撮影を止める対象の設定が CAM-A と合っていません") != std::wstring::npos && unnamed.find(L"露出の設定") == std::wstring::npos,
+                "words: a mismatch with no known item names what the stop is about");
+            check(named.find(L"CAM-B のホワイトバランス・測光が CAM-A と合っていません") != std::wstring::npos && named.find(L"露出の設定") == std::wstring::npos,
+                "words: a mismatch names the items that differ, once each, joined with the middle dot");
+            check(D810JoinItemLabels({L"露出モード", L"ISO感度自動制御", L"ISO感度", L"シャッター速度", L"ホワイトバランス"}).empty() &&
+                    D810JoinItemLabels({L"ISO感度", L"シャッター速度", L"絞り", L"ホワイトバランス", L"測光"}) == L"ISO感度・シャッター速度・絞り・ホワイトバランス・測光",
+                "words: a list of items too long for one field is not said, and the five items a copy writes are");
+            check(D810CaptureBlockText(D810CaptureBlock::Mismatch, true, false, L"絞り").find(L"絞り") == std::wstring::npos,
+                "words: the stop of picked values does not name items (it says what was written)");
+        }
         check(D810CaptureBlockText(D810CaptureBlock::Unreadable).find(L"消さない・動かさない") != std::wstring::npos && D810CaptureBlockText(D810CaptureBlock::Unreadable).find(L"退避") == std::wstring::npos &&
                 D810ChosenDifferenceText("record_unreadable").find(L"消さない・動かさない") != std::wstring::npos,
             "words: an unreadable record has one instruction: do not delete or move the file");
@@ -4871,13 +4917,30 @@ void ScreenChosenWorkerFailure() {
     const auto summary = screen.PanelSummaryText();
     check(summary.find(L"書き込みのあと") != std::wstring::npos && summary.find(L"まだ何も書いていません") == std::wstring::npos, "worker failure: the panel does not say that nothing was written");
     check(summary.find(L"書き込みのあと") != std::wstring::npos && !screen.PanelCamerasWereFine(), "worker failure: and the cameras are not taken to have answered");
-    check(Shows(screen.View(), L"選んでいた変更 1 件の下書きは捨てました"), "worker failure: the picks dropped are counted");
+    check(!Shows(screen.View(), L"下書きは捨てました"), "worker failure: a run of picked values does not say that the picks were dropped (they were sent)");
     // A read that fails does not make the panel old: nothing was sent.
     check(screen.RequestPanelReread(true) && s.WaitIdle() && !screen.PanelStale(), "worker failure: a reread makes the panel current again");
     check(screen.PanelPick(D810Camera::B, Item::Iso, 400), "worker failure: a pick");
     throwing->store(true);
     check(screen.RequestChosen(true) && s.WaitIdle() && screen.PanelOpen() && !screen.PanelStale() && screen.PanelDirty() == 1, "worker failure: a read that fails leaves the panel and its pick");
     throwing->store(false);
+}
+// The same failure in a copy: the picks that were on the panel are dropped by it, and the sentence that counts them stays.
+void ScreenCopyWorkerFailure() {
+    using Item = D810ChoiceItem;
+    ScreenBench s(kChosenTable);
+    auto throwing = std::make_shared<std::atomic<bool>>(false);
+    D810SettingsWriteScreen::Options options;
+    options.log = [&s](const std::string& line) { s.log.push_back(line); };
+    options.now = [] { return std::string("2000-01-01T00:00:00Z"); };
+    s.screen = std::make_unique<D810SettingsWriteScreen>(*s.bench.controller, [&s, throwing] { return std::make_unique<ThrowingAccess>(s.bench.access, throwing); }, options);
+    auto& screen = *s.screen;
+    check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 200) && s.Copy() && screen.ConfirmationShown(), "copy worker failure: a copy confirmation is up with a pick on the panel");
+    throwing->store(true);
+    check(screen.ConfirmShownPlan(true) && s.WaitIdle(), "copy worker failure: confirmed, the worker ends with an exception");
+    throwing->store(false);
+    check(Shows(screen.View(), L"書いたかもしれないので、「設定を読み直す」で確かめてください") && Shows(screen.View(), L"選んでいた変更 1 件の下書きは捨てました"),
+        "copy worker failure: it says that it may have written and counts the picks that were dropped");
 }
 void RereadRuleIsTold() {
     using Item = D810WriteItem;
@@ -4904,14 +4967,46 @@ void RereadRuleIsTold() {
 void ScreenRereadUsesTheRuleOfTheCheck() {
     using Item = D810ChoiceItem;
     // The record changes outside the application after the screen last looked at it: the reread is told by the rule that was used.
+    {
+        ScreenBench s(kChosenTable, true);
+        auto& screen = *s.screen;
+        s.bench.b.apply_as[0x500f] = 400;
+        check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && s.Confirm(), "check rule: a chosen run that did not take");
+        check(screen.Status().chosen_history, "check rule: the screen has seen a chosen history");
+        check(s.bench.file.Append("this is not a line of the record"), "check rule: the record is damaged behind the screen's back");
+        check(screen.RequestPanelReread(true) && s.WaitIdle(), "check rule: reread");
+        check(Shows(screen.View(), L"CAM-A と CAM-B で違う項目があります") && !Shows(screen.View(), L"書いた値と違う項目") && Shows(screen.View(), kD810RecordDamagedAdvice), "check rule: told by the rule the check used");
+    }
+    {
+        // The same, and the cameras are then the same on the items of the block: the sentence of the release is the one of the rule the check used
+        // (the cameras compared), not the one of the written values that the screen last knew.
+        ScreenBench s(kChosenTable, true);
+        auto& screen = *s.screen;
+        s.bench.b.apply_as[0x500f] = 400;
+        check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && s.Confirm(), "check rule, released: a chosen run that did not take");
+        check(screen.Status().chosen_history, "check rule, released: the screen has seen a chosen history");
+        check(s.bench.file.Append("this is not a line of the record"), "check rule, released: the record is damaged behind the screen's back");
+        for (const auto code : {0x500f, 0x500d, 0x5007}) s.bench.b.props[code].current = s.bench.a.props[code].current;
+        check(screen.RequestPanelReread(true) && s.WaitIdle(), "check rule, released: reread");
+        check(Shows(screen.View(), L"読み直しました: 止めの対象の項目は CAM-A と CAM-B で同じです。") && !Shows(screen.View(), L"書いた値は、各台でそのまま読めました") && screen.Status().capture_allowed,
+            "check rule, released: told by the rule the check used");
+    }
+}
+// A change is picked and then a block that holds writes comes into the record (an operation that never ended): the button is not offered, and its
+// reason is the sentence of the block, not the guide that says what pressing it does.
+void ScreenChosenOfferUnderABlock() {
+    using Item = D810ChoiceItem;
     ScreenBench s(kChosenTable, true);
     auto& screen = *s.screen;
-    s.bench.b.apply_as[0x500f] = 400;
-    check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 200) && screen.RequestChosen(true) && s.WaitIdle() && s.Confirm(), "check rule: a chosen run that did not take");
-    check(screen.Status().chosen_history, "check rule: the screen has seen a chosen history");
-    check(s.bench.file.Append("this is not a line of the record"), "check rule: the record is damaged behind the screen's back");
-    check(screen.RequestPanelReread(true) && s.WaitIdle(), "check rule: reread");
-    check(Shows(screen.View(), L"CAM-A と CAM-B で違う項目があります") && !Shows(screen.View(), L"書いた値と違う項目") && Shows(screen.View(), kD810RecordDamagedAdvice), "check rule: told by the rule the check used");
+    check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 200) && screen.PanelDirty() == 1 && screen.ChosenOffered(true), "block offer: a change is picked and offered");
+    const std::string op = "a0sw1 op=00000000000000aa ";
+    WriteFile(s.bench.file.Path(), op + "ev=plan t=x source=copy steps=1\n" + op + "ev=step i=0 alias=CAM-B item=iso code=0x500f before=0x0064 value=0x0040\n");
+    screen.Refresh();
+    check(screen.Status().block == D810CaptureBlock::Unconfirmed && !screen.Status().capture_allowed, "block offer: the record holds an operation that never ended");
+    check(!screen.ChosenOffered(true) && screen.PanelDirty() == 1, "block offer: not offered, and the change is still picked");
+    const auto text = screen.ChosenOfferText(true);
+    check(!text.empty() && text == screen.CaptureRefusalText() && text.find(L"件を書き込む…」を押すと") == std::wstring::npos, "block offer: the reason is the block's sentence, not the guide to pressing");
+    check(!screen.RequestChosen(true) && s.bench.Writes() == 0, "block offer: pressing it sends nothing");
 }
 void ScreenPanelFollowAndCount() {
     using Item = D810ChoiceItem;
@@ -4933,7 +5028,7 @@ void ScreenPanelFollowAndCount() {
         auto& screen = *s.screen;
         check(OpenPanel(s) && screen.PanelPick(D810Camera::B, Item::Iso, 100) && screen.PanelEntryCount() == 1 && screen.PanelDirty() == 0, "count: an entry that changes nothing");
         check(screen.PanelPick(D810Camera::B, Item::Iso, 200) && screen.PanelPick(D810Camera::A, Item::Iso, 64) && screen.PanelEntryCount() == 2 && screen.PanelDirty() == 1, "count: two entries, one change");
-check(screen.PanelSummaryText().find(L"変更予定 1 件（") != std::wstring::npos, "count: the line under the panel counts the change, not the picks");
+        check(screen.PanelSummaryText().find(L"変更予定 1 件（") != std::wstring::npos, "count: the line under the panel counts the change, not the picks");
         check(screen.ChosenOffered(true), "count: offered with one change");
         check(screen.PanelCancelAll() == 1 && screen.PanelEntryCount() == 0, "count: cancel counts the changes");
     }
@@ -5061,8 +5156,10 @@ void ScreenBlockAndReread() {
     s.bench.b.apply_as[0x5007] = 1100;
     check(s.Copy() && s.Confirm(), "screen: run");
     check(Shows(s.screen->View(), L"不一致") && !s.screen->AdmitCapture() && s.screen->CaptureRefusalText().find(L"不一致") != std::wstring::npos, "screen: mismatch holds capture");
+    check(s.screen->CaptureRefusalText().find(L"CAM-B の絞りが CAM-A と合っていません") != std::wstring::npos, "screen: the stop names the item whose read-back did not match");
     check(s.screen->CopyOffered(true) && s.screen->RereadOffered(true), "screen: after a mismatch a new copy or a reread may be made");
     check(s.Reread() && Shows(s.screen->View(), L"違う項目") && Shows(s.screen->View(), L"絞り") && !s.screen->AdmitCapture(), "screen: reread finds the difference, still held");
+    check(s.screen->CaptureRefusalText().find(L"CAM-B の絞りが CAM-A と合っていません") != std::wstring::npos, "screen: the stop names the item that the reread found different");
     check(s.bench.Writes() == 3, "screen: reread writes nothing");
     s.bench.b.props[0x5007].current = 800;
     check(s.Reread() && Shows(s.screen->View(), L"同じです") && s.screen->AdmitCapture(), "screen: equal on both: released");
@@ -6064,8 +6161,10 @@ int main() {
     run("ScreenChosenWhiteBalanceNote", ScreenChosenWhiteBalanceNote);
     run("ScreenChosenRefusals", ScreenChosenRefusals);
     run("ScreenChosenWorkerFailure", ScreenChosenWorkerFailure);
+    run("ScreenCopyWorkerFailure", ScreenCopyWorkerFailure);
     run("RereadRuleIsTold", RereadRuleIsTold);
     run("ScreenRereadUsesTheRuleOfTheCheck", ScreenRereadUsesTheRuleOfTheCheck);
+    run("ScreenChosenOfferUnderABlock", ScreenChosenOfferUnderABlock);
     run("ScreenPanelFollowAndCount", ScreenPanelFollowAndCount);
     run("ScreenPanelCamerasFlag", ScreenPanelCamerasFlag);
     run("ScreenChosenDeadline", ScreenChosenDeadline);

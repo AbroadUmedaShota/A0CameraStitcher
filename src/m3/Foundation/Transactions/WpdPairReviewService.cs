@@ -8,6 +8,8 @@ internal sealed class WpdPairReviewService
 {
     private readonly FileOperatorReviewStore _store;
     private readonly WpdPairReviewFiles _files;
+    // The folders of the app's own records and settings: an export is refused there, like in the Camera Agent's evidence (#456).
+    private readonly string[] _ownFolders;
 
     internal static WpdPairReviewService ForKnownFolder() =>
         new(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
@@ -16,7 +18,9 @@ internal sealed class WpdPairReviewService
     {
         var app = WpdPairReviewFiles.Under(WpdPairReviewFiles.FixedLocalPath(localApplicationData), "A0CameraStitcher");
         _files = new(WpdPairReviewFiles.Under(app, "operator-wpd"));
-        _store = FileOperatorReviewStore.ForWpdPairReviews(WpdPairReviewFiles.Under(app, "operator-wpd-review"));
+        var records = WpdPairReviewFiles.Under(app, "operator-wpd-review");
+        _store = FileOperatorReviewStore.ForWpdPairReviews(records);
+        _ownFolders = [records, WpdPairReviewFiles.Under(app, WpdExportPreferencesStore.FolderName)];
     }
 
     internal async Task<WpdPairReview> OpenAsync(WpdV3CaptureResult result, CancellationToken token = default)
@@ -92,8 +96,8 @@ internal sealed class WpdPairReviewService
         using var images = await _files.VerifyAsync(displayed.TransactionId, revision, metadata, token).ConfigureAwait(false);
 
         var path = WpdPairReviewFiles.FixedLocalPath(destination);
-        if (_files.IsEvidencePath(path))
-            throw new InvalidDataException("An export cannot be written into the Camera Agent's evidence.");
+        if (RefusesExportInto(path))
+            throw new InvalidDataException("An export cannot be written into the Camera Agent's evidence or the app's own records and settings.");
         if (!Path.GetExtension(path).Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
             !Path.GetExtension(path).Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Choose a JPEG export file.");
@@ -114,6 +118,10 @@ internal sealed class WpdPairReviewService
         }
     }
 
+    // The Camera Agent's evidence, the app's records and the app's settings, each with everything below it.
+    private bool RefusesExportInto(string path) =>
+        _files.IsEvidencePath(path) || _ownFolders.Any(folder => WpdPairReviewFiles.IsSameOrBelow(path, folder));
+
     // Checks the folder alone, for the moment it is chosen and again just before a write. Null means no problem was found.
     internal WpdExportFailure? FolderProblem(string folder)
     {
@@ -130,12 +138,16 @@ internal sealed class WpdPairReviewService
         {
             return WpdExportFailure.Other;
         }
-        if (_files.IsEvidencePath(path)) return WpdExportFailure.Other;
+        if (RefusesExportInto(path)) return WpdExportFailure.Other;
         if (!Directory.Exists(path)) return WpdExportFailure.FolderMissing;
         try
         {
             // The same rule as the export itself: no reparse point anywhere on the way to the folder.
             WpdPairReviewFiles.CheckDirectoryChain(path);
+        }
+        catch (ReparsePointPathException)
+        {
+            return WpdExportFailure.ReparsePoint;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -193,7 +205,7 @@ internal sealed class WpdPairReviewService
     }
 }
 
-internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, Other }
+internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, ReparsePoint, Other }
 
 // A failed export to a chosen folder. Failure says which kind; InnerException is the original error when there is one.
 internal sealed class WpdExportException(WpdExportFailure failure, string message, Exception? innerException = null)

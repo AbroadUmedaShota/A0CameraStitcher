@@ -37,6 +37,9 @@ struct WpdAgentStage2Boundaries {
     // A camera-free test only: called by each check of a hand step inside the gate, before the check runs (it may hold the check there). The
     // product leaves it empty.
     std::function<void()> check_hold;
+    // A camera-free test only: finds the overlap rows of a plan in place of LiveCompositeOverlapOf, so that a test can make the search fail or
+    // count it. The product leaves it empty.
+    std::function<std::shared_ptr<const LiveCompositeOverlapRows>(const FixedPreviewPlan&)> overlap_of;
     // The entrance of the estimate of the live C. Only the Agent's main gives the real one; this header never names it. Empty: nothing is ever
     // estimated and the Agent has no button "自動調整" (its sentences do not name it), as the stage 2 build.
     LiveEstimatorEntrance live_estimate;
@@ -180,6 +183,14 @@ public:
     [[nodiscard]] std::optional<AgentShownGeometry> ShownCompositeGeometry(){
         if(!lane_ || !base_.LiveRunning())return std::nullopt;
         return lane_->ShownGeometry();
+    }
+
+    // The overlap of the picture of C that is shown now (its number, the serial of P, its size, its seam column and the columns that both
+    // cameras cover on each row), while Live runs (#454). The rows were found when the picture's plan was drawn; this copies them and measures
+    // nothing. Empty: nothing is shown, or the picture shown has no overlap.
+    [[nodiscard]] std::optional<AgentShownOverlap> ShownCompositeOverlap(){
+        if(!lane_ || !base_.LiveRunning())return std::nullopt;
+        return lane_->ShownOverlap();
     }
 
     void Tick(){
@@ -357,6 +368,17 @@ public:
         if(!runtime_)return std::nullopt;
         return runtime_->Status().placement;
     }
+    // A result of a pair capture was put away (#453): the mark of the position machine that says so (LivePlacementMachine::MarkResultClosed), on
+    // the machine of the runtime, or on the machine that the next session starts from when no runtime is left. Only a mark: nothing is asked
+    // for, no position moves and nothing is sent. ClearPlacementResultClosed takes it off.
+    void MarkPlacementResultClosed(){
+        if(runtime_)runtime_->MarkResultClosed();
+        else if(placement_carry_)placement_carry_->MarkResultClosed();
+    }
+    void ClearPlacementResultClosed(){
+        if(runtime_)runtime_->ClearResultClosed();
+        else if(placement_carry_)placement_carry_->ClearResultClosed();
+    }
     // The stage 1 session's own answer for a frame (what Frame passes on).
     [[nodiscard]] WpdAgentAnswer<WpdAgentFramePayload> StageOneFrame(const std::string& alias){return base_.Frame(alias);}
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
@@ -487,6 +509,7 @@ private:
         if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;
         lane.frame_times=[this]{return ReadFrameTimes();};
         lane.worker_run=boundaries_.live_worker_run;
+        lane.overlap_of=boundaries_.overlap_of;
         lane_=std::make_unique<AgentCompositeLane>(std::move(lane));
         lane_->Start();
     }
@@ -625,6 +648,18 @@ private:
             if(!note.empty()){
                 if(IsWpdAgentV2NonEmptyText(note))composite.rows.push_back({"placementNote",note});
                 else LaneLog("C agent_placement_note_withheld=1 quality_accepted=0");
+            }
+            // What one live pixel is in the JPEG's pixels, said where a hand step is counted (the development preview says it in the state row
+            // of a position set by hand): the first sentence of its text only, as the window that draws the hand buttons has the button the
+            // second sentence names and the operator app has not. Only while a picture of C is shown and its plan gives the value.
+            if(out && live_status.placement.source==LivePlacementSource::manual){
+                if(const auto plan=lane_->DrawnPlan(); plan && plan->live){
+                    const auto scale=LiveHandScaleFirstText(LivePixelInOutputPxOf(plan->grid.pitch_mm,static_cast<double>(plan->live->raster.dpi)));
+                    if(!scale.empty()){
+                        if(IsWpdAgentV2NonEmptyText(scale))composite.rows.push_back({"livePixelScale",scale});
+                        else LaneLog("C agent_live_pixel_scale_withheld=1 quality_accepted=0");
+                    }
+                }
             }
         }
         if(out)composite.rows.push_back({"seamVideo",AgentSeamVideoRowText()});

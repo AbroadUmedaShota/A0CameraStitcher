@@ -515,6 +515,18 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     CHECK(by_hand.source == LivePlacementSource::manual && by_hand.hand_entered && !SameMappingBits(by_hand.mapping, automatic.mapping));
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
     CHECK(Row(State(agent), "placementNote") == nullptr);   // a settled hand position says nothing more than the position row
+    {
+        // A position set by hand has the row that says what one live pixel is in the JPEG's pixels: the first sentence of the development
+        // preview's text only (the second names a button that the operator app has not), after the position row and before the seam rows.
+        const auto scale_state = State(agent);
+        const auto scale = RowText(scale_state, "livePixelScale");
+        CHECK(scale.starts_with("ライブの 1 画素は撮影の約 ") && scale.ends_with(" 画素に当たります。") && scale.find("拡大確認") == std::string::npos);
+        CHECK(!scale.empty() && scale.find('\n') == std::string::npos && scale.size() <= 512U);
+        std::vector<std::string> kinds;
+        for (const auto& row : scale_state.composite.rows) kinds.push_back(row.kind);
+        // The viewMap row, last, is the one that says where S came from (nominal here: no S is given to this Agent); the five before it are the sample's.
+        CHECK(kinds == std::vector<std::string>({"unconfirmed", "position", "livePixelScale", "seamVideo", "seamStill", "viewMap"}));
+    }
     CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }));
     {
         auto view = agent.session.FreezeStillView(2);
@@ -544,6 +556,7 @@ void ReturnToAutomaticFromThePipe(const fs::path& folder) {
     const auto state = State(agent);
     CHECK(state.placement.source == WpdAgentV2PlacementSource::FixedCondition && state.placement.serial == 3);
     CHECK(RowText(state, "position") == "位置: 校正の時のまま");
+    CHECK(Row(state, "livePixelScale") == nullptr);   // the condition's position is not counted in hand steps: no row
     const auto picture = CompositeFrame(agent);
     CHECK(picture && picture->placement_serial == 3 && ShaOfFakeJpeg(picture->jpeg) == ReferenceSha(folder, m2::MountOrientation::normal, nullptr));
     // The band says where P went, in the development preview's words (the row is the state sentence of the event, and no other sentence).
@@ -966,7 +979,7 @@ void EstimateReplacesAHandPosition(const fs::path& live_folder) {
     CHECK(EstimateSettledAt(agent, LivePlacementSource::manual, 3));
     auto view = agent.session.PlacementView();
     CHECK(view && view->hand_entered && !SameMappingBits(view->mapping, ScriptedMapping(base, 1)));
-    CHECK(RowText(State(agent), "placementNote").find("「自動調整」を押してください（手で直した位置は置き換わります）") != std::string::npos);
+    CHECK(RowText(State(agent), "placementNote").find("［自動調整］を押してください（手で直した位置は置き換わります）") != std::string::npos);
     CHECK(agent.session.AskEstimate(3));
     CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 4));
     view = agent.session.PlacementView();
@@ -1130,7 +1143,8 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     runtime.reset();
     press = AgentHandEstimatePress(lane, serial, serial, nullptr);
     CHECK(press && press->kind == LiveEstimatePressResult::no_session);
-    // The changes of P that the lane is told of: an estimate's (not the way back of a press, not an older serial), never a hand step's or a shot's.
+    // The changes of P that the lane is told of: an estimate's or the correction from the photographs of a capture (not the way back of a press,
+    // not an older serial), never a hand step's.
     LiveHandLane marks{LiveHandHost{}};
     LivePlacementView placed;
     placed.source = LivePlacementSource::auto_button;
@@ -1149,11 +1163,16 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     shot.serial = 9;
     shot.source = LivePlacementSource::after_capture;
     AgentHandNotePlacement(marks, shot);
+    CHECK(marks.last_non_hand_serial == 9);
+    auto shot_returned = shot;
+    shot_returned.serial = 11;
+    shot_returned.hand_returned = true;
+    AgentHandNotePlacement(marks, shot_returned);
     auto older = placed;
     older.serial = 4;
     older.source = LivePlacementSource::auto_start;
     AgentHandNotePlacement(marks, older);
-    CHECK(marks.last_non_hand_serial == 5);
+    CHECK(marks.last_non_hand_serial == 9);
     auto start = placed;
     start.serial = 10;
     start.source = LivePlacementSource::auto_start;
@@ -1525,6 +1544,129 @@ void OneCameraStops(const fs::path& folder) {
     StopAndWait(agent);
 }
 
+// The rows of the band that the screen paints over the joined picture (#454) are found once for each plan that a picture is drawn with, and
+// kept with the picture: the picture and its band belong to one plan; the same plan is not searched again for the next picture; a hand step
+// (another plan) gives another band; and what the pipe reads back is what was kept.
+bool SameOverlapRows(const LiveCompositeOverlapRows& a, const LiveCompositeOverlapRows& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t y = 0; y < a.size(); ++y) {
+        if (a[y].first != b[y].first || a[y].end != b[y].end) return false;
+    }
+    return true;
+}
+void OverlapOfThePicture(const fs::path& folder) {
+    std::atomic<unsigned> calls{0};
+    auto boundaries = Boundaries(folder);
+    boundaries.overlap_of = [&calls](const FixedPreviewPlan& plan) {
+        ++calls;
+        return LiveCompositeOverlapOf(plan);
+    };
+    ClearLog();
+    Agent agent(std::move(boundaries));
+    CHECK(StartAndDraw(agent).has_value());
+    CHECK(SettledNow(agent).has_value());
+
+    // The picture, its plan and its band: the band is the one of that plan, one entry for each row, the seam inside every run.
+    const auto first = agent.session.LastPicture();
+    Expect(first && first->plan && first->overlap, "the picture of P has a band");
+    if (!first || !first->plan || !first->overlap) return;
+    const auto direct = LiveCompositeOverlapOf(*first->plan);
+    Expect(direct && SameOverlapRows(*first->overlap, *direct), "the band of the picture is the search of the plan it was drawn with");
+    Expect(first->overlap->size() == first->height && first->height == first->plan->output_height && first->width == first->plan->output_width,
+        "one entry for each row of the picture");
+    bool inside = true;
+    for (const auto& row : *first->overlap) inside = inside && row.first <= first->seam_column && first->seam_column < row.end && row.end <= first->width;
+    Expect(inside, "the seam column is inside the run of every row");
+
+    // What the pipe reads back is what was kept: the same rows (the same object), and the numbers of the picture.
+    const auto shown = agent.session.ShownCompositeOverlap();
+    Expect(shown && shown->rows && shown->width == first->width && shown->height == first->height && shown->seam_column == first->seam_column &&
+        SameOverlapRows(*shown->rows, *first->overlap), "the band that is read is the band that was kept");
+
+    // The same plan is searched once, however many pictures are drawn with it.
+    const auto searched = calls.load();
+    const auto frame_before = CompositeFrame(agent);
+    Expect(frame_before.has_value(), "a picture is out");
+    Expect(PumpUntil(agent, [&] {
+        const auto now = CompositeFrame(agent);
+        return now && frame_before && now->frame_number >= frame_before->frame_number + 3U;
+    }, 20000), "more pictures are drawn with the same P");
+    const auto again = agent.session.LastPicture();
+    Expect(again && again->plan == first->plan && again->overlap == first->overlap, "a picture of the same plan keeps the same band");
+    Expect(calls.load() == searched, "the band of a plan that was searched is not searched again");
+
+    // A hand step is another plan, so another search: the picture of the new P carries the search of its own plan, not the rows that were kept
+    // for the plan before. (One step of this condition is a fraction of a column of the picture, so the rows themselves need not differ; that
+    // they move with B's tables is checked on the function, in preview_live_composite_point_contracts.)
+    const auto serial = State(agent).placement.serial;
+    Expect(Step(agent, WpdAgentV2Direction::Right, serial, WpdAgentV2StepSize::Coarse) == "PressAccepted", "a hand step is accepted");
+    Expect(SettledNow(agent).has_value(), "the step settles");
+    const auto after = agent.session.LastPicture();
+    Expect(after && after->plan && after->overlap && after->plan != first->plan, "the picture of the new P has another plan and a band");
+    if (after && after->plan && after->overlap) {
+        const auto direct_after = LiveCompositeOverlapOf(*after->plan);
+        Expect(direct_after && SameOverlapRows(*after->overlap, *direct_after), "the band of the new picture is the search of its own plan");
+        Expect(after->overlap != first->overlap, "the band of the new plan is its own, not the one kept for the plan before");
+        Expect(calls.load() > searched, "the plan of the step was searched");
+    }
+
+    // A band that was found is not a failure: the line of a failed band is not in the log.
+    for (const auto& line : LogCopy()) {
+        Expect(line.find("agent_composite_overlap") == std::string::npos, "the log holds no line of a failed band when it was found: " + line);
+    }
+    StopAndWait(agent);
+}
+
+// The search for the band fails (it finds nothing for one plan and throws for the next): the pictures go on being drawn and served, the band is
+// none for those pictures, the Agent says so once for each plan in one fixed line without a number or a text of the failure, and nothing but the
+// band is lost.
+void OverlapFailureKeepsTheVideo(const fs::path& folder) {
+    std::atomic<unsigned> calls{0};
+    auto boundaries = Boundaries(folder);
+    boundaries.overlap_of = [&calls](const FixedPreviewPlan&) -> std::shared_ptr<const LiveCompositeOverlapRows> {
+        if (++calls % 2U == 0U) throw std::runtime_error("C:/needle-path/needle-text 4242.5");
+        return nullptr;
+    };
+    ClearLog();
+    Agent agent(std::move(boundaries));
+    const auto picture = StartAndDraw(agent);
+    Expect(picture.has_value(), "pictures are drawn when the search finds nothing");
+    CHECK(SettledNow(agent).has_value());
+    const auto numbered = [&](const std::string& where) {
+        const auto before = CompositeFrame(agent);
+        Expect(before.has_value(), where + ": a picture is served");
+        Expect(PumpUntil(agent, [&] {
+            const auto now = CompositeFrame(agent);
+            return now && before && now->frame_number >= before->frame_number + 3U;
+        }, 20000), where + ": the pictures go on");
+        const auto state = State(agent);
+        Expect(state.composite.status == WpdAgentV2CompositeStatus::Drawn, where + ": the band says the picture is drawn");
+        const auto last = agent.session.LastPicture();
+        Expect(last && last->plan && !last->jpeg.empty() && last->overlap == nullptr, where + ": the picture has its JPEG, its plan and no band");
+        Expect(!agent.session.ShownCompositeOverlap().has_value(), where + ": no band is read for a picture without one");
+    };
+    numbered("the search finds nothing");
+    const auto searched_first = calls.load();
+    Expect(searched_first >= 1U, "the search was called");
+    const auto serial = State(agent).placement.serial;
+    Expect(Step(agent, WpdAgentV2Direction::Right, serial, WpdAgentV2StepSize::Coarse) == "PressAccepted", "a hand step is accepted");
+    Expect(SettledNow(agent).has_value(), "the step settles without a band");
+    numbered("the search throws");
+    Expect(calls.load() > searched_first, "the plan of the step was searched");
+
+    // Once for each plan: one line for each search, the same words every time, and nothing of the failure in it.
+    std::size_t lines = 0;
+    for (const auto& line : LogCopy()) {
+        if (line.find("agent_composite_overlap_not_built") == std::string::npos) continue;
+        ++lines;
+        Expect(std::none_of(line.begin(), line.end(), [](char c) { return c >= '0' && c <= '9'; }), "the line of a failed band holds no number: " + line);
+        Expect(line.find("needle") == std::string::npos && line.find('/') == std::string::npos, "the line of a failed band holds no text of the failure: " + line);
+    }
+    Expect(lines == calls.load(), "one line for each plan that was searched: " + std::to_string(lines) + " lines, " + std::to_string(calls.load()) + " searches");
+    for (const auto& line : LogCopy()) Expect(line.find("needle") == std::string::npos, "no line holds the text of the failure: " + line);
+    StopAndWait(agent);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The sources.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1679,8 +1821,14 @@ void Sources(const fs::path& root) {
     CHECK(Count(agent_main, "WpdCameraAgentV3Dispatcher<ProductSession>") == 1);
     CHECK(Count(agent_main, "WpdCameraAgentV2Dispatcher<") == 0 && Count(agent_main, "WpdCameraAgentDispatcher<") == 0);
     CHECK(Count(agent_main, "boundaries.settings_folder = AgentSettingsFolder();") == 1);
-    CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 1);
-    for (const char* word : {"check_hold", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
+    // The encoder is named twice and nowhere else: for the lane of C, and for the crops of the result preview (#446), each on its own thread.
+    CHECK(Count(agent_main, "AgentCompositeJpegOnLaneThread(") == 2);
+    CHECK(Count(agent_main, "boundaries.encoder = [](const LiveFramePixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
+    CHECK(Count(agent_main,
+              "boundaries.result_preview_encoder = [](const WpdAgentPreviewCropPixels& frame) { return AgentCompositeJpegOnLaneThread(frame); };") == 1);
+    // The encoder of the crops is given once: no later line of the main puts another one in its place.
+    CHECK(Count(agent_main, "result_preview_encoder =") == 1);
+    for (const char* word : {"check_hold", "overlap_of", "view_maps", "composite_period", ".hash", "live_hand_lane"}) {
         Expect(agent_main.find(word) == std::string::npos, std::string("the Agent's main does not name ") + word);
     }
     // The stage 2 tests are built in the Agent's own build folder too: none of them includes a part of the development window.
@@ -1793,6 +1941,10 @@ int main(int argc, char* argv[]) {
         FramesInStageTwo(normal);
         step("one camera stops");
         OneCameraStops(normal);
+        step("the band of the joined picture");
+        OverlapOfThePicture(normal);
+        step("a band that cannot be found keeps the video");
+        OverlapFailureKeepsTheVideo(normal);
         step("position words from the profile");
         PositionWordsFromTheProfile(normal);
         step("the folder must be absolute");

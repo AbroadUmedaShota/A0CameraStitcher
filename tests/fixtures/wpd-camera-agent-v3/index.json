@@ -16,7 +16,7 @@
     "maxCameras": 8,
     "maxHolds": 17,
     "maxImages": 9,
-    "maxWarnings": 25,
+    "maxWarnings": 26,
     "holdSerialBits": 31
   },
   "registeredAliases": [
@@ -129,7 +129,8 @@
     "seam-wide-search",
     "position-by-hand",
     "position-from-live",
-    "estimate-beyond-envelope"
+    "estimate-beyond-envelope",
+    "seam-unused-rows-beyond"
   ],
   "photoCorrectionCodes": [
     "not-given",
@@ -1168,7 +1169,7 @@
         "request": "camera-settings.request.json",
         "response": "camera-settings-panel-opened-held.response.json",
         "resultCode": "CameraSettings",
-        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 557 bytes joined and under 512 each"
+        "note": "the panel just opened while a mismatch of a copy holds the capture and part of the record cannot be read: the line in notice and the stop sentence with the advice in stopNotice, 575 bytes joined and under 512 each"
       },
       {
         "id": "camera-settings-picked",
@@ -4143,6 +4144,70 @@
       }
     ]
   },
+  "liveRows": {
+    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0.",
+    "rowKinds": [
+      "liveStarting",
+      "liveIdle",
+      "drawingSwap",
+      "liveStopped"
+    ],
+    "limits": {
+      "maxRows": 16,
+      "maxTextBytes": 512
+    },
+    "liveIdleSampleInCases": "state-initial",
+    "cases": [
+      {
+        "id": "state-live-starting",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "liveStarting",
+        "request": "state.request.json",
+        "response": "state-live-starting.response.json",
+        "resultCode": "AgentState",
+        "note": "StartLive was pressed from the stopped state and the bodies are still being looked for: both cameras are starting, StartLive is refused and StopLive is allowed, and capture.rows has the liveStarting row with 0 seconds"
+      },
+      {
+        "id": "state-capture-drawing-swap",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "drawingSwap",
+        "request": "state.request.json",
+        "response": "state-capture-drawing-swap.response.json",
+        "resultCode": "AgentState",
+        "note": "the result of a pair capture was put away and the start that was kept was sent: both cameras are live again, the result stays in the state (status ended) without a liveHeld row, and capture.rows has the drawingSwap row; an Agent built with the focus entrance, so the focus rows are offered"
+      },
+      {
+        "id": "state-capture-composite-live-stopped",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "liveStopped",
+        "request": "state.request.json",
+        "response": "state-capture-composite-live-stopped.response.json",
+        "resultCode": "AgentState",
+        "note": "the result of a capture past its deadline in an Agent that keeps the live for a result: no start was kept, the cameras are stopped, StartLive is allowed, and the last row of the result is the liveStopped row"
+      }
+    ]
+  },
+  "positionRows": {
+    "note": "the row of composite.rows that says the scale of a position set by hand (R-1 of #456). Kind livePixelScale, after the position row and before seamVideo, only while the placement source is manual and a picture of C is shown, and only when the value is known: the first sentence of the development preview's text (one live pixel is about so many pixels of the JPEG). The second sentence of that text names a button of the development preview and is not carried. The sample is the state-live-manual state with the row added; it is not among the cases",
+    "rowKinds": [
+      "livePixelScale"
+    ],
+    "cases": [
+      {
+        "id": "state-live-pixel-scale",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "livePixelScale",
+        "request": "state.request.json",
+        "response": "state-live-pixel-scale.response.json",
+        "resultCode": "AgentState",
+        "note": "placement source manual (serial 2): composite.rows is unconfirmed, position, livePixelScale, seamVideo, seamStill"
+      }
+    ]
+  },
   "sendsEnded": {
     "note": "the optional operation readSendsEnded (#451): whether the Agent sends nothing more to any camera in this process, so that the operator app may close although StartLive is refused for good. It takes no field, has no press and no refusal code of its own, and its answer is the one field ended. ended is true only when a close that was not confirmed (a capture's, the settings screen's, a recording destination preparation's, or the Live session's) refuses StartLive for good AND nothing that sends to a camera or writes is running (no capture, no preparation worker, no settings read or write, no remake of the composite, no focus press, no calibration shot or flow that computes, writes or composes, no Live start, worker or close). Once true it never turns back to false in the same Agent process, and every press is refused or reaches no camera. state, the press table of hello and the refusal codes are not changed by it: an Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation). The samples are not in cases, so that the counts and the fixed tables of v3 do not change. A sample whose id has violation in it is an answer that the reader must refuse.",
     "operation": "readSendsEnded",
@@ -4231,5 +4296,125 @@
         "note": "the operation has no press, so the refusal of a press is not one of its refusals"
       }
     ]
+  },
+  "compositeOverlap": {
+    "note": "the optional operation compositeOverlap, the columns of the joined live picture that both cameras cover, per row, for the band that a screen paints over that picture (#454); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. It has no press and takes no field. The answer names the picture it belongs to with the same frameNumber, placementSerial, width, height and seamColumn as the answer to compositeFrame: a screen paints the band only when placementSerial, width, height and seamColumn are those of the picture it shows. first and end have one entry per row of the picture, top to bottom: the columns [first, end) of that row are covered by both cameras, and 0 <= first <= seamColumn < end <= width in every row. There is no form for a row without an overlap: an Agent that has no such band for the picture it shows refuses with CompositeFrameUnavailable. The Agent computes nothing and sends nothing to a camera to answer it: it copies what it kept when it drew the picture. An Agent built without it does not know the operation. All numbers are synthetic and belong to the 32 x 16 picture of composite-frame.response.json.",
+    "operation": "compositeOverlap",
+    "resultCode": "CompositeOverlap",
+    "limits": {
+      "minSide": 1,
+      "maxSide": 1024,
+      "minFrameNumber": 1,
+      "maxFrameNumber": 2147483647,
+      "maxPlacementSerial": 2147483647
+    },
+    "refusals": [
+      "UnsupportedOperation",
+      "UnexpectedField",
+      "CompositeFrameUnavailable",
+      "CompositeFrameTooLarge"
+    ],
+    "cases": [
+      {
+        "id": "composite-overlap",
+        "operation": "compositeOverlap",
+        "kind": "accept",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap.response.json",
+        "resultCode": "CompositeOverlap",
+        "note": "the band of the picture of composite-frame.response.json (frameNumber 12, placementSerial 0, 32 x 16, seamColumn 16): the two edges differ from row to row"
+      },
+      {
+        "id": "composite-overlap-unavailable",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-unavailable.response.json",
+        "resultCode": "CompositeFrameUnavailable",
+        "note": "no joined picture is shown, or the picture that is shown has no band"
+      },
+      {
+        "id": "composite-overlap-too-large",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-too-large.response.json",
+        "resultCode": "CompositeFrameTooLarge",
+        "note": "the picture is larger than the limit of compositeFrame, so its band is not sent either"
+      },
+      {
+        "id": "composite-overlap-unsupported",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": false,
+        "request": "composite-overlap.request.json",
+        "response": "composite-overlap-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the band does not know the operation"
+      },
+      {
+        "id": "composite-overlap-extra-field",
+        "operation": "compositeOverlap",
+        "kind": "refuse",
+        "offered": true,
+        "request": "composite-overlap-extra-field.request.json",
+        "response": "composite-overlap-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a frame number is refused"
+      }
+    ],
+    "reader": {
+      "note": "answers that a reader must refuse (a violation), one rule each",
+      "cases": [
+        {
+          "response": "composite-overlap-invalid-row-count.response.json",
+          "readerVerdict": "violation",
+          "note": "first has 15 entries for a height of 16"
+        },
+        {
+          "response": "composite-overlap-invalid-end-count.response.json",
+          "readerVerdict": "violation",
+          "note": "end has 17 entries for a height of 16"
+        },
+        {
+          "response": "composite-overlap-invalid-first-past-seam.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose first is past seamColumn"
+        },
+        {
+          "response": "composite-overlap-invalid-end-at-seam.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose end is seamColumn, so the seam is not inside it"
+        },
+        {
+          "response": "composite-overlap-invalid-end-past-width.response.json",
+          "readerVerdict": "violation",
+          "note": "a row whose end is past width"
+        },
+        {
+          "response": "composite-overlap-invalid-seam-outside.response.json",
+          "readerVerdict": "violation",
+          "note": "seamColumn is not a column of the picture"
+        },
+        {
+          "response": "composite-overlap-invalid-frame-number-zero.response.json",
+          "readerVerdict": "violation",
+          "note": "frameNumber is 0"
+        },
+        {
+          "response": "composite-overlap-invalid-extra-field.response.json",
+          "readerVerdict": "violation",
+          "note": "a field that is not part of the answer (a width of the band)"
+        },
+        {
+          "response": "composite-overlap-invalid-end-missing.response.json",
+          "readerVerdict": "violation",
+          "note": "end is missing"
+        }
+      ]
+    }
   }
 }

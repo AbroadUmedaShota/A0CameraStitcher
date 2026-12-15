@@ -11,8 +11,8 @@
 namespace a0::m2::experimental {
 // The checks made when a fixed composite condition v3 is created, and the cheap form that runs on every capture (#417,
 // docs/design/fixed-composite-registration.md 11.9 "checks when making", 11.23). Camera, file and clock free; no image is
-// read. fixed_composite_creation.cpp (v2) is not changed. This header declares the shapes only; the lane that owns
-// fixed_composite_creation_v3.cpp writes the bodies.
+// read. fixed_composite_creation.cpp (v2) is not changed. This header declares the shapes only; the bodies are in
+// fixed_composite_creation_v3.cpp.
 
 // What the creation check found, for the creating entrance to show (no value of a measured rig; counts and design numbers only).
 struct CreationCheckDetailsV3 {

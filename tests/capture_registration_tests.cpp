@@ -9,7 +9,9 @@
 #include "parallax_scene.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -975,6 +977,35 @@ void Capture(){
         auto bad=Request(g,a,b,4);bad.design.estimator_stop_margin_ms=margin;
         CHECK(Throws([&]{(void)ex::PrepareCaptureRegistration(bad);}));
     }
+    // The estimator's stop (RunEstimateStages): it is asked to stop when the time left is under the tail reserve, the stop margin and the
+    // costs of the stages after it that the plan keeps (band-measurement, parallax, gate). The clock stands still at the time that keeps
+    // every stage, so only the margin decides whether that line is above the time left. Checked: the reason's word and the dropped stage,
+    // never the estimate's numbers.
+    {
+        auto timed=Request(g,a,b,4);
+        const auto& kc=timed.design.costs;
+        double all=kc.tail_reserve_ms;for(const double v:kc.stage_ms)all+=v;
+        const auto cost=[&kc](ex::ReviewStage s){return kc.stage_ms[static_cast<std::size_t>(s)];};
+        const double after=kc.tail_reserve_ms+cost(ex::ReviewStage::band_measurement)+cost(ex::ReviewStage::parallax)+cost(ex::ReviewStage::gate);
+        timed.remaining_ms=[all]{return all;};
+        const auto has=[](const std::vector<std::string>& v,const char* s){return std::find(v.begin(),v.end(),s)!=v.end();};
+        const auto planned=[](const ex::TimeBudgetRecord& t,ex::ReviewStage s){return std::find(t.planned.begin(),t.planned.end(),s)!=t.planned.end();};
+        const auto dropped_for_time=[](const ex::TimeBudgetRecord& t,ex::ReviewStage s){
+            for(const auto& e:t.skipped)if(e.stage==s)return e.reason=="time-budget";
+            return false;
+        };
+        // No margin: the line is not above the time left, so the estimator is never told to stop and both of its stages stay planned.
+        timed.design.estimator_stop_margin_ms=0;
+        const auto kept=ex::PrepareCaptureRegistration(timed);
+        CHECK(!has(kept.capture.registration.reasons,"time-budget") && planned(kept.capture.time_budget,ex::ReviewStage::fine_and_fit) &&
+            planned(kept.capture.time_budget,ex::ReviewStage::coarse));
+        // A margin that puts the line above the time left: the estimator stops at its first ask. The reason is time-budget and the fine
+        // stage is dropped for the time; the coarse stage ran before the ask and stays planned.
+        timed.design.estimator_stop_margin_ms=all-after+1000;
+        const auto stopped=ex::PrepareCaptureRegistration(timed);
+        CHECK(has(stopped.capture.registration.reasons,"time-budget") && dropped_for_time(stopped.capture.time_budget,ex::ReviewStage::fine_and_fit) &&
+            planned(stopped.capture.time_budget,ex::ReviewStage::coarse));
+    }
     // Time for everything but the band measurement and the wide search: the gate runs on Omega's anchors.
     auto some=Request(g,a,b,4);
     const auto& k=some.design.costs;double sum=k.tail_reserve_ms;for(const double v:k.stage_ms)sum+=v;
@@ -1015,7 +1046,9 @@ void SplitPixels(){
     CHECK(p.capture.level.level==ex::GeometryLevel::g1 && par.verify_period_rows==6 && par.verify_phase==0 && par.summary.points_excluded>0 && par.summary.rows_verify>0);
     // The gate decided on the verify rows only; the correct rows are its reference, never independent.
     bool verify=p.capture.gate.measurement.has_value() && !p.capture.gate.measurement->points.empty();
-    if(verify)for(const auto& q:p.capture.gate.measurement->points)verify=verify && q.y>=par.first_row && ((q.y-par.first_row)/par.row_step)%6==0;
+    // Each point is on layer 2's lattice (a whole number of row steps from the first row, as Capture checks), and on a verify row of it.
+    if(verify)for(const auto& q:p.capture.gate.measurement->points)
+        verify=verify && q.y>=par.first_row && (q.y-par.first_row)%par.row_step==0 && ((q.y-par.first_row)/par.row_step)%6==0;
     CHECK(verify && p.capture.gate.corrected && p.capture.gate.corrected_measurement && p.capture.gate.rows.rows_corrected>0);
     // Layer 2's request as the capture path makes it.
     CHECK(p.layer_two_mapping.has_value());
@@ -1175,6 +1208,53 @@ void StageFailures(){
         try{ex::MeasureCaptureRegistrationGate(r,p);}catch(const std::bad_alloc&){passed_on=true;}
         CHECK(passed_on);
     }
+    // The same in the stages of PrepareCaptureRegistration: the time is asked for inside the stages' own try blocks too (the estimator's
+    // stop; the end of the band measurement and layer 2's start and end), and std::bad_alloc from there goes to the caller as well.
+    // The clock stands still at the time that keeps every stage and throws at its k-th ask. Which ask is inside a stage is not taken
+    // on trust: another exception thrown at the same ask must be that stage's failure (dropped, stage-failed), and only then is
+    // std::bad_alloc from that ask checked.
+    {
+        auto r=Request(g,a,b,4);
+        double plenty=r.design.costs.tail_reserve_ms;for(const double v:r.design.costs.stage_ms)plenty+=v;
+        std::atomic<std::size_t> asks{0};
+        std::size_t throw_at=0;bool out_of_memory=false;
+        r.remaining_ms=[&asks,&throw_at,&out_of_memory,plenty]()->double{
+            if(asks.fetch_add(1)+1==throw_at){if(out_of_memory)throw std::bad_alloc();throw std::runtime_error("the test's clock failed");}
+            return plenty;
+        };
+        // 0: it returned; 1: std::bad_alloc reached the caller; 2: another exception did.
+        const auto run=[&](std::size_t k,bool memory,ex::PreparedCaptureRegistration* out){
+            asks=0;throw_at=k;out_of_memory=memory;
+            try{auto p=ex::PrepareCaptureRegistration(r);if(out)*out=std::move(p);return 0;}
+            catch(const std::bad_alloc&){return 1;}
+            catch(const std::exception&){return 2;}
+        };
+        // A capture whose clock never throws: how often it asks. RunEstimateStages asks 6 times before the estimator (the first plan, the
+        // photo correction's stage, and twice at the start of each of the estimate's two stages), then the estimator's stop asks, and
+        // 13 times after the estimate when the band and layer 2 run (the ends of the estimate's two stages; 2 and 1 for the band
+        // measurement, 2 and 1 for layer 2, 2 and 1 for the fold refit; twice around the composite).
+        ex::PreparedCaptureRegistration whole;
+        CHECK(run(0,false,&whole)==0);
+        const std::size_t total=asks.load();
+        CHECK(whole.capture.parallax.Applied() && total>=6+1+13);
+        // Before the estimate: no stage's try block is open, and every ask passes std::bad_alloc on.
+        for(std::size_t k=1;k<=6;++k)CHECK(run(k,true,nullptr)==1);
+        // The 7th ask is the estimator's first stop, inside the stage of the estimate.
+        {
+            ex::PreparedCaptureRegistration p;
+            CHECK(run(7,false,&p)==0 && p.capture.registration.reasons==std::vector<std::string>{"estimate-failed"} &&
+                SkippedFor(p.capture.time_budget,ex::ReviewStage::fine_and_fit,"stage-failed"));
+            CHECK(run(7,true,nullptr)==1);
+        }
+        // The 8th ask from the last is the end of the band measurement, inside the stage of the band and layer 2.
+        if(total>=6+1+13){
+            const std::size_t k=total-8;
+            ex::PreparedCaptureRegistration p;
+            CHECK(run(k,false,&p)==0 && p.capture.parallax.reasons==std::vector<std::string>{"layer-two-failed"} &&
+                SkippedFor(p.capture.time_budget,ex::ReviewStage::parallax,"stage-failed"));
+            CHECK(run(k,true,nullptr)==1);
+        }
+    }
 }
 }
 
@@ -1227,7 +1307,7 @@ void ConfirmedValues(){
     for(const auto& e:ex::kConfirmedPositionSourceTexts)CHECK(ex::ParseConfirmedPositionSource(e.second)==e.first && ex::ConfirmedPositionSourceCode(e.first)==e.second);
     CHECK(ex::kConfirmedPositionSourceTexts.size()==5 && !ex::ParseConfirmedPositionSource("placement-manual") && !ex::ParseConfirmedPositionSource(""));
     CHECK(ex::GeometryLevelCode(ex::GeometryLevel::confirmed)=="confirmed" && ex::ParseGeometryLevel("confirmed")==ex::GeometryLevel::confirmed && !ex::ParseGeometryLevel("G5"));
-    CHECK(ex::kWarningCodeTexts.size()==21 && ex::kWarningCodeTextsV9.size()==3);
+    CHECK(ex::kWarningCodeTexts.size()==21 && ex::kWarningCodeTextsV9.size()==3 && ex::kWarningCodeTextsV12.size()==1);
     for(const auto& e:ex::kWarningCodeTextsV9)CHECK(ex::IsWarningCodeOfV9(e.first) && ex::ParseWarningCode(e.second)==e.first && ex::WarningCodeText(e.first)==e.second);
     for(const auto& e:ex::kWarningCodeTexts)CHECK(!ex::IsWarningCodeOfV9(e.first) && ex::ParseWarningCode(e.second)==e.first);
     CHECK(ex::WarningComponentText(ex::WarningComponent::confirmed_position)=="confirmed-position" && ex::ParseWarningComponent("confirmed-position")==ex::WarningComponent::confirmed_position);
@@ -3725,6 +3805,82 @@ A0_TEST_OWN_FRAME void ReportV11RemadeUnverified(double lambda){
     }
 }
 
+// ---- The report v12 (#456): the warning seam-unused-rows-beyond ----
+// A report v12 text of a record: what a capture writes now (v11's members and one more warning code).
+A0_TEST_OWN_FRAME std::string ReportTextV12(const ex::SavedFixedCompositeRegistration& r){
+    return "{\"schema\":\"a0.uncalibrated-still-review.v12\",\"fixedCompositeRegistration\":"+ex::FixedCompositeRegistrationJson(r,ex::RegistrationReportFormat::v12)+
+        ",\"warnings\":"+ex::RegistrationWarningsJson(r.warnings)+",\"assessment\":"+ex::RegistrationAssessmentJson(r.assessment)+"}";
+}
+// The record of row 1 at the level G1 with the split, whose seam gate passed (maximum 0.4 against the line 1 and the guard band 0.25) and whose correct rows'
+// reference (the rows the pass or fail did not use) has this maximum.
+A0_TEST_OWN_FRAME ex::SavedFixedCompositeRegistration SplitG1Record(double lambda,double corrected_maximum){
+    auto r=RecordOfRow(1,lambda);
+    auto& c=r.registration;
+    c.level.level=ex::GeometryLevel::g1;c.level.mapping.parallax=ex::ParallaxProfileOf(c.parallax,r.seam_column);
+    auto& p=c.parallax;p.verify_period_rows=2;p.verify_phase=1;p.summary.points_excluded=12;
+    for(auto& row:p.rows)row.hole=false;
+    auto& gate=c.gate;
+    gate.rows.rows_corrected=2;gate.rows.corrected={{100,131},{228,259}};
+    rg::GateCorrectedReference k;k.after.maximum_px=corrected_maximum;k.after.maxima.two_directional_px=corrected_maximum;k.before.maximum_px=corrected_maximum;
+    k.rows_with_content=2;k.rows_measured=2;
+    gate.corrected=k;
+    ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+    return r;
+}
+const ex::RegistrationWarning* UnusedRowsWarning(const std::vector<ex::RegistrationWarning>& v){
+    for(const auto& w:v)if(w.code==ex::WarningCode::seam_unused_rows_beyond)return &w;
+    return nullptr;
+}
+A0_TEST_OWN_FRAME void ReportV12(){
+    std::cout<<"report v12: the warning for the rows the seam gate did not use\n";
+    const double lambda=LambdaOf(Record(ex::GeometryLevel::g2),60);
+    // The code is the one v12 adds: spelled, found and parsed through its own table, and not a code of v8 or v9.
+    CHECK(ex::kWarningCodeTextsV12.size()==1 && ex::WarningCodeText(ex::WarningCode::seam_unused_rows_beyond)=="seam-unused-rows-beyond");
+    CHECK(ex::ParseWarningCode("seam-unused-rows-beyond")==ex::WarningCode::seam_unused_rows_beyond && ex::IsWarningCodeOfV12(ex::WarningCode::seam_unused_rows_beyond));
+    CHECK(!ex::IsWarningCodeOfV9(ex::WarningCode::seam_unused_rows_beyond) && !ex::IsWarningCodeOfV12(ex::WarningCode::seam_displacement));
+    // The correct rows within the line (the edge: the maximum plus the guard band equal to the line is within): no warning, and v11 still writes the record.
+    for(const double maximum:{0.0,0.5,0.75}){
+        const auto r=SplitG1Record(lambda,maximum);
+        CHECK(r.registration.gate.state==rg::GateState::pass && !UnusedRowsWarning(r.warnings) && !HasCode(r.warnings,ex::WarningCode::seam_displacement));
+        CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v12).empty() && Reads(ReportTextV12(r)));
+        CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v11).empty() && Reads(ReportTextV11(r)));
+    }
+    // Past the line: one warning of the class exceeded, the value and the line as the displacement warning has them, nothing to do (the sentence says what to do).
+    const auto r=SplitG1Record(lambda,0.8);
+    const auto* w=UnusedRowsWarning(r.warnings);
+    CHECK(w!=nullptr && r.registration.gate.state==rg::GateState::pass && !HasCode(r.warnings,ex::WarningCode::seam_displacement));
+    if(!w)return;
+    CHECK(w->warning_class==ex::WarningClass::exceeded && w->component==ex::WarningComponent::seam && w->value==0.8+0.25 && w->limit==1.0 &&
+        w->unit==ex::WarningUnit::px && w->remedy==ex::Remedy::none && w->interpretations.empty());
+    CHECK(std::count_if(r.warnings.begin(),r.warnings.end(),[](const ex::RegistrationWarning& x){return x.code==ex::WarningCode::seam_unused_rows_beyond;})==1);
+    CHECK(r.assessment.state==ex::AssessmentState::outside_criteria &&
+        std::find(r.assessment.exceeded.begin(),r.assessment.exceeded.end(),ex::WarningCode::seam_unused_rows_beyond)!=r.assessment.exceeded.end());
+    // The v12 text reads back as it was written, and says the code.
+    const auto text=ReportTextV12(r);
+    CHECK(Reads(text) && text.find("\"seam-unused-rows-beyond\"")!=std::string::npos);
+    if(Reads(text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+        CHECK(ReportTextV12(back)==text && UnusedRowsWarning(back.warnings)!=nullptr);
+    }
+    // A v8 to v11 writer does not write a record that has the warning, and a v8 to v11 reader does not read the code.
+    CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v11)=="report v11 record is not consistent: warnings");
+    for(const auto format:{ex::RegistrationReportFormat::v8,ex::RegistrationReportFormat::v9,ex::RegistrationReportFormat::v10})
+        CHECK(!WriterRefusal(r,format).empty());
+    const auto as_v11=ReplacedOnce(text,"a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v11",__LINE__);
+    CHECK(!Reads(as_v11) && ReadRefusal(as_v11)=="report v11: warning code");
+    // A record without the warning is a v11 record as it was (a report written before v12 reads as it was written), and is not a consistent v12 record.
+    auto before=r;
+    std::erase_if(before.warnings,[](const ex::RegistrationWarning& x){return x.code==ex::WarningCode::seam_unused_rows_beyond;});
+    before.assessment=ex::DeriveRegistrationAssessment(before.warnings,before.registration.gate.state);
+    const auto old_text=ReportTextV11(before);
+    CHECK(WriterRefusal(before,ex::RegistrationReportFormat::v11).empty() && Reads(old_text));
+    if(Reads(old_text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(old_text,kHash);
+        CHECK(ReportTextV11(back)==old_text && !UnusedRowsWarning(back.warnings));
+    }
+    CHECK(WriterRefusal(before,ex::RegistrationReportFormat::v12)=="report v12 record is not consistent: warnings");
+}
+
 int main(int argc,char** argv){
     // Every line is written at once, so that the last one before a crash is in the log.
     std::cout<<std::unitbuf;
@@ -3735,6 +3891,7 @@ int main(int argc,char** argv){
             const double lambda=LambdaOf(Record(ex::GeometryLevel::g2),60);
             ReportV11DecisionGrid(lambda);
             ReportV11RemadeUnverified(lambda);
+            ReportV12();
         }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}
         std::cout<<checks<<" checks, "<<failures<<" failures\n";
         return failures?1:0;
@@ -3771,6 +3928,7 @@ int main(int argc,char** argv){
             ReportV11DecisionGrid(lambda);
             ReportV11RemadeUnverified(lambda);
         }
+        ReportV12();
         PhotoCorrectionCapture();
         PhotoCorrectionCaptureScenes();
     }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}

@@ -276,6 +276,14 @@ void PhotoCorrectionTexts() {
         const auto undetermined = kept(GS::undetermined, GC::none, {}, std::nullopt);
         CheckText(undetermined, "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, inside the line, the gate could not decide");
         for (const char* word : {"測れない", "以内", "基準"}) Check(!Contains(undetermined, word), std::string("no '") + word + "': " + undetermined);
+        // A gate that could not decide because the settings of its check conflict with the composite names that reason; a last resort does not read it.
+        CheckText(kept(GS::undetermined, GC::none, {"transition-outside-band"}, std::nullopt),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした（理由: 継ぎ目の確認の設定に問題があります）",
+                  "kept, the gate could not decide, its settings conflict");
+        CheckText(kept(GS::undetermined, GC::none, {"transition-outside-band"}, std::string("redrawn")),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, could not decide, a last resort");
+        CheckText(kept(GS::undetermined, GC::none, {"placement-unverified"}, std::nullopt),
+                  "位置はそのままです（測れた所の継ぎ目のずれ 0.5 px）。継ぎ目のズレを判定できませんでした", "kept, could not decide, another finding");
     }
     {   // A composite whose placement was contradicted: its maximum is the measured places', never shown as within the line, and the same sentence
         // says that the placement is contradicted (rows 6, 8, 11 and 12).
@@ -499,6 +507,20 @@ int main() {
     }
     CheckText(RegistrationWarningText(W(Code::seam_wide_search, Cls::notice, 18, std::nullopt, Unit::px), rich),
         "継ぎ目で左右に約 18 px（約 9 mm）ずれています（広い探索による目安）", "seam-wide-search");
+    {
+        // #456: the rows the seam gate did not use. value: the largest displacement plus the guard band, px; limit: the line, px (0.5 mm a pixel in `rich`).
+        const auto w = W(Code::seam_unused_rows_beyond, Cls::exceeded, 7, 2, Unit::px, Rem::none);
+        const std::string tail = "。継ぎ目がずれているかもしれません。合成を見て、撮り直すか出力するかを選んでください";
+        const std::string head = "継ぎ目の合否に使わなかった所で、ずれが基準を越えています";
+        CheckText(RegistrationWarningText(w, rich), head + "（最大 約 3.5 mm、基準 1 mm）" + tail, "seam-unused-rows-beyond");
+        CheckText(RegistrationWarningLine(w, rich), "【基準外】" + head + "（最大 約 3.5 mm、基準 1 mm）" + tail,
+            "seam-unused-rows-beyond: the label, the sentence and no line of guidance after it");
+        // Without a pixel size the sizes stay in pixels.
+        CheckText(RegistrationWarningText(w, RegistrationTextContext{}), head + "（最大 約 7 px、基準 2 px）" + tail, "seam-unused-rows-beyond without a pitch");
+        // Without a line only the size is said.
+        CheckText(RegistrationWarningText(W(Code::seam_unused_rows_beyond, Cls::exceeded, 7, std::nullopt, Unit::px, Rem::none), RegistrationTextContext{}),
+            head + "（最大 約 7 px）" + tail, "seam-unused-rows-beyond without a line");
+    }
     CheckText(RegistrationWarningText(W(Code::placement_unverified, Cls::unverified, 0, std::nullopt, Unit::px, Rem::review_visually), rich),
         "図面の配置を確かめられませんでした（目印になる模様が足りません）", "placement-unverified");
     {
@@ -509,7 +531,7 @@ int main() {
         CheckText(GeometryLevelText(level), "位置合わせを G3（一様なずれだけ）で行いました。理由: 継ぎ目が重なりの外に出るため", "geometry level G3 with a reason");
         level.reasons = {"seam-outside-overlap-at-level", "output-uncovered-at-level", "output-uncovered-at-level", "a-code-nobody-knows"};
         CheckText(GeometryLevelText(level),
-            "位置合わせを G3（一様なずれだけ）で行いました。理由: 継ぎ目が重なりの外に出るため、出力の端にどちらのカメラも写していない所が残るため", "reasons joined, repeated and unknown dropped");
+            "位置合わせを G3（一様なずれだけ）で行いました。理由: 継ぎ目が重なりの外に出るため、合成の端に、どちらのカメラにも写っていない所が出るため", "reasons joined, repeated and unknown dropped");
         level.reasons = {"a-code-nobody-knows"};
         Check(!Contains(GeometryLevelText(level), "a-code"), "an unknown reason code is not printed");
         level.level = ex::GeometryLevel::g1;
@@ -1119,7 +1141,7 @@ int main() {
         record.registration.registration.has_estimate = true;
         record.registration.registration.state = cr::RegistrationState::out_of_envelope;
         record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。合わせ直してください（「自動調整」を押す）", "the estimate is beyond the ranges and no difference is given");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置で作りました（撮った写真から測った位置は条件の範囲の外で、継ぎ目の差は出していません）。合わせ直してください（［自動調整］を押す）", "the estimate is beyond the ranges and no difference is given");
         {
             // What the window hands to the live view is made from the record by the same function: no difference, the pitch of 254 dpi, beyond the ranges.
             const auto seam = ConfirmedSeamDifferenceOf(record);
@@ -1135,10 +1157,10 @@ int main() {
         CheckText(ConfirmedPositionText(record), "手で直した位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 1 px 違います",
                   "the hand position was refused, the seam");
         set(S::manual, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
-        CheckText(ConfirmedPositionText(record), "手で直した位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the output edge");
+        CheckText(ConfirmedPositionText(record), "手で直した位置では合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは手で直した位置のままです", "the hand position was refused, the output edge");
         // The cheap check refused an automatic position: the same sentence as for a hand position, and the live view keeps it too.
         set(S::auto_start, L::g4, false, std::nullopt, sha, {"output-uncovered-at-level"});
-        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では出力の端が覆われないため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "the live position was refused");
+        CheckText(ConfirmedPositionText(record), "ライブで決めた位置では合成の端に、どちらのカメラにも写っていない所が出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです", "the live position was refused");
         set(S::auto_button, L::g4, false, 0.5, sha, {"seam-outside-overlap-at-level"});
         CheckText(ConfirmedPositionText(record), "ライブで決めた位置では継ぎ目が重なりの外に出るため、JPEG は条件の位置で作りました。ライブは決めた位置のままです。ライブの位置は、撮った写真から測った位置と継ぎ目で最大 0.5 px 違います",
                   "the live position was refused, the estimate hit");
@@ -1211,7 +1233,7 @@ int main() {
         }
         // "合わせ直してください" only on the two existing lines: the gate failed, or the estimate (trusted) is beyond the condition's ranges.
         {
-            const std::string again = "。合わせ直してください（「自動調整」を押す）";
+            const std::string again = "。合わせ直してください（［自動調整］を押す）";
             set(S::auto_button, L::confirmed, true, 1.5, sha, {});
             const auto plain = ConfirmedPositionText(record);
             Check(!Contains(plain, "合わせ直して"), "nothing to do: no request to adjust again");
@@ -1238,7 +1260,7 @@ int main() {
         // A host without the button "自動調整" (the operator app): the request names only what that host can press, and no sentence says that an estimate
         // is made. Every other part of the sentence is the window's.
         {
-            const std::string window_request = "。合わせ直してください（「自動調整」を押す）";
+            const std::string window_request = "。合わせ直してください（［自動調整］を押す）";
             const std::string automatic_request = "。合わせ直してください（位置を手で直すか、撮り直す）";
             const std::string hand_request = "。合わせ直してください（位置を手で直すか、「自動に戻す」を押すか、撮り直す）";
             const auto request = [&](const std::string& what, const std::string& tail) {

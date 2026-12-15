@@ -243,7 +243,8 @@ struct RecalibrationResultFacts {
 struct RecalibrationSentence {std::string reason,remedy;};
 
 // What an estimator's reason code says, for the estimate of the pair, of the check on the new profile and of the sample alike (the reason
-// codes of content_registration.hpp). The doubtful ones (the placement may be wrong) and the "too few marks" ones are told by the same table.
+// codes of content_registration.hpp). The "too few marks" ones are told by this table, and so are the doubtful ones (the placement may be
+// wrong), except `unique-blocks` and `too-few-points` in a doubtful finding: RecalibrationDoubtfulReasonSentence tells those two.
 [[nodiscard]] inline RecalibrationSentence RecalibrationEstimateReasonSentence(const std::string& r){
     if(r=="unique-blocks")return {"模様が足りません","文字や図形が上から下まである紙で撮り直してください"};
     if(r=="prediction-uncertain")return {"精度が出ません","模様の多い紙で撮り直してください"};
@@ -261,9 +262,10 @@ struct RecalibrationSentence {std::string reason,remedy;};
 }
 
 // The sentence of a reason in a "doubtful" finding (the estimate found a sign that the placement does not fit). `unique-blocks` and
-// `too-few-points` are the codes that the estimator also gives for a lack of marks; here they come only when AssessEvidenceShortage found
-// the blocks in disagreement (a shortage never reaches a doubtful finding), so the sentence of "too few marks" would say the opposite of
-// what was found.
+// `too-few-points` are the codes that the estimator also gives for a lack of marks; here they come when AssessEvidenceShortage did not
+// put them under a shortage (the blocks in disagreement, counts that were not carried, an anchor that lost to a rival, a stop in a later
+// outer iteration). A shortage never reaches a doubtful finding, so the sentence of "too few marks" would say the opposite of what was
+// found.
 [[nodiscard]] inline RecalibrationSentence RecalibrationDoubtfulReasonSentence(const std::string& r){
     if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
     return RecalibrationEstimateReasonSentence(r);

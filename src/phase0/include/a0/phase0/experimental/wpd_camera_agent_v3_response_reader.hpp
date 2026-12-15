@@ -19,6 +19,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_joined.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
@@ -54,7 +55,7 @@ struct WpdAgentV3Response {
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
                  WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks,
-                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview, WpdAgentV3SendsEnded>
+                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview, WpdAgentV3SendsEnded, WpdAgentV3CompositeOverlap>
         payload;
 };
 
@@ -178,6 +179,13 @@ struct WpdAgentV3ResponseExpectation {
     // registered cameras are not in it. An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForSendsEnded(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::ReadSendsEnded, std::move(request_id));
+    }
+
+    // The overlap of the joined live picture of an Agent that offers it (#454). It needs nothing of the request: the registered cameras
+    // are not in it, and the picture it belongs to is compared by the caller. An Agent that does not offer it answers UnsupportedOperation,
+    // which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForCompositeOverlap(std::string request_id) {
+        return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::CompositeOverlap, std::move(request_id));
     }
 
     // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
@@ -1428,6 +1436,55 @@ namespace wpd_agent_v3_detail {
     return IsAfAreaJoinedRefusal(refusal, false);
 }
 
+// The refusals an answer to compositeOverlap may carry (#454): the common ones, and CompositeFrameUnavailable and CompositeFrameTooLarge, the
+// two codes of compositeFrame. The operation names no camera and has no press, and it has no field, so a field that is added is among them.
+[[nodiscard]] constexpr bool IsCompositeOverlapRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return refusal == WpdAgentV3Rejection::CompositeFrameUnavailable || refusal == WpdAgentV3Rejection::CompositeFrameTooLarge ||
+           IsAfAreaJoinedRefusal(refusal, false);
+}
+
+// The reader of the answer to compositeOverlap (#454): the documented fields only, each of its type and range. The length of each list is
+// held to `height` before an element is read. The rules that tie one field to another (the seam inside the run of every row) are
+// CheckWpdAgentV3CompositeOverlap, which the caller applies after this. The sentences name no value.
+[[nodiscard]] inline const char* ReadCompositeOverlapState(const JsonValue& payload, WpdAgentV3CompositeOverlap& out) {
+    out = WpdAgentV3CompositeOverlap{};
+    if (!HasExactKeys(payload, {"frameNumber", "placementSerial", "width", "height", "seamColumn", "first", "end"})) {
+        return "the composite overlap fields are not the documented fields";
+    }
+    const auto frame_number = ReadCount(payload.object.at("frameNumber"), 1U, kWpdAgentV3MaxCounter);
+    const auto placement_serial = ReadCount(payload.object.at("placementSerial"), 0U, kWpdAgentV3MaxCounter);
+    const auto width = ReadCount(payload.object.at("width"), 1U, kWpdAgentV2MaxCompositeFrameDimension);
+    const auto height = ReadCount(payload.object.at("height"), 1U, kWpdAgentV2MaxCompositeFrameDimension);
+    if (!frame_number || !placement_serial) return "the frame number or the placement serial of the composite overlap is out of range";
+    if (!width || !height) return "the size of the composite overlap is out of range";
+    const auto seam_column = ReadCount(payload.object.at("seamColumn"), 0U, *width - 1U);
+    if (!seam_column) return "the seam column of the composite overlap is outside the picture";
+    const JsonValue* first = Member(payload, "first", JsonKind::array);
+    const JsonValue* end = Member(payload, "end", JsonKind::array);
+    if (first == nullptr || end == nullptr) return "a list of the composite overlap has the wrong type";
+    if (first->array.size() != *height || end->array.size() != *height) {
+        return "a list of the composite overlap does not have one entry for each row";
+    }
+    out.frame_number = *frame_number;
+    out.placement_serial = *placement_serial;
+    out.width = *width;
+    out.height = *height;
+    out.seam_column = *seam_column;
+    out.first.reserve(first->array.size());
+    out.end.reserve(end->array.size());
+    for (const JsonValue& element : first->array) {
+        const auto value = ReadCount(element, 0U, *width);
+        if (!value) return "a row of the composite overlap starts outside the picture";
+        out.first.push_back(*value);
+    }
+    for (const JsonValue& element : end->array) {
+        const auto value = ReadCount(element, 0U, *width);
+        if (!value) return "a row of the composite overlap ends outside the picture";
+        out.end.push_back(*value);
+    }
+    return nullptr;
+}
+
 // The reader of the answer to readSendsEnded: the one documented field, of its type.
 [[nodiscard]] inline const char* ReadSendsEndedState(const JsonValue& payload, WpdAgentV3SendsEnded& out) {
     out = WpdAgentV3SendsEnded{};
@@ -2105,6 +2162,9 @@ namespace wpd_agent_v3_detail {
         if (expectation.operation == WpdAgentV3Operation::ReadSendsEnded && !IsSendsEndedRefusal(*rejection)) {
             return violation("the refusal code is not a code of the sends-ended read");
         }
+        if (expectation.operation == WpdAgentV3Operation::CompositeOverlap && !IsCompositeOverlapRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the composite overlap");
+        }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
             !IsOneCameraRefusal(*rejection, one_camera_press)) {
@@ -2151,7 +2211,8 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::RecordingDestinationPreparation, WpdAgentV3Operation::CameraSettings,
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
               WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks,
-              WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview, WpdAgentV3Operation::ReadSendsEnded}) {
+              WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview, WpdAgentV3Operation::ReadSendsEnded,
+              WpdAgentV3Operation::CompositeOverlap}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -2338,6 +2399,13 @@ namespace wpd_agent_v3_detail {
         WpdAgentV3SendsEnded sends_ended;
         if (const char* reason = ReadSendsEndedState(*payload, sends_ended)) return violation(reason);
         response.payload = sends_ended;
+        break;
+    }
+    case WpdAgentV3Operation::CompositeOverlap: {
+        WpdAgentV3CompositeOverlap overlap;
+        if (const char* reason = ReadCompositeOverlapState(*payload, overlap)) return violation(reason);
+        if (const char* reason = CheckWpdAgentV3CompositeOverlap(overlap)) return violation(reason);
+        response.payload = std::move(overlap);
         break;
     }
     }

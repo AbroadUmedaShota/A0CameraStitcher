@@ -37,6 +37,13 @@ public static class OperatorIntegrationSlots
     public const string SeamLineLiveStopped = "ライブが止まっているので、継ぎ目の線は出せません";
     public const string SeamLineWaitingForPicture = "つないだ映像がまだ出ていないので、継ぎ目の線は出せません";
 
+    public const string OverlapBandDisabledReason =
+        "つないだ映像を表示している時だけ、重なりの範囲を出せます";
+
+    public const string OverlapBandLiveStopped = "ライブが止まっているので、重なりの範囲は出せません";
+    public const string OverlapBandWaitingForPicture = "つないだ映像がまだ出ていないので、重なりの範囲は出せません";
+    public const string OverlapBandUnsupported = "このカメラ用プログラムでは、重なりの範囲は出せません";
+
     public const string UnknownActionDisabledReason = "この操作はまだ使えません";
 
     public const string StepFineLabel = "細かい";

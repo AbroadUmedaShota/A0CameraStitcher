@@ -61,7 +61,7 @@
 - `AutoAdjust` は、ライブが止まっていれば「ライブは動いていません」、映像からの推定を頼めなければ（合成の条件が読めていない・条件に映像からの推定が無い・推定を持たない Agent）`autoAdjustUnavailable` の文（開発用の画面の「この固定の合成条件では、映像からの自動調整は無効です」と同じ文）。それ以外は許可（推定の途中・写真から直した位置を描いている途中・手で動かしている途中も許可で、押すと受けて、何をしたかは `composite.rows` が開発用の画面の文で言う）。見本の条件はどれも映像からの推定を持つ形で、条件が無い `state-capture-no-condition` だけが `autoAdjustUnavailable`
 - `ReleaseCameraHold` は、両台のセッションが閉じていなければ（ライブ中）「ライブを止めてから押してください」、止めが読めなければ「撮影を止める記録が読めません」、止めが無ければ「解く止めがありません」
 - `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
-- `capture.rows` は、撮影の途中の進みの行と、設定の警告の行だけ。止めが読めない時の行は書かない（`state-holds-unreadable`）
+- `capture.rows` は、撮影の途中の進みの行、設定の警告の行、ライブの場所を言う行（`liveStarting`・`liveIdle`・`drawingSwap`。下の「ライブの場所を言う行」）。止めが読めない時の行は書かない（`state-holds-unreadable`）
 - `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）。フォーカスを組み込んだ Agent では、映像からの推定が頼まれている・走っている間も「前の操作が終わるまで待ってください」で断る（見本はどれも推定が頼まれていない形なので、この文を持つ見本は無い）
 - 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
 
@@ -70,7 +70,7 @@
 試験:
 
 - `tests/capture_stage_text_tests.cpp`（`capture_stage_text_contracts`）: 見本の状態からセッションと同じ順で文の表を引き、段 3 のセッションが書く欄を比べる。段 2 のセッションが書く押下の行と、下の「決まらない」`focus` の行は数えて、比べない
-- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。31 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
+- `tests/agent_stage3_fixture_agreement_tests.cpp`（`agent_stage3_fixture_agreement_contracts`）: 本物の段 3 のセッションと dispatcher を、見本の段 2 の部分を返す作り物の段 2 の上で動かし、`state` の答えを見本と欄ごとに比べる（文はバイト単位）。止めは試験の記録の置き場に Agent と同じ形で書くか、作り物の撮影の中で `RunHeldPairCapture` を通して作る。35 本の `state` の見本を全部比べる。段 2 の部分と撮影の結果は見本から渡すので、その比べはセッションがそのまま渡す事だけを確かめる
 
 比べていない所（※決まらない）:
 
@@ -97,7 +97,7 @@
 | 見本 | 状態 |
 | --- | --- |
 | `camera-settings-panel-opened` | パネルを開いた直後。両台を読んだ（作り物の値）。ライブは人が止めていた（閉じるボタンは「設定の画面を閉じる」） |
-| `camera-settings-panel-opened-held` | 上と同じ開いた直後で、写すの不一致が撮影を止めていて、記録の一部も読めない。開発用の画面の 1 行（状況の行、空白、止めの文と傷みの助言）を、`notice`（状況の行）と `stopNotice`（止めの文と助言）に分けて載せた。つないだ形は 557 バイトで、欄ごとなら 512 バイトに入る |
+| `camera-settings-panel-opened-held` | 上と同じ開いた直後で、写すの不一致が撮影を止めていて、記録の一部も読めない。開発用の画面の 1 行（状況の行、空白、止めの文と傷みの助言）を、`notice`（状況の行）と `stopNotice`（止めの文と助言）に分けて載せた。つないだ形は 575 バイトで、欄ごとなら 512 バイトに入る |
 | `camera-settings-picked` | CAM-B の ISO と CAM-A のホワイトバランスを選んだ。下書きだけで、カメラには何も送っていない |
 | `camera-settings-confirming` | その 2 件の確認の画面（`view.serial` 3）。「書き込む（1回だけ）」が押せる |
 | `camera-settings-written-match` | 2 件とも書いて、読み戻しが一致。パネルの値は古い（`stale`）ので、読み直すまで選べない |
@@ -230,6 +230,35 @@
 - 値は作り物。`focusMark` は真・偽・null の 3 つを、見本のどれかが持つ。`frameNumber` が 0 なのは `focusMark` が null の時だけ
 - 答えの `cameras` は hello の順で、台数も同じ
 
+## つないだ映像の重なりの範囲（任意。#454）
+
+操作 `compositeOverlap` の見本。撮影用アプリがつないだライブの映像の上に、左右のカメラの両方が写っている帯を塗るための読み。表示中の絵について、行ごとに両方のカメラが写っている列 `[first[y], end[y])` を返す。答えの 7 項目は `frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`・`first`・`end` で、最初の 5 つは `compositeFrame` の答えと同じ意味・同じ範囲。`first` と `end` は長さが `height` で、全行で `0 ≤ first ≤ seamColumn < end ≤ width`。重なりの無い行を表す形は無い。押下は無く、要求は欄を持たない。Agent は絵を描いた時に持った物を写すだけで、答えるために計算せず、カメラへ何も送らない。`index.json` の `cases` には入れず、別の節 `compositeOverlap` に一覧と表（`limits`・`refusals`）を置く（`cases` の数と固定の表は変えない）。名は `composite-overlap` で始める（`composite-frame` の見本と混ざらない）。事例の `kind` は `accept`（読み手が受ける）・`refuse`（断り）で、読み手が拒むべき答えは節の中の `reader` に置き、`readerVerdict` は `violation`。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#454 つないだ映像の重なりの範囲」。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `composite-overlap.request.json` | 1 | 読みの頼み（`payload` は `{}`、`requestId` は `wd-8801`）。下の答えと断りは、`extra-field` を除いてこの頼みの答え |
+| `composite-overlap.response.json` | 1 | 受け入れ。`composite-frame.response.json` の絵の帯で、両端が行ごとに違う（`first` は 10〜12、`end` は 22〜24） |
+| `composite-overlap-unavailable` | 1 | 表示中のつないだ絵が無い、または表示中の絵が帯を持っていない（`CompositeFrameUnavailable`） |
+| `composite-overlap-too-large` | 1 | 絵が `compositeFrame` の上限を超えるので、帯も送らない（`CompositeFrameTooLarge`） |
+| `composite-overlap-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `composite-overlap-extra-field.request.json`・`.response.json` | 2 | 頼みに欄（`frameNumber`）を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `composite-overlap-invalid-row-count` | 1 | `first` が 15 個（`height` は 16） |
+| `composite-overlap-invalid-end-count` | 1 | `end` が 17 個 |
+| `composite-overlap-invalid-first-past-seam` | 1 | `first` が `seamColumn` を超える行がある（8 行目が 17） |
+| `composite-overlap-invalid-end-at-seam` | 1 | `end` が `seamColumn` と同じ行がある（11 行目が 16。継ぎ目が帯の中に無い） |
+| `composite-overlap-invalid-end-past-width` | 1 | `end` が `width` を超える行がある（8 行目が 33） |
+| `composite-overlap-invalid-seam-outside` | 1 | `seamColumn` が 32 で、絵の列でない |
+| `composite-overlap-invalid-frame-number-zero` | 1 | `frameNumber` が 0 |
+| `composite-overlap-invalid-extra-field` | 1 | 答えに無い欄（帯の幅 `bandWidth`）を足した |
+| `composite-overlap-invalid-end-missing` | 1 | `end` が無い |
+
+合わせて 16 本。受け入れ 1・断り 4（`unavailable`・`too-large`・`unsupported`・`extra-field`）・読み手が拒むべき形 9・頼み 2。
+
+- 値は全部作り物で、`composite-frame.response.json` の絵（`frameNumber` 12・`placementSerial` 0・32×16・継ぎ目の列 16）にそろえてある。画面はこの 4 つ（`placementSerial`・`width`・`height`・`seamColumn`）が出している絵と同じ時だけ塗るので、2 つの見本を並べると「塗る」組になる
+- 読み手が拒むべき答えは、受け入れの見本から 1 か所だけを崩した物で、どれも 1 つの決まりだけを破る
+- 実機で動かした答えや、実測の S のビルドの答えは写していない。行の数は手で作った物で、カメラの重なりを測った値ではない
+- 上限（`limits`）は `compositeFrame` と同じ: 一辺 1〜1024、`frameNumber` 1〜2,147,483,647、`placementSerial` 0〜2,147,483,647。断りとして受けるのは、共通の断りと `refusals` の 4 つだけ
+
 ## 片台の撮影（任意。#351）
 
 操作 `oneCameraCapture`・押下 `CaptureOne`・状態の結果の欄 `oneCamera` の見本。`index.json` の `cases` には入れず、別の節 `oneCamera` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `one-camera` で始める。状態の見本は `one-camera-state-` で始める（`state-` で始めると、ステージ 3 の見本の突き合わせの試験が、セッションの答えと比べてしまう）。`offered` が偽の事例は、片台の撮影を組み込んでいない Agent の答え。種別 `violation` は、読む側が断らなければならない答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
@@ -321,6 +350,32 @@
 
 - `liveHeld` の行は、結果が `retake` の選択肢を持ち、Agent が始めるライブを取っておいている間だけ、状態の結果の最後の行に付く。記録した結果には入らない
 - 値は作り物（run は `run-111-1`）
+
+## ライブの場所を言う行（#453）
+
+`capture.rows` の `liveStarting`・`liveIdle`・`drawingSwap` と、結果の最後の行 `liveStopped` の見本。どれも Agent が状態の写しにだけ足す行で、押下・欄・符号・固定の表は増えない（`hello` にも出ない）。`index.json` の `cases` には入れず、別の節 `liveRows` に一覧と表（`rowKinds`・`limits`・`liveIdleSampleInCases`）を置く（`cases` の数と固定の表は変えない）。`liveIdle` の行を持つ見本は、撮影の前の止まっている状態の 7 本（`state-initial` ほか。節は `state-initial` を名指す）。`liveHeld` は上の節。C++ の codec の試験が、この節を読む。
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-starting` | 止まっている所から `StartLive` を押し、本体を探している間。両台が `starting`、`StartLive` は「ライブを開始しています。しばらくお待ちください」で断り、`StopLive` は押せる。`capture.rows` に `liveStarting`（「ライブを始めています（0 秒）」。秒は Agent が開始を送ってからの秒で、見本は 0） |
+| `state-capture-drawing-swap` | 両台の撮影の結果を片付け、取っておいたライブの開始が送られた後。両台が `live`、結果は状態に残り（`capture.status` は `ended`、`liveHeld` の行は無い）、`capture.rows` に `drawingSwap`。フォーカスを組み込んだ Agent の形（`focus` の行は許可） |
+| `state-capture-composite-live-stopped` | 時間の枠を過ぎた撮影の結果（`state-capture-deadline` と同じ結果）を、結果のあいだライブを止めておく Agent が出した状態。開始は取っておかれず、カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveStopped` |
+
+- 行が付く条件は `wpd_camera_agent_v3_session.hpp` の `State`・`AddLiveAndSwapRows`、文は `capture_stage_text.hpp`（`LiveStartingRowText`・`kLiveIdleRowText`・`kDrawingSwapRowText`・`kLiveStoppedRowText`）
+- `state-live-starting` の段 2 の部分（`StartLive`・`StopLive` の行、`composite` の「つないだ映像を待っています」）は、段 2 のセッションが本体を探している間に書く文
+- `tests/agent_stage3_fixture_agreement_tests.cpp` が 3 本とも本物の段 3 のセッションの状態と比べる。`liveStarting` は止めた時計、`drawingSwap` は片付けの押下でセッションが位置の機械に付ける印、`liveStopped` は開始を取っておけない撮影で出す
+- 値は作り物（run は `run-111-1`）
+
+## 手で直した位置の物差しの行（#456 R-1）
+
+`composite.rows` の `livePixelScale`（ライブの 1 画素が撮影の約何画素か）の見本。段 2 のセッションが、位置の出どころが `manual` で絵が出ていて、値が分かる時だけ `position` の次に足す行。文は開発用の画面の文（`LiveHandScaleText`）の 1 文目だけ（`LiveHandScaleFirstText`）で、2 文目の「拡大確認・再Merge」は運ばない。`index.json` の `cases` には入れず（80 件のまま）、別の節 `positionRows` に置いた。
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-pixel-scale` | `state-live-manual` と同じ状態（位置は手で直した位置、シリアル 2）に、`composite.rows` の `position` の次の行 `livePixelScale` を足した形。値は作り物（11.5） |
+
+- 行を足す所は `wpd_camera_agent_v2_session.hpp` の `Composite`。行の種類は開いた集合なので、画面は知らない種類もカメラ用プログラムの順のまま出す
+- 試験: `wpd_camera_agent_protocol_v3_tests.cpp` の `CheckPositionRowSamples`（見本の読み書きと、行の順・文）、`agent_stage2_host_tests.cpp`（本物の段 2 のセッションが手で直した位置で行を作り、条件の位置では作らない）、`live_registration_display_tests.cpp`（文）
 
 ## もうカメラへ何も送らないことの読み取り（任意。#451）
 

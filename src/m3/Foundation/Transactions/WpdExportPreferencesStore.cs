@@ -16,6 +16,9 @@ internal sealed class WpdExportPreferencesStore
 {
     internal const string SchemaVersion = "a0.operator-wpd.export-preferences.v1";
     internal const int MaximumBytes = 16 * 1024;
+
+    /// <summary>The folder under the app's folder that holds the preferences file; an export is never written into it (#456).</summary>
+    internal const string FolderName = "operator-wpd-preferences";
     private static readonly string[] Names =
         ["schemaVersion", "folder", "prefix", "suffix", "core", "digits", "nextNumber"];
 
@@ -23,7 +26,7 @@ internal sealed class WpdExportPreferencesStore
 
     internal static WpdExportPreferencesStore ForKnownFolder() => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "A0CameraStitcher", "operator-wpd-preferences", "export-preferences.json"));
+        "A0CameraStitcher", FolderName, "export-preferences.json"));
 
     // The path is checked when it is used, so building the store never throws.
     internal WpdExportPreferencesStore(string path) => _path = path ?? string.Empty;
@@ -205,10 +208,15 @@ internal sealed class WpdExportPreferencesStore
             new WpdExportNamingRule(prefix.GetString()!, suffix.GetString()!, value, digitCount, next).Normalized());
     }
 
-    // A remembered folder is only used when it is an absolute path; anything else reads as "not chosen yet".
+    // A remembered folder is only used when it is an absolute path with no control character (below U+0020: a line break, a tab and the
+    // like); anything else reads as "not chosen yet". Windows allows none of these in a folder name, so no folder that exists is left out.
     private static string? AbsoluteOrNull(string? folder)
     {
         if (string.IsNullOrWhiteSpace(folder)) return null;
+        foreach (var character in folder)
+        {
+            if (character < ' ') return null;
+        }
         try
         {
             return Path.IsPathFullyQualified(folder) ? Path.GetFullPath(folder) : null;

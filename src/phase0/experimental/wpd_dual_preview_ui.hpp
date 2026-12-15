@@ -2461,7 +2461,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
                 check(record.registration.level.level==m2e::GeometryLevel::g4,"v3: flat frames give G4");
                 check(record.condition_sha256==v3.loaded.file_sha256 && record.condition_sequence==1,"v3: the revision in force is the one recorded");
                 const auto saved=m2e::LoadSavedStillReview(first.review->report);
-                check(saved.fixed_composite_registration.has_value() && ps::ReadText(first.review->report).find("a0.uncalibrated-still-review.v11")!=std::string::npos,"v3: the report is v11 and reads back");
+                check(saved.fixed_composite_registration.has_value() && ps::ReadText(first.review->report).find("a0.uncalibrated-still-review.v12")!=std::string::npos,"v3: the report is v12 and reads back");
                 const auto lines=DescribeRegistrationReview(*first.review);
                 check(lines.status.size()>=4 && lines.log.size()>=4,"v3: the status and the log have their lines");
                 const auto status=SavedCaptureStatus(first);
@@ -2922,7 +2922,7 @@ int RunPairV3UiSmoke(const std::filesystem::path& fixtures){
             const auto r=capture(beyond.folder);
             check(kept(r) && *r.composite_skip==m2e::FixedCompositeSkip::pose_outside_envelope,"beyond the range: pose-outside-envelope, originals kept");
             const auto row=SavedCaptureStatus(r);
-            check(row.find(L"手直しが、範囲の外です")!=std::wstring::npos && row.find(L"rollback")!=std::wstring::npos && row.find(L"作り直してください")==std::wstring::npos,
+            check(row.find(L"手直しが、範囲の外です")!=std::wstring::npos && row.find(L"校正をやり直してください")!=std::wstring::npos && row.find(L"rollback")==std::wstring::npos && row.find(L"作り直してください")==std::wstring::npos,
                 "beyond the range: the row says the adjustment is beyond the range, not that the condition is broken");
         }
         // 3. A v2 file together with a revision is two sources.
@@ -5470,7 +5470,7 @@ int RunLiveCUiSmoke(){
         auto status=live_runtime->Status();
         check(status.placement.source==LivePlacementSource::manual && status.placement.hand_entered && *status.placement.hand_entered==LiveHandCountsOf(LiveHandButton::right,true) &&
             status.placement.serial==serial+1 && status.placement.base_source==LivePlacementSource::fixed_condition);
-        check(contains(status.state_text,"手で直しました（Bの絵の動き 左右 右へ 4 px・上下 0 px・回り 0°、撮影の画素。合計）。この位置で撮影します"));
+        check(contains(status.state_text,"手で直しました（Bの絵の動きの合計: 左右 右へ 4 px・上下 0 px・回り 0°。px は撮影の JPEG の画素です）。この位置で撮影します"));
         paint();
         check(lit_rows());
         {std::lock_guard lock(merged.mutex);
@@ -5495,7 +5495,7 @@ int RunLiveCUiSmoke(){
         }
         // the sentence is what the check said (the envelope or the cover), the position was not rounded to an edge, and nothing is still checked
         check(!LiveHandBusy() && accepted_presses>0 && accepted_presses<40 && !live_notice.empty() && live_notice.find("位置は変えていません")!=std::string::npos &&
-            (live_notice.find("範囲の端です")!=std::string::npos || live_notice.find("継ぎ目が重なりの外")!=std::string::npos || live_notice.find("出力の端が覆われない")!=std::string::npos));
+            (live_notice.find("範囲の端です")!=std::string::npos || live_notice.find("継ぎ目が重なりの外")!=std::string::npos || live_notice.find("合成の端に、どちらのカメラにも写っていない所が出る")!=std::string::npos));
         Log("C hand_steps_until_refused accepted_presses="+std::to_string(accepted_presses)+" notice="+live_notice);
         check(live_runtime->Status().placement.hand_entered && live_runtime->Status().placement.hand_entered->seam_dx==accepted_presses*LiveHandCountsOf(LiveHandButton::right,false).seam_dx);
         // "自動に戻す" (#437): the position goes back to the one before the hand steps, to the bit, with its source and no hand mark; the answer is said. Pressed
@@ -5724,7 +5724,7 @@ int RunLiveCUiSmoke(){
         {std::lock_guard lock(merged.mutex);merged.fixed_plan=plan0;merged.drawn_plan=std::make_shared<const FixedPreviewPlan>(plan0);}
         check(live_runtime->Status().bake_failed);
         asked_for_pair();
-        check(!capture_pending && capture_status==L"ライブの合成がまだ確定した位置で描けていないので、撮影できません。「自動調整」を押すか、ライブを止めて再開してください");
+        check(!capture_pending && capture_status==L"ライブの合成がまだ確定した位置で描けていないので、撮影できません。［自動調整］を押すか、ライブを止めて再開してください");
         SetLiveNotice({});
         ClearMerge();stopping=true;
         live_placement_carry={};live_runtime.reset();fixed_source={};
@@ -5856,7 +5856,7 @@ int RunLiveCUiSmoke(){
         const auto after=live_runtime->Status();
         check(after.placement.outcome==LivePlacementOutcomeKind::not_decided && after.placement.serial==before.placement.serial && LivePlacementSameMapping(after.placement.mapping,before.placement.mapping));
         check(after.rebakes==before.rebakes && after.rebake_failures==before.rebake_failures && !after.bake_failed);
-        check(contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 継ぎ目が重なりの外に出ます）") || contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 出力の端が覆われません）"));
+        check(contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 継ぎ目が重なりの外に出ます）") || contains(after.state_text,"映像からは位置を合わせ直せませんでした（理由: 合成の端に、どちらのカメラにも写っていない所が出ます）"));
         const auto plan=drawn_plan();
         check(plan.live && plan.live->baked.pose.tx_mm==pose_a.tx_mm);
         finish();live_runtime.reset();

@@ -106,7 +106,7 @@ public:
         result.log_lines.push_back("recalibration_confirmed=0 reason="+std::string(reason));
         return result;
     };
-    if(!outcome.ready || !outcome.candidate || outcome.verdict==RecalibrationVerdict::unusable)return stopped("not-usable");
+    if(!outcome.ready || !outcome.candidate || (outcome.verdict!=RecalibrationVerdict::usable && outcome.verdict!=RecalibrationVerdict::usable_unverified))return stopped("not-usable");
     if(outcome.unverified() && !options.acknowledge_unverified)return stopped("not-acknowledged");
     const auto& candidate=*outcome.candidate;
     const auto& parent=candidate.condition.revision.parent_sha256;

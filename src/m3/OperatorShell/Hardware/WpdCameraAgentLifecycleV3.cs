@@ -272,8 +272,8 @@ internal sealed class WpdAgentTalkV3(
     // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
-        : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-            IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
+        : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient,
+            IWpdOneCameraClient, IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
     {
         private volatile bool _sendsEndedSaidUnsupported;
 
@@ -359,6 +359,15 @@ internal sealed class WpdAgentTalkV3(
             inner is IWpdAfAreaMarksClient marks
                 ? marks.ReadAfAreaMarksAsync(cancellationToken)
                 : Task.FromResult(WpdV3Reply<WpdV3AfAreaMarks>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+
+        public Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdCompositeOverlapClient overlap
+                ? overlap.ReadCompositeOverlapAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3CompositeOverlap>.Refused(new WpdV3Refusal
                 {
                     ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
                     Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],

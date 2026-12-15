@@ -149,6 +149,15 @@ if (args is ["--wpd-capture-screen"])
         Console.WriteLine("PASS the Stage 3 capture, review, export and camera hold surface; hardwareOperations=0");
         return 0;
     }
+    catch (WpdCaptureStageContracts.GroupsNotRunException notRun)
+    {
+        // Neither a pass nor a failure: a group could not be run because the screen gave the window too little room. Run it again on a
+        // larger screen. Every other group ran and passed.
+        Console.Error.WriteLine($"NOT RUN the Stage 3 capture surface, {notRun.Groups.Count} group(s) could not be run for want of room; the other groups passed:");
+        foreach (var group in notRun.Groups)
+            Console.Error.WriteLine($"  NOT RUN {group}");
+        return 2;
+    }
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the Stage 3 capture surface: {error}");
@@ -208,6 +217,90 @@ if (args is ["--wpd-agent-restart"])
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the restart of the Agent: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-read-guard"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunReadGuardAsync);
+        Console.WriteLine("PASS a read of the Agent that fails in an unforeseen way keeps the read loop, and a closing screen does not cancel a read in flight (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the guard of the read loop: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-result-verify"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultVerifyAsync);
+        Console.WriteLine("PASS the check of the result is tried again, the composite is opened off the screen thread at its own size, and the notices follow the screen (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the check of the result: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-second-bundle"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunSecondBundleAsync);
+        Console.WriteLine("PASS the sentences and buttons of the second bundle of the screen: the notices after a press, the button that checks the composite again, the output's words, the live button's label and the settings screen's calibration button (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the second bundle of the screen: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-live-wait-rows"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunLiveWaitRowsAsync);
+        Console.WriteLine("PASS the place of the picture says the Agent's row for the live view that is starting or stopped, the capture rows leave those two rows out and keep the drawingSwap row, and the screen holds none of the sentences (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the rows for the live view that is starting or stopped: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-overlap-band"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOverlapBandAsync);
+        Console.WriteLine("PASS the band over the joined live picture is off at first, is read once at each state read only while it is chosen, is painted only over the picture the answer names, and sends and saves nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the band over the joined live picture: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-af-buttons"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunAfButtonsAsync);
+        Console.WriteLine("PASS the AF button of each camera beside the position arrows sends one AF press to its own camera only, follows the Agent's row and its sentence, sends nothing while another press is under way and nothing again, and Ctrl+F's wait ends when it is pressed (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the AF button of each camera: {error}");
         return 1;
     }
 }
@@ -855,6 +948,17 @@ catch (Exception exception)
 {
     failures.Add("hardware operator window lease excludes a second local process owner");
     Console.Error.WriteLine($"FAIL hardware operator window lease excludes a second local process owner: {exception}");
+}
+
+try
+{
+    HardwareOperatorSessionLeaseIsClosedByADisposeThatThrows();
+    Console.WriteLine("PASS hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing");
+}
+catch (Exception exception)
+{
+    failures.Add("hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing");
+    Console.Error.WriteLine($"FAIL hardware operator window lease is closed by a dispose from another thread and a second dispose does nothing: {exception}");
 }
 
 try
@@ -6104,6 +6208,49 @@ static void HardwareOperatorSessionLeaseIsExclusive()
     }
 
     using var reacquired = HardwareSingleAppSessionLease.Acquire();
+}
+
+// A lease that is disposed from a thread that did not take it: the release throws once, the exception reaches the caller, and the lease is
+// closed all the same, so a second dispose does nothing. The thread that took the lease ends before the test does.
+static void HardwareOperatorSessionLeaseIsClosedByADisposeThatThrows()
+{
+    using var acquired = new ManualResetEventSlim(false);
+    using var release = new ManualResetEventSlim(false);
+    HardwareSingleAppSessionLease? lease = null;
+    Exception? ownerFailure = null;
+    var owner = new Thread(() =>
+    {
+        try
+        {
+            lease = HardwareSingleAppSessionLease.Acquire();
+            acquired.Set();
+            release.Wait(TestWaits.Ceiling);
+        }
+        catch (Exception exception)
+        {
+            ownerFailure = exception;
+            acquired.Set();
+        }
+    });
+    owner.Start();
+    try
+    {
+        Check.True(acquired.Wait(TestWaits.Ceiling),
+            $"The hardware session lease owner did not start within {TestWaits.Ceiling.TotalSeconds:0.#} s.");
+        if (ownerFailure is not null || lease is not { } taken)
+        {
+            throw new InvalidOperationException("The hardware session lease owner failed.", ownerFailure);
+        }
+
+        Check.Throws<ApplicationException>(taken.Dispose);
+        taken.Dispose();
+    }
+    finally
+    {
+        release.Set();
+        Check.True(owner.Join(TestWaits.Ceiling),
+            $"The hardware session lease owner did not exit within {TestWaits.Ceiling.TotalSeconds:0.#} s.");
+    }
 }
 
 static async Task HardwareExportVerificationFailureStaysUnpublishedAsync()

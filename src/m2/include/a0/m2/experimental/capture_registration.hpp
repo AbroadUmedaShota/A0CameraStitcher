@@ -26,7 +26,7 @@ namespace a0::m2::experimental {
 // What one capture decides about camera B's registration, and what the report v8 records of it (#417,
 // docs/design/fixed-composite-registration.md 11.7, 11.9, 11.17, 11.18, 11.22, 11.25; the field names and units are in
 // docs/design/fixed-composite-registration-formats.md). Camera, file and clock free. This header declares shapes and the
-// entry points only; the lane that owns capture_registration.cpp writes the bodies.
+// entry points only; the bodies are in capture_registration.cpp.
 //
 // The values here do not depend on the condition file's type: the lines that were used are copied into
 // RegistrationLines, so the report and its reader need no condition header.
@@ -218,6 +218,8 @@ enum class WarningCode {
     geometry_level,time_budget,
     // Report v9 only (#437). After the 21 above, so that the order of a report's warnings is the v8 order with these at the end.
     position_by_hand,position_from_live,estimate_beyond_envelope,
+    // Report v12 only (#456). After the codes above, so that the order of a report's warnings keeps theirs.
+    seam_unused_rows_beyond,
 };
 inline constexpr std::array<std::pair<WarningCode,std::string_view>,21> kWarningCodeTexts{{
     {WarningCode::camera_position,"camera-position"},{WarningCode::camera_rotation,"camera-rotation"},
@@ -238,18 +240,29 @@ inline constexpr std::array<std::pair<WarningCode,std::string_view>,3> kWarningC
     {WarningCode::position_by_hand,"position-by-hand"},{WarningCode::position_from_live,"position-from-live"},
     {WarningCode::estimate_beyond_envelope,"estimate-beyond-envelope"},
 }};
+// The code a v12 report adds (#456): the seam gate passed on its check rows, but the correct rows of the split, which the decision does not
+// use, measured a displacement past the same line. A reader of v8 to v11 does not know it and refuses a report that has it.
+inline constexpr std::array<std::pair<WarningCode,std::string_view>,1> kWarningCodeTextsV12{{
+    {WarningCode::seam_unused_rows_beyond,"seam-unused-rows-beyond"},
+}};
 [[nodiscard]] constexpr std::string_view WarningCodeText(WarningCode code){
     for(const auto& e:kWarningCodeTexts)if(e.first==code)return e.second;
     for(const auto& e:kWarningCodeTextsV9)if(e.first==code)return e.second;
+    for(const auto& e:kWarningCodeTextsV12)if(e.first==code)return e.second;
     return {};
 }
 [[nodiscard]] constexpr std::optional<WarningCode> ParseWarningCode(std::string_view text){
     for(const auto& e:kWarningCodeTexts)if(e.second==text)return e.first;
     for(const auto& e:kWarningCodeTextsV9)if(e.second==text)return e.first;
+    for(const auto& e:kWarningCodeTextsV12)if(e.second==text)return e.first;
     return std::nullopt;
 }
 [[nodiscard]] constexpr bool IsWarningCodeOfV9(WarningCode code){
     for(const auto& e:kWarningCodeTextsV9)if(e.first==code)return true;
+    return false;
+}
+[[nodiscard]] constexpr bool IsWarningCodeOfV12(WarningCode code){
+    for(const auto& e:kWarningCodeTextsV12)if(e.first==code)return true;
     return false;
 }
 
@@ -367,7 +380,7 @@ inline constexpr std::array<std::pair<ReviewStage,std::string_view>,7> kReviewSt
     return std::nullopt;
 }
 // The estimate of each stage's cost in milliseconds and the reserve kept for compositing and the report. A design constant
-// set from measurement (kReviewStageCostDraft, by the lane that measures); recorded in the report as costModel.
+// set from measurement (the costs of CaptureRegistrationDesignDraft); recorded in the report as costModel.
 struct ReviewStageCosts {
     std::array<double,7> stage_ms{};      // indexed by ReviewStage
     double tail_reserve_ms=std::numeric_limits<double>::quiet_NaN();
@@ -563,7 +576,11 @@ struct SavedFixedCompositeRegistration {
 // photoCorrection (the outcome code of the photo correction, its numbers and the corrected mapping), compositeFallback (a code or null),
 // warningTolerance ({px, source}) and refusedPosition (null, or the position the entrance refused), and the geometry level photo-corrected. confirmedPosition keeps its meaning (the position as it was given);
 // the corrected mapping is a member of photoCorrection. Everything else is v10's, name for name.
-enum class RegistrationReportFormat {v8,v9,v10,v11};
+// v12 (schema a0.uncalibrated-still-review.v12, #456) is v11 with one more warning code, seam-unused-rows-beyond (class exceeded, component
+// seam): the seam gate passed on its check rows, but the correct rows of the split (gate.corrected, which the decision never reads) measured a
+// displacement past the same line. The members are v11's, name for name; a v8 to v11 reader refuses the code, and a v12 record that has the
+// warning cannot be written as v8 to v11.
+enum class RegistrationReportFormat {v8,v9,v10,v11,v12};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
 // 0). The v10 writer, the v10 reader and the capture's entrance that writes v10 call this one function; PositionFault (all versions) is
 // not changed by it.
@@ -612,9 +629,12 @@ struct CaptureRegistrationDesign {
     std::uint32_t verify_period_rows{};
     std::uint32_t verify_phase{};
     // The band of the band-measurement stage, the seam column +- this (RegistrationGateRequest::band_measure_half_width_px): not the
-    // estimator's band (the condition's bandHalfWidthPx), which it does not change. Layer 2 reads the points within its column
-    // radius of the seam, so the band has to hold the radius and the point patch (CaptureBandReachesLayerTwo); a wider band only
-    // measures points nothing reads. The gate's own band, measured when this stage did not (the level is G3 or G4, or the time plan
+    // estimator's band (the condition's bandHalfWidthPx), which it does not change. The band has to hold layer 2's column radius
+    // and the point patch (CaptureBandReachesLayerTwo). Every point the band stage measures is handed to layer 2, whatever its
+    // distance from the seam: a gate row's regression reads only the points within its kernel's reach, but the fold search takes
+    // every point's leave-one-out leftover, so the half width decides which points can be fold candidates and enters the robust
+    // scale of the leftover (ParallaxSummary::fold_residual_scale_px). The half width is part of layer 2's result, not only of
+    // the stage's cost. The gate's own band, measured when this stage did not (the level is G3 or G4, or the time plan
     // dropped it), stays the estimator's: its anchors are then the only evidence of the placement.
     std::uint32_t band_measure_half_width_px{};
     // The anchors the band-measurement stage evaluates at most (the first ones of the measurer's spread order). The stage's band is

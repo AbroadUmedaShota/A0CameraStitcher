@@ -324,7 +324,7 @@ ColorMatchRecord ReadColorMatch(const ReviewValue& value,std::uint64_t cells_max
         const std::array<double,3> unit{1,1,1};
         if(c.global_limited || c.local_limited_rows || c.global_gain!=unit || c.local_minimum!=unit || c.local_maximum!=unit)ReviewReject();
     }else{
-        const auto needed=std::max<std::uint64_t>(1,static_cast<std::uint64_t>(std::ceil(kPaperSelectionDesign.minimum_cell_fraction*static_cast<double>(c.covered_cells))));
+        const auto needed=PaperCellsNeeded(c.covered_cells);
         if(c.paper_cells<needed)ReviewReject();
     }
     return c;
@@ -515,8 +515,9 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
     // v9 (#437) is the same with the confirmed position the window gave the capture, and the level confirmed; the members at this level are v8's.
     // v10 is v9 with the surface rule the G1 and G2 mappings apply (inside fixedCompositeRegistration); the members at this level are v8's.
     // v11 is v10 with the photo correction, the composite fallback and the warning tolerance (inside fixedCompositeRegistration); the members at this level are v8's.
+    // v12 (#456) is v11 with one more warning code (inside warnings and assessment); the members at this level are v8's.
     const bool registered=schema=="a0.uncalibrated-still-review.v8" || schema=="a0.uncalibrated-still-review.v9" || schema=="a0.uncalibrated-still-review.v10" ||
-        schema=="a0.uncalibrated-still-review.v11";
+        schema=="a0.uncalibrated-still-review.v11" || schema=="a0.uncalibrated-still-review.v12";
     const auto basis=automatic?ReviewString(ReviewAt(root,"geometryBasis")):std::string();
     const bool corrected=basis=="auto-still-similarity" || basis=="auto-still-rotation";
     if(automatic && !corrected && basis!="auto-still-translation" && basis!="live-preview")ReviewReject();

@@ -757,7 +757,7 @@ void SDoesNotTakeUnconfirmedOff(const fs::path& folder) {
         Expect(drawn && drawn->plan && (drawn->plan->view_maps.source == LiveViewMapSource::measured) == given, "the plan has the S that was given");
         Expect(!state.composite.rows.empty() && state.composite.rows.front().kind == "unconfirmed" && state.composite.rows.front().text == AgentUnconfirmedRowText(),
             "the unconfirmed row is first");
-        Expect(Count(AgentUnconfirmedRowText(), "未確認") == 1 && AgentUnconfirmedRowText().find("校正が正式ではありません") != std::string::npos,
+        Expect(Count(AgentUnconfirmedRowText(), "未確認") == 1 && AgentUnconfirmedRowText().find("正式の校正がまだ無い") != std::string::npos,
             "it says what is unconfirmed");
         // No row says that the picture was confirmed, with an S or without.
         for (const auto& row : state.composite.rows) {

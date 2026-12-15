@@ -51,7 +51,7 @@ namespace a0::m2::experimental::parallax_correction {
 // Design constants (11.4, 11.8). None of them is a pass/fail line and none has a default in code; every field is required
 // (ValidateParallaxDesign refuses an unset one). The values in use are recorded in the result and the report.
 //
-// Two changes from the list of 11.4. q is computed at every gate row directly (the measurement lane M1), so there is no
+// As the list of 11.4 has it: q is computed at every gate row directly (the measurement lane M1), so there is no
 // sample spacing Delta y_e of its own: the gate's row step is the spacing. And the hole is not a size: a point is left out
 // of a gate row's estimate when the output pixels its measurement read (its footprint, registration_gate::GatePatchOf)
 // share a pixel with those any gate point of the row may read (the gate's footprint over Omega's columns), widened by

@@ -36,6 +36,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `resultAdjust` | v3 で増えた任意の操作。結果の画面の手直しを持つ Agent だけが受ける（下の「結果の画面の手直し」）。持たない Agent は `UnsupportedOperation` |
 | `resultPreview` | v3 で増えた任意の操作（#446。書いて組み立ては通った。試験は一部が未了、実機は※要確認）。結果の画面の手直しの下見を持つ Agent だけが受ける（下の「結果の画面の手直しの下見」）。持たない Agent は `UnsupportedOperation` |
 | `readSendsEnded` | v3 で増えた任意の操作（#451。実装済み。試験と実機の状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。答えは `{ "ended": bool }`、結果の印は `SendsEnded`。Agent が「どのカメラにももう何も送らない」状態かを答える。持つ Agent だけが受ける（下の「撮影の画面の Agent の終わりと閉じ方」）。持たない Agent は `UnsupportedOperation` |
+| `compositeOverlap` | v3 で増えた任意の操作（#454。書いた。組み立てと試験は※未検証）。表示中のつないだライブの映像のうち、左右のカメラの両方が写っている列を行ごとに返す。答えの印は `CompositeOverlap`。持つ Agent だけが受ける（下の「#454 つないだ映像の重なりの範囲」）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。例外は `resultPreview` の切り抜き（下見の JPEG 1 枚）で、これは保存しない画像なので置き場が無く、答えに載せて運ぶ（`frame`・`compositeFrame` と同じ base64 の欄）。
 
@@ -93,7 +94,9 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 撮影中、記録先の準備中、ライブが止まっている時、設定の書き込みの記録が書き込みの途中を示す時は、セッションが先に断る（上の表の理由より前）。映像からの位置の推定が頼まれている・走っている間（下の「自動調整」）も、セッションが 3 欄を「前の操作が終わるまで待ってください」で偽にして断る。
 
-撮影用アプリの 2 台の道の Ctrl+F（#444、ADR-0050 の「所有者の要件と決定」の 16）は、新しい押下を作らない。WPF が今ある `AutoFocus` の押下を、左のカメラ（CAM-A）→右のカメラ（CAM-B）の順に 1 回ずつ送るだけで、Agent はそれぞれを AF ボタンの押下と同じに判定し、答えと文も同じ。2 台目は、1 台目の答えの後の最初の `state` の読みで、1 秒以内（※仮定の値）で、`focus` の `AutoFocus` の欄が押せるままの時だけ送り、そうでない時は送らない（WPF の側の決め。Agent は知らない）。取り決め（押下の表・欄・符号）は変えない。
+撮影用アプリの 2 台の道の Ctrl+F（#444、ADR-0050 の「所有者の要件と決定」の 16）は、新しい押下を作らない。WPF が今ある `AutoFocus` の押下を、左のカメラ（CAM-A）→右のカメラ（CAM-B）の順に 1 回ずつ送るだけで、Agent はそれぞれを AF ボタンの押下と同じに判定し、答えと文も同じ。2 台目は、1 台目の答えの後の最初の `state` の読みで、1 秒以内（※仮定の値。1 台目のカメラの答えを受け取った時から数え、キーを押した時からではない。#456）で、`focus` の `AutoFocus` の欄が押せるままの時だけ送り、そうでない時は送らない（WPF の側の決め。Agent は知らない）。取り決め（押下の表・欄・符号）は変えない。
+
+撮影用アプリの 2 台の道のカメラごとの AF のボタン［左AF］［右AF］（#455、ADR-0050 の「所有者の要件と決定」の 22）も、新しい押下を作らない。1 回押すと、WPF はそのカメラを名指しした今ある `AutoFocus` の押下を 1 回だけ送り、送り直さない（左は `state` の 1 台目の CAM-A、右は 2 台目の CAM-B）。Agent は AF ボタンの押下と同じに判定し、答えと文も同じ。ボタンが押せるかと押せない理由は、そのカメラの `focus` の `AutoFocus` の欄から取る（左は `focus` の 1 行目、右は 2 行目。画面は判定を作らない）。これで 2 台の道の AF の押下の入口は、Ctrl+F（2 台とも）と、このカメラごとのボタン（1 台だけ）の 2 つになる。取り決め（押下の表・欄・符号）と Agent の C++ は変えない。
 
 1 回の押下でカメラに送る物（映像の担当がフレームの間に、この順で）:
 
@@ -387,7 +390,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 - 読む順（`CameraSettings` と同じ）: (1) `action` が無い → `UnexpectedField`、文字列でない → `InvalidFieldType`、9 語に無い → `UnknownPress`。(2) 欄の組が `action` の組と違う（足りない・余分）→ `UnexpectedField`。(3) 番号が 0・範囲の外・整数でない → `InvalidFieldType`。(4) `pressId` の形 → `InvalidPressId`
 - 受けた答えは `PressAccepted` で、頼みの欄をそのまま返す。何が起きたかは次の `calibration` で読む
 - 校正の押下は、人が撮影用アプリのボタンから送る物だけ。担当は、UI の自動操作・合成した窓メッセージ・スクリプトでこれらを押さない。カメラ無しの試験だけが合成した入力を送る
-- 帳簿: `pressId` は制御の表（1,024 件。※仮の値）に入れる。満杯の時は `PressIdTableFull`
+- 帳簿: `pressId` は制御の表（65,536 件。※仮の値）に入れる。満杯の時は `PressIdTableFull`
 
 **古い画面の番号と断り。** 断りの `code` は `CapturePair` と同じ 7 つ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）だけで、新しい符号は作らない（`hello` の `pressRefusals` は 17 個のまま）。細かい理由は符号で言わず、`calibration.rows` の `refusal` 行で言う。Agent は前置き（ほかの部分の途中か）を先に、次に校正の判断を当てる。
 
@@ -488,7 +491,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 撮影用アプリのつないだ映像の上の 1 点で、両台の AF 枠を動かす。ダブルクリックの 2 回目で、枠が置けたカメラに AF を 1 回ずつ送る（`..._JOINED_FOCUS` を入れた Agent だけ。#444 から撮影用アプリは送らない）。WPF が送るのは、押したつないだ映像の画素とその絵の番号・位置の番号・大きさだけで、カメラの名も、カメラごとの点も、命令の引数も送らない。つないだ映像の点からカメラごとの点を求める事（その絵を描いた計画の表を引く・向きを戻す・縮めた倍率を戻す）、送る決め、画面の文は、全部 Agent が持つ。カメラごとの移動は、上の `MoveAfArea` と同じ予約の入口を、カメラごとに 1 回ずつ通る。
 
-ダブルクリックの AF は、#444（2026-12-10 の所有者の決定。ADR-0050 の「所有者の要件と決定」の 16）で取り下げた。撮影用アプリは `FocusAfterJoinedMove` を送らず（ダブルクリックの 2 回目・3 回目は何も送らない）、撮影用アプリの組み立てでは `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS` を使わない。配る Agent はこの押下を知らない押下（`UnknownPress`）として断る。Agent の C++ のコードは変えていないので、下の `FocusAfterJoinedMove` の取り決め（欄・2 秒・答え）は、その option を入れた Agent の事実として残す。ソースと取り決め（pipe・C# の読み書き）の片付けは #304。枠の位置での AF は、撮影用アプリの Ctrl+F（上の「フォーカスを組み込んだ Agent と、組み込んでいない Agent」の後の段落）で頼む。
+ダブルクリックの AF は、#444（2026-12-10 の所有者の決定。ADR-0050 の「所有者の要件と決定」の 16）で取り下げた。撮影用アプリは `FocusAfterJoinedMove` を送らず（ダブルクリックの 2 回目・3 回目は何も送らない）、撮影用アプリの組み立てでは `A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS` を使わない。配る Agent はこの押下を知らない押下（`UnknownPress`）として断る。Agent の C++ のコードは変えていないので、下の `FocusAfterJoinedMove` の取り決め（欄・2 秒・答え）は、その option を入れた Agent の事実として残す。ソースと取り決め（pipe・C# の読み書き）の片付けは #304。枠の位置での AF は、撮影用アプリの Ctrl+F（2 台とも）か、#455 のカメラごとの AF のボタン［左AF］［右AF］（1 台だけ）で頼む（どちらも上の「フォーカスを組み込んだ Agent と、組み込んでいない Agent」の後の段落）。
 
 | option | 組み込む物 | 組み込んでいない Agent の答え |
 | --- | --- | --- |
@@ -596,7 +599,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 #### 共通の決まり
 
-- 押下は、人が撮影用アプリのつないだ映像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さず、ダブルクリックもしない。Ctrl+F の `AutoFocus` も、合成したキーで送らない（#444）。カメラ無しの試験だけが合成した入力を送る
+- 押下は、人が撮影用アプリのつないだ映像を押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さず、ダブルクリックもしない。Ctrl+F の `AutoFocus` も、合成したキーで送らない（#444）。［左AF］［右AF］の `AutoFocus` も、画面の自動操作で押さない（#455）。カメラ無しの試験だけが合成した入力を送る
 - ログに、つないだ映像の点とカメラごとの座標を並べて書かない（並べると、映像と写真の対応 `S` に近い物が読めるため）
 - 0x9205 と 0x90C1 を作る所と許す所（`BuildLiveAfAreaRequest`・`AdmitAfArea`・`BuildLiveFocusRequest`・`AdmitFocus`）は変えない
 - 実機では※未確認: 0x9205 が D810 で効くか、端へ寄せた位置を本体が断るか、両台へほぼ同時に送る事、移動の直後に AF を送る事
@@ -637,7 +640,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 - 読む順: (1) 押下の名前が表と任意の押下に無い（組み込んでいない Agent）→ `UnknownPress`。(2) 欄の組が違う → `UnexpectedField`。(3) `seenSerial` が整数でない・範囲の外、`cameraAlias` が文字列でない → `InvalidFieldType`。(4) `pressId` の形が違う → `InvalidPressId`。(5) `cameraAlias` が登録に無い → `UnknownCameraAlias`。(6) `pressId` が使用済み → `PressAlreadySeen`（表が満杯なら `PressIdTableFull`）。(7) 今の状態が許さない → `PressNotAllowed` と 7 つの符号のどれか
 - 受けた答えは `PressAccepted` で、頼みの欄（`press`・`pressId`・`cameraAlias`・`seenSerial`）をそのまま返す。撮った結果は `state` の `capture` で読む
-- 帳簿: `pressId` は制御の表（1,024 件）に入れる（下の「押下の印の表」）。`CapturePair` と同じ表なので、片台の撮影が連続して表を埋める事は両台の撮影の扱いと同じ
+- 帳簿: `pressId` は制御の表（65,536 件）に入れる（下の「押下の印の表」）。`CapturePair` と同じ表なので、片台の撮影が連続して表を埋める事は両台の撮影の扱いと同じ
 - 断りの `code` は `CapturePair` と同じ 7 つ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）だけで、新しい符号は作らない。文は `hello` の `pressRefusals` を `code` で引く。固定の 11 の押下の表・17 の符号・80 の見本の事例は変わらない
 - 押下は、人が撮影用アプリの片台のボタンを押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
 
@@ -792,6 +795,8 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 
 版 2 以上の結果の `rows` は、`unconfirmed` の行のすぐ後に種類 `revision` の行を 1 つ持つ（`capture_stage_text.hpp` の `AgentRevisionRowText`。「保存した 2 枚の写真から作り直した合成です（版 N）」）。手で直した位置の文は `registration` の行が今までどおり言う。
 
+作り直した版の結果は、表示中の版が撮影の時に持っていた `calibrationMark`・`holdNotice`・`handNotice`・`settingsWarning` の行を引き継ぐ（#453・M-7。これらは撮影の合成の後に足される行で、作り直しの結果が自分では持たない）。`calibrationMark` は `revision` の行のすぐ後（`unconfirmed` のすぐ後に `revision` が来る上の決まりを動かさない）、ほかの 3 つは末尾に元の順で置く。同じ種類で同じ文の行が作り直しの結果にもうあれば足さない。行の数が上限の 16 に達している時は、`calibrationMark` を入れるために後ろから見て最初の消してよい行を 1 つ消し（`result`・`unconfirmed`・`revision`・`calibrationMark`・`calibration`・`calibrationRevision` は消さない）、ほかの 3 つは入る間だけ足す。引き継ぐ元は常に表示中の版なので、何度作り直しても行は残り、二重にならない。`liveHeld` は `state` の写しにだけ立つ行なので対象外。行の文は変えない。
+
 ```json
 "result": {
   "runId": "run-111-1",
@@ -817,7 +822,7 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 - 画面は結果を `runId` と版の組で採る。版が変わったら、その版の合成を確かめ直してから出す
 - 押下は、人が撮影用アプリの結果の画面のボタンを押した時だけ送る。担当は、実機がつながっていてもいなくても、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
 - 書く所と読む所: `wpd_camera_agent_protocol_v3.hpp`（操作・押下・`action`・`revision` の欄と検査）、`wpd_camera_agent_v3_result_adjust.hpp`（答えの型・検査・書き手・文）、`wpd_camera_agent_v3_response_reader.hpp`（読み手）、`wpd_camera_agent_v3_session.hpp`（判定と作り直しの係）、C# の `src/m3/Foundation/Hardware/WpdCameraAgentResultAdjustV3.cs`・`WpdCameraAgentProtocolV3ResultAdjust.cs`・`WpdCameraAgentClientV3.cs`（`IWpdResultAdjustClient`）。見本は `tests/fixtures/wpd-camera-agent-v3/result-adjust-*` と `state-capture-composite-revision`（`index.json` の別の節 `resultAdjust`）
-- 状態: 取り決め・文・見本・C# の読み書き・画面は書いた。Agent の判定と作り直しの係は作っている最中で、この節は継ぎ目の取り決めを正として書いた（※未実装の部分あり）。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。作り直し 1 回の時間と、その間のライブへの影響は実機で測る
+- 状態: 取り決め・文・見本・C# の読み書き・画面は書いた。Agent の判定と作り直しの係も実装済み（`wpd_camera_agent_v3_session.hpp` の `PressAdjustResult`・`BeginRemake`、`wpd_camera_agent_v3_capture.hpp` の作り直しの部品）。この節は継ぎ目の取り決めを正として書いた。組み立てと試験は未実行（※未検証）。実機では確かめていない（※要確認）。作り直し 1 回の時間と、その間のライブへの影響は実機で測る
 
 #### 続けて押した矢印（#446）
 
@@ -899,7 +904,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 | `status` | いつ | `rows` |
 | --- | --- | --- |
 | `none` | 下見が要らない。撮影の最中か結果が無い、合成の無い結果、手直しの対象外、校正が変わった、量が画面の版の量と同じ、作り直しの最中、写真を手放してからまだ押下が無い | 撮影の最中か結果が無い時と、合成の無い結果の時は `[]`（行を出さない）。校正が変わった時は今の `ConditionChangedText()`。それ以外は `[SavedText(版)]` |
-| `loading` | 保存した 2 枚を読み込んでいる | `[LoadingText()]` |
+| `loading` | 保存した 2 枚を読み込んでいる | `[LoadingText()]`。同じ結果で 2 回目からの読み込みは `[ReloadingText()]`（2本目） |
 | `drawing` | 下見を描いている（量が変わってまだ描き始めていない時を含む） | 前の下見が無い時は `[DrawingText(false)]`、前の下見を持っている時は `[DrawingText(true)]` |
 | `shown` | 番号 `previewSerial` の 3 枚がそろっている | `[ShownText(保存した版)]`。写真からの直しの例外の時は 2 行目に `PhotoCorrectionMayDifferText()` |
 | `failed` | 描けなかった | `[FailedText(理由)]` |
@@ -948,6 +953,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 | `DrawingText(false)` | 下見を描いています… |
 | `DrawingText(true)` | 下見を描き直しています。いま見えているのは前の位置の下見です |
 | `LoadingText()` | 保存した 2 枚の写真を読み込んでいます（初めの 1 回だけ）… |
+| `ReloadingText()`（2本目） | 保存した 2 枚の写真をもう一度読み込んでいます… |
 | `FailedText(failure)` | 下見を描けませんでした（理由: ○○）。保存した合成はそのままです |
 | `SavedText(revision)` | 保存した合成（版 N）のつなぎ目です |
 | `PhotoCorrectionMayDifferText()` | この位置で作り直すと写真からの直しが働くため、下見と少し違う合成になることがあります |
@@ -957,7 +963,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 
 - 下見を始めない時: 撮影の準備・撮影・校正・設定の書き込みが動いている時、作り直しの最中、止めている時、結果が無い時と手直しの対象外の時。下見の仕事を始める前に毎回、校正の SHA-256 を確かめる（作り直しの始まりと同じ）。撮影の時と違えば手直しを提供しない形に変え（`ConditionChangedText()`）、待っている矢印を捨て、写真を手放す
 - 走っている下見は途中で止めない。終わった時に古ければ捨てる。撮影は下見の仕事を待たずに進める
-- 読み込んだ 2 枚を手放す時: 撮影の押下を受けて前の結果を片付けた時（その撮影が後で断られても戻さない）、校正の撮影の結果を出した時、結果（run か版）が替わった時、作り直しが始まった時、校正が変わった時、止める・閉じる時、最後に使ってから 5 分（`kResultPreviewIdleRelease`）使われなかった時。5 分の時だけは写真だけを手放し、下見の状態と出ている 3 枚の JPEG は残す。それ以外は下見も忘れ、次の押下まで下見を描かない。手放した後に量が変わると、写真をもう一度読み込む（文は `LoadingText()` の「初めの 1 回だけ」のまま）
+- 読み込んだ 2 枚を手放す時: 撮影の押下を受けて前の結果を片付けた時（その撮影が後で断られても戻さない）、校正の撮影の結果を出した時、結果（run か版）が替わった時、作り直しが始まった時、校正が変わった時、止める・閉じる時、最後に使ってから 5 分（`kResultPreviewIdleRelease`）使われなかった時。5 分の時だけは写真だけを手放し、下見の状態と出ている 3 枚の JPEG は残す。それ以外は下見も忘れ、次の押下まで下見を描かない。ただし、作り直しが失敗で終わった時は、入れた量が表示中の版の量と違えば、押下を待たずにその量の下見をもう一度描く（写真を読み直す。カメラへは何も送らず、書く物も無い。#453・L-8。2本目。状態は下の「#453 の 2 本目」）。手放した後に量が変わると、写真をもう一度読み込む（その結果で初めて読む時の文は `LoadingText()` の「初めの 1 回だけ」、同じ結果で 2 回目からの文は `ReloadingText()`。#453・L-10。2本目）
 - 写真を持っている間のメモリは、2 枚を展開した分で約 200 MB（※推定。実機の写真で測っていない）
 - 閉じる時は、カメラを閉じた後に、下見の読み込みと描画の仕事を待つ（作り直しの係と同じ）
 - 作り直しは、下見の読み込みも絵も使わない。自分で読み、照合し、描く。作り直しが始まる時に下見の写真を手放すので、2 組を同時には持たない
@@ -982,7 +988,8 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 | --- | --- | --- |
 | 両台撮影・片台撮影が完了（`cameraSide` が `complete`・止めなし・Close を確かめた） | 撮り終えた時に 1 回始める | 始めない。1 回を残す |
 | 校正で決めた後（`use`・`useUnchecked`・`quit`）の合成を結果に出した | 合成が出た時に 1 回始める | 始めない。その合成の結果に 1 回を残す |
-| 失敗・期限・止め・結果の分からない組・Close を確かめられなかった撮影 | 始めない。人が `StartLive` を押す | 変えない（1 回を残さない。片付けても始めない） |
+| 検査で止まった撮影（どちらの本体にもシャッターを送らずに止まった。止めの要求が無く、止めの記録が立たず、開いた接続を全部閉じた。#456） | 撮り終えた時に 1 回始める | 完了した撮影と同じ。始めない。1 回を残す（［撮り直す］で映像が戻る） |
+| 失敗・期限・止め・結果の分からない組・Close を確かめられなかった撮影、シャッターを送った（送った可能性がある）撮影、止めの記録が立った撮影 | 始めない。人が `StartLive` を押す | 変えない（1 回を残さない。片付けても始めない） |
 | 校正のマットだけの撮影（1/2）の成功、校正の中止・`retake`、決めた後の合成が作れなかった時 | 1 回始める | 変えない（結果の画面が出ないので、すぐ始める） |
 
 `retake` の選びを持たない結果には 1 回を残さない（離れられない結果でライブが止まったままにならないため）。
@@ -991,6 +998,9 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 
 - `DismissResult`（`runId` が残した 1 回の結果と同じ時）
 - 結果から開いた校正の `Recalibration` の `open` が受けられ、流れが開いた時（校正の案内の段で映像が要るため）
+  - 結果の画面の間はライブが止まっているので、そのままでは校正は `open` を断る。そこで、残した 1 回を今送れる時（下の送らない条件に当たらず、止めが無く、止めの記録が読める時）は、Agent は校正に渡す事実（`RecalibrationFacts`）のうち「ライブは動いている」「つないだ映像は出せる」を真にして渡す。校正はライブ停止を理由に `open` を断らない
+  - 送れない時（止めがある・止めの記録が読めない・撮影や記録先の準備や設定の途中・Close を確かめられなかった）は、本当の事実を渡すので、`open` は校正の今までの理由で断られる
+  - 流れが既に開いている時も本当の事実で聞く（開けるのは止まっている流れだけなので、置き換えた事実が効くのは `open` だけ）
 
 使う時は、まず残した 1 回を消してから、撮り終えた時と同じ関数（`RestartLiveAfterCapture`）を通す。止めの記録を読み直し、止めが無く読める時だけ、ログに 1 行書いてから `StartLive` を 1 回送る。撮影・設定の画面・設定の書き込み・記録先の準備の途中、Close を確かめられなかった時も送らない。送れなかった時と、送ったがライブが始まらなかった時は繰り返さず、人が `StartLive` を押す（v3 の「ライブの戻し」と同じ）。
 
@@ -1016,7 +1026,7 @@ Issue #446 で、矢印（`action` が `step`）を続けて押した時に落�
 - 受けても何もしない時: 残した 1 回が無い、`runId` が残した 1 回の結果と違う、もう使った（2 回目の `DismissResult`）。この時も `PressAccepted` で、ログに 1 行書く
 - 作り直し（#445）の途中に来た時は、今の `StartLive` と同じに扱う（作り直しの間も `StartLive` は受けている）。撮影用アプリは作り直しの間［撮り直す］を押させないので、守りとして置く
 - `DismissResult` は Agent の結果（`capture.result`）・記録・保存した写真・条件・止めの記録・校正の印に触らない。`capture.status` は `ended` のまま、次の撮影まで続く
-- 帳簿: `pressId` は制御の表（1,024 件）に入れる（下の「押下の印の表」）
+- 帳簿: `pressId` は制御の表（65,536 件）に入れる（下の「押下の印の表」）
 
 ログ（run ID・機器の識別子・パスは書かない）: 1 回を残した時 `live_restart=held`、使った時 `live_restart=dismissed` か `live_restart=calibration_open`、使えなかった時 `live_restart=dropped` と理由の語。送る直前の今の `before_capture_restart` の 1 行はそのまま。
 
@@ -1033,12 +1043,29 @@ Agent は `state` を作る時、残した 1 回がその結果の物である�
 - 行は 16 行までの上限の中で足す。結果の行がすでに 16 行ある時の扱いは※要確認（持ち場の実装で決まる。上の「結果の行」の数）
 - 行の種類は一覧で照合しない開いた集合なので、`liveHeld` を知らない古い画面もそのまま 1 行として出す
 
+#### 結果の行 `liveStopped`（#453・L-5。2本目）
+
+状態（2026-12-12）: 下の「#453 の 2 本目」の状態のとおり（この節の試験 3 本は `Passed`。実機は※未検証）。main には入っていない。文の定数と種類は `capture_stage_text.hpp`、`state` に足す所は `wpd_camera_agent_v3_session.hpp`。
+
+1 回を残さない結果（失敗・期限・止め・結果の分からない撮影。上の表の 3 行目）は、片付けてもライブを始めない。人が `StartLive` を押す。1 回を残した結果には `liveHeld` の行が出るが、残さない結果には何も出ず、［撮り直す］を押せば映像に戻ると思って押して戻らない。そのため、その結果の最後に種類 `liveStopped` の行を 1 つ足す。
+
+| 種類 | 文 |
+| --- | --- |
+| `liveStopped` | この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。 |
+
+- 足すのは、次の全部が成り立つ時だけ。部品（`result_dismiss`）を持つ。結果があり撮影の最中でない。結果の選択肢に `retake` がある。この結果に残した 1 回が無い。どちらのカメラも `Live` でない。`state` の押下の表で `StartLive` が許されている（閉じを確かめられなかった時・止めがある時は許されないので、行は出ない。「押してください」が嘘にならない）。結果の行が 16 行未満
+- `liveHeld` と `liveStopped` は同じ結果に同時に立たない。立つ時は、どちらも結果の最後の行
+- `state` を作る時だけ足す写し。Agent の結果そのもの・記録・見本の比べには足さない（`liveHeld` と同じ）
+- 部品の旗は `result_dismiss` のまま。`hello` の押下の表（11 個）・断りの符号の表（17 個）・`state` の欄・`index.json` の `cases` の数は変えない。カメラへ送る物は増えない
+- 行の種類は開いた集合（英字 1〜32 字）なので、C++ の読み手・検査と C# の codec は `liveStopped` をそのまま 1 行として読む。種類の一覧で照合する所は無く、足す所も無い
+- 試験: 文と種類は `capture_stage_text_contracts`。`state` に足す条件は `agent_stage3_capture_contracts`（`TestStoppedLiveRowOnAResultWithoutTheKeptStart`。C++ の session の側が書く）。見本との食い違いの守りは `agent_stage3_fixture_agreement_contracts`
+
 #### 撮影用アプリの側
 
 - ［撮り直す］は、今どおり結果をその場で片付けてから、`DismissResult` を 1 回だけ送る。送り直さない。送るかどうかを結果の種類（成功・失敗・片台）で分けない
 - 1 回目に `UnknownPress` が返ったら（部品の無い Agent）、その接続では以後送らない。文は出さない
 - 結果から［校正］を開いた時は、今どおり `open` だけを送り、`DismissResult` は送らない。撮らずに戻って同じ run の結果を出し直す時は、結果の行だけを Agent の今の行に取り替える（`liveHeld` が残らないように）。ほかの欄（記録・画像・選び・版）は替えない
-- 片付けた後、ライブが上がるまでは、準備の画面に今の文（「ライブを開始しています。しばらくお待ちください」など）が出る。新しい文は無い
+- 片付けた後、ライブが上がるまでは、準備の画面に今の文（「ライブを開始しています。しばらくお待ちください」など）が出る。#453 の 3 つ目の束から、「つないだ映像」の表示の映像の場所に `liveStarting` の行（「ライブを始めています（{経過}）」）も出る（下の「#453 の 3 つ目の束」）
 - 出力していない結果を［撮り直す］で片付ける時は、片付ける前に確かめの窓を 1 回出す（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。「戻る」を選ぶか窓を閉じた時は、結果を片付けず `DismissResult` も送らない。確かめの間に画面の結果の版が変わった時も片付けない。結果を片付けて `DismissResult` を 1 回送る順は変えない（下の「撮影の画面の Agent の終わりと閉じ方」）
 - Agent を［カメラ用のプログラムを起動する］で起動し直した後、前の Agent が作った結果を［撮り直す］で片付ける時は、`DismissResult` を送らない（#451。実装済み。状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。残した 1 回は前の Agent と一緒に消えていて、新しい Agent はその run を知らないため。ライブは人が［ライブを始める］で始める
 
@@ -1112,6 +1139,17 @@ Agent が守ること:
 - 1 つの Agent のプロセスの中で、真から偽に戻らない
 - 止めの記録と記録は、閉じても解かない（今のまま）
 
+#### 閉じを確かめられなかった後の、記録先の準備の理由（#451 LOW・2本目）
+
+状態（2026-12-12）: 下の「#453 の 2 本目」の状態のとおり（この節の試験 `agent_stage3_session_contracts` は `Passed`。実機は※未検証）。main には入っていない。文は新しくないが、その状態で画面に出る文が変わるので 2本目にした。
+
+`recordingDestinationPreparation` の `idle` の理由は、閉じを確かめられなかった後（`LiveRestartBlocked()`）・1 段目の止めの後（`Stage1LiveBlocked()`）・「もう送らない」（`sends_ended`）の後でも、押下の断りの符号 `liveRunning` の文「ライブを止めてから押してください」だった。ライブを止めても準備はできないので、文が合わない。
+
+- 準備の押下の断りの符号が `liveRunning` で、かつ上の 3 つのどれかが立っている時だけ、`reason` を `DescribePreparationBlock(CloseUnconfirmed)` の文「カメラとの接続が閉じたことを確認できませんでした。」にする（今ある文）
+- 押下の断りの符号は `liveRunning` のまま。準備の押下の断りの符号は 5 つに決まっている（`kPrepareRecordingDestinationCodes`）ので変えない。押下の断りの文も今のまま
+- `allowed` は偽のまま。撮影用アプリは偽の間、準備のボタンを押せなくする（C# の側の確認待ち。押せた場合の押下の断りの文は今どおり）
+- 試験は `agent_stage3_session_contracts`（`TestSendsEndedAfterStageOneBlock` と、撮影の閉じを確かめられなかった後の場面。C++ の session の側が書く）
+
 #### 撮影用アプリが閉じる時（H-4）
 
 閉じる係（`WpdCameraAgentLifecycleV3.cs` の `WpdAgentTalkV3.StopAndWaitAsync`）は、今の 3 つの条件（撮影が無いか終わっている・カメラがすべて止まっている・StartLive が許されているか校正が結果の頁で待っている）がそろえば今のまま閉じる。そろわなかった時だけ、次を足す。
@@ -1175,6 +1213,281 @@ Agent が守ること:
 
 C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品の旗 `sends_ended`・答えの書き手）、`wpd_camera_agent_v3_dispatcher.hpp`（受け口）、`wpd_camera_agent_v3_response_reader.hpp`（答えの読み取り）、`wpd_camera_agent_session.hpp`・`wpd_camera_agent_v2_session.hpp`（1 段目の `LiveBlocked()`・`LiveWorkersIdle()`）、`wpd_camera_agent_v3_session.hpp`（`CameraSendsEnded()`）。C# は新 `WpdCameraAgentProtocolV3SendsEnded.cs`（`WpdV3SendsEnded`・答えの読み手・問いの書き手）、`WpdCameraAgentClientV3.cs`（`IWpdSendsEndedClient.ReadSendsEndedAsync`）、撮影用アプリの `WpdCameraAgentLifecycleV3.cs`（`WpdAgentTalkV3.StopAndWaitAsync`・`PressTrackingClient`）、`WpdCameraAgentLifecycle.cs`（`ExitParts` の終了コード 0 の文）、`WpdCaptureStageViewModel.cs`・`MainWindow.xaml`・`MainWindow.xaml.cs`（確かめの窓・終わりの帯・起動のボタン）。見本は `tests/fixtures/wpd-camera-agent-v3/` の `sends-ended-*` と `index.json` の別の節 `sendsEnded`（`cases` の数と固定の表は変えない）。
 
+#### 答えが受け取られなかった時（#453・M-2・M-3）
+
+パイプの受け口は、答えを書いた後に相手の受け取りの印（ACK）が来ないと、今まで Agent を終わらせていた（終了コード 3。終わり方は `PipeCut`。ACK を待つのは 1 秒で、`docs/HARDWARE_CAMERA_AGENT_V1.md` のとおり）。PC が重い瞬間などで `state` の読みの ACK が 1 秒遅れただけでも終わる事が点検（#450）で見つかった。v3 の Agent だけ、読みの答えについて次の取り決めにする。
+
+- 押下でない依頼（`hello`・`state`・`frame` など、押下以外のすべて）の答えが受け取られなかった時は、Agent を終わらせずに続ける。続けて失った答えが 5 回目で終わる（4 回まで続ける。定数 `kWpdAgentV3LostReadAnswersTolerated`。画面が状態を 5 回続けて読めないと知らせ「カメラ用のプログラムと連絡が取れません。映像の表示は止めました。カメラが止まったかは確かめていません」（`WpdLiveStageText.AlertAgentGone`）を出す数と揃えた。※仮の値）。答えが受け取られたら数は 0 に戻る。依頼を読み切る前に切れた場合は、数を変えない
+- 押下の答えが受け取られなかった時は、今どおり終わる。相手は押下が行われたかを知れず、画面は同じ押下を送り直さないため
+- 読めなかった依頼（断りを返すだけで何もしない）は押下に数えない。依頼を読む前に例外が出た時は押下に数える（安全側）
+- 失った答えがあるたびに、固定の 1 行 `agent_answer_lost=<連続の数> serving=<0 か 1>` を書く（道・識別子は入らない）
+- ループは Agent の dispatcher が判断の入り口（`KeepServingAfterLostAnswer`）を持つ時だけ続ける。持たない受け口（1 台の Agent・2 台の束ねの Agent・v2）は今と同じに終わる。ACK を待つ 1 秒・`serve_once`・親が終わった時に閉じる事・閉じを確かめられなかった時に預かりの印を残す事（強制終了しない）は変えない
+- 窓を閉じる時（M-3）に画面が飛んでいる読みを取り消すと、その答えは渡せないが、Agent は終わらずに続け、今の閉じ方（撮影が終わるのを待つ）に乗る。Agent 側に別の変更は無い。画面の側は、同じ票（#453）で「閉じる時に飛んでいる依頼を取り消さず、答えを受け取ってから今の閉じ方に進む」形にした（押下を取り消すと Agent は終わる）。撮影用アプリの `WpdCaptureStageViewModel.PollOnceAsync` は、状態の読みの要求に、窓を閉じる時（`Close()`）にだけ取り消される札を使う。読みの輪の札は、鍵の待ちと読みの間の待ちだけを終わらせる（`docs/OPERATOR_UI_SPEC.md` の「閉じる時に、飛んでいる読みを取り消さない（M-3の画面の側）」）
+- ※要確認: 読みに見えて副作用のある操作が無いか（`cameraSettings`・`calibration` は状態を返すだけに見える）。2026-12-11 の読み（`wpd_camera_agent_v3_dispatcher.hpp` の `Answer` の分岐を読んだ範囲）では、押下（`press`）以外の操作はすべて状態を返すだけだった。分岐が呼ぶ session の各関数の中は、この読みの範囲に入っていない。V1 の文書の「ACK が無ければ終了コード 3」は 1 台の Agent の取り決めで、そのまま（この文書の v3 の読みだけが例外）。実機は※未検証
+
+#### #453 の 1 本目の直し（点検 #450 の残り。取り決めは変えない）
+
+状態（2026-12-11）: 書いて、組み立ては通った（カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と下の表の試験のプログラム。エラー 0）。画面の文も決まりも変えない直しだけ。実機は※未検証。
+
+試験は 2026-12-11 に 1 本ずつ流した（`ctest --test-dir <試験の組み立て先> -C Release -R "^<名前>$" --output-on-failure`）。
+
+- 1 回目で `Passed`: `wpd_camera_agent_protocol_v3_contracts`（2.78 秒）・`agent_stage3_session_contracts`（3.42 秒）・`agent_stage3_capture_contracts`（37.28 秒）・`agent_stage3_fixture_agreement_contracts`（4.52 秒）・`agent_stage3_capture_agreement_contracts`（323.54 秒）。表の外であわせて流した `dual_hardware_camera_agent_pipe_contracts`・`hardware_camera_agent_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_source_contracts`・`agent_stage4_live_agreement_contracts` も `Passed`
+- `agent_stage2_host_contracts` は 1 回目 `Failed`（3,467 の検査のうち 1 つ）。`wpd_camera_agent_main.cpp` の `AgentCompositeJpegOnLaneThread(` の数を 1 と決めた検査が古かった。#446 から、つないだ映像と結果の下見の 2 か所で使っている。#453 の変更が原因ではない。検査を「2 か所を名指しして合計 2」に直し、この 1 本だけ流し直して `Passed`（35.81 秒）
+- `wpd_camera_agent_dispatcher_contracts` は 1 回目と 2 回目が `Failed`（`four refusals counted`）。4 人目の知らない相手だけ「つないですぐ切る」書き方で、Agent が接続を受け取る前に切れると Agent はその相手を見ないので数えない。どちらが速いかで決まる検査だった。#453 の前（`857d76cc`）の試験のプログラムでは 2 回 `Passed`、#453 の後は 2 回 `Failed`。知らない相手を落とす道のコードは #453 で変えていない。4 人目も先の 3 人と同じく落とされるまでつないだままにし、この 1 本だけ 2 回流し直して 2 回 `Passed`（28.08 秒・37.12 秒）。検査（4 回数える事）は変えていない
+
+| 件 | 直した事 | 試験（ctest） |
+| --- | --- | --- |
+| M-22 | 制御の表を 1,024 件から 65,536 件に（上の「押下の印の表」） | `wpd_camera_agent_protocol_v3_contracts` |
+| M-2 | 読みの答えが受け取られなかった時は続ける。5 回続けて失うか、押下の答えなら終わる（上の「答えが受け取られなかった時」） | `wpd_camera_agent_dispatcher_contracts`（ループ）・`agent_stage3_session_contracts`（v3 の判断の入り口） |
+| M-3 | Agent 側は M-2 と同じ。C# に「閉じる時に飛んでいる依頼を取り消さない」を頼む | M-2 と同じ |
+| M-5 | 写真から直した位置を「手以外の出来事」に数える（上の `placement`） | `agent_stage2_host_contracts`・`agent_stage3_capture_agreement_contracts`（ライブと JPEG の一致の試験） |
+| M-7 | 作り直した版が、撮影の時の 4 種の行を引き継ぐ（上の `revision`） | `agent_stage3_capture_contracts`・`agent_stage3_fixture_agreement_contracts` |
+| L-6 | 撮影の始まり（凍結の後）で例外が出ても、凍結をほどいて片付ける。閉じを確かめられなかった印を誤って立てない。印を立てる条件は変えない。断りは凍結の失敗と同じ `compositeNotReady`（新しい符号・文は無い） | `agent_stage3_session_contracts` |
+| L-9 | 下見が `none` か `failed` になった時に、持っていた前の下見（`shown_delta` と 3 枚）を忘れる。「いま見えているのは前の位置の下見です」は、画面が前の下見を出している間だけに出る（上の「文」の表のとおり） | `agent_stage3_capture_contracts` |
+| #451 MEDIUM | 「動いている仕事がある間は `ended: false`」の試験に、設定の読み書き・作り直し・校正の撮影の 3 つを足す（試験だけ） | `agent_stage3_session_contracts`・`agent_stage3_capture_contracts` |
+
+#### #453 の 2 本目（画面に出る文が増える・変わる分）
+
+状態（2026-12-12）: 書いて、組み立ては通った（`cmake --build build\wt-result-preview-agent --config Release`。カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と試験のプログラム 8 本。終了コード 0）。文の表は所有者に見せ、書いたとおりに入れると決まった（2026-12-12）。作業木（枝 `claude/issue-453-tier2-texts`）にだけあり、main には入っていない。実機は※未検証。取り決め（パイプの形）で増えるものは無い（行の種類は開いた集合）。各件の中身は、それぞれの節（`ReloadingText()` と下見の読み直しは「結果の下見」の「撮影・作り直し・閉じる時」と「文」、`liveStopped` は「結果の画面の間のライブ」、準備の理由は「撮影の画面の Agent の終わりと閉じ方」）にある。
+
+試験は 2026-12-12 に 1 本ずつ流した（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^<名前>$"`。実機なし）。
+
+- 1 回目で `Passed`: `capture_stage_text_contracts`（0.15 秒）・`wpd_camera_agent_protocol_v3_contracts`（3.28 秒）・`agent_stage3_session_contracts`（3.71 秒）・`agent_stage3_fixture_agreement_contracts`（3.32 秒）・`agent_stage4_session_contracts`（3.07 秒）・`agent_stage3_capture_contracts`（36.65 秒）・`wpd_camera_agent_dispatcher_contracts`（37.40 秒）
+- `agent_stage3_capture_agreement_contracts`: 1 回目で `Passed`（342.31 秒）
+- `wpd_camera_agent_session_contracts`: 1 回目で `Passed`（0.58 秒）
+- `wpd_camera_agent_source_contracts`: 1 回目で `Passed`（424.33 秒）
+- 撮影用アプリ（C#）の組み立てと試験の結果は、`docs/OPERATOR_UI_SPEC.md` の「画面の文の新設・変更と、隠す物・新しい入口（#453 の 2 本目）」の状態に書く
+
+| 件 | 直した事 | 文 | 試験（ctest） |
+| --- | --- | --- | --- |
+| L-5 | 1 回を残さない結果で、ライブが止まっていて `StartLive` が許されている間、結果の最後に種類 `liveStopped` の行を足す | 「この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。」（`capture_stage_text::kLiveStoppedRowText`） | `capture_stage_text_contracts`・`agent_stage3_capture_contracts`・`agent_stage3_fixture_agreement_contracts` |
+| L-8 | 作り直しが失敗で終わった後、入れた量が表示中の版と違えば、押下を待たずにその量の下見をもう一度描く | 新しい文は無い（下見の状態の文のまま） | `agent_stage3_capture_contracts` |
+| L-10 | 同じ結果で 2 回目からの写真の読み込みは、「初めの 1 回だけ」と言わない | 「保存した 2 枚の写真をもう一度読み込んでいます…」（`result_preview_text::ReloadingText()`） | `wpd_camera_agent_protocol_v3_contracts`（文）・`agent_stage3_capture_contracts` |
+| #451 LOW | 閉じを確かめられなかった後・1 段目の止めの後の、記録先の準備の理由を、今ある文に替える | 「カメラとの接続が閉じたことを確認できませんでした。」（今ある `DescribePreparationBlock(CloseUnconfirmed)`） | `agent_stage3_session_contracts` |
+
+- 赤が出たら、その試験だけ流し直す
+- 画面の側の文とボタンは `docs/OPERATOR_GUIDE.md`・`docs/OPERATOR_UI_SPEC.md` に書いた。閉じを確かめられなかった後に、準備のボタンの理由の欄に `reason` の文が出る事は、画面ではまだ確かめていない（※要確認）
+- 決まり（`AGENTS.md`・`docs/DECISIONS.md`）は変えない。L-8 は、この文書の「それ以外は下見も忘れ、次の押下まで下見を描かない」の取り決めを、作り直しの失敗の時だけ変える
+
+#### #453 の 3 つ目の束（ライブの待ちの行と、図面を入れ替えた時のすすめの行）
+
+状態（2026-12-12）: 書いて、組み立ては通った（`cmake --build build\wt-result-preview-agent --config Release`。カメラ用プログラム `A0CameraStitcher.WpdCameraAgent` と試験のプログラム 12 本。終了コード 0）。作業木（枝 `claude/issue-453-tier2-texts`）にだけあり、main には入っていない。実機は※未検証。取り決め（パイプの形）で増えるものは無い（行の種類は開いた集合）。決まり（`AGENTS.md`・`docs/DECISIONS.md`）は変えない。
+
+所有者の決定（2026-12-12）: 図面を入れ替えた時、アプリは自分では自動調整しない。すすめる文だけを出す。決まりは変えない。この束の `drawingSwap` の行も A-1 の文も、すすめるだけで、推定を頼まず位置を動かさない。［自動調整］は人が押す（上の「自動調整（`AutoAdjust`）」のまま）。
+
+文の表は所有者に見せ、書いたとおりに入れると決まった（2026-12-12）。決まったのは、映像の場所の 2 つの文（`liveStarting`・`liveIdle`）と、図面の入れ替えのすすめの 2 つの文（A-1・A-2 = `drawingSwap`）。
+
+試験は 2026-12-12 に 1 本ずつ流した（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^<名前>$"`。実機なし）。
+
+- 1 回目で `Passed`: `capture_stage_text_contracts`（0.13 秒）・`preview_live_placement_contracts`（0.07 秒）・`wpd_camera_agent_protocol_v3_contracts`（2.77 秒）・`agent_stage3_session_contracts`（3.42 秒）・`agent_stage3_fixture_agreement_contracts`（3.25 秒）・`agent_stage4_session_contracts`（2.70 秒）・`agent_stage3_capture_contracts`（36.93 秒）
+- 1 回目は `Failed`、直して 2 回目で `Passed`: `preview_live_registration_display_contracts`（0.22 秒）・`preview_live_registration_runtime_contracts`（6.61 秒）。A-1 で文の中のボタンの書き方が変わったのに、試験が古い書き方（「自動調整」）を期待していた。検査は緩めず、「入っている」検査 2 つを新しい書き方に移し、「入っていない」検査 3 つは新旧の両方が無い事を見る形にした
+- 1 回目で `Passed`（下の「秒の言い方」の置き直しの前のプログラムで流した）: `wpd_camera_agent_session_contracts`（0.71 秒）・`live_estimate_dev_operator_agreement_contracts`（12.40 秒）・`agent_stage3_capture_agreement_contracts`（328.83 秒）・`agent_stage4_live_agreement_contracts`（311.67 秒）。置き直しの後は、この 4 本は組み立て直しただけで、流し直していない（※未検証。置き直しは文を作る関数の置き場所だけで、合成と位置の計算には触れていない）
+- `wpd_camera_agent_source_contracts`: 1 回目は `Failed`（410.10 秒）。秒の言い方を `recalibration_text.hpp` から借りたため、カメラ用プログラムの本体が一覧に無いファイル（`recalibration_text.hpp` と、それが読む 2 つ）を読む形になっていた。検査は変えず、秒の言い方を `capture_stage_text.hpp` の `LiveElapsedText` に置き直した。直した後に、この試験だけを流し直して `Passed`（525.41 秒）
+- 置き直しの後に流し直して `Passed`: `capture_stage_text_contracts`（0.17 秒）・`agent_stage3_session_contracts`（6.91 秒）・`agent_stage3_fixture_agreement_contracts`（5.47 秒）・`agent_stage4_session_contracts`（4.53 秒）・`agent_stage3_capture_contracts`（39.88 秒）。2 つの言い方が同じである事は `recalibration_text_contracts` が値ごとに比べる（`ctest --test-dir build\wt-result-preview -C Release -R "^recalibration_text_contracts$"`、`Passed`、0.40 秒）
+- 撮影用アプリ（C#）の組み立てと試験の結果は、`docs/OPERATOR_UI_SPEC.md` の「映像の場所の待ちの文と、図面を入れ替えた時のすすめ（#453 の 3 つ目の束）」の状態に書く
+- 読み: 承認、HIGH 0 件（2026-12-12）。MEDIUM・LOW は #304
+
+##### `capture.rows` に足す 3 つの行
+
+文は `capture_stage_text.hpp` の定数。画面は言い換えない。
+
+| 種類 | 文 | 定数 |
+| --- | --- | --- |
+| `liveStarting` | ライブを始めています（{経過}） | `kLiveStartingRowHead`・`kLiveStartingRowTail`（`LiveStartingRowText(elapsed)` が組む） |
+| `liveIdle` | ライブは止まっています。［ライブを始める］で始まります | `kLiveIdleRowText` |
+| `drawingSwap` | 図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください | `kDrawingSwapRowText` |
+
+- {経過}は `LiveElapsedText`（`capture_stage_text.hpp`）の言い方。校正の経過の文（`recalibration_text.hpp` の `RecalibrationElapsedText`）と同じ言い方で、同じである事は `recalibration_text_contracts` が値ごとに比べる。カメラ用プログラムの本体は校正のファイルを読まないので、関数は別に置いてある。60 秒未満は「12 秒」、60 秒以上は「1 分 5 秒」の形で、1 秒未満は切り捨てる
+- 足す所は `wpd_camera_agent_v3_session.hpp` の `AddLiveAndSwapRows`。`state` を作る時、押下の表（`presses`）ができた後に呼ぶ。足す先は `state.capture.rows` の今ある行の後ろ
+- 順は `liveStarting` か `liveIdle`（同時には立たない）、その後に `drawingSwap`。行が 16 行（`kWpdAgentV3MaxRows`）に達していれば、その行は足さない
+- `state` を作る時だけ足す写し。行は覚えず、押下では作らず、カメラへ送る物は増えない（`liveHeld`・`liveStopped` と同じ形）。`hello` の押下の表（11 個）・断りの符号の表（17 個）・`state` の欄・`index.json` の `cases` の数は変えない（80 件）。後から足した見本 3 本（下の「見本の変更」）は `cases` に入れず、別の節 `liveRows` に置いた。`cases` の数を 80 件に固定している試験があり（`tests/wpd_camera_agent_protocol_v3_tests.cpp` の「the cases are the 80 cases before」）、隣の節 `dismissResult` は、節の中の状態の見本が結果の最後に `liveHeld` の行を持つ物と決めているので、`liveHeld` を持たない 3 本はそこにも入れられない
+- 行の種類は開いた集合（英字 1〜32 字）なので、C++ の読み手・検査と C# の codec は 3 つの種類をそのまま 1 行として読む。`capture.status` が `none` の見本 7 本に `liveIdle` の行が入った形で、`wpd_camera_agent_protocol_v3_contracts` と `agent_stage3_fixture_agreement_contracts` が `Passed`（2026-12-12。上の試験）。C# の codec が `capture.status` `none` で行を持つ `state` を拒まない事を、この見本で確かめた試験の名前は※要確認
+
+出る条件（`AddLiveAndSwapRows` の式のとおり。どれも、Agent の中で撮影が走っていない時だけ）:
+
+- `liveStarting`: どれかのカメラの状態が `starting`。秒は、Agent がライブの開始を送った時から、カメラ用プログラムの時計（`WpdAgentStillClock::now()`。試験は `WpdAgentStage3Boundaries::clock` で差し替える）で数える。送った時の印を付けるのは、人の `StartLive` の押下が受けられた時と、`ResumeLiveOnce` が開始を送れた時（結果に残した 1 回を［撮り直す］か校正を開く事で送った時を含む）。Agent が自分で送っていない開始（校正の側や host の開始）は、カメラが `starting` と出た最初の `state` から数える。`starting` のカメラが無い `state` を、`starting` を見た後に一度作ると、印を消す
+- `liveIdle`: `starting` のカメラが無く、カメラが 1 台以上あって全部 `stopped`、何も出していない、`state` の押下の表で `StartLive` が許されている。「何も出していない」は、`capture.status` が `none` の時か、`ended` で、今の結果を人が `DismissResult` で片付けた時（`result_put_away_run_` が今の結果の run と同じ）。`StartLive` が許されていない時は行を作らない（押下の理由の文が出る）
+  - ※要確認: 出る時を広げた。設計（M-18）では `capture.status` が `none` の時だけだった。一度でも撮ると、次の撮影まで `capture.status` は `ended` のまま（上の `capture` の表）なので、結果を［撮り直す］で片付けた後も出るようにした
+- `drawingSwap`: 位置の機械の印 `result_closed` が立っていて（下の「`DismissResult` で付く 2 つの印」）、手で直す途中でなく（`hand_wanted` が偽）、位置の出どころが手（`manual`）でない。手で直した位置の時は出さない（［自動調整］を押すと手の位置が置き換わるため）。位置の機械を持たない 2 段目のセッションでは出ない
+  - 行はすすめる文なので、［自動調整］が断られる間は出さない（所有者の答え、2026-12-12、Q3）。判断は `state.presses` の `AutoAdjust` の行（許されているか）で、押下と同じ判断（`AutoAdjustRefusal` と、全部の押下を止める枝）を使う。新しい条件は足していない。ライブが動いていない時・条件に `registration.live` が無い時・推定を頼めない時は、行が出ない。文は変えていない。見本 `state-capture-drawing-swap` は、`AutoAdjust` が許されている状態のままで有効。試験: `agent_stage3_capture_tests` の `DrawingSwapRowFollowsAClosedResult`（断られる間は行が無い・戻ると出る）、`capture_stage_text_tests` の `CheckCapture`（行がある見本は `AutoAdjust` が許されている）
+  - ※要確認: 設計との違い。設計で行を消すとしていたのは、［自動調整］・手で直す・次の撮影の 3 つ（#304 の読みによる。この文書を直す時に設計の文とは突き合わせていない）。今の作りは、それに加えて、断られた［自動調整］の押し・撮影の結果の位置の反映・条件の変化でも消える。出る結果も絞っていて、片台の撮影と校正の撮影の結果を片付けた時は出ない（下の「`DismissResult` で付く 2 つの印」）
+
+##### `DismissResult` で付く 2 つの印
+
+`PressDismissResult` が、今までの動き（残した 1 回を使うかどうか。上の「`DismissResult`（押す）」）の前に付ける。どちらも推定を頼まず、位置を動かさず、カメラへ何も送らない。
+
+- 位置の印（`LivePlacementMachine::MarkResultClosed`）: 押下の `runId` が今の結果の run と同じで、その結果が片台の撮影でなく、目的が両台の撮影（校正の撮影でない）時に付ける。付ける先は、ライブの係（runtime）があればその機械、無ければ次のセッションが引き継ぐ機械。runtime の側はログにも書かない
+  - 印は付けた時の改訂の数（`revision_`）と推定を頼んだ数を覚え、`ResultClosed()` は、その後に次のどれも無かった間だけ真: ［自動調整］の押下（受けても断っても `RequestEstimate` が数える）、手の刻みが受けられた時（自動に戻すのを含む）、両台撮影の受け付け、撮影の結果の位置の反映、条件の変化
+  - 撮影（片台を含む）を受け付けた時は、`ClearResultClosed` で印を外す
+  - 印を読むのは `drawingSwap` の判断（`LivePlacementView::result_closed`）だけ。位置の機械のほかの道は読まず書かない
+- `result_put_away_run_`: 押下の `runId` が今の結果の run と同じなら、結果の種類を問わず、その run を覚える。読むのは `liveIdle` の判断だけ。次の結果は別の run なので、外す事はしない
+
+##### A-1: 位置の行の後ろの文
+
+`live_registration_display.hpp` の `Body` が、条件に `registration.live` がある時（`view.live_enabled`）に位置の行（`composite.rows` の `placementNote`）の後ろに付ける文の言葉だけを替えた。付く時は変えていない。開発用の画面と同じ部品なので、開発用の画面の文も替わる（`docs/WPD_DUAL_PREVIEW.md`）。
+
+| 前 | 今 |
+| --- | --- |
+| 。紙を替えた時は「自動調整」を押してください | 。図面を入れ替えた時は［自動調整］を押してください |
+
+##### 見本の変更
+
+- `capture.status` が `none` の 7 本（`state-initial`・`state-hold-record-unreadable`・`state-hold-records-missing`・`state-hold-registration-changed`・`state-hold-same-camera`・`state-hold-unknown-record`・`state-holds-unreadable`）の `capture.rows` に、`liveIdle` の行を 1 つ足した（前は空）
+- `state-live-auto-adjusted` の `placementNote` の文を A-1 の文に替えた
+- #304 の片付けで、状態の見本を 3 本足した（2026-12-12。下の「#304 の片付けの試験の記録」で組み立てと試験を流した）。一覧は `index.json` の新しい節 `liveRows`（節 `dismissResult` の後）で、`cases` には入れていない
+
+  | 見本 | 行 | 内容 |
+  | --- | --- | --- |
+  | `state-live-starting.response.json` | `liveStarting` | 止まっている所から `StartLive` を押し、本体を探している間。両台が `starting`。`capture.rows` に「ライブを始めています（0 秒）」（見本の秒は 0） |
+  | `state-capture-drawing-swap.response.json` | `drawingSwap` | 両台の撮影の結果を片付け、取っておいたライブの開始が送られた後。両台が `live`、`capture.status` は `ended`、`liveHeld` の行は無い |
+  | `state-capture-composite-live-stopped.response.json` | `liveStopped` | 時間の枠を過ぎた撮影の結果。開始は取っておかれず、カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveStopped` |
+
+  - 節 `liveRows` が持つのは、`note`・`rowKinds`（`liveStarting`・`liveIdle`・`drawingSwap`・`liveStopped`）・`limits`（`maxRows` 16・`maxTextBytes` 512）・`liveIdleSampleInCases`・`cases`（上の 3 件）
+  - `state-live-idle` という名前の見本は作っていない。`liveIdle` の行を持つ見本は、上の 7 本として `cases` の中に既にあり、`liveIdleSampleInCases` がそのうちの `state-initial` を名指す
+  - `liveStopped` は `capture.rows` でなく結果の最後の行（#449 の行。`liveHeld` の見本は節 `dismissResult`）
+  - 見本の README の節は「ライブの場所を言う行（#453）」
+
+##### この束に入っていない物
+
+- 撮影の間の秒（設計の表の「{進みの文}（{n} 秒）」）。撮影の間の映像の場所は、今までどおり進みの行だけ
+- 設計 M-6 の案 B（結果を閉じた後に自動調整を 1 回する）。所有者の決定（上）により入れない
+
+##### 試験
+
+- 文と種類: `capture_stage_text_contracts`（`CheckLiveStateRows`）
+- `state` に足す条件・順・秒: `agent_stage3_capture_contracts`（`LiveRowsFollowTheStateOfLive`・`LiveIdleRowWaitsUntilTheResultIsPutAway`・`DrawingSwapRowFollowsAClosedResult`）
+- 位置の印: `preview_live_placement_contracts`（`ResultClosedMark`）
+- A-1 の文: `preview_live_registration_display_contracts`・`preview_live_registration_runtime_contracts`
+- 見本との食い違いの守り: `agent_stage3_fixture_agreement_contracts`。`agent_stage3_session_contracts` は、`liveIdle` を除いた行を見る形に直した
+- 節 `liveRows` の見本（#304 の片付けで書いた試験。2026-12-12 に流した。下の記録）: `wpd_camera_agent_protocol_v3_contracts` の `CheckLiveRowSamples` が節の表と 3 本を読み、3 本が `cases` に無い事、`liveIdleSampleInCases` の見本が `cases` にあって `liveIdle` の行を持つ事を見る。`agent_stage3_fixture_agreement_contracts` は 3 本を段 3 のセッションが作る状態と比べる（`tests/agent_stage3_fixture_agreement_tests.cpp`）。`capture_stage_text_contracts` はフォルダの `state` の見本を全部読み、`liveStarting` と `drawingSwap` の行を文の表と比べる。C# は `WpdCameraAgentProtocolV3Tests.LiveRowSamplesAreReadAsync`（Foundation）が節と 3 本を読み、`--wpd-live-wait-rows` の `LiveWaitRowsOfTheSharedSamplesAsync` が画面での出方を見る
+
+#### #304 の片付けの試験の記録（2026-12-12、操作 PC-1、カメラなし）
+
+- 組み立て: `cmake --build build\wt-result-preview-agent --config Release --target <束 B・C に当たる 22 個> -- /m /v:m` → exit 0（エラー 0）。C# は `dotnet build A0CameraStitcher.M3.slnx -c Release …` → 警告 0・エラー 0
+- C++ の試験（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^<名前>$"` を 1 本ずつ）: `capture_stage_text_contracts`・`wpd_camera_agent_protocol_v3_contracts`・`wpd_camera_agent_dispatcher_contracts`・`preview_live_registration_display_contracts`・`preview_live_registration_runtime_contracts`・`preview_live_placement_contracts`・`agent_stage3_session_contracts`・`agent_stage3_capture_contracts`・`agent_stage4_session_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_agreement_contracts`（388 s）・`agent_stage2_host_contracts`・`agent_live_capture_agreement_contracts`・`agent_live_capture_agreement_control_contracts`・`m2_registration_gate_contracts`・`m2_content_registration_contracts`・`still_pair_contracts`・`wpd_still_capture_contracts`・`wpd_still_pair_contracts`・`wpd_camera_agent_source_contracts`（349 s）・`m2_capture_registration_contracts`（319 s）の 21 本が Passed。`pair_review_registration_contracts` は開発用の画面のビルドの場所（`build\wt-result-preview`）で組み立てて 1 回流し、Passed（186 s）
+- C# の試験: Foundation 261/261。OperatorShellTests の `--wpd-live-wait-rows`・`--wpd-read-guard`・`--wpd-result-live-hold`・`--wpd-result-put-away`・`--wpd-result-verify`・`--wpd-right-column`・`--wpd-agent-restart`・`--wpd-agent-lifecycle`・`--wpd-overlap-band`・`--wpd-af-buttons`・`--wpd-second-bundle`・`--wpd-close-when-sends-ended` と、窓を開く `--wpd-capture-screen` が PASS（hardwareOperations=0）。OperatorStatusTests も PASS
+- 1 回目の赤 1 本: `--wpd-second-bundle`。Ctrl+F の 2 台目の待ちを戻らない時計で測る形にしたのに、試験が PC の時計だけを進めていた。試験の時計を両方進める形（`FocusClock.Pass`）に直し、その入口だけ流し直して PASS
+- 実機では確かめていない（※要確認）
+
+#### #454 つないだ映像の重なりの範囲（任意の読み `compositeOverlap`）
+
+状態（2026-12-12）: 書いて、組み立てと当たる試験は通った（下の記録）。作業木（枝 `claude/issue-454-live-overlap-band`）にだけあり、main には入っていない。実機は※未検証。
+
+記録（2026-12-12、カメラなし）:
+
+- 組み立て（C++）: `cmake --build build\wt-result-preview-agent --config Release`（カメラ用プログラム `A0CameraStitcher.WpdCameraAgent`、試験のプログラム 13 本、守りの検査が読む前処理 2 本）。終了コード 0。1 回目は、名前の表の中の位置を確かめる `static_assert` 2 つで止まった。操作が 1 つ増えた分の数を直して通った。
+- 試験（`ctest --test-dir build\wt-result-preview-agent -C Release -R "^名前$"` を 1 本ずつ）: 次の 14 本が `Passed`。`preview_live_composite_point_contracts`・`wpd_camera_agent_protocol_v3_contracts`・`agent_stage2_host_contracts`・`agent_stage2_agreement_contracts`・`agent_live_capture_agreement_contracts`・`agent_live_capture_agreement_control_contracts`・`agent_stage3_session_contracts`・`agent_stage3_fixture_agreement_contracts`・`agent_stage3_capture_contracts`・`agent_stage4_session_contracts`・`agent_stage4_live_agreement_contracts`（350.91 秒）・`wpd_camera_agent_dispatcher_contracts`・`wpd_camera_agent_session_contracts`・`wpd_camera_agent_source_contracts`（450.46 秒）。
+- 1 回目に赤だった 4 本と、直した事:
+  - `agent_stage2_host_contracts`・`agent_live_capture_agreement_contracts`・`agent_live_capture_agreement_control_contracts`: 新しい帯の試験が「手の 1 歩で帯の行が変わる」と決めていた。試験の小さい絵では 1 歩が 1 列に満たないので、行は変わらない。帯が B の表と同じだけ動く事は関数の試験（`preview_live_composite_point_contracts`）が見ているので、ここは「新しい計画の絵は、その計画で探し直した帯を持つ」に直した。行の比べは 7 行おきをやめ、全部の行にした。
+  - `agent_stage2_agreement_contracts`: 「未確認」の行の文は #445 で変わっていたのに、試験が前の文を待っていた（#454 より前からの赤）。今の文に合わせた。
+  - `agent_live_capture_agreement_contracts` の漏れの見張り（作り物の S の数が文に出ない事）が、1 回目に小数 4 桁の短い書き方で 2 件当たった。流し直した 14 回は当たらず、どの文に当たったかは※不明（#304）。
+- 撮影用アプリの側の記録は `docs/OPERATOR_UI_SPEC.md` の「つないだ映像の重なりの範囲（#454）」。
+
+所有者の言葉（2026-12-12、原文のまま）:
+
+- 「画面上でどこからどこまでが重なっているのか色でわかりやすくしたいんだけどできる？（オンオフは勿論できるように）」
+- 「ライブだけでok　まずはプランモードでプランからお願いします」
+
+計画は所有者が承認した（2026-12-12）。決めた事: 出すのはつないだライブの映像だけ。メニューでオン・オフでき、初めはオフ。出力する画像には入れない。決まりの文（`AGENTS.md`）は変えていない。決定の記録は、所有者に文を見せてから `docs/DECISIONS.md` の ADR-0050 の「所有者の要件と決定」に 21 として足した。
+
+##### 何のための読みか
+
+撮影用アプリ（2 台の道 `--hardware-dual-wpd`）は、つないだライブの映像の上に、左右のカメラの両方が写っている帯を水色の半透明で塗る（見え方は `docs/OPERATOR_UI_SPEC.md` の「つないだ映像の重なりの範囲（#454）」）。この読みは、その帯の形をカメラ用プログラムから受け取るための物。画面（WPF）は受け取った範囲を塗るだけで、範囲を計算しない（ADR-0050 決定 2 と同じ分け方）。帯は行ごとの形のまま塗り、長方形に丸めない。
+
+合成の絵・位置の計算・出力・撮影の流れは変えない。カメラへ送る物も増えない。
+
+##### 頼み
+
+`operation` は `compositeOverlap`、`payload` は `{}`。欄を足した頼みは `UnexpectedField`。押下ではないので、`hello` の押下の表（11 個）と断りの符号の表（17 個）は変えない。読みは何も変えない。
+
+```json
+{"schemaVersion":"a0.camera-agent.wpd-dual.v3","simulation":false,"marker":"WpdDual","requestId":"wd-8801","operation":"compositeOverlap","payload":{}}
+```
+
+##### 答え
+
+`resultCode` は `CompositeOverlap`。`payload` は次の 7 項目だけで、過不足は違反。
+
+```json
+{
+  "frameNumber": 12,
+  "placementSerial": 0,
+  "width": 32,
+  "height": 16,
+  "seamColumn": 16,
+  "first": [10, 10, 10, 11, 11, 11, 12, 12, 12, 12, 11, 11, 11, 10, 10, 10],
+  "end": [22, 22, 23, 23, 23, 24, 24, 24, 24, 23, 23, 23, 22, 22, 22, 22]
+}
+```
+
+| 項目 | 中身 |
+| --- | --- |
+| `frameNumber` | 1〜2,147,483,647。その重なりを持つ絵の番号。意味と範囲は `compositeFrame` の答えと同じ |
+| `placementSerial` | 0〜2,147,483,647。その絵を描いた位置の番号。`compositeFrame` と同じ |
+| `width`・`height` | どちらも 1〜1024。その絵の大きさ。`compositeFrame` と同じ |
+| `seamColumn` | `0 ≤ seamColumn < width`。その絵を描いた計画の継ぎ目の列。`compositeFrame` と同じ |
+| `first`・`end` | 整数の配列。どちらも長さは `height` で、上の行から並ぶ。行 y では列 `[first[y], end[y])` が両方のカメラに写っている |
+
+約束:
+
+- 全行で `0 ≤ first[y] ≤ seamColumn < end[y] ≤ width`。継ぎ目の列は必ず帯の中にある
+- 重なりの無い行を表す形は無い。約束を外れる行が 1 つでもあれば、答えずに断る
+- 5 つの数（`frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`）は、重なりを持つ絵の物。画面は、そのうち `placementSerial`・`width`・`height`・`seamColumn` が画面に出している絵と全部同じ時だけ塗る（`frameNumber` は比べない）
+- S の数・8 桁の札・計画や条件のハッシュ・帯の幅などの要約は答えに入れない（見本 `composite-overlap-invalid-extra-field` の `bandWidth` のような欄は違反）
+
+##### 断り
+
+| 断り | 出る時 |
+| --- | --- |
+| `CompositeFrameUnavailable` | 表示中の絵が無い（ライブを待っている・絵が作れない・フレームが古い・ライブが止まっている）、または表示中の絵が重なりを持っていない（求めるのに失敗した・約束を外れる行があった） |
+| `CompositeFrameTooLarge` | 絵の一辺が 1024 を超える。答えは送らない |
+| `UnsupportedOperation` | 部品を持たないカメラ用プログラム。任意の部品の旗（`WpdAgentV3OptionalParts`）に新しい旗を立てない版 |
+| `UnexpectedField` | 頼みの `payload` が `{}` でない |
+
+共通の断り（封筒・版・頼みの形の検査）は今までどおり。上限と断りの名前は `compositeFrame` と同じ定数を使う。書き手は `RequireBuild` で同じ約束を確かめ、最後に答え全体が `kWpdAgentMaxResponseBytes` 以下かを見る。
+
+##### カメラ用プログラムの側
+
+- 重なりは `DrawOnce`（`agent_stage2_composite.hpp`）で、描いた計画が前の絵と違う時だけ 1 回求める。`MappedFixedSeamBand` に、計画の `mapped` と計画の寸法の絵を渡す。同じ計画の間は前に求めた結果（`shared_ptr<const std::vector<MappedOverlapRow>>`）を使い回す
+- 求めるのは、lane の `mutex_` とパイプの `host_mutex_` の外
+- 求める処理は独立した try/catch の中に置く。例外や約束を外れる行があれば「この絵の重なりは無い」として扱い、絵は今までどおり保存・表示する。求めるのに失敗しても映像は止めない。合成の画素・計画・位置・serial は変えない
+- 重なりは絵（`AgentCompositePicture`）と一緒に持つ。答えるのは表示中の絵（`ShownPicture` と同じ条件）の重なりだけ。結果の画面・継ぎ目の見え方・作り直しには答えない
+- 答える時は持っている結果を写すだけで、`MappedFixedSeamBand` は呼ばない。カメラに何も送らない
+- `compositeFrame` と `state` の答えは 1 バイトも変えない
+- ログには行の値も、その最小・最大・幅・合計・ハッシュも書かない。書いてよいのは「重なりを求められなかった」という数なしの固定の 1 行を、計画ごとに 1 回まで。既存の `C agent_composite_plan` の行にも足さない。技術情報の文・記録・例外の文にも行の値を出さない
+
+##### 画面の側（読み手）
+
+- 読み手は `DeserializeAfAreaMarksResponse`・`DeserializeCompositeFrameResponse` と同じ形。項目の過不足なし、整数、範囲、`seamColumn < width` を確かめる。配列は `GetArrayLength()` が `height` と等しい事を先に確かめてから読み、全行の約束を確かめる。違反の文は決まった文にし、値を入れない
+- 断りとして受けるのは、共通の断り・`UnsupportedOperation`・`CompositeFrameUnavailable`・`CompositeFrameTooLarge` だけ。ほかは違反
+- 読むのは、メニュー「重なりの範囲」がオンで、つないだ映像の表示中・ライブ中・絵が画面にある間だけ。状態の読み 1 回につき 1 回
+- `UnsupportedOperation` を一度受けたら、そのカメラ用プログラムには二度と聞かない（新しいカメラ用プログラムでは覚えを消す）。ほかの断りは塗りを消すだけで、失敗の回数に数えず、信頼も落とさない
+  - 失敗の数え方（`WpdCaptureStageViewModel.cs` の `ReadCompositeOverlapAsync` と、状態の読みの受け口）: 断りは数えない。断りは、カメラ用プログラムが生きていて答えた物で、通信の失敗ではないため。通信の失敗（`IOException`）と時間切れ（`TimeoutException`）は、状態の読みのほかの読みと同じ受け口に落ち、その回の状態を無しとして、失敗の回数（`_failedReads`）に 1 を足す。パイプの具合を表す物なので、ほかの読みと分けない。回数が続けて上限（`MaxConsecutiveFailures`）に達すると、カメラ用プログラムに届かない時の文を出す。取り決めに反する答えは、ほかの読みと同じく違反として扱う
+- `WpdCameraAgentLifecycleV3` の包みは新しい口を中へ渡し、口を持たない相手には `UnsupportedOperation` を返す（`ReadAfAreaMarksAsync` と同じ形）
+- 重なりは塗る以外に使わない（AF の点の置き換え・位置の推定・撮影の判断に使わない）
+
+##### 古い画面・古いカメラ用プログラムとの組み合わせ
+
+| 画面 | カメラ用プログラム | 動き |
+| --- | --- | --- |
+| この読みを知らない | 部品を持つ | 画面は読まない。カメラ用プログラムは計画ごとに重なりを求めて持つが、ほかの答えは変わらない |
+| この読みを知る | 部品を持たない | `UnsupportedOperation`。画面はそのカメラ用プログラムに二度と聞かず、メニューの項目は押せない（理由「このカメラ用プログラムでは、重なりの範囲は出せません」） |
+| この読みを知る | 部品を持つ | 上の取り決めどおり |
+
+撮影用アプリとカメラ用プログラムは同じ出力に入れて配る前提だが、上の 2 つ目の組でも止まらずに帯が出ないだけにする。
+
+##### 重なりの範囲の見本
+
+`tests/fixtures/wpd-camera-agent-v3/composite-overlap*.json`（16 本）と、`index.json` の別の節 `compositeOverlap`（`cases` の数と固定の表は変えない）。受け入れ 1・断り 4・読み手が拒むべき答え 9・頼み 2。値は全部作り物で、`composite-frame.response.json` の絵（番号 12・位置の番号 0・32×16・継ぎ目の列 16）にそろえてある。一覧は見本の README の「つないだ映像の重なりの範囲（任意。#454）」。
+
+- 見本は手で作った数だけ。実機で動かした答えや、実測の S のビルドの答えは写さない
+- 重なりを求める試験は、名目か作り物の S（`a0_live_view_map_nominal`・`_synthetic`）と作り物の条件で行う
+- この文書・Issue・コミットの文・試験には、実機で見た重なりの数、塗りの画面写し、名目と実測のビルドの塗りの比べを書かない
+
+##### 書く所と読む所（#454）
+
+前例は `afAreaMarks` の置き場（C++: `wpd_camera_agent_v3_af_area_marks.hpp`・`wpd_camera_agent_protocol_v3.hpp`・`wpd_camera_agent_v3_dispatcher.hpp`・`wpd_camera_agent_v3_response_reader.hpp`・`wpd_camera_agent_v3_session.hpp`。C#: `WpdCameraAgentProtocolV3AfAreaMarks.cs`・`WpdCameraAgentAfAreaMarksV3.cs`・`WpdCameraAgentClientV3.cs`・`WpdCameraAgentLifecycleV3.cs`・`WpdCaptureStageViewModel.cs`）。重なりを求める所は `agent_stage2_composite.hpp` の `DrawOnce`。新しく足したファイルは、C++ が `wpd_camera_agent_v3_composite_overlap.hpp`（答えの検査と書き手）、C# が `WpdCameraAgentCompositeOverlapV3.cs`・`WpdCameraAgentProtocolV3CompositeOverlap.cs`（答えの型と読み手）・`WpdOverlapBandShape.cs`（塗りの形）。重なりを返す関数は `live_composite_point.hpp` の `LiveCompositeOverlapOf`。試験の名前は状態の行の下に書いた。
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -1227,12 +1540,14 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 | 表 | 入れる押下 | 満杯の時 |
 | --- | --- | --- |
-| 制御の表（1,024 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも）・`CaptureOne`（任意）・`DismissResult`（任意。#449。実機は※未検証） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
+| 制御の表（65,536 件。※仮の値） | `StartLive`・`StopLive`・`CapturePair`・`ReturnToAutomatic`・`ReleaseCameraHold`・`ApproveCaptureSettings`・`Recalibration`（任意。どの `action` でも）・`CaptureOne`（任意）・`DismissResult`（任意。#449。実機は※未検証） | 新しい押下は `PressIdTableFull` で断る（fail closed）。`StopLive` は v2 のとおり、印を覚えずに断らず次の判断へ進む |
 | 手の刻みの表（65,536 件。※仮の値） | `StepPosition`・`AutoAdjust`・`AdjustResult`（任意。どの `action` でも） | この 3 つだけを `PressIdTableFull` で断る。推定の途中の `AutoAdjust` は受けて何もしないので、何度押されても制御の表は埋まらず、撮影とライブの開始は断られない |
 | ピント合わせの表（65,536 件。※仮の値） | `AutoFocus`・`FocusNear`・`FocusFar`・`MoveAfArea`（任意）・`MoveAfAreaJoined`（任意）・`FocusAfterJoinedMove`（任意） | ピント合わせの押下だけを `PressIdTableFull` で断る。断られたピント合わせの押下が多くても、制御の表は埋まらず、撮影とライブの開始は断られない |
 | 設定の表（65,536 件。※仮の値） | `CameraSettings`（任意） | 設定の押下だけを `PressIdTableFull` で断る。値を選ぶ押下が多くても、制御の表は埋まらない |
 
 断った押下の `pressId` も、形が正しく新しい物は覚える（同じ要求を 2 回送って違う答えを返さないため。v2 と同じ）。
+
+制御の表の上限は、はじめ 1,024 件だった（#450 の M-22。長い撮影の日に満杯になり、撮影もライブの開始も断られる）。表は同じ押下を 2 回送らないための守りで、古い印を忘れると、届くのが遅れた古い押下がもう一度カメラへ送られうる。そのため忘れて空ける事はせず、上限をほかの 3 つの表と同じ 65,536 件に上げた（#453）。満杯の時の断り方（`StopLive` は覚えずに判断へ進み、ほかは `PressIdTableFull`）は変えない。使う量は、32 文字の印 65,536 件で 1 件 100〜130 バイトとして 7〜8 MB ほど（※推定。測っていない）。v2 の制御の表（1,024 件）は変えない。
 
 ## `state` に足す欄
 
@@ -1241,7 +1556,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | 欄 | 中身 |
 | --- | --- |
 | `status` | `none`・`stoppingLive`・`capturing`・`composing`・`ended`（成功に見える語を持たない）。`ended` は、次の `CapturePair` を受けるまで続く（その間にライブを始め直しても変わらない） |
-| `rows` | 進みの行 `[{kind, text}]`（C++ の文） |
+| `rows` | 進みの行 `[{kind, text}]`（C++ の文）。#453 の 3 つ目の束から、ライブの待ちの行（`liveStarting`・`liveIdle`）と図面の入れ替えのすすめ（`drawingSwap`）も、`state` を作る時に後ろへ足す（上の「#453 の 3 つ目の束」） |
 | `allowed` | `{allowed, code, reason}`。`CapturePair` の可否で、`presses[]` の `CapturePair` の行と同じ。断る時の `code` は上の符号、`reason` はその時の文 |
 | `result` | `status` が `ended` の時だけ（それ以外は `null`） |
 
@@ -1269,7 +1584,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 
 #### `warnings`
 
-`code` の綴りは、確認記録・報告（v11）の警告の符号と同じ（`docs/design/fixed-composite-registration-formats.md` の警告の表）。記録の符号は全部ここにある（25 個。下の表）。各 `text` は C++ の文で、開発用の画面が同じ警告に出す 1 行（【基準外】などの区分、文、直し方）と同じ。1 つの `text` は 512 バイトまでで、超える時は文字の切れ目で切って「…」を付ける。継ぎ目のずれの警告は「ずれているかもしれません」と言う。
+`code` の綴りは、確認記録・報告（v12）の警告の符号と同じ（`docs/design/fixed-composite-registration-formats.md` の警告の表）。記録の符号は全部ここにある（26 個。下の表）。各 `text` は C++ の文で、開発用の画面が同じ警告に出す 1 行（【基準外】などの区分、文、直し方）と同じ。1 つの `text` は 512 バイトまでで、超える時は文字の切れ目で切って「…」を付ける。継ぎ目のずれの警告は「ずれているかもしれません」と言う。
 
 | `code` | 意味 |
 | --- | --- |
@@ -1288,8 +1603,9 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 | `seam-wide-search` | 継ぎ目を合わせるのに、広い範囲を探した |
 | `position-by-hand`・`position-from-live` | 撮影に渡された位置が、手で直した位置・ライブが写真から直した位置だった（お知らせ） |
 | `estimate-beyond-envelope` | 使わなかった推定が、範囲の外だった（設置が動いたかもしれない） |
+| `seam-unused-rows-beyond` | 継ぎ目の合否に使わなかった行（記録の `gate.corrected`）で、ずれが線を超えていた（合否は通っている。出力は止めない。【基準外】） |
 
-警告は重なる。同じ `code` は 1 つの結果に 2 度出さない（記録に同じ符号が 2 つ以上ある時は、文を「。」でつないで 1 つにする）。1 つの結果の警告の数の上限は、符号の数（`index.json` の `maxWarnings`、25）。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
+警告は重なる。同じ `code` は 1 つの結果に 2 度出さない（記録に同じ符号が 2 つ以上ある時は、文を「。」でつないで 1 つにする）。1 つの結果の警告の数の上限は、符号の数（`index.json` の `maxWarnings`、26）。合成が作れなかった事は警告にしない（`kind` と `rows` で言う）。
 
 次の 3 つの符号は、`record` の規則（下）で `warnings` に置けない時だけ、`warnings` に入れずに結果の行（種類 `warningNote`）へ同じ文で置く。記録の警告を 1 つも捨てないため。
 
@@ -1312,6 +1628,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 6. `tolerance`: 警告の許容
 7. `warningNote`: 上の 3 つの符号のうち `warnings` に置けなかった警告（あれば、最大 3 行）
 8. `liveHeld`: 結果の画面の間のライブ（任意。#449。実機は※未検証）を持つ Agent だけ。その結果に残した 1 回がある間だけ、`state` を作る時に最後に 1 行（「確認の間はカメラを止めています。［撮り直す］で映像に戻ります。」）。Agent の結果そのものには足さない（上の「結果の画面の間のライブ」）
+9. `liveStopped`（2本目。#453・L-5）: `liveHeld` と同じ形。1 回を残さない結果で、ライブが止まっていて `StartLive` が許されている間だけ、`state` を作る時に最後に 1 行（「この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。」）。`liveHeld` とは同時に立たない（上の「結果の行 `liveStopped`」）
 
 行の種類は一覧では照合しない（英字 1〜32 字）。行は 16 行まで。合成の結果の行は多くて 14 行（`result` 1・`unconfirmed` 1・`registration` 7・`tolerance` 1・`warningNote` 3・止めの知らせ `holdNotice` 1）。
 
@@ -1352,6 +1669,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 - 映像から位置が決まって描けると、`source` は `auto-start` か `auto-button` になり、`serial` は 1 進む（上の「自動調整」）
 
 - 写真から位置を直す（撮影の中で、直す条件がそろった時だけ）と、`source` は `after-capture` になり、`serial` は焼き直しが通ってから 1 進む。直す前は `CapturePair` を `compositeNotReady` で断る
+- 写真から直した位置が P に入った時も、手以外の出来事として数える（#453・M-5。V2 の文書の `seenSerial` の規則と同じ。映像からの推定が P を替えた時と同じ扱い）。それより前の絵を見て押した矢印は、量を足さず `serial` も変えず、`PressAccepted` で受けて `handNotice` で言う（文は「画面の映像が古い間に押されたので、動かしませんでした。もう一度押してください」。新しい文は無い）。撮影の後のライブで、画面がまだ直す前の絵を出している短い間に押した矢印は何もせず、押し直せば効く。手の押下が戻った道（`ReturnToAutomatic` の戻り先が `after-capture`）は数えない。位置の計算・写真から直す条件・戻り先は変えない
 - 手で直した位置（`manual`）は、撮影が変えない。写真からの直しもしない（`record.photoCorrection` は `kept-by-hand`）
 - `ReturnToAutomatic` が許されるのは、`source` が `manual` で、ライブが動いていて、撮影の途中でない時だけ。戻った後の位置の出どころは、最初の手の刻みの前の位置（`fixed-condition`・`auto-start`・`auto-button`・`after-capture` のどれか）。［自動調整］で手の位置が置き換わった後は、手の位置が無いので `noManualPosition`
 - `ReturnToAutomatic` を受けた後の結果（戻す・手で直した位置が無い・描き終わるまで待つ・手の確かめの途中・古い絵への押下など）は、`PressAccepted` の後に `composite.rows` の `handNotice` で言う。文は開発用の画面の「自動に戻す」と同じ関数が作る。映像からの推定を持つ Agent は、開発用の画面と同じく「自動調整」の名を出す形の文を、推定を持たない Agent（段 2 の組み立て）は出さない形の文を使う。戻した位置が描かれると `placementNote` の行（v2 の文書の行の表）が戻したことを言う。次の撮影は、この戻した位置で JPEG を作る
@@ -1445,6 +1763,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 25. `AdjustResult`（任意）の答え: `PressAccepted` は送った欄を同じ順でそのまま返す（`press`・`pressId` の後に、`step` は 5 つ、`reset`・`remake` は 3 つ）。`PressNotAllowed` の `code` は `captureRunning`・`seenSerialChanged`・`compositeNotReady` のどれか
 26. 結果の `revision`: 欄の組が「9 項目」「9 項目 + `oneCamera`」「9 項目 + `revision`」のどれか。`revision` は 2〜999 で、`kind` が `composite` の時だけ
 27. `resultPreview`（任意、#446）: 項目が 6 つ（`runId`・`revision`・`previewSerial`・`status`・`rows`・`crop`）で、「結果の画面の手直しの下見」の「答えが守る事」の 7 つを満たす。加えて、`crop` の `slot` と `previewSerial` は依頼の値と同じ（違えば不正な答え）
+28. `compositeOverlap`（任意、#454）: 項目が 7 つ（`frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`・`first`・`end`）で、どれも整数か整数の配列。`frameNumber` は 1〜2,147,483,647、`placementSerial` は 0〜2,147,483,647、`width`・`height` は 1〜1024、`seamColumn < width`。`first`・`end` の長さは `height` で（数を確かめてから読む）、全行で `0 ≤ first ≤ seamColumn < end ≤ width`。断りとして受けるのは、共通の断り・`UnsupportedOperation`・`CompositeFrameUnavailable`・`CompositeFrameTooLarge` だけ
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 
@@ -1454,7 +1773,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 
 ## 見本
 
-`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。つないだ映像の AF 枠（任意）の見本は `af-area-joined-*` で、別の節 `afAreaJoined` が一覧（29 組。操作の答え 4・操作の断り 2・押下の受理 3・押下の断り 20）。合焦の印（任意）の見本は `af-area-marks-*` で、別の節 `afAreaMarks` が一覧（5 組。答え 3・断り 2）。どちらも `cases` の数と固定の表は変えない。結果の画面の手直し（任意）の見本は `result-adjust-*` と状態の `state-capture-composite-revision` で、別の節 `resultAdjust` が一覧と表（`pressNotAllowedCodes`・`limits`）を持つ（`cases` の数と固定の表は変えない。文は試験用の作り物）。C++ と C# の codec の試験が同じ節を読む。結果の画面の手直しの下見（任意）の見本は `result-preview-*` で、別の節 `resultPreview` が一覧と表（`statuses`・`slots`・`limits`）を持つ（14 組。答え 9・断り 5。画像を持つ答えは 1 つで、画像は `frame.response.json` と同じ作り物の JPEG。`cases` の数と固定の表は変えない。文は `result_preview_text` の文）。C++ と C# の codec の試験が同じ節を読む。結果の画面の間のライブ（任意、#449）の見本は `dismiss-result-*` と状態の `state-capture-composite-live-held` で、別の節 `dismissResult` が一覧（`cases` の数と固定の表は変えない。読み書きの試験は `wpd_camera_agent_protocol_v3_contracts` と `agent_stage3_fixture_agreement_contracts`。実機は※未検証）。
+`tests/fixtures/wpd-camera-agent-v3/`（JSON と README）。README と `index.json` が一覧。`state` は、起動直後・ライブ（設定を読む前・未承認・承認済み・手で直した位置・［自動調整］で合わせた位置）・撮影の 3 段階・結果（合成・警告つき・写真から直した撮影・手の位置のまま直さなかった撮影・合成ができた組に止めが立つ形・期限・原画像だけ・条件が無い・失敗・設定で止まった 2 種）・止め（電源・カード・2 台・同じ台の 2 種・記録の中身が読めない・記録の置き場が無い・登録し直し・知らない記録・読めない）。カメラの設定（任意）の見本は `camera-settings-*` で、`index.json` の別の節 `cameraSettings` が一覧（`cases` の数と固定の表は変えない）。原寸で継ぎ目を見る（任意）の見本は `seam-view-*` で、同じく別の節 `seamView` が一覧。校正（任意）の見本は `calibration-*` で、同じく別の節 `calibration` が一覧（84 組。`calibration` の答えの正常 29・不正 15、押下の受け 9・断り 29、読みの断り 2）。答えは `state` の外側を持たず、9 項目だけ。9 段・3 つの判定・5 つの印・9 つの `action`・7 つの断りの符号を全部含む。答えの中で決まる決まりを 1 つ破った答えの見本は、読み手が違反にする。`state` と突き合わせる決まりの見本は無い（Agent の試験が見る）。C++ と C# の codec の試験が同じ節を読む。見本は閉じた候補 `29cbd9d9` の v4 の見本から写した（写し方と写さなかった物は README）。AF 枠の移動（任意）の見本は `af-area-*` で、`index.json` の別の節 `afArea` が一覧（`cases` の数と固定の表は変えない。操作の答え 2・操作の断り 2・押下の受理 2・押下の断り 12。文は試験用の作り物）。つないだ映像の AF 枠（任意）の見本は `af-area-joined-*` で、別の節 `afAreaJoined` が一覧（29 組。操作の答え 4・操作の断り 2・押下の受理 3・押下の断り 20）。合焦の印（任意）の見本は `af-area-marks-*` で、別の節 `afAreaMarks` が一覧（5 組。答え 3・断り 2）。どちらも `cases` の数と固定の表は変えない。結果の画面の手直し（任意）の見本は `result-adjust-*` と状態の `state-capture-composite-revision` で、別の節 `resultAdjust` が一覧と表（`pressNotAllowedCodes`・`limits`）を持つ（`cases` の数と固定の表は変えない。文は試験用の作り物）。C++ と C# の codec の試験が同じ節を読む。結果の画面の手直しの下見（任意）の見本は `result-preview-*` で、別の節 `resultPreview` が一覧と表（`statuses`・`slots`・`limits`）を持つ（14 組。答え 9・断り 5。画像を持つ答えは 1 つで、画像は `frame.response.json` と同じ作り物の JPEG。`cases` の数と固定の表は変えない。文は `result_preview_text` の文）。C++ と C# の codec の試験が同じ節を読む。結果の画面の間のライブ（任意、#449）の見本は `dismiss-result-*` と状態の `state-capture-composite-live-held` で、別の節 `dismissResult` が一覧（`cases` の数と固定の表は変えない。読み書きの試験は `wpd_camera_agent_protocol_v3_contracts` と `agent_stage3_fixture_agreement_contracts`。実機は※未検証）。ライブの場所を言う行（#453）の見本は、状態の `state-live-starting`・`state-capture-drawing-swap`・`state-capture-composite-live-stopped` の 3 本で、別の節 `liveRows` が一覧と表（`rowKinds`・`limits`・`liveIdleSampleInCases`）を持つ（`cases` の数と固定の表は変えない。`liveIdle` の行の見本は `cases` の中の `state-initial` ほか 7 本。C++ の試験に加えて、C# の読み手と画面の試験も読む。2026-12-12 に流した）。つないだ映像の重なりの範囲（任意、#454）の見本は `composite-overlap*` で、別の節 `compositeOverlap` が一覧と表（`limits`・`refusals`）を持つ（16 本。受け入れ 1・断り 4・読み手が拒むべき答え 9・頼み 2。値は `composite-frame.response.json` の絵にそろえた作り物。`cases` の数と固定の表は変えない）。
 
 ## 決めていない所・※要確認
 
@@ -1467,7 +1786,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 - 校正（任意）の文の言い回し（見本の文は案）。結果の行 `unconfirmed` と `calibrationMark` が、どちらも「未確認」の語を使う言い方
 - `retake` の後にも図面の組を合成するか。閉じた候補の v4 の文書は `retake` を含め、開発用の窓の注は `use` と `quit` だけを名指しする（※未確認。Agent の票が芯の決めに従い、試験で見る）
 - 校正の撮影の前の確かめ（撮影の設定・止め）で止まった時は、v3 の両台撮影と同じにライブが止まったままになる（人が `StartLive` を押す）。校正の設計の初めの案は「ライブはそのまま」だった
-- `flowSerial`・`outcomeId` を乱数から始める事と、段ごとに 1 進む事。校正の押下の `pressId` を制御の表に入れる件数（1,024 件。※仮の値）
+- `flowSerial`・`outcomeId` を乱数から始める事と、段ごとに 1 進む事。校正の押下の `pressId` を制御の表に入れる件数（65,536 件。※仮の値）
 - `MoveAfArea`・`MoveAfAreaJoined` を押した時に画面の絵が古くなっていた時は、断らずに受けて何も送らず、文で言う（上の各節）。4 つの符号で足り、固定の表（17）は増やさない。`seenFrame` を Agent が比べない事（比べるのは大きさと、つないだ映像では位置の番号だけ）は今の実装の事実で、番号も比べるかは決めていない（※未定。開発用の窓のクリックも番号を比べず、一番新しい frame の header で位置を作る）
 - `afAreaMarks` の C++ の検証（`CheckWpdAgentV3AfAreaMarks`）は、`frameNumber` が 1 以上で `focusMark` が `null` の答えを通す。C# の読み手は同じ答えを拒む。Agent が印を作る所（`ProductLiveAfAreaMarksOf`）はこの形を作らないので、今の Agent の答えは食い違わない。C++ の検証を C# にそろえるかは※未定（見本の README と `index.json` の文は C# の側の「0 ⇔ `null`」）
 - `MoveAfAreaJoined`・`FocusAfterJoinedMove` が登録 2 台の時だけ受ける事（上の「つないだ映像の AF 枠」）
@@ -1481,6 +1800,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
   - 見本の節の名前は `index.json` の `resultPreview`。`width`・`height` が JPEG の大きさと同じかを codec は検査しない（JPEG を開かないため）。Agent は描いた矩形の大きさを確かめてから JPEG にし、画面は JPEG を開いた大きさが `crops` と違えばその組を使わない
 - 結果の画面の間のライブ（任意、#449）: 実装・組み立て・カメラなしの試験は済んだ（上の「結果の画面の間のライブ」の状態の行）。窓を開く試験（`--wpd-capture-screen`）は2026-12-11に1回流して `exit=0`・`PASS`（`hardwareOperations=0`）。実機は※未検証。片付けた後に映像が出るまでの秒数と、熱がどれだけ下がるかは測っていない。結果の行が 16 行ある時の `liveHeld` の扱い、撮影用アプリが同じ出力の Agent だけを起動する事、結果の画面の間にほかの頁の映像と水準器が止まって見えるかは※要確認
 - 撮影の画面の Agent の終わりと閉じ方（任意の `readSendsEnded`、#451）: 実装済み。試験と実機の状態は上の「撮影の画面の Agent の終わりと閉じ方」の状態の行。USB を抜いた時に印が立つか、終了コード 10 の後の次の起動が終了コード 6 になるかは※要確認（上の「撮影の画面の Agent の終わりと閉じ方」の「分かっている限り・※要確認」）
+- つないだ映像の重なりの範囲（任意の `compositeOverlap`、#454）: 書いた。組み立てと試験は※未検証。計画が変わった時に重なりを求めるのにかかる時間と、その間にライブの絵が遅れるかは測っていない。実機で帯が写っている範囲と合って見えるかは※未検証
 - `FocusAfterJoinedMove` の受ける間 2 秒は※仮定の値。#444 から撮影用アプリはこの押下を送らないので、撮影用アプリのために決め直す事は今は無い。Ctrl+F の 2 台目を送る 1 秒（WPF の側）も※仮定の値で、実機で 1 台目の AF の答えから次の `state` までの時間を見て決め直す
 
 ## この schema に無い物

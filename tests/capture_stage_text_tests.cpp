@@ -275,13 +275,13 @@ void CheckPresses(const JsonValue& state) {
 // The fixtures of a live pair whose focus rows the state does not decide: in the Agent built without the focus entrance (the default)
 // the session says that this build has no focus, and in the Agent built with it the entrance gives each camera's reason from its focus
 // mode, its turn and the lease. Their rows keep the sentence of focusUnavailable and are not compared (README of the fixtures).
-constexpr std::array<std::string_view, 11> kUndecidedLiveFocusRows{
+constexpr std::array<std::string_view, 12> kUndecidedLiveFocusRows{
     "state-capture-composite.response.json", "state-capture-composite-revision.response.json",
     "state-capture-composite-unmeasured.response.json",
     "state-capture-composite-warning.response.json", "state-capture-corrected.response.json",
     "state-capture-kept-by-hand.response.json", "state-capture-no-condition.response.json",
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
-    "state-live-settings-pending.response.json"};
+    "state-live-settings-pending.response.json", "state-live-pixel-scale.response.json"};
 
 std::size_t undecided_focus_actions = 0;
 
@@ -330,7 +330,26 @@ void CheckCapture(const JsonValue& state) {
         if (StringField(row, "kind") != "settingsWarning") continue;
         expected_rows.push_back({"settingsWarning", std::string(StringField(row, "text"))});
     }
-    CheckRows(expected_rows, Field(capture, "rows").array);
+    // M-18 (#453): a state with both cameras stopped, no capture status and a pressable StartLive carries the liveIdle row, after the
+    // settings warning. A state with no capture under way and a camera that is still starting carries the liveStarting row in its place;
+    // the fixture is written at the moment the start was sent, so its seconds are 0.
+    bool starting = false;
+    for (const auto& camera : Field(state, "cameras").array) starting = starting || StringField(camera, "state") == "starting";
+    if (!CaptureInProgress(status) && starting) {
+        expected_rows.push_back({text::kLiveStartingRowKind, text::LiveStartingRowText(text::LiveElapsedText(0.0))});
+    } else if (status == "none" && AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean) {
+        expected_rows.push_back({text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText)});
+    }
+    // The drawingSwap row follows the mark of the position machine, which the state does not carry. A fixture that has it has it as the
+    // last row, with no capture under way and with the one sentence of capture_stage_text; no other place and no other sentence passes.
+    const auto& written_rows = Field(capture, "rows").array;
+    if (!CaptureInProgress(status) && !written_rows.empty() &&
+        StringField(written_rows.back(), "kind") == text::kDrawingSwapRowKind) {
+        expected_rows.push_back({text::kDrawingSwapRowKind, std::string(text::kDrawingSwapRowText)});
+        // The row advises the press of 自動調整, so a state that has it has that press allowed.
+        Require(Field(PressOf(state, "AutoAdjust"), "allowed").boolean, "a state with the drawingSwap row allows the press of AutoAdjust");
+    }
+    CheckRows(expected_rows, written_rows);
     CheckText(CaptureRefusalReason(state), StringField(Field(capture, "allowed"), "reason"));
 
     const auto& result = Field(capture, "result");
@@ -363,10 +382,15 @@ void CheckCapture(const JsonValue& state) {
     std::size_t unconfirmed_rows = 0;
     std::size_t revision_rows = 0;
     std::size_t live_held_rows = 0;
+    std::size_t live_stopped_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
         if (row_kind == text::kLiveHeldRowKind) {
             ++live_held_rows;
+            continue;
+        }
+        if (row_kind == text::kLiveStoppedRowKind) {
+            ++live_stopped_rows;
             continue;
         }
         if (row_kind == "unconfirmed") {
@@ -388,6 +412,15 @@ void CheckCapture(const JsonValue& state) {
         const auto& rows = Field(result, "rows").array;
         Require(StringField(rows.back(), "kind") == text::kLiveHeldRowKind, "the liveHeld row is the last row of the result");
         CheckText(text::kLiveHeldRowText, StringField(rows.back(), "text"));
+    }
+
+    // The row that says Live View stays stopped (#453) is added the same way, as the last row, and never beside the liveHeld row.
+    Require(live_stopped_rows <= 1U, "the liveStopped row stands at most once in a result");
+    Require(live_held_rows + live_stopped_rows <= 1U, "the liveHeld row and the liveStopped row stand in the same result");
+    if (live_stopped_rows == 1U) {
+        const auto& rows = Field(result, "rows").array;
+        Require(StringField(rows.back(), "kind") == text::kLiveStoppedRowKind, "the liveStopped row is the last row of the result");
+        CheckText(text::kLiveStoppedRowText, StringField(rows.back(), "text"));
     }
 
     // A result that shows a composite image says that the composite is unconfirmed, in the row after the result sentence, with the sentence
@@ -554,6 +587,58 @@ void CheckLiveHeldRow() {
     Require(text::kLiveHeldRowKind != text::kNoCompositeRowKind, "the liveHeld row has the kind of another row");
 }
 
+// The row of a result that leaves Live View stopped and keeps no start (#453): the kind and the sentence are the ones of the document, the
+// sentence is a displayed sentence of the pipe, no alias or run id is in it, and the kind is not the kind of another row of a result.
+void CheckLiveStoppedRow() {
+    Require(text::kLiveStoppedRowKind == "liveStopped", "the kind of the row that says Live View stays stopped changed");
+    CheckText(std::string(text::kLiveStoppedRowText),
+        "この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。");
+    Require(IsWpdAgentV3DisplayText(std::string(text::kLiveStoppedRowText)), "the liveStopped row is not a displayed sentence of the pipe");
+    Require(text::kLiveStoppedRowText.find("CAM-") == std::string_view::npos && text::kLiveStoppedRowText.find("run-") == std::string_view::npos,
+        "the liveStopped row names a camera or a run");
+    // A row kind of the pipe is 1 to 32 ASCII letters.
+    Require(!text::kLiveStoppedRowKind.empty() && text::kLiveStoppedRowKind.size() <= 32U &&
+            std::all_of(text::kLiveStoppedRowKind.begin(), text::kLiveStoppedRowKind.end(),
+                [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+        "the liveStopped kind is not the shape of a row kind of the pipe");
+    Require(text::kLiveStoppedRowKind != text::kLiveHeldRowKind && text::kLiveStoppedRowKind != text::kNoCompositeRowKind,
+        "the liveStopped row has the kind of another row");
+    Require(text::kLiveStoppedRowText != text::kLiveHeldRowText, "the liveStopped row has the sentence of the liveHeld row");
+}
+
+// The rows of the Live View state added by M-18 (#453): liveStarting while a camera starts, liveIdle while both cameras are stopped, and
+// drawingSwap after a closed pair result. The kinds and sentences are the ones of the document, each sentence is a displayed sentence of
+// the pipe, no alias or run id is in it, and the three kinds differ from each other and from the kinds of the other rows.
+void CheckLiveStateRows() {
+    Require(text::kLiveStartingRowKind == "liveStarting" && text::kLiveIdleRowKind == "liveIdle" && text::kDrawingSwapRowKind == "drawingSwap",
+        "the kind of a row of the Live View state changed");
+    CheckText(std::string(text::kLiveIdleRowText), "ライブは止まっています。［ライブを始める］で始まります");
+    CheckText(std::string(text::kDrawingSwapRowText), "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください");
+    CheckText(text::LiveStartingRowText("7 秒"), "ライブを始めています（7 秒）");
+    CheckText(text::LiveStartingRowText("1 分 5 秒"), "ライブを始めています（1 分 5 秒）");
+
+    const std::string sentences[] = {std::string(text::kLiveIdleRowText), std::string(text::kDrawingSwapRowText),
+        text::LiveStartingRowText("7 秒"), text::LiveStartingRowText("1 分 5 秒")};
+    for (const auto& sentence : sentences) {
+        Require(IsWpdAgentV3DisplayText(sentence), "a sentence of a Live View state row is not a displayed sentence of the pipe");
+        Require(sentence.find("CAM-") == std::string::npos && sentence.find("run-") == std::string::npos,
+            "a sentence of a Live View state row names a camera or a run");
+    }
+
+    const std::string_view kinds[] = {text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind};
+    for (const auto kind : kinds) {
+        // A row kind of the pipe is 1 to 32 ASCII letters.
+        Require(!kind.empty() && kind.size() <= 32U &&
+                std::all_of(kind.begin(), kind.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+            "a kind of a Live View state row is not the shape of a row kind of the pipe");
+        Require(kind != text::kLiveHeldRowKind && kind != text::kLiveStoppedRowKind && kind != text::kNoCompositeRowKind,
+            "a Live View state row has the kind of another row");
+    }
+    Require(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2], "two Live View state rows have the same kind");
+    Require(text::kLiveIdleRowText != text::kLiveStoppedRowText && text::kLiveIdleRowText != text::kLiveHeldRowText,
+        "the liveIdle row has the sentence of another Live View row");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -682,6 +767,8 @@ int main(int argc, char** argv) {
         CheckAdditionalText();
         CheckOneCameraText();
         CheckLiveHeldRow();
+        CheckLiveStoppedRow();
+        CheckLiveStateRows();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

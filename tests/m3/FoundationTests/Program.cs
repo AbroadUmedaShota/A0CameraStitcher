@@ -103,6 +103,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export path length is checked against 259 characters (#443)", WpdExportNamingTests.PathLengthIsCheckedAgainstTheClassicLimitAsync),
     ("WPD export to a folder writes the recorded composite and never replaces a file (#443)", WpdExportNamingTests.ExportToFolderWritesTheRecordedCompositeAndNeverReplacesAsync),
     ("WPD export to a folder tells a missing, a not fixed local and an evidence folder apart (#443)", WpdExportNamingTests.ExportToFolderSeparatesFolderProblemsAsync),
+    ("WPD export to a folder refuses the app's own records and settings folders (#456)", WpdExportNamingTests.ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync),
     ("WPD export to a folder refuses names that are not plain names (#443)", WpdExportNamingTests.ExportToFolderRefusesNamesThatAreNotPlainNamesAsync),
     ("WPD export to a folder keeps the earlier rules for pending records and cancellation (#443)", WpdExportNamingTests.ExportToFolderKeepsTheEarlierRulesForRecordsAndCancellationAsync),
     ("WPD export preferences round trip and are replaced in one step (#443)", WpdExportNamingTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
@@ -181,6 +182,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 afAreaMarks samples are read as the fixtures say (#442)", WpdCameraAgentProtocolV3Tests.AfAreaMarksSamplesAreReadAsTheFixturesSayAsync),
     ("WPD dual v3 focus marks sources hold no sentence of the refusal table (#442)", WpdCameraAgentProtocolV3Tests.TheAfAreaMarksSourcesHoldNoSentenceAsync),
     ("WPD dual v3 client reads the focus marks, or the refusal of an Agent without them (#442)", WpdCameraAgentClientV3Tests.AfAreaMarksAreReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 compositeOverlap names are the names of the agreement (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapNamesAreTheNamesOfTheAgreementAsync),
+    ("WPD dual v3 compositeOverlap request has an empty payload (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapRequestHasAnEmptyPayloadAsync),
+    ("WPD dual v3 compositeOverlap answer is read as the Agent said it (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapAnswerIsReadAsTheAgentSaidItAsync),
+    ("WPD dual v3 compositeOverlap refusals are the ones of the operation (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapRefusalsAreTheOnesOfTheOperationAsync),
+    ("WPD dual v3 compositeOverlap answer broken in one place is a violation (#454)", WpdCameraAgentProtocolV3Tests.BrokenCompositeOverlapAnswersAreViolationsAsync),
+    ("WPD dual v3 compositeOverlap rows at the limits are accepted (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapRowsAtTheLimitsAreAcceptedAsync),
+    ("WPD dual v3 compositeOverlap samples are read as the fixtures say (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapSamplesAreReadAsTheFixturesSayAsync),
+    ("WPD dual v3 compositeOverlap reader cases are violations that hold no value (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapReaderCasesAreViolationsWithoutValuesAsync),
+    ("WPD dual v3 compositeOverlap sources hold no sentence of the refusal table (#454)", WpdCameraAgentProtocolV3Tests.TheCompositeOverlapSourcesHoldNoSentenceAsync),
+    ("WPD dual v3 client reads the compositeOverlap, or the refusal of an Agent without it (#454)", WpdCameraAgentClientV3Tests.CompositeOverlapIsReadOrRefusedAsUnsupportedAsync),
     ("WPD dual v3 result hand adjustment names and tables are the names of the agreement (#445)", WpdCameraAgentProtocolV3Tests.ResultAdjustNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 resultAdjust request has an empty payload (#445)", WpdCameraAgentProtocolV3Tests.ResultAdjustRequestHasAnEmptyPayloadAsync),
     ("WPD dual v3 AdjustResult press requests are written field for field (#445)", WpdCameraAgentProtocolV3Tests.AdjustResultPressRequestsAreWrittenFieldForFieldAsync),
@@ -205,6 +216,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 DismissResult press answers are read against the press that was sent (#449)", WpdCameraAgentProtocolV3Tests.DismissResultAnswersAreReadAgainstThePressThatWasSentAsync),
     ("WPD dual v3 put-away sources hold no sentence of the refusal table (#449)", WpdCameraAgentProtocolV3Tests.TheResultDismissSourcesHoldNoSentenceAsync),
     ("WPD dual v3 DismissResult samples are read and their press requests written byte for byte (#449)", WpdCameraAgentProtocolV3Tests.ResultDismissSamplesAreReadAndWrittenAsync),
+    ("WPD dual v3 samples of the live rows are read and carry their row where the index says (#453, #304)", WpdCameraAgentProtocolV3Tests.LiveRowSamplesAreReadAsync),
     ("WPD dual v3 client presses the put-away once with a press ID of its own (#449)", WpdCameraAgentClientV3Tests.ResultDismissIsPressedOnceWithAPressIdOfItsOwnAsync),
     ("WPD dual v3 readSendsEnded names are the names of the agreement (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedNamesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 readSendsEnded request has an empty payload (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedRequestHasAnEmptyPayloadAsync),
@@ -273,6 +285,11 @@ if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 {
     tests = tests.Where(test => test.Run == LegacyAcknowledgementJournalAsync ||
         test.Run == LegacyJournalMigratesAsDualAsync || test.Run == CrashRestartRecoveryAsync).ToArray();
+}
+// The naming rule and the output folder of the operator app (#443, #453): only the tests of WpdExportNamingTests.
+if (args.SequenceEqual(new[] { "--wpd-export-naming" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

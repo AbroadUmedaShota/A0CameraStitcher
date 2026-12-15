@@ -132,6 +132,9 @@ struct AgentCompositePicture {
     std::uint32_t frame_number{}, placement_serial{}, width{}, height{}, seam_column{};
     std::vector<std::uint8_t> jpeg;
     std::shared_ptr<const FixedPreviewPlan> plan;
+    // The columns that both cameras show on each row of the picture (#454), found once for the plan above and shared by every picture drawn
+    // with that plan. Null: this picture has none (the search failed or a row broke its rules). Set with the picture, never afterwards.
+    std::shared_ptr<const LiveCompositeOverlapRows> overlap;
     LiveFramePixels pixels;
     std::chrono::steady_clock::time_point time_a{}, time_b{};
 };
@@ -146,6 +149,13 @@ struct AgentCapturePicture {
 struct AgentShownGeometry {
     std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
     std::shared_ptr<const FixedPreviewPlan> plan;
+};
+
+// The overlap of the picture that is shown (#454): its number, the serial of P and its size, the seam column, and the rows that were found for
+// the plan it was drawn with. The rows are shared, never changed; no JPEG and no pixel is copied.
+struct AgentShownOverlap {
+    std::uint32_t frame_number{}, placement_serial{}, width{}, height{}, seam_column{};
+    std::shared_ptr<const LiveCompositeOverlapRows> rows;
 };
 
 // What the state of the pipe reads of the lane.
@@ -181,6 +191,9 @@ public:
         AgentFrameTimeSource frame_times;
         // The host's priority of the worker (see AgentWorkerRun). Empty: as started.
         AgentWorkerRun worker_run;
+        // A camera-free test only: finds the overlap rows of a plan in place of LiveCompositeOverlapOf (it may fail, throw or count its
+        // calls). The product leaves it empty.
+        std::function<std::shared_ptr<const LiveCompositeOverlapRows>(const FixedPreviewPlan&)> overlap_of;
     };
 
     explicit AgentCompositeLane(Config config) : config_(std::move(config)) {
@@ -264,6 +277,14 @@ public:
         std::lock_guard lock(mutex_);
         if (!view_.has_picture || !picture_) return std::nullopt;
         return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan};
+    }
+    // The overlap of the newest picture while it is shown (as ShownPicture), without its JPEG or pixels. Empty: no picture is shown, or the
+    // picture shown has no overlap. It only copies what DrawOnce kept with the picture; it measures nothing.
+    [[nodiscard]] std::optional<AgentShownOverlap> ShownOverlap() const {
+        std::lock_guard lock(mutex_);
+        if (!view_.has_picture || !picture_ || !picture_->overlap) return std::nullopt;
+        return AgentShownOverlap{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->seam_column,
+            picture_->overlap};
     }
     // The plan that the newest picture was drawn with (the plan "on the screen").
     [[nodiscard]] std::shared_ptr<const FixedPreviewPlan> DrawnPlan() const {
@@ -371,6 +392,9 @@ public:
             Fail(AgentCompositeNoJpegText(), "jpeg");
             return;
         }
+        // The overlap of the plan, found here when this plan differs from the one of the last picture: outside every lock, and never a reason
+        // not to keep the picture (a failure is "none for this picture").
+        const auto overlap = OverlapFor(plan);
         std::lock_guard lock(mutex_);
         last_failure_.clear();
         AgentCompositePicture next;
@@ -382,6 +406,7 @@ public:
         next.seam_column = frame.seam_column;
         next.jpeg = std::move(jpeg);
         next.plan = plan;
+        next.overlap = overlap;
         next.pixels = frame.pixels;
         next.time_a = pair->time_a;
         next.time_b = pair->time_b;
@@ -444,6 +469,22 @@ private:
         };
         return frames;
     }
+    // The overlap rows of the plan that a picture is drawn with (the loop's thread only). They are found when the plan is not the one that
+    // the rows were last found for, once, and kept while the plan stays. A search that fails (LiveCompositeOverlapOf gives nothing) is kept
+    // as "none for this plan" and is not tried again for it; one fixed line without a number says so, once for each plan.
+    std::shared_ptr<const LiveCompositeOverlapRows> OverlapFor(const std::shared_ptr<const FixedPreviewPlan>& plan) {
+        if (overlap_plan_ == plan) return overlap_rows_;
+        std::shared_ptr<const LiveCompositeOverlapRows> rows;
+        try {
+            if (plan) rows = config_.overlap_of ? config_.overlap_of(*plan) : LiveCompositeOverlapOf(*plan);
+        } catch (...) {
+            rows.reset();
+        }
+        overlap_plan_ = plan;
+        overlap_rows_ = rows;
+        if (!rows) Log("C agent_composite_overlap_not_built");
+        return rows;
+    }
     // The picture of P could not be made: the one before stays (not built), or, with none, the lane still waits.
     void Fail(const std::string& text, const char* code) {
         bool first = false;
@@ -460,6 +501,8 @@ private:
 
     Config config_;
     LiveCompositeChoice choice_;   // the loop's thread only
+    std::shared_ptr<const FixedPreviewPlan> overlap_plan_;                // the plan that overlap_rows_ was found for (the loop's thread only)
+    std::shared_ptr<const LiveCompositeOverlapRows> overlap_rows_;        // null: none for overlap_plan_ (the loop's thread only)
     LiveEstimator estimator_;
     bool started_{false};
     std::uint32_t frame_counter_{0};

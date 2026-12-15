@@ -15,6 +15,9 @@
 //  - the flow through the session with the desk of the product (MakeWpdAgentRecalibrationOver): the presses, the choices and when Live is
 //    started again; every answer is one that the v3 reader accepts; in the guide and while the flow waits for the drawing, the two presses that
 //    hold the cameras are refused with captureRunning and the calibration's sentence;
+//  - the start of Live View that is kept for a result (#449) against what is in its way (the settings screen, a recording destination
+//    preparation, a hold, an open calibration): the press that puts the result away sends nothing then and the start is not kept for later,
+//    and the calibration is not opened from such a result;
 //  - the rows of the way in against the position and the condition;
 //  - the wrapper that the session gives the pair capture's job (WithComposedOnUncheckedMark), with a made-up job that hands its completion a run:
 //    a composite made while the calibration in force is unchecked carries the row, the record and the log line of the development window's pair
@@ -571,6 +574,10 @@ struct PinnedCalibration {
 struct SettingsFake {
     using Clock = WpdAgentSettingsWriteBoundary::Clock;
     bool busy{};
+    // The panel stands where the Live area was, and a camera of the settings screen could not be closed. Both are off unless a scene sets
+    // them, so every other scene has the screen it had.
+    bool panel{};
+    bool close_failed{};
     unsigned presses{};
 
     WpdAgentSettingsWriteBoundary Boundary() {
@@ -583,10 +590,10 @@ struct SettingsFake {
         boundary.live_stop_taken = [](Clock::time_point) {};
         boundary.advance = [](const WpdAgentSettingsWriteConditions&, Clock::time_point) {};
         boundary.clear_view = [] {};
-        boundary.panel_open = [] { return false; };
+        boundary.panel_open = [this] { return panel; };
         boundary.busy = [this] { return busy; };
         boundary.holds_capture = [this] { return busy; };
-        boundary.close_failed = [] { return false; };
+        boundary.close_failed = [this] { return close_failed; };
         boundary.busy_text = [] { return std::string("設定の読み書きの途中です。終わるまで、ほかの操作はできません。"); };
         boundary.lifetime_permits = [](std::chrono::milliseconds) { return true; };
         boundary.stop = [] {};
@@ -1494,15 +1501,19 @@ struct FlowRig {
     SettingsFake settings;
     PreparationGate gate;
     std::vector<OtherPressAnswer> other_answers;
+    // The lines of the capture's log, as the session writes them (the made-up captures write none).
+    std::mutex log_mutex;
+    std::vector<std::string> log;
     Sandbox sandbox;
     records::TrustedRecordRoot root{records::TrustedRecordRoot::ForKnownFolder()};
     FakeLive live;
     V3Session session;
     V3Dispatcher dispatcher;
 
-    // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449).
-    explicit FlowRig(bool holding_presses = false, bool hold_live = false)
-        : session(Boundaries(holding_presses, hold_live), live),
+    // `hold_live`: the host holds Live View stopped for a result that offers a retake (#449). `one_camera`: the capture of one camera is
+    // offered as well (a made-up capture that saves the photograph of CAM-A).
+    explicit FlowRig(bool holding_presses = false, bool hold_live = false, bool one_camera = false)
+        : session(Boundaries(holding_presses, hold_live, one_camera), live),
           dispatcher(session, 1, [] { return true; }) {
         live.condition = ConditionOf(kCondition, 3);
         ReleaseFirstHoldAndStart(dispatcher, live);
@@ -1512,9 +1523,22 @@ struct FlowRig {
     FlowRig(const FlowRig&) = delete;
     FlowRig& operator=(const FlowRig&) = delete;
 
-    WpdAgentStage3Boundaries<FakeStage2> Boundaries(bool holding_presses, bool hold_live) {
+    WpdAgentStage3Boundaries<FakeStage2> Boundaries(bool holding_presses, bool hold_live, bool one_camera) {
         auto boundaries = WithDesk(Stage3Boundaries(root, script, shots, blocked), DeskBoundaries(fakes, sandbox.Path() / "settings"));
         boundaries.hold_live_for_result = hold_live;
+        boundaries.capture_log = [this](std::string_view line) {
+            const std::lock_guard lock(log_mutex);
+            log.emplace_back(line);
+        };
+        if (one_camera) {
+            boundaries.freeze_one_camera = [](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+                WpdAgentStillClock::time_point, std::uint32_t, int) -> std::optional<WpdAgentStillCaptureJob> {
+                WpdAgentStillCaptureJob job;
+                job.run = [id](CameraHoldSession&, WpdAgentStillCaptureControl&) { return OneCameraCompletion(id); };
+                job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+                return job;
+            };
+        }
         auto asked = boundaries.recalibration.other_press;
         boundaries.recalibration.other_press = [this, asked](WpdAgentRecalibrationPressKind kind) {
             auto refusal = asked(kind);
@@ -1538,6 +1562,15 @@ struct FlowRig {
     void Ends(WpdAgentCalibrationShotEnd end) {
         std::lock_guard lock(script.mutex);
         script.ends = {end};
+    }
+    // The lines of the capture's log about the start of Live View (#449), in order.
+    std::vector<std::string> LiveRestartLog() {
+        const std::lock_guard lock(log_mutex);
+        std::vector<std::string> lines;
+        for (const auto& line : log) {
+            if (line.find("live_restart=") != std::string::npos) lines.push_back(line);
+        }
+        return lines;
     }
 };
 
@@ -1774,6 +1807,217 @@ void TestCalibrationResultKeepsLive() {
     Check(!dismiss(second_run) && rig.live.start_count == before_open + 1, "the press after the open sends nothing more");
 }
 
+// ---- the kept start of Live View against what is in its way (#449): the session is called directly ----
+// The scenes below put a thing in the way of a start of Live View (the settings screen, a preparation, a hold) and ask the session itself,
+// as the T5 table does: what is fixed is the session's answer and what it sends, not the reading of a state on the pipe.
+
+std::size_t LiveHeldRowsOf(const WpdAgentV3StatePayload& state) {
+    if (!state.capture.result) return 0U;
+    return static_cast<std::size_t>(std::ranges::count_if(state.capture.result->rows, [](const WpdAgentV3Row& row) {
+        return row.kind == capture_stage_text::kLiveHeldRowKind;
+    }));
+}
+
+std::optional<Code> DismissDirect(FlowRig& rig, const std::string& run) {
+    auto request = PressOf(Press::DismissResult);
+    request.dismiss_run_id = run;
+    return Direct(rig.session, std::move(request));
+}
+
+bool CaptureEndedAndLiveClosed(FlowRig& rig) {
+    const auto state = StateOf(rig.session);
+    return state && state->capture.status == WpdAgentV3CaptureStatus::Ended && rig.live.camera == WpdAgentCameraState::Stopped;
+}
+
+// A pair capture on a rig with the part on, ticked until its result is shown: Live View is stopped, nothing was sent to start it, and the one
+// start is kept for that result. Gives the run of the result.
+std::string PairResultThatKeepsTheStart(FlowRig& rig) {
+    const auto starts = rig.live.start_count;
+    Check(!Direct(rig.session, PressOf(Press::CapturePair)), "the pair capture is taken");
+    TickSessionUntil(rig.session, [&] { return CaptureEndedAndLiveClosed(rig); }, "the pair capture ends with Live View closed");
+    const auto state = StateOf(rig.session);
+    Check(state && state->capture.result && LiveHeldRowsOf(*state) == 1U && rig.live.start_count == starts,
+        "the result of the pair capture keeps the start of Live View and sends none");
+    Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held"}, "the log says that the start is kept");
+    return state->capture.result->run_id;
+}
+
+// A hold of CAM-B that comes up in the record root of the rig (the file that a capture leaves for a camera to be powered off and on).
+void PutACameraHoldUp(FlowRig& rig) {
+    namespace hold = camera_hold_detail;
+    records::CreateHoldExclusive(records::HoldsLocation::From(rig.root), records::HoldFileKind::power_cycle, hold::Name("CAM-B"),
+        hold::HoldBytes("CAM-B", CameraHoldKind::power_cycle, 31));
+}
+
+// The record of the holds cannot be read: its folder is put aside in the temporary root and a file takes its name (the way
+// agent_recalibration_mark_tests.cpp and preview_capture_hold_tests.cpp make it unreadable).
+void MakeTheHoldRecordUnreadable(FlowRig& rig) {
+    std::error_code ignored;
+    Check(fs::is_directory(rig.root.Path() / "holds", ignored), "the folder of the holds is there");
+    fs::rename(rig.root.Path() / "holds", rig.root.Path() / "holds-test-aside");
+    std::ofstream regular_file(rig.root.Path() / "holds");
+    regular_file.put('x');
+}
+
+void BeginAPreparation(FlowRig& rig) {
+    Check(!Direct(rig.session, PressOf(Press::PrepareRecordingDestination)), "the recording destination preparation is taken");
+}
+
+void SettingsCloseIsNotConfirmed(FlowRig& rig) {
+    rig.settings.close_failed = true;
+    rig.session.Tick();   // the session reads it in its tick (AdvanceSettingsWrite)
+}
+
+// The start of Live View that is kept for a result is sent only when nothing is in its way at the press that puts the result away
+// (LiveOwedBlocker). Each thing in the way, set alone: the press is taken, no start is sent, the log names the thing with its fixed word,
+// and the start is not kept for later (the press that follows finds nothing kept), also after the thing is gone.
+void TestKeptStartIsNotSentWhileSomethingIsInItsWay() {
+    struct Scene {
+        const char* name;
+        std::function<void(FlowRig&)> put;
+        std::function<void(FlowRig&)> take;   // takes the thing away again; empty where it stays for good
+        bool state_read_after;                // the state is read once the thing is gone
+        const char* word;
+    };
+    const std::vector<Scene> scenes{
+        {"the settings screen reads or writes", [](FlowRig& rig) { rig.settings.busy = true; },
+            [](FlowRig& rig) { rig.settings.busy = false; }, true, "settings_busy"},
+        {"the settings panel is open", [](FlowRig& rig) { rig.settings.panel = true; },
+            [](FlowRig& rig) { rig.settings.panel = false; }, true, "settings_panel"},
+        {"a camera of the settings screen was not confirmed closed", SettingsCloseIsNotConfirmed, {}, false, "close_unconfirmed"},
+        {"a recording destination preparation holds the cameras", BeginAPreparation, [](FlowRig& rig) {
+            rig.gate.Open();
+            TickSessionUntil(rig.session, [&] {
+                return rig.session.RecordingDestinationPreparation().status == WpdAgentV3RecordingDestinationPreparationStatus::Finished;
+            }, "the preparation ends");
+        }, false, "preparation"},
+    };
+    for (const auto& scene : scenes) {
+        const auto must = [&](bool ok, const char* what) {
+            if (!ok) throw std::runtime_error(std::string("the kept start, ") + scene.name + ": " + what);
+        };
+        FlowRig rig(true, true);
+        const auto run = PairResultThatKeepsTheStart(rig);
+        const auto starts = rig.live.start_count;
+        scene.put(rig);
+        must(!DismissDirect(rig, run), "the press that puts the result away is not taken");
+        must(rig.live.start_count == starts && rig.live.camera == WpdAgentCameraState::Stopped, "a start was sent");
+        must(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held",
+            std::string("capture_pair live_restart=dropped reason=") + scene.word}, "the log does not name what was in the way");
+        if (scene.take) scene.take(rig);
+        if (scene.state_read_after) {
+            const auto state = StateOf(rig.session);
+            must(state && state->capture.result && LiveHeldRowsOf(*state) == 0U, "the result still says that the start is kept");
+        }
+        must(!DismissDirect(rig, run) && rig.live.start_count == starts, "the start was kept for later");
+        const auto lines = rig.LiveRestartLog();
+        must(lines.size() == 3U && lines.back() == "capture_pair live_restart=none reason=nothing_kept",
+            "the press that follows does not find that nothing is kept");
+    }
+    {
+        // The calibration is open (the guide) when the pair capture is taken, as the guide allows: the start is kept for that result, and
+        // the flow that is open is in its way when the result is put away (only the open itself may use a kept start).
+        FlowRig rig(true, true);
+        Check(!Direct(rig.session, RecalibrationOf(Action::Open)), "the calibration opens while Live View runs");
+        const auto run = PairResultThatKeepsTheStart(rig);
+        const auto starts = rig.live.start_count;
+        Check(!DismissDirect(rig, run) && rig.live.start_count == starts && rig.live.camera == WpdAgentCameraState::Stopped,
+            "with the calibration open the press that puts the result away sends no start");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held",
+            "capture_pair live_restart=dropped reason=calibration_open"}, "the log says that the open calibration was in the way");
+        Check(!DismissDirect(rig, run) && rig.live.start_count == starts &&
+            rig.LiveRestartLog().back() == "capture_pair live_restart=none reason=nothing_kept", "and the start is not kept for later");
+    }
+}
+
+// The other rows of the table of #449 (docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md), with the part on. A complete capture of one camera keeps
+// one start as a complete pair capture does, and the press that puts its result away sends it once. The mat's shot of the calibration,
+// which shows no result, starts Live View at once and keeps nothing.
+void TestKeptStartForOneCameraAndNoneForTheMatShot() {
+    {
+        FlowRig rig(false, true, true);
+        Check(!Direct(rig.session, PressOf(Press::CaptureOne)), "the capture of one camera is taken");
+        TickSessionUntil(rig.session, [&] { return CaptureEndedAndLiveClosed(rig); }, "the capture of one camera ends with Live View closed");
+        auto state = StateOf(rig.session);
+        Check(state && state->capture.result && state->capture.result->one_camera.has_value() &&
+            rig.session.CapturePurpose() == WpdAgentCapturePurpose::one_camera, "the result of the capture of one camera is shown");
+        Check(LiveHeldRowsOf(*state) == 1U && state->capture.result->rows.back().text == capture_stage_text::kLiveHeldRowText &&
+            rig.live.start_count == 0, "the result of one camera keeps the start: no start is sent and its last row says so");
+        const auto run = state->capture.result->run_id;
+        Check(!DismissDirect(rig, run) && rig.live.start_count == 1 && rig.live.camera == WpdAgentCameraState::Live,
+            "the press that puts the result of one camera away sends one start");
+        state = StateOf(rig.session);
+        Check(state && LiveHeldRowsOf(*state) == 0U, "the row goes when the start is sent");
+        Check(!DismissDirect(rig, run) && rig.live.start_count == 1, "a second press sends nothing");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held", "capture_pair live_restart=dismissed",
+            "capture_pair live_restart=none reason=nothing_kept"}, "the log names how the start of the result of one camera was kept and used");
+    }
+    {
+        FlowRig rig(false, true);
+        Check(!rig.Do(RecalibrationOf(Action::Open)), "the calibration opens");
+        Check(!rig.Do(RecalibrationOf(Action::ShootMat, rig.Calibration().flow_serial)), "the mat's shot is accepted");
+        rig.Until(Phase::AwaitingDrawing, "the mat's shot ends");
+        const auto state = rig.Now();
+        Check(rig.live.stop_count == 1 && rig.live.start_count == 1 && rig.live.camera == WpdAgentCameraState::Live,
+            "the mat's shot stopped Live View once and started it once, at once");
+        Check(!state.capture.result && rig.LiveRestartLog().empty(), "the mat's shot shows no result and keeps no start");
+    }
+}
+
+// The calibration opened from a result whose start of Live View is kept is offered as it is when Live View runs only while that start can
+// be sent (RecalibrationFacts, PressRecalibration). With nothing in the way the open is taken and uses the start, once. With a thing in the
+// way `open` is refused with the code that the real facts give: no start is sent, and the start is neither used nor dropped by the refused
+// press (the press that puts the result away next still finds it, and the log names what is in its way then).
+void TestCalibrationIsNotOpenedFromAResultWhoseStartCannotBeSent() {
+    {
+        FlowRig rig(true, true);
+        (void)PairResultThatKeepsTheStart(rig);
+        const auto starts = rig.live.start_count;
+        Check(!Direct(rig.session, RecalibrationOf(Action::Open)), "with nothing in the way the calibration opens from the result");
+        Check(rig.live.start_count == starts + 1 && rig.live.camera == WpdAgentCameraState::Live && rig.Calibration().phase == Phase::Guide,
+            "the open used the kept start, once, and the guide is open");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held", "capture_pair live_restart=calibration_open"},
+            "the log says that the open used the start");
+    }
+    struct Scene {
+        const char* name;
+        std::function<void(FlowRig&)> put;
+        Code code;
+        const char* word;   // what the log says when the result is put away afterwards
+    };
+    const std::vector<Scene> scenes{
+        // The facts are the real ones (Live View does not run), and that is the first thing that refuses an open (OpenRefusal).
+        {"a hold of a camera is up", PutACameraHoldUp, Code::LiveNotRunning, "not_started"},
+        {"the record of the holds cannot be read", MakeTheHoldRecordUnreadable, Code::LiveNotRunning, "not_started"},
+        {"the settings panel is open", [](FlowRig& rig) { rig.settings.panel = true; }, Code::LiveNotRunning, "settings_panel"},
+        {"a camera of the settings screen was not confirmed closed", SettingsCloseIsNotConfirmed, Code::LiveNotRunning, "close_unconfirmed"},
+        // The prefix of the press refuses these before the flow is asked.
+        {"the settings screen reads or writes", [](FlowRig& rig) { rig.settings.busy = true; }, Code::SettingsWriteHold, "settings_busy"},
+        {"a recording destination preparation holds the cameras", BeginAPreparation, Code::CaptureRunning, "preparation"},
+    };
+    for (const auto& scene : scenes) {
+        const auto must = [&](bool ok, const char* what) {
+            if (!ok) throw std::runtime_error(std::string("the open from the result, ") + scene.name + ": " + what);
+        };
+        FlowRig rig(true, true);
+        const auto run = PairResultThatKeepsTheStart(rig);
+        const auto starts = rig.live.start_count;
+        scene.put(rig);
+        must(Direct(rig.session, RecalibrationOf(Action::Open)) == scene.code, "the open is not refused with its code");
+        must(rig.live.start_count == starts && rig.live.camera == WpdAgentCameraState::Stopped, "a start was sent");
+        must(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held"},
+            "the refused open used or dropped the kept start");
+        {
+            const auto state = StateOf(rig.session);
+            must(state && LiveHeldRowsOf(*state) == 1U, "the result no longer says that the camera is stopped for the confirmation");
+        }
+        must(!DismissDirect(rig, run) && rig.live.start_count == starts, "the press that puts the result away sent a start");
+        must(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held",
+            std::string("capture_pair live_restart=dropped reason=") + scene.word},
+            "the start was not kept until the result was put away, or the log does not name what was in its way");
+    }
+}
+
 // ---- the two presses that hold the cameras, through the session with the desk of the product (R0 §3.3, M1 of the reading of K6b) ----
 // In the guide and while the flow waits for the drawing, the presses of the table follow their own rules, but CameraSettings and
 // PrepareRecordingDestination, which hold both cameras, are refused with captureRunning and the calibration's sentence (the table of R0 §3.3:
@@ -1894,6 +2138,9 @@ int main() {
         TestPairCompositeCarriesTheMark();
         TestFlowThroughTheSession();
         TestCalibrationResultKeepsLive();
+        TestKeptStartIsNotSentWhileSomethingIsInItsWay();
+        TestKeptStartForOneCameraAndNoneForTheMatShot();
+        TestCalibrationIsNotOpenedFromAResultWhoseStartCannotBeSent();
         TestFlowRefusesThePressesThatHoldTheCameras();
         TestEntryRowsByPosition();
     } catch (const std::exception& error) {

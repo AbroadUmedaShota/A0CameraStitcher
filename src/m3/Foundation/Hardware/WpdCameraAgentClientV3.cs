@@ -183,6 +183,21 @@ public interface IWpdAfAreaMarksClient
 }
 
 /// <summary>
+/// The overlap of the joined live picture of an Agent built with it (#454, optional): the columns of each row that both cameras cover,
+/// for the band that a screen paints over that picture. It is a separate interface so that a client that does not read it does not have to
+/// implement it. A refusal with <c>UnsupportedOperation</c> means this Agent has no overlap, and the screen paints no band. The read has
+/// no press and changes nothing in the Agent, and the Agent sends nothing to a camera to answer it.
+/// </summary>
+public interface IWpdCompositeOverlapClient
+{
+    /// <summary>
+    /// The overlap of the picture the Agent shows, with the numbers that name that picture. A screen paints it only over a picture that
+    /// has the same placement serial, size and seam column, and uses it for nothing else.
+    /// </summary>
+    Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The hand adjustment of the result screen (#445, optional). A refusal with UnsupportedOperation means the Agent has no such part, and
 /// the screen shows no hand adjustment. Reading changes nothing in the Agent; the Agent sends nothing to a camera for it.
 /// </summary>
@@ -294,13 +309,16 @@ public interface IWpdOneCameraClient
 /// </remarks>
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
-    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdOneCameraClient, IWpdResultAdjustClient,
-    IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
+    IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient, IWpdOneCameraClient,
+    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>Longest wait for a StartLive or StopLive answer. StartLive opens the camera bodies. Not measured yet.</summary>
+    /// <summary>
+    /// Longest wait for a StartLive or StopLive answer, and for a DismissResult answer. StartLive opens the camera bodies, and the Agent
+    /// may start Live View before it answers a DismissResult. Not measured yet.
+    /// </summary>
     public static readonly TimeSpan DefaultPressTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>
@@ -686,6 +704,18 @@ public sealed class WpdCameraAgentClientV3 :
             cancellationToken);
     }
 
+    public Task<WpdV3Reply<WpdV3CompositeOverlap>> ReadCompositeOverlapAsync(CancellationToken cancellationToken = default)
+    {
+        RequireTrustedHello();
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateCompositeOverlapRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeCompositeOverlapResponse(json, requestId),
+            cancellationToken);
+    }
+
     public Task<WpdV3Reply<WpdV3AfAreaJoined>> ReadAfAreaJoinedAsync(CancellationToken cancellationToken = default)
     {
         var aliases = RequireTrustedHello().Cameras;
@@ -757,7 +787,8 @@ public sealed class WpdCameraAgentClientV3 :
 
     /// <summary>
     /// The press is checked before a press ID is made. The Agent answers when it has taken the press; whether Live View started is read
-    /// from <c>state</c>. One call sends one request: nothing is sent again.
+    /// from <c>state</c>. One call sends one request: nothing is sent again. The Agent may start Live View before it answers (the start
+    /// that was kept for the result), so the press waits as long as a Live press.
     /// </summary>
     public Task<WpdV3Reply<WpdV3PressResult>> DismissResultAsync(
         WpdV3DismissResultPress press,
@@ -769,7 +800,7 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateDismissResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.DismissResult, PressId = pressId, DismissResult = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+        return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>

@@ -119,9 +119,12 @@ int main(){
     {Scripted s;bool active=true;s.preflight_ready[0]=false;s.preflight_kind[0]=StillPreflightKind::Event;s.after_preflight=[&](int i){if(i==0)active=false;};
         const auto r=Run(s,[&]{return active;});
         check(s.calls==Calls{"preflight0"} && !r.complete && !r.preflight_checked[1] && r.error=="CAM-A preflight: preflight not ready");}
+    // The deadline leaves a whole second for the pair to start, so a loaded machine does not find it passed at the first check, and
+    // A's preflight step then sleeps until just after it: the deadline has always passed when A's refusal is read.
     {Scripted s;s.preflight_ready[0]=false;s.preflight_kind[0]=StillPreflightKind::Event;
-        s.after_preflight=[&](int i){if(i==0)std::this_thread::sleep_for(std::chrono::milliseconds(80));};
-        const auto r=Run(s,[]{return true;},Clock::now()+std::chrono::milliseconds(40));
+        const auto deadline=Clock::now()+std::chrono::seconds(1);
+        s.after_preflight=[&](int i){if(i==0)std::this_thread::sleep_until(deadline+std::chrono::milliseconds(20));};
+        const auto r=Run(s,[]{return true;},deadline);
         check(s.calls==Calls{"preflight0"} && !r.complete && !r.preflight_checked[1] && r.error=="CAM-A preflight: preflight not ready");}
     // A ready and B refused is what it always was: same call order, same error, plus the new log line.
     {Scripted s;s.preflight_ready[1]=false;s.preflight_kind[1]=StillPreflightKind::Event;s.preflight_code[1]=0x4005;const auto r=Run(s);
