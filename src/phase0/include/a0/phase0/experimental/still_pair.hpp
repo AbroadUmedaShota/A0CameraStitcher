@@ -68,6 +68,10 @@ struct VerifiedStillPair {
     // opened for it.
     std::array<VerifiedStillPreflight,2> preflight;
     std::array<bool,2> preflight_checked{};
+    // Why a body's recheck right before the exposure refused (#458), for the body whose `recheck_refused` is set: its `kind` and
+    // `event_code` only. Set only by the camera agent's transaction; the development preview's pairs keep it empty.
+    std::array<VerifiedStillPreflight,2> recheck;
+    std::array<bool,2> recheck_refused{};
     // Whether each body's shutter command was handed to the transport. Both false
     // means nothing was exposed.
     std::array<bool,2> shutter_dispatched{};
