@@ -114,6 +114,8 @@ struct RestartCounts {
     unsigned marks{}, mark_clears{};
     // Whether an estimate from the Live View can be asked for (the button 自動調整, #437); only AdjustRig gives the session the entrance.
     bool estimate_available{false};
+    // The stage 2 session still ends the session before (its hand check or its lanes have not ended): it refuses StartLive (#457).
+    bool session_ending{false};
 };
 class RestartStage final {
 public:
@@ -130,13 +132,17 @@ public:
             state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
         }
         const bool running = counts_.camera == WpdAgentCameraState::Live;
-        state.presses = {{WpdAgentV2Press::StartLive, counts_.start_allowed, counts_.start_allowed ? "" : "ライブを開始できません"},
+        const bool start = counts_.start_allowed && !counts_.session_ending;
+        const char* start_reason = counts_.session_ending ? "ライブを停止しています。終わるまでお待ちください" : "ライブを開始できません";
+        state.presses = {{WpdAgentV2Press::StartLive, start, start ? "" : start_reason},
             {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
             {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
         state.composite.rows = {{"unconfirmed", "未確認"}};
         state.step_cameras = {{"CAM-B", "右の映像"}};
         return state;
     }
+    // The same decision as the stage 2 session's (WpdCameraAgentV2Session::LiveStartWaitsForSessionEnd).
+    bool LiveStartWaitsForSessionEnd() const { return counts_.session_ending; }
     bool Press(const WpdAgentV2Request& request) {
         if (request.press == WpdAgentV2Press::StopLive && counts_.camera == WpdAgentCameraState::Live) {
             ++counts_.stops;
@@ -144,7 +150,7 @@ public:
             counts_.start_allowed = false;
             return true;
         }
-        if (request.press == WpdAgentV2Press::StartLive && counts_.start_allowed) {
+        if (request.press == WpdAgentV2Press::StartLive && counts_.start_allowed && !counts_.session_ending) {
             ++counts_.starts;
             counts_.camera = WpdAgentCameraState::Live;
             counts_.start_allowed = false;
@@ -168,6 +174,100 @@ public:
 private:
     RestartCounts& counts_;
 };
+
+// The stage 2 session that ends the session before (its hand check or its lanes have not ended) refuses a StartLive: the stage 3 session says it in the
+// row of the state and answers a press with liveRunning, and the restart after a capture is not sent and the host is not told of it (#457). Once the stage 2
+// session has ended the session before, a person's StartLive is taken. (RestartStage says the wait through LiveStartWaitsForSessionEnd; the restart with
+// no wait is every other scene that uses it, e.g. PhotoCorrectedCaptureRestartsLive.)
+void RestartWaitsForTheSessionBefore() {
+    const CaptureSandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    const std::string digest(64, 'a');
+    RestartCounts counts;
+    WpdAgentStage3Boundaries<RestartStage> boundaries{root, [digest] { return digest; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](RestartStage&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.before_capture_restart = [&counts] { ++counts.restart_logs; };
+    // The product closes a capture by stage 1's state (PollStillClose), not by the row of StartLive, which the wait of stage 2 holds back.
+    boundaries.capture_closed = [&counts](RestartStage&) {
+        return counts.camera == WpdAgentCameraState::Stopped ? WpdAgentCaptureCloseProgress::Closed : WpdAgentCaptureCloseProgress::Waiting;
+    };
+    bool finished = false;
+    boundaries.freeze_capture = [&](RestartStage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t) -> std::optional<WpdAgentStillCaptureJob> {
+        WpdAgentStillCaptureJob job;
+        job.run = [run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) {
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.run_id = run;
+            completion.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+            completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+            completion.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+            completion.result.rows = {{"result", "原画像を保存しました"}};
+            completion.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+                {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+            completion.may_restart = true;
+            return completion;
+        };
+        job.finish = [&finished](const WpdAgentStillCaptureCompletion&) { finished = true; };
+        return std::optional{std::move(job)};
+    };
+    WpdCameraAgentV3Session<RestartStage> session(boundaries, counts);
+    const auto first = session.State();
+    const auto* state = std::get_if<WpdAgentV3StatePayload>(&first);
+    Check(state && state->holds.size() == 1, "the new root has its first hold");
+    if (!state) return;
+    const auto start_row = [](const WpdAgentV3StatePayload& payload) {
+        return std::ranges::find_if(payload.presses, [](const auto& press) { return press.press == WpdAgentV3Press::StartLive; });
+    };
+    // The first hold is acknowledged while nothing ends.
+    WpdAgentV3Request release;
+    release.press = WpdAgentV3Press::ReleaseCameraHold;
+    release.seen_hold_serial = state->holds.front().hold_serial;
+    Check(!session.Press(release), "the synthetic root is acknowledged before the capture");
+    // The session before is ending: the row of StartLive says the sentence of the stage 2 session, and a press is answered with liveRunning; nothing is sent.
+    counts.session_ending = true;
+    const auto waiting = session.State();
+    const auto* waiting_state = std::get_if<WpdAgentV3StatePayload>(&waiting);
+    Check(waiting_state != nullptr, "the state is read while stage 2 ends the session before");
+    if (!waiting_state) return;
+    const auto row = start_row(*waiting_state);
+    Check(row != waiting_state->presses.end() && !row->allowed && row->reason == "ライブを停止しています。終わるまでお待ちください",
+        "the row of StartLive says that the session before is ending");
+    WpdAgentV3Request start;
+    start.press = WpdAgentV3Press::StartLive;
+    const auto refused = session.Press(start);
+    Check(refused.has_value() && *refused == WpdAgentV3PressCode::LiveRunning && counts.starts == 0, "a StartLive that stage 2 refuses is answered with liveRunning and sends nothing");
+    // A capture ends while the session before is still ending: the restart is not sent, and the host is not told that Live restarted.
+    counts.camera = WpdAgentCameraState::Live;
+    counts.start_allowed = false;
+    WpdAgentV3Request capture;
+    capture.press = WpdAgentV3Press::CapturePair;
+    capture.seen_serial = 0;
+    Check(!session.Press(capture) && counts.stops == 1, "the capture is taken and Live is stopped for it");
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; !finished && WpdAgentStillClock::now() < end;) {
+        session.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(finished, "the capture's finish ran");
+    for (int tick = 0; tick < 50; ++tick) {
+        session.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(counts.camera == WpdAgentCameraState::Stopped && counts.start_allowed, "Live stays stopped after the capture");
+    Check(counts.starts == 0 && counts.restart_logs == 0, "the restart after the capture is not sent while stage 2 ends the session before, and the host is not told of it");
+    // Stage 2 has ended the session before: the row allows StartLive, and a person's press starts Live once (the host is not told of a restart).
+    counts.session_ending = false;
+    const auto after = session.State();
+    const auto* after_state = std::get_if<WpdAgentV3StatePayload>(&after);
+    Check(after_state != nullptr, "the state is read after the wait");
+    if (!after_state) return;
+    const auto after_row = start_row(*after_state);
+    Check(after_row != after_state->presses.end() && after_row->allowed, "the row of StartLive allows it once the session before has ended");
+    const auto taken = session.Press(start);
+    Check(!taken.has_value() && counts.starts == 1 && counts.restart_logs == 0 && counts.camera == WpdAgentCameraState::Live,
+        "a person's StartLive is taken once");
+}
 
 // A capture whose verified record is at the level photo-corrected: the record's position is handed to the live view of the frozen session
 // by the product's ApplyVerifiedReview (it waits to be drawn in the session after the capture), the capture's finish does not throw, and
@@ -4745,6 +4845,7 @@ int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
         PhotoCorrectedCaptureRestartsLive();
+        RestartWaitsForTheSessionBefore();
         PhotoCorrectedCaptureWaitsWhileLiveIsHeld();
         PreflightApprovalAndVerifiedCapture();
         ProjectVerifiedComposite();

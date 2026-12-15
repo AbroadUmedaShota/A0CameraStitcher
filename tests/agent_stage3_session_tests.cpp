@@ -156,9 +156,11 @@ struct FakeLive {
     // and a Live start, worker or close is under way.
     bool stage1_blocked{};
     bool stage1_working{};
+    // Stage 2 still ends the session before (its hand check or its lanes, #457): it refuses StartLive although stage 1 allows it.
+    bool session_ending{};
 };
 
-class FakeStage2 final {
+class FakeStage2 {
 public:
     explicit FakeStage2(FakeLive& live) : live_(live) {}
     std::vector<std::string> RegisteredAliases() { return kAliases; }
@@ -179,7 +181,9 @@ public:
             state.level.push_back({alias, "カメラ", WpdAgentV2LevelMark::None, "水準器"});
         }
         const bool running = live_.camera == WpdAgentCameraState::Live;
-        state.presses = {{WpdAgentV2Press::StartLive, live_.start_allowed, live_.start_allowed ? "" : "ライブを開始できません"},
+        const bool start = live_.start_allowed && !live_.session_ending;
+        const char* start_reason = live_.start_allowed ? "ライブを停止しています。終わるまでお待ちください" : "ライブを開始できません";
+        state.presses = {{WpdAgentV2Press::StartLive, start, start ? "" : start_reason},
             {WpdAgentV2Press::StopLive, running, running ? "" : "ライブは止まっています"},
             {WpdAgentV2Press::StepPosition, running, running ? "" : "ライブは止まっています"}};
         state.composite.rows = {{"unconfirmed", "未確認"}};
@@ -200,7 +204,7 @@ public:
             live_.start_allowed = false;
             return true;
         }
-        if (request.press == WpdAgentV2Press::StartLive && live_.start_allowed) {
+        if (request.press == WpdAgentV2Press::StartLive && live_.start_allowed && !live_.session_ending) {
             ++live_.start_count;
             live_.camera = WpdAgentCameraState::Live;
             live_.start_allowed = false;
@@ -238,8 +242,19 @@ public:
     FakeLive& live_;
 };
 
+// A stage 2 that says what the stage 2 session says (#457): whether the camera sessions are closed (stage 1's own judgment, whatever stage 2 waits for)
+// apart from whether StartLive may be pressed (the row, which also holds the wait). FakeStage2 has neither word, as a stage 2 that cannot say.
+class FakeStage2Ending : public FakeStage2 {
+public:
+    using FakeStage2::FakeStage2;
+    bool LiveSessionsClosed() { return live_.start_allowed; }
+    bool LiveStartWaitsForSessionEnd() const { return live_.session_ending; }
+};
+
 using Session = WpdCameraAgentV3Session<FakeStage2>;
 using Dispatcher = WpdCameraAgentV3Dispatcher<Session>;
+using SessionEnding = WpdCameraAgentV3Session<FakeStage2Ending>;
+using DispatcherEnding = WpdCameraAgentV3Dispatcher<SessionEnding>;
 
 template<class AnyDispatcher>
 WpdAgentV3StatePayload State(AnyDispatcher& dispatcher) {
@@ -280,7 +295,8 @@ void Refused(const WpdAgentV3Response& response, Code code) {
     Check(!response.success && refusal && refusal->code == code, "press has the specified refusal");
 }
 
-WpdAgentV3RecordingDestinationPreparation Preparation(Dispatcher& dispatcher) {
+template<class AnyDispatcher>
+WpdAgentV3RecordingDestinationPreparation Preparation(AnyDispatcher& dispatcher) {
     WpdAgentV3Request request;
     request.request_id = "preparation-state";
     request.operation = WpdAgentV3Operation::RecordingDestinationPreparation;
@@ -1763,6 +1779,117 @@ void TestCameraSettingsConditions() {
     CheckConditions(conditions(), "RS-C---", "the capture ended and Live is stopped and closed");
     Check(!dispatcher.ParentEnded() && dispatcher.Shutdown(), "the session closes");
     Check(probe.stops >= 1, "closing asks the screen to stop");
+}
+
+// Stage 2 still ends the session before (its hand check or its lanes have not ended, #457): it refuses StartLive, while stage 1 has closed the cameras'
+// sessions. What reads "the camera sessions are closed" (the settings screen's conditions, the recording destination preparation, the release of a hold,
+// the facts of the calibration) is not held back by that wait; the rows that advise a press of StartLive are. A stage 2 that cannot say it judges by the
+// row of StartLive, as before #457. Nothing here reaches a camera.
+void TestSessionsClosedWhileStageTwoEnds() {
+    using Action = WpdAgentV3CameraSettingsAction;
+    const std::string stopping = "ライブを停止しています。終わるまでお待ちください";
+    const auto start_row = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::find_if(state.presses, [](const auto& item) { return item.press == Press::StartLive; });
+    };
+    const auto release_row = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::find_if(state.presses, [](const auto& item) { return item.press == Press::ReleaseCameraHold; });
+    };
+    {
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        FakeLive live;
+        live.capture_transitions = true;
+        live.session_ending = true;
+        SettingsProbe probe;
+        std::atomic<unsigned> prepared{0};
+        WpdAgentStage3Boundaries<FakeStage2Ending> boundaries{root, [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.settings_write = probe.Boundary();
+        boundaries.prepare_recording_destination = [&](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
+            ++prepared;
+            return RecordingDestinationPreparationPairResult{
+                RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::PreparedCameraMemory},
+                RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory}};
+        };
+        SessionEnding session(boundaries, live);
+        DispatcherEnding dispatcher(session, 1, [] { return true; });
+        unsigned sequence = 0;
+        const auto conditions = [&] {
+            (void)SettingsOf(dispatcher);
+            return probe.state_conditions.back();
+        };
+
+        // The scene: every camera Stopped, stage 1 allows a start and has no worker, starter or close under way; stage 2 waits.
+        Check(live.camera == WpdAgentCameraState::Stopped && live.start_allowed && !live.stage1_working && !live.stage1_blocked,
+            "stage 1 has closed its session while stage 2 waits");
+        // A row that advises or sends StartLive reads the row of StartLive, which holds the wait.
+        auto state = State(dispatcher);
+        auto start = start_row(state);
+        Check(start != state.presses.end() && !start->allowed && start->reason == stopping,
+            "the row of StartLive says that the session before is ending");
+        Check(std::ranges::none_of(state.capture.rows, IsLiveIdleRow), "the row liveIdle is not said while the start is refused");
+        Refused(SendPress(dispatcher, Press::StartLive, 0, ++sequence), Code::LiveRunning);
+        Check(live.start_count == 0, "a StartLive that stage 2 refuses sends nothing");
+        // The release of a hold reads "closed": its row is allowed and the press releases the hold.
+        Check(state.holds.size() == 1, "the new root has its first hold");
+        Check(release_row(state) != state.presses.end() && release_row(state)->allowed, "the row of the release of a hold is allowed while stage 2 waits");
+        // The settings screen: shown and ready, and its press is given the same conditions.
+        CheckConditions(conditions(), "RS-C---", "closed while stage 2 waits");
+        Check(SendSettingsPress(dispatcher, Action::OpenPanel, ++sequence).success && Flags(probe.press_conditions.back()) == "RS-C---",
+            "the screen is opened while stage 2 waits");
+        // The facts of the calibration say the sessions are closed.
+        Check(session.CalibrationFacts().sessions_closed, "the calibration is told that the sessions are closed");
+        // The release of the first hold is taken.
+        Check(SendPress(dispatcher, Press::ReleaseCameraHold, state.holds.front().hold_serial, ++sequence).success && State(dispatcher).holds.empty(),
+            "the hold is released while stage 2 waits");
+        // The wait ends: the row says it may start, the rows that advise it come back, and the conditions are the same. Then it waits again.
+        live.session_ending = false;
+        state = State(dispatcher);
+        start = start_row(state);
+        Check(start != state.presses.end() && start->allowed && std::ranges::any_of(state.capture.rows, IsLiveIdleRow),
+            "once the wait is over StartLive is allowed and the row liveIdle is said");
+        CheckConditions(conditions(), "RS-C---", "closed and nothing waits");
+        live.session_ending = true;
+        // The recording destination preparation: allowed, taken once, and it opens both cameras only after every session is closed.
+        Check(Preparation(dispatcher).allowed, "the preparation is offered while stage 2 waits");
+        Check(SendPress(dispatcher, Press::PrepareRecordingDestination, 0, ++sequence).success, "the preparation is taken while stage 2 waits");
+        const auto finish_by = WpdAgentStillClock::now() + std::chrono::seconds{3};
+        while ((prepared.load() == 0 || Preparation(dispatcher).status == WpdAgentV3RecordingDestinationPreparationStatus::Running) &&
+            WpdAgentStillClock::now() < finish_by) {
+            dispatcher.Tick();
+            std::this_thread::yield();
+        }
+        Check(prepared.load() == 1 && !live.stage1_working && live.camera == WpdAgentCameraState::Stopped,
+            "the preparation ran once, with no camera work of the Live session under way");
+        Check(!dispatcher.ParentEnded() && dispatcher.Shutdown(), "the session closes");
+    }
+    {
+        // A stage 2 that cannot say whether the sessions are closed is judged by the row of StartLive, as before #457: with the wait on, the sessions are
+        // taken as not closed, the release of a hold is refused with liveRunning, the screen is not shown and the calibration is told they are open.
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        FakeLive live;
+        live.capture_transitions = true;
+        live.session_ending = true;
+        SettingsProbe probe;
+        WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.settings_write = probe.Boundary();
+        Session session(boundaries, live);
+        Dispatcher dispatcher(session, 1, [] { return true; });
+        const auto state = State(dispatcher);
+        Check(state.holds.size() == 1 && release_row(state) != state.presses.end() && !release_row(state)->allowed &&
+            release_row(state)->reason == wpd_agent_v3_session_detail::RefusalText(Code::LiveRunning),
+            "a stage 2 without the word judges by the row of StartLive: the release of a hold is not allowed");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, state.holds.front().hold_serial, 1), Code::LiveRunning);
+        (void)SettingsOf(dispatcher);
+        CheckConditions(probe.state_conditions.back(), "-------", "a stage 2 without the word: closed is the row of StartLive");
+        Check(!session.CalibrationFacts().sessions_closed, "a stage 2 without the word: the calibration is told that the sessions are open");
+        live.session_ending = false;
+        Check(session.CalibrationFacts().sessions_closed && SendPress(dispatcher, Press::ReleaseCameraHold, state.holds.front().hold_serial, 2).success,
+            "without the wait the meaning is the same as before: closed, and the hold is released");
+        Check(SendPress(dispatcher, Press::StartLive, 0, 3).success && live.start_count == 1, "a person's StartLive is taken once when nothing waits");
+    }
 }
 
 // The presses that are refused while the screen reads or writes, with the codes of each press; the state says so too. A screen that holds
@@ -4059,6 +4186,7 @@ int main(int argc, char** argv) {
         TestSeamViewDispatch();
         TestSeamViewOfTheSession();
         TestCameraSettingsConditions();
+        TestSessionsClosedWhileStageTwoEnds();
         TestCameraSettingsBusy();
         TestCameraSettingsPanelStands();
         TestCameraSettingsLive();

@@ -104,8 +104,12 @@ public:
         if(!live)return WpdAgentV2Rejection::AgentFailure;
         WpdAgentV2StatePayload state;
         state.cameras=live->cameras;
+        // The row of StartLive says what Press does: stage 1's rule first, then the one rule of this session (LiveStartWaitReason).
+        const char* start_wait=LiveStartWaitReason();
         for(const auto& press:live->presses){
-            state.presses.push_back({press.press==WpdAgentPress::StartLive?WpdAgentV2Press::StartLive:WpdAgentV2Press::StopLive,press.allowed,press.reason});
+            const bool start=press.press==WpdAgentPress::StartLive;
+            if(start && press.allowed && start_wait)state.presses.push_back({WpdAgentV2Press::StartLive,false,start_wait});
+            else state.presses.push_back({start?WpdAgentV2Press::StartLive:WpdAgentV2Press::StopLive,press.allowed,press.reason});
         }
         const char* step=StepRefusal();
         state.presses.push_back({WpdAgentV2Press::StepPosition,step==nullptr,step?step:""});
@@ -136,6 +140,14 @@ public:
     bool Press(const WpdAgentV2Request& request){
         switch(request.press){
         case WpdAgentV2Press::StartLive:
+            // The session before has not ended completely: refused here, before stage 1 is asked, so that nothing is started (no starter, no
+            // search for the bodies, no camera) and nothing waits inside the host lock for the check of a hand step (#457). The Agent does not
+            // send the start again by itself; a person's next press is judged anew.
+            if(LiveStartWaitReason()!=nullptr){
+                if(LiveSessionsClosed())LaneLog(std::string("C agent_live_start_refused reason=previous-session-ending hand_busy=")+(hand_->Busy()?"1":"0")+
+                    " lanes_ended="+(!lane_ || lane_->Quiescent()?"1":"0")+" quality_accepted=0");
+                return false;
+            }
             if(base_.Press(WpdAgentPress::StartLive))return false;
             BeginLanes();
             return true;
@@ -359,6 +371,21 @@ public:
     [[nodiscard]] bool LiveBlocked() const {return base_.LiveBlocked();}
     // The stage 1 session's LiveWorkersIdle: no Live start, worker or close is under way. Read only; sends nothing.
     [[nodiscard]] bool LiveWorkersIdle() const {return base_.LiveWorkersIdle();}
+    // Whether the camera sessions of the Live before are closed: stage 1's own judgment, whether it would allow a StartLive (its row of StartLive).
+    // Stage 1 allows it only once every worker of the Live session was joined and every camera was confirmed closed (its Finish), with no close under
+    // way, no mark of a stop or of a failed start and no start under way. It says nothing of the check of a hand step and of the lanes of C: they
+    // hold no camera session (they read copies of frames through stage 1 and find none once the run is gone). The counterpart of the development
+    // preview's LiveStoppedAndClosed(); "may start" is the different fact (StartLive's row, LiveStartWaitReason() as well). Read only; it takes
+    // stage 1's mutex for a moment and sends nothing. For the refusal's log it is also the test whether stage 1 would have taken the press.
+    [[nodiscard]] bool LiveSessionsClosed(){
+        const auto reply=base_.State();
+        const auto* state=std::get_if<WpdAgentStatePayload>(&reply);
+        if(!state)return false;
+        return std::ranges::any_of(state->presses,[](const auto& press){return press.press==WpdAgentPress::StartLive && press.allowed;});
+    }
+    // The session before has not ended completely, so StartLive is refused for now (the same decision as the state row and the press): the check of
+    // a hand step still runs or waits, or the loop of C and the bake have not ended. Read only; it ends by itself and leaves no mark.
+    [[nodiscard]] bool LiveStartWaitsForSessionEnd() const {return LiveStartWaitReason()!=nullptr;}
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
@@ -577,6 +604,15 @@ private:
         if(!live || live->cameras.empty())return false;
         for(const auto& camera:live->cameras)if(camera.state!=WpdAgentCameraState::Starting || camera.frame_count!=0)return false;
         return true;
+    }
+
+    // The reason a StartLive is not allowed now although stage 1 allows it, or nullptr. The one place that decides it: the state row and the press
+    // both ask. The same decision as the development preview's CanRestartPreview (!LiveHandBusy()): the start of a session waits for the check of
+    // a hand step of the session before (Drain) and for the lanes (Join), and that must not happen inside the host lock. Stage 1's own sentence
+    // for a session that is ending. Reads only; it asks nothing to stop (StopLive and Tick do).
+    const char* LiveStartWaitReason() const {
+        if(hand_->Busy() || (lane_ && !lane_->Quiescent()))return kAgentReasonStopping;
+        return nullptr;
     }
 
     // The reason a StepPosition is not allowed now, or nullptr.

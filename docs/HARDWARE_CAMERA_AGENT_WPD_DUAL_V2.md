@@ -327,7 +327,7 @@ Agent が受けた `pressId` を覚える表は 2 つに分ける。どの `pres
 ## 押下
 
 - 押下の表は `StartLive`・`StopLive`・`StepPosition` の 3 つで、Agent のコードに固定する。ファイル・環境変数・引数・パイプの要求から受けない
-- `StartLive`・`StopLive` の扱いは v1 と同じ（印の表は上の「押下の印の表」）
+- `StartLive`・`StopLive` の扱いは v1 と同じ（印の表は上の「押下の印の表」）。ただし `StartLive` は、前のセッションが終わり切るまで許さない（#457）: 手の確かめがまだ走っている・待っている押下がある、または合成のレーン（C の描画と焼き直し）が終わっていない間。`state` の `StartLive` の行は許さず、理由は 1 段目の「ライブを停止しています。終わるまでお待ちください」。押下は 1 段目に渡す前に `PressNotAllowed`（v3 は `liveRunning`）で断る。何も始めず・送らず、Agent が自分で送り直す事もしない。確かめとレーンが終われば自然に許される。項目・コード・文は増やさない
 - `StepPosition` は、Agent が押下を受けた時に、自分の進行役の錠の中でもう一度判断する。WPF のボタンが押せたことも、`state` の `allowed` が `true` だったことも根拠にしない。判断が許さなければ `PressNotAllowed`
 - 動かせるのは `hello` の `stepPosition.cameras` のカメラだけ。基準のカメラ（`cameras` の先頭）を動かす頼みは `CameraNotMovable`
 - 刻みの量・調整できる範囲・継ぎ目が重なりの外に出る場合の扱いは Agent が決める（#437 の項に従う）。client は量を送らず、範囲を計算しない

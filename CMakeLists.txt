@@ -1341,6 +1341,10 @@ if(BUILD_TESTING)
     target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include src/m2/include)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        # The object file passes the section limit with the stage 2 stand-ins of #457.
+        target_compile_options(a0_agent_stage3_session_tests PRIVATE /bigobj)
+    endif()
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
     # How long the v3 dispatcher holds its lock for state, compositeFrame, DismissResult and tick (#304, a measurement, not a test: no add_test).
     add_executable(a0_agent_lock_hold_bench EXCLUDE_FROM_ALL tests/agent_lock_hold_bench.cpp)
