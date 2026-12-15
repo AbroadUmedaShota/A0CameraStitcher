@@ -1,4 +1,5 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/phase0/experimental/still_preflight_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
 #include <algorithm>
@@ -756,6 +757,94 @@ void CheckOneCameraText() {
     }
 }
 
+// #458: the sentences of a refused check before a capture. One map from the kind to the sentence, shared by the development window
+// (still_pair_text.hpp, whose own test is still_pair_contracts) and the camera agent's result rows. The expected sentences are written out
+// here: they are the ones the development window has always said, and a change of one of them changes both screens.
+void CheckPreflightRefusalText() {
+    namespace pre = a0::phase0::experimental::still_preflight_text;
+    using a0::phase0::experimental::StillPreflightKind;
+    using a0::phase0::experimental::VerifiedStillPreflight;
+    const auto status = [](StillPreflightKind kind, std::optional<std::uint16_t> code = std::nullopt) {
+        VerifiedStillPreflight value;
+        value.kind = kind;
+        value.event_code = code;
+        return value;
+    };
+    struct Case {
+        VerifiedStillPreflight status;
+        std::string_view sentence;
+    };
+    const std::vector<Case> cases{
+        {status(StillPreflightKind::Event, 0xc102), "前の撮影の『撮影終了』の知らせが本体に残っていました（0xC102）。"},
+        {status(StillPreflightKind::Event, 0x400d), "前の撮影の『撮影終了』の知らせが本体に残っていました（0x400D）。"},
+        {status(StillPreflightKind::Event, 0x4005),
+            "本体から『記録先が外れた』という知らせが届いていました（0x4005）。USB の抜き差し後に出ることがあります。"},
+        {status(StillPreflightKind::Event, 0xc101), "PC に取り込んでいない画像が本体にある、という知らせがありました（0xC101）。"},
+        {status(StillPreflightKind::Event, 0x4fff), "想定していない知らせがありました（0x4FFF）。"},
+        {status(StillPreflightKind::Event), "想定していない知らせがありました。"},
+        {status(StillPreflightKind::NotSettled), "本体の状態が続けて変わったので止めました。"},
+        {status(StillPreflightKind::Quality), "画質が JPEG Fine になっていません。"},
+        {status(StillPreflightKind::Size), "画像サイズが L になっていません。"},
+        {status(StillPreflightKind::LiveViewOn), "ライブビューが止まり切っていませんでした。"},
+        {status(StillPreflightKind::NotReady), "本体が 10 秒たっても準備中のままでした。"},
+        {status(StillPreflightKind::OutOfFocus), "ピントが合っていないと本体が答えました。"},
+        {status(StillPreflightKind::Identity), "登録済みのカメラとして確かめられませんでした。"},
+        {status(StillPreflightKind::Transport), "本体と通信できませんでした。"},
+        {status(StillPreflightKind::Close), "点検の後の接続の終了を確かめられませんでした。"},
+        {status(StillPreflightKind::DeadlineStop), "制限時間または停止の要求で点検を終えられませんでした。"},
+        {status(StillPreflightKind::None), "点検を終えられませんでした。"},
+    };
+    for (const auto& item : cases) {
+        Require(pre::RefusalSentence(item.status) == item.sentence, "a refusal sentence differs from the one the development window says");
+        ++checked_texts;
+    }
+    Require(pre::RefusalSentence(status(StillPreflightKind::RecordingMedia)).empty(),
+        "the recording destination has no shared sentence: each screen says it its own way");
+
+    // The rows of the camera agent: one row per refused body, in the order of the bodies, naming the body by its place and never by its alias.
+    // Every sentence of the table, for either body, passes the pipe's rule for a displayed sentence and the C# reader's limits (512 bytes, no
+    // alias, no "N:M", no backslash, no "//").
+    const auto row_ok = [](const pre::RefusalRow& row) {
+        return IsWpdAgentV3DisplayText(row.text) && row.text.size() <= kWpdAgentMaxTextBytes && !WpdAgentV2TextMentionsCameraAlias(row.text) &&
+            row.text.find('\\') == std::string::npos && row.text.find("//") == std::string::npos &&
+            !std::regex_search(row.text, std::regex(R"(\d{1,2}:\d{2})")) &&
+            !row.kind.empty() && row.kind.size() <= 32 && std::ranges::all_of(row.kind, [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); });
+    };
+    for (const auto& item : cases) {
+        for (std::size_t body = 0; body < 2; ++body) {
+            std::array<const VerifiedStillPreflight*, 2> refused{};
+            refused[body] = &item.status;
+            const auto rows = pre::AgentRefusalRows(refused);
+            Require(rows.size() == 1, "one refused body gives one row");
+            Require(row_ok(rows.front()), "a row of a refused body is refused by the pipe's rules");
+            Require(rows.front().kind == (body == 0 ? "refusalLeft" : "refusalRight"), "the row kind names the place of the body");
+            Require(rows.front().text == std::string(body == 0 ? "左のカメラ：" : "右のカメラ：") + std::string(item.sentence),
+                "the row is the word for the body, then the shared sentence");
+            ++checked_texts;
+        }
+    }
+    {
+        // Both bodies refused: two rows, the left one first; neither refused: none.
+        const auto left = status(StillPreflightKind::Quality);
+        const auto right = status(StillPreflightKind::OutOfFocus);
+        const auto both = pre::AgentRefusalRows({&left, &right});
+        Require(both.size() == 2 && both[0].kind == "refusalLeft" && both[1].kind == "refusalRight" && both[0].kind != both[1].kind,
+            "two refused bodies give two rows with two kinds");
+        Require(both.size() == 2 && both[0].text.find("画質が") != std::string::npos && both[1].text.find("ピント") != std::string::npos,
+            "each row says what its own body answered");
+        Require(pre::AgentRefusalRows({nullptr, nullptr}).empty(), "no refused body, no row");
+        // A refusal that has no row of its own gives none: the kind-less one is a settings refusal (its rows say it) and the recording
+        // destination has its own row in the result.
+        const auto none = status(StillPreflightKind::None);
+        const auto media = status(StillPreflightKind::RecordingMedia);
+        Require(pre::AgentRefusalRows({&none, &media}).empty(), "a refusal without a row of its own gives no row");
+        Require(pre::AgentRefusalRows({&media, &right}).size() == 1 && pre::AgentRefusalRows({&media, &right}).front().kind == "refusalRight",
+            "the other body still gets its row when one body's refusal has none");
+        // The two words of a body are not aliases (the row count of a whole result is checked by the camera agent's capture test).
+        for (const auto word : pre::kBodyWords) Require(!WpdAgentV2TextMentionsCameraAlias(word) && IsWpdAgentV2NonEmptyText(word), "a body word is not allowed");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -769,6 +858,7 @@ int main(int argc, char** argv) {
         CheckLiveHeldRow();
         CheckLiveStoppedRow();
         CheckLiveStateRows();
+        CheckPreflightRefusalText();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

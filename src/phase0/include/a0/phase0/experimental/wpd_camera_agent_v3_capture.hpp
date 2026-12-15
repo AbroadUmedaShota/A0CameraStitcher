@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
 #include "a0/phase0/experimental/seam_view.hpp"
+#include "a0/phase0/experimental/still_preflight_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
 #include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
@@ -210,6 +211,9 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         }
     };
     std::array<WpdStillPreflightRecord, 2> baseline_reports;
+    // Why the recheck right before the exposure refused each body (#458): only its kind and its notice code, for the result's rows.
+    std::array<VerifiedStillPreflight, 2> recheck_status;
+    std::array<bool, 2> recheck_refused{};
     std::array<CaptureLane, 2> lanes;
     StillPairSteps steps;
     steps.preflight = [&](int i, Clock::time_point) {
@@ -278,6 +282,9 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         WpdStillRefusal refusal;
         auto prepared = lane.acquisition->Prepare(&report, &refusal);
         if (!prepared.ready) {
+            recheck_status[i].kind = refusal.kind;
+            recheck_status[i].event_code = refusal.event_code;
+            recheck_refused[i] = true;
             if (refusal.kind == StillPreflightKind::RecordingMedia) {
                 failure = ResultReason::RecordingDestination;
                 LogRecordingMediaRefused(io, i, ProductCaptureSession::Capture);
@@ -343,6 +350,8 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
     auto pair = one_target < 0 ? CaptureStillPairShutterFirstOnce(steps, admission, request.deadline)
                                : CaptureStillOneShutterOnce(steps, one_target, admission, request.deadline);
     pair.session_close_unconfirmed = session_close_unconfirmed;
+    pair.recheck = recheck_status;
+    pair.recheck_refused = recheck_refused;
     for (int i = 0; i < 2; ++i) {
         if (one_target >= 0 && i != one_target) continue;   // the other body of a one-camera capture got no shutter and kept no session
         const auto shutter = pair.holds[i].shutter_uncertain ? "uncertain"
@@ -992,6 +1001,24 @@ inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
         !pair.holds[0].shutter_uncertain && !pair.holds[1].shutter_uncertain && !pair.complete && !pair.published;
 }
 
+// The rows that say, for each body that the check before the exposure (or the recheck right before the shutter) refused, why it did (#458).
+// They follow the row of the reason, so that a capture that stopped at its checks is no longer a bare "stopped" for the operator. Added only
+// when the capture stopped for a reason that names no body (StoppedBeforeCapture) or for the recording destination (whose own row does not
+// say what the other body answered), and only when no shutter was handed to the transport, so a capture that was exposed never gets one. The
+// sentences are the shared ones of the development window (still_preflight_text.hpp); a body whose refusal has no row of its own (a
+// settings refusal, the recording destination) gets none. A sentence that the pipe's rules refuse is left out by AddRow.
+inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPair& pair, ResultReason reason) {
+    if (reason != ResultReason::StoppedBeforeCapture && reason != ResultReason::RecordingDestination) return;
+    if (pair.complete || pair.published || pair.shutter_dispatched[0] || pair.shutter_dispatched[1] ||
+        pair.holds[0].shutter_uncertain || pair.holds[1].shutter_uncertain) return;
+    std::array<const VerifiedStillPreflight*, 2> refused{};
+    for (std::size_t i = 0; i < refused.size(); ++i) {
+        if (pair.preflight_checked[i] && !(pair.preflight[i].ready && pair.preflight[i].closed)) refused[i] = &pair.preflight[i];
+        else if (pair.recheck_refused[i]) refused[i] = &pair.recheck[i];
+    }
+    for (auto& row : still_preflight_text::AgentRefusalRows(refused)) AddRow(result, row.kind, std::move(row.text));
+}
+
 } // namespace wpd_agent_still_capture_detail
 
 inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
@@ -1085,6 +1112,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
             AppendRows(result, reason);
+            AddCheckRefusalRows(result, pair, reason);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
@@ -1207,6 +1235,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
             AppendRows(result, reason);
+            AddCheckRefusalRows(result, pair, reason);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&

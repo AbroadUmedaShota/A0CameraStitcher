@@ -1838,6 +1838,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/seam_view.hpp
     src/phase0/include/a0/phase0/experimental/seam_view_text.hpp
     src/phase0/include/a0/phase0/experimental/still_pair.hpp
+    src/phase0/include/a0/phase0/experimental/still_preflight_text.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_log_line.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_paths.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp

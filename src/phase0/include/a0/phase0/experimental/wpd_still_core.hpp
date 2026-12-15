@@ -244,6 +244,8 @@ inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_
 // `record` (#430), when given, is filled as the reads happen: every notice code of every batch is
 // counted before the ledger judges that batch, so a batch that stops the preflight is still shown
 // whole. The judgement itself is unchanged and stops at the first rejected notice as before.
+// #458: a refusal by the body's own state also reads the notices to their end before it is thrown (see
+// `read_notices_before_refusing`), so that a refusal with no shutter does not leave the stream marked unread.
 template<class Channel>
 inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::function<bool()>& may_continue,WpdStillPreflightRecord* record=nullptr){
     if(!may_continue)throw std::invalid_argument("missing still preflight admission");
@@ -260,7 +262,6 @@ inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::fun
     };
     active();
     if(record)record->holds.notification_read_complete=false;
-    ready();validate_profile();
     auto poll=[&](WpdStillEventLedger& baseline){
         std::vector<WpdStillEvent> events;
         try{events=ParseWpdStillEvents(channel.Read(WpdStillOperation::Events,8192));}
@@ -279,14 +280,36 @@ inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::fun
         std::this_thread::sleep_for(std::chrono::milliseconds(100));active();
         poll(baseline);
     };
+    // A refusal by the body's own state (not ready, Live View on, a capture setting, focus, a state that
+    // did not settle) is the camera's answer, not a failed read, and it is thrown before any shutter. The
+    // notices are read to their end once first (the same two reads as the baseline, 0x90C7 only), so that
+    // a refusal that sent no shutter does not leave the notification stream marked unread and the camera
+    // held. The mark is set only when that read finishes and the ledger refused no notice in it; a failed
+    // read, a deadline or stop, or a refused notice (an object or a card image is also recorded in
+    // `holds`) leaves it false. Nothing thrown inside is let out: the caller gets the original refusal.
+    auto read_notices_before_refusing=[&]()noexcept{
+        try{
+            WpdStillEventLedger drained;drain_preflight(drained);
+            if(record)record->holds.notification_read_complete=true;
+        }catch(...){}
+    };
+    auto check_state=[&]{
+        try{ready();validate_profile();}
+        catch(const WpdStillStateRefused&){read_notices_before_refusing();throw;}
+        catch(const WpdStillOutOfFocus&){read_notices_before_refusing();throw;}
+    };
+    check_state();
     WpdStillEventLedger ledger;drain_preflight(ledger);
     if(ledger.ProfileRefreshRequired()){
         if(record)record->refresh=true;
-        active();ready();validate_profile();
+        active();check_state();
         // One read-only refresh, then a new bounded baseline. Never loop until
         // a changing camera looks stable or carry an old object into capture.
         WpdStillEventLedger settled;drain_preflight(settled);
-        if(settled.ProfileRefreshRequired())throw WpdStillStateRefused(WpdStillStateRefusal::NotSettled,"camera state did not settle after capture profile refresh");
+        if(settled.ProfileRefreshRequired()){
+            read_notices_before_refusing();
+            throw WpdStillStateRefused(WpdStillStateRefusal::NotSettled,"camera state did not settle after capture profile refresh");
+        }
     }
     active();
     if(record)record->holds.notification_read_complete=true;

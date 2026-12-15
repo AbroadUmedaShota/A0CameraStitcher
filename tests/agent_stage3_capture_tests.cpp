@@ -1988,6 +1988,340 @@ void OneCameraRefusesWhereThePairRefuses() {
     }
 }
 
+// #458: the commands that a body was sent, in order, without its tag ("<tag>:<opcode>[(<argument>)]" in the trace).
+std::vector<std::string> CommandsSentTo(const std::vector<std::string>& trace, char tag) {
+    std::vector<std::string> commands;
+    for (const auto& entry : trace) {
+        if (entry.size() > 2 && entry[0] == tag) commands.push_back(entry.substr(2));
+    }
+    return commands;
+}
+
+// #458: a capture that a body refuses by its own state before any shutter (Live View on, another quality or size, no focus, or the same
+// refusal at the recheck before the exposure) has read the notices of that body to their end once, so that no hold is left: the result
+// offers the retake and Live View may start again. The refusal is still the refusal of the state, and the only commands that are added are
+// two reads of the notices (0x90C7). A notice of an image or of a card that this last read returns still leaves the hold.
+void CaptureRefusedByTheStateOfABodyLeavesNoHold() {
+    const auto& defaults = DefaultBodySettings();
+    const std::string ready = "90c8", live = "1015(0000d1a2)", quality = "1015(00005004)", size = "1015(00005003)", events = "90c7";
+    struct Case {
+        const char* what;
+        std::function<void(Fake&)> arrange;
+        std::vector<std::string> commands;   // what the refused body is sent
+    };
+    const std::vector<Case> cases{
+        {"Live View on", [](Fake& body) { body.live_on = true; }, {ready, live, events, events}},
+        {"another quality", [](Fake& body) { body.bad_quality = true; }, {ready, live, quality, events, events}},
+        {"another size", [](Fake& body) { body.wrong_size = true; }, {ready, live, quality, size, events, events}},
+        {"no focus", [](Fake& body) { body.out_of_focus_before_shutter = true; }, {ready, events, events}},
+    };
+    const auto run = [](OneCameraRig& rig, int target) { return target < 0 ? rig.RunPair() : rig.RunOne(target); };
+    for (const auto& item : cases) {
+        for (const int refused : {0, 1}) {
+            for (const int target : {-1, 0, 1}) {
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                item.arrange(rig.body[refused]);
+                const auto done = run(rig, target);
+                Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.opened[0] && !rig.opened[1],
+                    item.what);
+                Check(rig.HoldsEmpty() && done.may_restart, item.what);
+                Check(CommandsSentTo(rig.trace, refused == 0 ? 'A' : 'B') == item.commands && OnlyAllowedCommands(rig.trace) &&
+                    TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0, item.what);
+            }
+        }
+    }
+    // The refusal at the recheck, in the session that is opened for the exposure.
+    for (const int target : {-1, 0, 1}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.on_open = [&rig](std::size_t index, ProductCaptureSession phase) {
+            if (phase == ProductCaptureSession::Capture) rig.body[index].live_on = true;
+        };
+        const auto done = run(rig, target);
+        Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.opened[0] && !rig.opened[1] &&
+            rig.HoldsEmpty() && done.may_restart, "a refusal at the recheck leaves no hold");
+    }
+    // A notice of an image or of a card in the read after the refusal still holds the camera, and says that the start is not kept.
+    for (const std::uint16_t code : {std::uint16_t{0xc101}, std::uint16_t{0x4002}}) {
+        for (const int refused : {0, 1}) {
+            for (const int target : {-1, 0, 1}) {
+                std::vector<WpdStillEvent> queue;
+                queue.push_back({code, 123});
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                rig.body[refused].live_on = true;
+                rig.body[refused].camera_queue = &queue;
+                const auto done = run(rig, target);
+                Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.HoldsEmpty() && !done.may_restart,
+                    "a notice read after the refusal keeps the hold");
+            }
+        }
+    }
+}
+
+// #458: a capture that stopped at its check says, for each body that the check refused, why. One row follows the reason for each refused
+// body, with the word for the body's place and the sentence that the development window says for the same refusal. A pair capture and a
+// one-camera capture of either body say the same rows. Each row passes the pipe's rules for a displayed sentence (no alias, at most 512
+// bytes, no "N:M", no backslash or "//") and the result stays within the 16 rows of a result.
+RowList RefusalRows(const std::vector<std::pair<std::size_t, std::string>>& bodies) {
+    RowList rows;
+    for (const auto& [body, sentence] : bodies) {
+        rows.emplace_back(std::string(still_preflight_text::kRowKinds[body]),
+            std::string(still_preflight_text::kBodyWords[body]) + "：" + sentence);
+    }
+    return rows;
+}
+
+// What a capture that was refused at its check says: the rows of the reason, then the rows of the refusals, then the hold row when the
+// capture left a hold.
+RowList ExpectedStoppedRows(OneCameraRig& rig, capture_stage_text::ResultReason reason, const RowList& refusals) {
+    auto rows = RowsOfReason(reason);
+    rows.insert(rows.end(), refusals.begin(), refusals.end());
+    if (!rig.HoldsEmpty()) {
+        const auto hold = RowsOfReason(capture_stage_text::ResultReason::HoldNotice);
+        rows.insert(rows.end(), hold.begin(), hold.end());
+    }
+    return rows;
+}
+
+void CheckRefusalRowRules(const WpdAgentV3Result& result, const char* what) {
+    std::vector<WpdAgentCameraStatus> cameras(2);
+    cameras[0].alias = "CAM-A";
+    cameras[1].alias = "CAM-B";
+    Check(result.rows.size() <= kWpdAgentV3MaxRows, what);
+    Check(wpd_agent_v3_detail::CheckResult(result, cameras) == nullptr, what);
+    for (const auto& row : result.rows) {
+        Check(IsWpdAgentV3DisplayText(row.text) && row.text.size() <= kWpdAgentMaxTextBytes && !WpdAgentV2TextMentionsCameraAlias(row.text) &&
+            row.text.find('\\') == std::string::npos && row.text.find("//") == std::string::npos, what);
+    }
+}
+
+void CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&)> arrange;
+        std::vector<std::pair<std::size_t, std::string>> refused;
+    };
+    const std::string quality = "画質が JPEG Fine になっていません。";
+    const std::string size = "画像サイズが L になっていません。";
+    const std::string live = "ライブビューが止まり切っていませんでした。";
+    const std::string focus = "ピントが合っていないと本体が答えました。";
+    const std::vector<Case> cases{
+        {"the quality of the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].bad_quality = true; }, {{0, quality}}},
+        {"the image size of the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].wrong_size = true; }, {{1, size}}},
+        {"Live View on in the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].live_on = true; }, {{0, live}}},
+        {"Live View on in the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].live_on = true; }, {{1, live}}},
+        {"the focus of the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].out_of_focus_before_shutter = true; }, {{0, focus}}},
+        {"the focus of the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].out_of_focus_before_shutter = true; }, {{1, focus}}},
+        {"the quality of both bodies", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.body[0].bad_quality = true;
+            rig.body[1].bad_quality = true;
+        }, {{0, quality}, {1, quality}}},
+        {"two different refusals", [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            rig.body[0].live_on = true;
+            rig.body[1].wrong_size = true;
+        }, {{0, live}, {1, size}}},
+        // No approval is needed to be refused at the check, and the refusal says nothing about the approval.
+        {"the quality of the left body, before any approval", [](OneCameraRig& rig) { rig.body[0].bad_quality = true; }, {{0, quality}}},
+    };
+    for (const auto& item : cases) {
+        RowList pair_rows;
+        {
+            OneCameraRig rig;
+            item.arrange(rig);
+            const auto pair = rig.RunPair();
+            Check(rig.Shutters() == 0 && pair.result.camera_side == WpdAgentV3CameraSide::NotSent && pair.result.images.empty(), item.what);
+            pair_rows = RowsOfResult(pair.result);
+            const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows(item.refused));
+            Check(pair_rows == expected, item.what);
+            Check(pair.result.choices == std::vector{WpdAgentV3Choice::Retake}, item.what);
+            CheckRefusalRowRules(pair.result, item.what);
+        }
+        for (const int target : {0, 1}) {
+            OneCameraRig rig;
+            item.arrange(rig);
+            const auto one = rig.RunOne(target);
+            Check(rig.Shutters() == 0 && RowsOfResult(one.result) == pair_rows, item.what);
+            CheckRefusalRowRules(one.result, item.what);
+        }
+    }
+
+    // A body that passed the check and refused only at the recheck right before the shutter says why in the same way. The left body's
+    // capture session is the one that reads the focus as lost (for a one-camera capture, the target's).
+    for (const int target : {-1, 0, 1}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        const std::size_t refused = target == 1 ? 1U : 0U;
+        rig.on_open = [&rig, refused](std::size_t index, ProductCaptureSession phase) {
+            if (phase == ProductCaptureSession::Capture && index == refused) rig.body[index].out_of_focus_before_shutter = true;
+        };
+        const auto completion = target < 0 ? rig.RunPair() : rig.RunOne(target);
+        Check(rig.Shutters() == 0 && completion.result.camera_side == WpdAgentV3CameraSide::NotSent, "the recheck refused before any shutter");
+        Check(rig.opens[refused][0] == 1U && rig.opens[refused][1] == 1U, "the body passed the check and was opened for the recheck");
+        const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{refused, focus}}));
+        Check(RowsOfResult(completion.result) == expected, "the recheck's refusal is said in the result");
+        CheckRefusalRowRules(completion.result, "the recheck's refusal");
+    }
+}
+
+// No row is added where the check did not refuse a body for a reason of its own: a check that passed and stopped for the approval, a stop
+// before any body was opened, and a recording destination that the other body's row does not cover. A body refused by the recording
+// destination keeps the row that the result has always had for it, and the other body's own refusal is said beside it.
+void CaptureThatStoppedForAnotherReasonAddsNoRefusalRow() {
+    const auto& defaults = DefaultBodySettings();
+    const auto no_refusal_rows = [](const WpdAgentV3Result& result) {
+        return std::ranges::none_of(result.rows, [](const WpdAgentV3Row& row) { return row.kind.starts_with("refusal"); });
+    };
+    {
+        OneCameraRig rig;   // both bodies pass the check; no approval covers their settings
+        const auto pair = rig.RunPair();
+        Check(rig.Shutters() == 0 && no_refusal_rows(pair.result), "no refusal row when the check passed");
+        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::SettingsNotApproved, {}),
+            "a stop for the approval says only what it always said");
+    }
+    {
+        OneCameraRig rig;   // a write of the camera settings in progress: no body is opened
+        rig.Approve(defaults);
+        rig.settings_hold = true;
+        const auto pair = rig.RunPair();
+        Check(rig.Shutters() == 0 && !rig.opened[0] && !rig.opened[1] && no_refusal_rows(pair.result), "no refusal row before any body was opened");
+        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, {}),
+            "a stop before any check says only what it always said");
+    }
+    {
+        OneCameraRig rig;   // the recording destination of the left body only
+        rig.Approve(defaults);
+        rig.media_refusal = std::pair{std::size_t{0}, ProductCaptureSession::Preflight};
+        const auto pair = rig.RunPair();
+        Check(rig.Shutters() == 0 && no_refusal_rows(pair.result), "the recording destination has its own row, and no refusal row");
+        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::RecordingDestination, {}),
+            "the recording destination says what it always said");
+    }
+    {
+        OneCameraRig rig;   // the recording destination of the left body, the quality of the right body
+        rig.Approve(defaults);
+        rig.media_refusal = std::pair{std::size_t{0}, ProductCaptureSession::Preflight};
+        rig.body[1].bad_quality = true;
+        const auto pair = rig.RunPair();
+        Check(rig.Shutters() == 0, "no shutter");
+        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::RecordingDestination,
+            RefusalRows({{1, "画質が JPEG Fine になっていません。"}})), "the right body's own refusal is said beside the recording destination row");
+        CheckRefusalRowRules(pair.result, "the recording destination and a refusal");
+    }
+}
+
+// The rows of every refusal of the table, for each body and for every pair of bodies, made by the function the capture calls, on a pair that
+// the check refused or the recheck refused. A pair that was exposed, that completed, or whose reason is not one of the two gets no row, and
+// a result that is nearly full takes as many rows as fit and drops none of its own.
+void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    using Kind = StillPreflightKind;
+    const auto id = records::RunId::Check("run-200-1").value();
+    const std::vector<Kind> kinds{Kind::None, Kind::Event, Kind::LiveViewOn, Kind::Quality, Kind::Size, Kind::RecordingMedia, Kind::NotSettled,
+        Kind::NotReady, Kind::OutOfFocus, Kind::Identity, Kind::Transport, Kind::Close, Kind::DeadlineStop};
+    const auto refused_pair = [](Kind left, Kind right, std::optional<std::uint16_t> code = 0xc102) {
+        VerifiedStillPair pair;
+        const std::array<Kind, 2> kind{left, right};
+        for (std::size_t i = 0; i < 2; ++i) {
+            pair.preflight_checked[i] = true;
+            pair.preflight[i].kind = kind[i];
+            pair.preflight[i].event_code = kind[i] == Kind::Event ? code : std::nullopt;
+            pair.preflight[i].closed = true;
+            pair.preflight[i].ready = false;
+        }
+        return pair;
+    };
+    const auto has_row = [](Kind kind) { return kind != Kind::None && kind != Kind::RecordingMedia; };
+    for (const auto left : kinds) {
+        for (const auto right : kinds) {
+            const auto pair = refused_pair(left, right);
+            auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            const auto before = result.rows.size();
+            capture_detail::AddCheckRefusalRows(result, pair, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            const auto added = result.rows.size() - before;
+            Check(added == (has_row(left) ? 1U : 0U) + (has_row(right) ? 1U : 0U), "one row for each body that has a refusal of its own");
+            CheckRefusalRowRules(result, "a row of the table");
+            if (has_row(left) && has_row(right)) {
+                Check(result.rows[before].kind == "refusalLeft" && result.rows[before + 1].kind == "refusalRight", "the left body's row comes first");
+            }
+        }
+    }
+    {
+        // Not an unexposed refusal of the check: no row.
+        auto exposed = refused_pair(Kind::Quality, Kind::Quality);
+        exposed.shutter_dispatched[0] = true;
+        auto uncertain = refused_pair(Kind::Quality, Kind::Quality);
+        uncertain.holds[1].shutter_uncertain = true;
+        auto complete = refused_pair(Kind::Quality, Kind::Quality);
+        complete.complete = true;
+        const auto passed = [] {
+            VerifiedStillPair pair;
+            for (std::size_t i = 0; i < 2; ++i) {
+                pair.preflight_checked[i] = true;
+                pair.preflight[i].ready = true;
+                pair.preflight[i].closed = true;
+            }
+            return pair;
+        }();
+        for (const auto* pair : {&exposed, &uncertain, &complete, &passed}) {
+            auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            const auto before = result.rows.size();
+            capture_detail::AddCheckRefusalRows(result, *pair, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            Check(result.rows.size() == before, "a pair that was exposed, completed or not refused gets no refusal row");
+        }
+        const auto refused = refused_pair(Kind::Quality, Kind::Size);
+        for (const auto reason : {capture_stage_text::ResultReason::NoPhotograph, capture_stage_text::ResultReason::SaveUnavailable,
+                 capture_stage_text::ResultReason::SettingsMismatch, capture_stage_text::ResultReason::SettingsNotApproved,
+                 capture_stage_text::ResultReason::CaptureUncertain, capture_stage_text::ResultReason::Composite,
+                 capture_stage_text::ResultReason::HoldNotice, capture_stage_text::ResultReason::Deadline}) {
+            auto result = capture_detail::EmptyResult(id, reason);
+            const auto before = result.rows.size();
+            capture_detail::AddCheckRefusalRows(result, refused, reason);
+            Check(result.rows.size() == before, "a reason that is not a stop at the check gets no refusal row");
+        }
+        auto recording = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::RecordingDestination);
+        const auto recording_before = recording.rows.size();
+        capture_detail::AddCheckRefusalRows(recording, refused, capture_stage_text::ResultReason::RecordingDestination);
+        Check(recording.rows.size() == recording_before + 2U, "the recording destination's stop says what each body answered too");
+    }
+    {
+        // The recheck: a body that passed the check and refused at the recheck. A body that passed both says nothing.
+        VerifiedStillPair pair;
+        for (std::size_t i = 0; i < 2; ++i) {
+            pair.preflight_checked[i] = true;
+            pair.preflight[i].ready = true;
+            pair.preflight[i].closed = true;
+        }
+        pair.preflight_complete = true;
+        pair.recheck_refused[1] = true;
+        pair.recheck[1].kind = Kind::NotReady;
+        auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+        const auto before = result.rows.size();
+        capture_detail::AddCheckRefusalRows(result, pair, capture_stage_text::ResultReason::StoppedBeforeCapture);
+        Check(result.rows.size() == before + 1U && result.rows.back().kind == "refusalRight" &&
+            result.rows.back().text == "右のカメラ：本体が 10 秒たっても準備中のままでした。", "the recheck's refusal of the right body is said");
+        CheckRefusalRowRules(result, "the recheck's row");
+    }
+    {
+        // The rows of a result are limited to kWpdAgentV3MaxRows: the rows already there stay, and a row that does not fit is left out.
+        const auto pair = refused_pair(Kind::Quality, Kind::Size);
+        for (const std::size_t room : {0U, 1U, 2U, 3U}) {
+            auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            while (result.rows.size() + room < kWpdAgentV3MaxRows) result.rows.push_back({"padding", "詰め物"});
+            const auto kept = result.rows;
+            capture_detail::AddCheckRefusalRows(result, pair, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            Check(result.rows.size() == std::min<std::size_t>(kWpdAgentV3MaxRows, kept.size() + 2U) && result.rows.size() <= kWpdAgentV3MaxRows,
+                "a full result takes as many rows as fit");
+            Check(std::equal(kept.begin(), kept.end(), result.rows.begin(), [](const auto& a, const auto& b) { return a.kind == b.kind && a.text == b.text; }),
+                "no row of the result is dropped for a refusal row");
+        }
+    }
+}
+
 // T4: the approval is read again right before the first shutter of the transaction, whichever body that shutter is for. The line that the
 // capture logs when it has rechecked the last body to be exposed is the last thing before the shutter; at that line another approval is
 // written, as another tool could. No shutter goes out. The pair is checked the same way (once, before A: its behaviour is as it was).
@@ -4836,6 +5170,10 @@ int main() {
         OneCameraPurposeAnswers();
         OneCameraSavesOnlyTheTarget();
         OneCameraRefusesWhereThePairRefuses();
+        CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused();
+        CaptureThatStoppedForAnotherReasonAddsNoRefusalRow();
+        CheckRefusalRowsCoverEveryKindAndRespectTheLimits();
+        CaptureRefusedByTheStateOfABodyLeavesNoHold();
         OneCameraApprovalIsCheckedBeforeItsFirstShutter();
         CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView();
         OneCameraHoldsStayWhereTheCaptureFailed();

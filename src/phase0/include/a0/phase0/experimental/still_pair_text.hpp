@@ -2,19 +2,18 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/fixed_composite_text.hpp"
 #include "a0/phase0/experimental/still_pair.hpp"
+#include "a0/phase0/experimental/still_preflight_text.hpp"
 #include <cstdint>
 #include <cwchar>
 #include <string>
 
 // Operator-facing sentences for a pair capture that stopped before any shutter (#430). They name,
 // per body, what the camera answered and what to do next, in plain Japanese with the notice
-// code in brackets. They carry no path, no device identifier and no notice parameter.
+// code in brackets. They carry no path, no device identifier and no notice parameter. The sentence of each refusal is
+// still_preflight_text.hpp's, shared with the operator app's camera agent.
 // Compile this header with /utf-8.
 namespace a0::phase0::experimental {
 namespace still_pair_text_detail {
-inline std::wstring CodeText(std::uint16_t code){
-    wchar_t text[16]{};std::swprintf(text,16,L"0x%04X",static_cast<unsigned>(code));return text;
-}
 inline std::wstring BodyName(int index){return index==0?L"A":L"B";}
 inline std::string_view BodyAlias(int index){return index==0?"CAM-A":"CAM-B";}
 inline bool IsNoticeEvent(const VerifiedStillPreflight& status){
@@ -22,14 +21,6 @@ inline bool IsNoticeEvent(const VerifiedStillPreflight& status){
 }
 inline bool IsImageEvent(const VerifiedStillPreflight& status){
     return status.kind==StillPreflightKind::Event && status.event_code && *status.event_code==0xc101;
-}
-inline std::wstring EventSentence(const VerifiedStillPreflight& status){
-    if(!status.event_code)return L"想定していない知らせがありました。";
-    const auto code=*status.event_code;
-    if(code==0xc102 || code==0x400d)return L"前の撮影の『撮影終了』の知らせが本体に残っていました（"+CodeText(code)+L"）。";
-    if(code==0x4005)return L"本体から『記録先が外れた』という知らせが届いていました（"+CodeText(code)+L"）。USB の抜き差し後に出ることがあります。";
-    if(code==0xc101)return L"PC に取り込んでいない画像が本体にある、という知らせがありました（"+CodeText(code)+L"）。";
-    return L"想定していない知らせがありました（"+CodeText(code)+L"）。";
 }
 inline std::wstring NotCheckedReason(const VerifiedStillPair& pair,int index){
     const auto& other=pair.preflight[1-index];
@@ -42,22 +33,9 @@ inline std::wstring BodyLine(const VerifiedStillPair& pair,int index){
     if(!pair.preflight_checked[index])return name+L"点検していません"+NotCheckedReason(pair,index)+L"。";
     const auto& status=pair.preflight[index];
     if(status.ready && status.closed)return name+L"点検は通りました。";
-    switch(status.kind){
-    case StillPreflightKind::Event:return name+EventSentence(status);
-    case StillPreflightKind::NotSettled:return name+L"本体の状態が続けて変わったので止めました。";
-    case StillPreflightKind::Quality:return name+L"画質が JPEG Fine になっていません。";
-    case StillPreflightKind::Size:return name+L"画像サイズが L になっていません。";
-    case StillPreflightKind::RecordingMedia:return WidenUtf8(capture_stage_text::DescribeLocalNotice(
+    if(status.kind==StillPreflightKind::RecordingMedia)return WidenUtf8(capture_stage_text::DescribeLocalNotice(
         capture_stage_text::LocalNotice::RecordingDestination,BodyAlias(index)));
-    case StillPreflightKind::LiveViewOn:return name+L"ライブビューが止まり切っていませんでした。";
-    case StillPreflightKind::NotReady:return name+L"本体が 10 秒たっても準備中のままでした。";
-    case StillPreflightKind::OutOfFocus:return name+L"ピントが合っていないと本体が答えました。";
-    case StillPreflightKind::Identity:return name+L"登録済みのカメラとして確かめられませんでした。";
-    case StillPreflightKind::Transport:return name+L"本体と通信できませんでした。";
-    case StillPreflightKind::Close:return name+L"点検の後の接続の終了を確かめられませんでした。";
-    case StillPreflightKind::DeadlineStop:return name+L"制限時間または停止の要求で点検を終えられませんでした。";
-    default:return name+L"点検を終えられませんでした。";
-    }
+    return name+WidenUtf8(still_preflight_text::RefusalSentence(status));
 }
 }
 // The status text of a pair whose preflight stopped it: one line saying nothing was exposed, the
