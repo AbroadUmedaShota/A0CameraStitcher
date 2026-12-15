@@ -1686,6 +1686,15 @@ bool CaseWanted(const std::string& name){
     const std::string list(value);std::free(value);
     return list.empty() || ("," + list + ",").find("," + name + ",")!=std::string::npos;
 }
+// Says on stderr when a variable narrows the run: sections or cases that are left out are otherwise skipped without a word.
+void NoteNarrowedRun(){
+    for(const char* variable:{"A0_RECAL_SECTIONS","A0_RECAL_CASES"}){
+        char* value=nullptr;size_t length=0;
+        if(_dupenv_s(&value,&length,variable)!=0 || value==nullptr)continue;
+        const std::string list(value);std::free(value);
+        if(!list.empty())std::cerr<<"narrowed run: "<<variable<<"="<<list<<"\n";
+    }
+}
 
 void Pipeline(){
     const Texture texture(7919317);
@@ -1735,7 +1744,7 @@ void Pipeline(){
         const auto a_nominal=MatrixOf(parent_parameters.camera_a);
         const auto baked=MatrixOf(cand.binding.parameters.camera_b);
         const auto parent_b=MatrixOf(parent_parameters.camera_b);
-        const double left_edge=626.0-(c.shift_mm==60?0.0:0.0);
+        const double left_edge=626.0;
         const double before=WorstAlignment(a_nominal,parent_b,truth,left_edge,700.0);
         const double after=WorstAlignment(a_nominal,baked,truth,left_edge,700.0);
         std::cerr<<c.name<<": seam misalignment before "<<before<<" px, after "<<after<<" px; pose "<<proposal.pose.tx_mm<<" "<<proposal.pose.ty_mm<<" "<<proposal.pose.rz_deg<<" ("
@@ -1749,7 +1758,9 @@ void Pipeline(){
         CHECK(At(record,"schema").string==std::string(rc::kEstimateRecordSchema) && At(record,"pairId").string=="pair-0042");
         CHECK(At(At(record,"parent"),"revisionSha256").string==active.sha256 && At(At(record,"parent"),"reanchoredBefore").boolean==false);
         CHECK(At(At(record,"estimate"),"state").string=="verified" && At(At(record,"estimate"),"informationConditionNumber").kind==json::JsonKind::number);
-        CHECK(proposal.estimate_record_text.find(":\\")==std::string::npos && proposal.estimate_record_text.find("/Users")==std::string::npos);
+        // No path in any form: a drive letter with either slash, the head of a UNC path (two backslashes, which a JSON text keeps escaped),
+        // a home folder, and the file name of an original.
+        for(const char* path_form:{":\\",":/","\\\\","/Users","original.jpg"})CHECK(proposal.estimate_record_text.find(path_form)==std::string::npos);
         {
             // The cameras are named by their roles and by their aliases; the writer takes the aliases from the roles' constants.
             const std::string reference(rc::kReferenceCamera),target(rc::kTargetCamera);
@@ -1772,6 +1783,11 @@ void Pipeline(){
             const auto& old_inputs=At(At(old_profile,"calibration"),"inputSha256");
             CHECK(At(new_inputs,target.c_str()).string==At(originals,target.c_str()).string);
             CHECK(At(new_inputs,reference.c_str()).string==At(old_inputs,reference.c_str()).string);
+            // The residual that the record gives for the target camera is the fit that the new profile keeps for it (both are written in the same notation).
+            const auto& kept=At(At(At(new_profile,"calibration"),"fitResidualPixels"),target.c_str());
+            const auto number=[](const json::JsonValue& v){return std::strtod(v.string.c_str(),nullptr);};
+            CHECK(At(residual,"rms").kind==json::JsonKind::number && At(kept,"rms").kind==json::JsonKind::number && number(At(residual,"rms"))==number(At(kept,"rms")));
+            CHECK(At(residual,"max").kind==json::JsonKind::number && At(kept,"max").kind==json::JsonKind::number && number(At(residual,"max"))==number(At(kept,"max")));
         }
         CHECK(proposal.verification.performed && proposal.verification.passed && proposal.verification.seam_displacement_px<=proposal.verification.limit_px);
         // What the writer would do: the profile copy, then the revision; the chain reads, and the revision in force is the candidate.
@@ -3393,6 +3409,7 @@ void MatPath(){
 
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"usage: m2_fixed_composite_recalibration_contracts <rig-profile-fixture-folder>\n";return 2;}
+    NoteNarrowedRun();
     fixture=ReadAll(fs::path(argv[1])/"calibrated-draft.json");
     if(fixture.empty()){std::cerr<<"the fixture is missing\n";return 2;}
     try{

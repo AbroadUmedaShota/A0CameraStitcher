@@ -15,6 +15,7 @@ internal static partial class WpdCaptureStageContracts
         await SendsEndedIsNotAskedWhileAnythingIsOpenAsync();
         await AnAgentWithoutTheReadKeepsTheShutdownAsItWasAsync();
         await TheReadIsNotAPressAsync();
+        await ShutdownWaitsWhileStartLiveIsRefusedForTheSessionBeforeAsync();
     }
 
     private sealed class SendsEndedFakeClient : FakeClient, IWpdSendsEndedClient
@@ -180,6 +181,30 @@ internal static partial class WpdCaptureStageContracts
         });
         Check.False(askedBeforeEnded, "An Agent that refused the read while connected keeps the shutdown waiting.");
         Check.Equal(1, askedBefore.SendsEndedReads);
+    }
+
+    // #457: while the Agent still ends the hand check or the lanes of the session before, it refuses StartLive although every camera is stopped (the
+    // pipe is unchanged and says it in the row of StartLive only). The shutdown keeps waiting on that row: it sends no second stop, ends at the read
+    // that offers StartLive, and does not end when the reads run out before. This pins the behaviour as it is; the shutdown is not changed.
+    private static async Task ShutdownWaitsWhileStartLiveIsRefusedForTheSessionBeforeAsync()
+    {
+        var offered = State("state-initial");
+        var refused = WithNothingOffered(offered);
+        Check.True(offered.Cameras.All(camera => camera.State == WpdCameraState.Stopped) &&
+            offered.Presses.Any(press => press.Press == WpdV3Press.StartLive && press.Allowed),
+            "The sample has every camera stopped and StartLive offered.");
+
+        var client = new FakeClient();
+        var (ended, run) = await ShutDownAgainstAsync(client, [refused, refused, refused, offered]);
+        Check.True(ended, "The shutdown ends at the read that offers StartLive again.");
+        Check.Equal(1, client.Calls.Count);
+        Check.Equal((WpdV3Press.StopLive, -1), client.Calls[0]);
+        Check.True(run.PressAttempted, "The one stop of the shutdown was sent.");
+
+        var short_ = new FakeClient();
+        var (endedShort, _) = await ShutDownAgainstAsync(short_, [refused, refused, refused]);
+        Check.False(endedShort, "A refusal that lasts longer than the reads keeps the shutdown from ending.");
+        Check.Equal(1, short_.Calls.Count);
     }
 
     // The read is passed through the counting client as a read: it is not a press, so it neither marks that a press may have reached the

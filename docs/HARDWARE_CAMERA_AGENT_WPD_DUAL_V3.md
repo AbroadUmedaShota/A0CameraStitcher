@@ -64,7 +64,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 
 | 押下 | 項目（この順） | 意味 |
 | --- | --- | --- |
-| `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま。`StopLive` は撮影の途中でも受ける（下） |
+| `StartLive`・`StopLive` | `press`・`pressId` | v2 のまま（前のセッションの手の確かめと合成のレーンが終わるまで `StartLive` を許さない事も、v2 の押下の項のとおり。準備・設定の画面・止めの解除・校正の「カメラが閉じた」は 1 段目の判断のままで、この待ちでは変わらない。× で閉じる時は、待ちが終わるまで閉じるのが延びる）。`StopLive` は撮影の途中でも受ける（下） |
 | `StepPosition` | `press`・`pressId`・`cameraAlias`・`direction`・`size`・`seenSerial` | v2 のまま |
 | `CapturePair` | `press`・`pressId`・`seenSerial` | 両台を撮る。`seenSerial` は押した時に画面に出ていた C の `placementSerial`。今の serial と**等しい時だけ**受ける（見た位置で撮る）。合成の条件が無い・読めなくて C の絵が無い時は、絵の番号が無いので、`state.placement.serial`（`source` が `none` なら 0）を送る。撮る前にライブは Agent が止める。撮った後にライブを戻す条件は「`capture`」の節 |
 | `ReturnToAutomatic` | `press`・`pressId`・`seenSerial` | 手で直した位置をやめ、最初の手の刻みの前の位置に、ビットまで同じに戻す（その位置の出どころは `fixed-condition`・`auto-start`・`auto-button`・`after-capture` のどれか）。`seenSerial` の扱いは `StepPosition` と同じ（v2 の手の係の規則。古い絵に対する押下は、位置を変えずに受け、`handNotice` の行で言う）。`CapturePair` の「等しい時だけ」にはしない |
@@ -1162,7 +1162,7 @@ Agent が守ること:
 
 | × を押した時の状態 | Agent の答え | 次 | カメラへ送るもの |
 | --- | --- | --- | --- |
-| Live 中 | 聞かない（今の条件がそろう） | 今のまま止めて閉じる | StopLive 最大 3 回 |
+| Live 中 | 聞かない（今の条件がそろう） | 今のまま止めて閉じる。手の確かめかレーンが終わるまで、閉じるのが延びる（待ちの間は StartLive が許されず、待ちが終われば閉じる。約 30 秒を超えると閉じられず、待ってからもう一度 × を押す） | StopLive 最大 3 回 |
 | 撮影中 | 聞かない（撮影が終わっていない） | 今のまま待つ | なし |
 | 記録先の準備中（印の前） | `ended: false` | 今のまま閉じない | なし |
 | 設定の書き込み中 | 先に画面が最大 150 秒待つ | 今のまま | なし |

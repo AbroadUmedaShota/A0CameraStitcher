@@ -205,7 +205,7 @@ inline FakeWriteBody Body(std::int64_t shutter, std::int64_t aperture, std::int6
     body.props[0x5005] = {4, 1, 2, 2, {2, 4, 5, 6, 7, 0x8010}};
     body.props[0x500b] = {4, 1, 3, 2, {1, 2, 3, 4}};
     body.props[0x5010] = {3, 1, 0, 1, {-3000, 3000, 500}};
-    body.props[0xd200] = {2, 1, 1, 2, {1, 2}};
+    body.props[0xd200] = {4, 1, 1, 2, {1, 2}};
     body.props[0xd14e] = {2, 1, 0, 2, {0, 1}};
     return body;
 }

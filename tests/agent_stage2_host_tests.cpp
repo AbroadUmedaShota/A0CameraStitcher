@@ -22,7 +22,14 @@
 //    "自動調整" (also over a hand position), never in a second session of the same condition; a press while one runs adds nothing; a pair capture
 //    that begins while one runs is given the position before it and the estimate's result is dropped, the request staying for the next session;
 //    Live that stops while one runs continues it once in the next session; a stale picture is refused; and the button's entrance of the hand header
-//    refuses while a position corrected from the photos waits to be drawn.
+//    refuses while a position corrected from the photos waits to be drawn;
+//  - StartLive while the session before has not ended (#457): the check of a hand step still runs or waits, or the loop of C and the bake have not
+//    ended. The press is refused at once with the check still held (nothing waits for it inside the host lock), the state is read meanwhile and its
+//    StartLive row says the sentence of a session that ends, a refused press starts nothing (no search for the bodies, no camera) and sends nothing
+//    again by itself, and after the release exactly one start is taken with the position that the check accepted; the check's result is the same
+//    as without the refused presses; the close of a capture and the start that follows it are not refused.
+//    The wait is not "the cameras are open": while it holds, stage 1 has closed its session, and LiveSessionsClosed (what v3 reads as "closed") is
+//    true with no camera work under way, equal to the row of StartLive when nothing waits, and never true while a worker, starter or close is on.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 //
 // The host (the fake world, the stand-in encoder, the settings folders, the exchanges) is tests/agent_stage2_harness.hpp, shared with the
@@ -456,28 +463,420 @@ void PressesDroppedByTheStop(const fs::path& folder) {
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
 }
 
-// StartLive comes while the check of the session before still runs and two presses wait (a tick has not taken its result yet): the session
-// start waits for the check, takes the position that it accepted into the machine that the new session carries over, and drops the two with the
-// development preview's sentence of a session start.
-void PressesDroppedWhenASessionBegins(const fs::path& folder) {
+// ---- StartLive while the session before has not ended (#457) ----
+// StartLive is refused at once while the check of a hand step of the session before still runs or waits, or while the loop of C and the bake have not
+// ended: nothing is started, and nothing waits inside the host lock for the check. Stage 1's own rule comes first (a press that stage 1 refuses is
+// refused with stage 1's sentence and says nothing in the log); the line of the refusal is the sign that stage 1 would have allowed the start.
+constexpr const char* kStartRefusedLine = "C agent_live_start_refused reason=previous-session-ending";
+
+std::size_t LogCount(const std::string& part) {
+    std::size_t count = 0;
+    for (const auto& line : LogCopy()) if (line.find(part) != std::string::npos) ++count;
+    return count;
+}
+
+bool BothCamerasStopped(Agent& agent) {
+    const auto state = State(agent);
+    return state.cameras.size() == 2 && state.cameras[0].state == WpdAgentCameraState::Stopped && state.cameras[1].state == WpdAgentCameraState::Stopped;
+}
+
+// Presses StartLive (every press is refused) until the log says that stage 1 would have allowed it, so that the refusal that remains is the wait for
+// the session before. False when a press is taken, or at the limit.
+bool WaitUntilOnlyTheWaitRefuses(Agent& agent) {
+    const auto limit = Clock::now() + std::chrono::seconds(20);
+    while (Clock::now() < limit) {
+        agent.dispatcher.Tick();
+        const auto before = LogCount(kStartRefusedLine);
+        if (Press(agent, WpdAgentV2Press::StartLive) != "PressNotAllowed") return false;
+        if (LogCount(kStartRefusedLine) > before) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+// Live runs and P is drawn; a check is held with two presses waiting; StopLive is taken and both cameras stop. Returns P's serial. The check is
+// still held when this returns.
+std::uint32_t HeldCheckAndLiveStopped(Agent& agent) {
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return BothCamerasStopped(agent); }));
+    CHECK(world.check_held && agent.session.HandBusy() && agent.session.LiveStartWaitsForSessionEnd());
+    return serial;
+}
+
+// A StartLive while the check is held: the answer comes back while the check is still held (so it did not wait for it, whatever the clock says), the
+// state rows are read meanwhile, a refused press makes no starter, no search for the bodies and no camera, and after the release exactly one start
+// is taken, with the position that the check accepted.
+void StartLiveRefusedWhileACheckIsHeld(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    const auto serial = HeldCheckAndLiveStopped(agent);
+    const int entered = world.checks_entered;
+    CHECK(WaitUntilOnlyTheWaitRefuses(agent));
+
+    // The answer of a press: at once, with the check still held.
+    const auto began = Clock::now();
+    const auto answer = Press(agent, WpdAgentV2Press::StartLive);
+    const auto took = Clock::now() - began;
+    CHECK(answer == "PressNotAllowed");
+    CHECK(world.check_held && !world.check_hold_expired);
+    CHECK(took < std::chrono::seconds(1));
+
+    // The row of StartLive says the same sentence as stage 1's sentence of a session that ends.
+    auto state = State(agent);
+    CHECK(world.check_held);
+    CHECK(state.presses.size() == 3 && !state.presses[0].allowed && state.presses[0].reason == kAgentReasonStopping);
+    CHECK(state.presses[1].press == WpdAgentV2Press::StopLive && !state.presses[1].allowed);
+
+    // The state is read while presses are made on another thread: all of them are answered, and every read, with the check held.
+    constexpr int kRounds = 10;
+    std::vector<std::string> wires;
+    for (int round = 0; round < kRounds; ++round) {
+        WpdAgentV2Request request;
+        request.request_id = NextId();
+        request.operation = WpdAgentV2Operation::Press;
+        request.press = WpdAgentV2Press::StartLive;
+        request.press_id = NextPressId();
+        wires.push_back(BuildWpdAgentV2Request(request));
+    }
+    std::atomic<int> refused{0};
+    std::thread presser([&] {
+        for (const auto& wire : wires)
+            if (agent.dispatcher.Handle(wire).find("\"resultCode\":\"PressNotAllowed\"") != std::string::npos) ++refused;
+    });
+    int reads = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        const auto read = State(agent);
+        if (read.presses.size() == 3 && !read.presses[0].allowed && world.check_held) ++reads;
+    }
+    presser.join();
+    CHECK(refused == kRounds && reads == kRounds);
+    CHECK(world.check_held && !world.check_hold_expired);
+
+    // A refused press sends nothing: no search for the bodies, no camera, no new reading of the condition, and the cameras stay stopped. The line of
+    // the refusal is there once for every press.
+    const int discovered = world.discover_calls, made = world.cameras_made;
+    const auto conditions = LogCount("C agent_condition");
+    const auto refusals = LogCount(kStartRefusedLine);
+    constexpr int kPresses = 3;
+    for (int press = 0; press < kPresses; ++press) CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    CHECK(world.discover_calls == discovered && world.cameras_made == made);
+    CHECK(LogCount("C agent_condition") == conditions);
+    CHECK(LogCount(kStartRefusedLine) == refusals + kPresses);
+    CHECK(LogHas(" hand_busy=1 ") && !LogHas(" hand_busy=0 "));
+    CHECK(BothCamerasStopped(agent) && !agent.session.LanesRunning());
+    CHECK(world.check_held && !world.check_hold_expired);
+
+    // After the release: the check ends, what waited is dropped, and one start is taken. The check is not made again, and its position is P.
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(!agent.session.LiveStartWaitsForSessionEnd());
+    const int total_entered = world.checks_entered;
+    CHECK(total_entered == entered);
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return world.cameras_made == made + 2; }, 10000));
+    CHECK(world.discover_calls == discovered + 1 && world.cameras_made == made + 2);
+    CHECK(DrawnAt(agent, serial + 1));
+    CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+    CHECK(world.checks_entered == total_entered);
+    CHECK(LogCount("C live_hand_step result=accepted ") == 1);
+    CHECK(world.discover_calls == discovered + 1 && world.cameras_made == made + 2);
+}
+
+// The loop of C is in the middle of a picture when StopLive comes: stage 1 stops, the loop does not end yet, and StartLive is refused (the row says so
+// too) until it has ended; then one start is taken. (The encoder is held inside its call by the test, so that the order does not depend on the clock.)
+void StartLiveRefusedWhileTheLanesEnd(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const int blocked = world.encoder_blocked;
+    world.encoder_held = true;
+    CHECK(PumpUntil(agent, [&] { return world.encoder_blocked > blocked; }, 10000));
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return BothCamerasStopped(agent); }));
+    CHECK(!agent.session.HandBusy() && agent.session.LiveStartWaitsForSessionEnd() && !agent.session.LanesRunning());
+    CHECK(WaitUntilOnlyTheWaitRefuses(agent));
+    CHECK(LogHas(" hand_busy=0 lanes_ended=0 quality_accepted=0"));
+    const auto state = State(agent);
+    CHECK(world.encoder_held && state.presses.size() == 3 && !state.presses[0].allowed && state.presses[0].reason == kAgentReasonStopping);
+    const int discovered = world.discover_calls, made = world.cameras_made;
+    for (int press = 0; press < 3; ++press) CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    CHECK(world.discover_calls == discovered && world.cameras_made == made);
+    world.encoder_held = false;
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(!agent.session.LiveStartWaitsForSessionEnd());
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return world.cameras_made == made + 2; }, 10000));
+    CHECK(world.discover_calls == discovered + 1 && world.cameras_made == made + 2);
+    CHECK(DrawnAt(agent, State(agent).placement.serial));
+    CHECK(!world.encoder_hold_expired);
+}
+
+// What the check found does not depend on the StartLive that was refused meanwhile: the same check is held in a flow with refused presses and in a
+// flow without them (the control), and the position of the next session (P, its serial, its source, the amounts that were entered) is the same.
+struct NextSession {
+    std::uint64_t serial{};
+    LivePlacementSource source{};
+    std::optional<m2::HandCounts> entered;
+    m2::RegisteredMapping mapping;
+};
+std::optional<NextSession> HeldCheckThenAStart(const fs::path& folder, bool press_while_held) {
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return BothCamerasStopped(agent); }));
+    if (press_while_held) {
+        CHECK(WaitUntilOnlyTheWaitRefuses(agent));
+        for (int press = 0; press < 3; ++press) CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    }
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(DrawnAt(agent, serial + 1));
+    const auto runtime = agent.session.PositionRuntime();
+    if (!runtime) return std::nullopt;
+    const auto view = runtime->Status().placement;
+    return NextSession{view.serial, view.source, view.hand_entered, view.mapping};
+}
+void RefusedStartLeavesTheCheckResultAlone(const fs::path& folder) {
+    ClearLog();
+    const auto refused = HeldCheckThenAStart(folder, true);
+    const auto control = HeldCheckThenAStart(folder, false);
+    CHECK(refused.has_value() && control.has_value());
+    if (!refused || !control) return;
+    CHECK(refused->serial == control->serial && refused->source == control->source && refused->source == LivePlacementSource::manual);
+    CHECK(refused->entered.has_value() && control->entered.has_value());
+    if (refused->entered && control->entered)
+        CHECK(refused->entered->seam_dx == control->entered->seam_dx && refused->entered->seam_dy == control->entered->seam_dy &&
+            refused->entered->rotation == control->entered->rotation);
+    CHECK(SameMappingBits(refused->mapping, control->mapping));
+}
+
+// A pair capture takes Live View down while a check is held, and the Live View that follows is not refused by the wait: the close waits for the check
+// outside the lock (PollStillClose says "waiting"), then closes, and once the hand lane and the lanes have ended a StartLive is taken.
+void CaptureCloseThenStartLive(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto serial = HoldACheckWithTwoWaiting(agent);
+    CHECK(agent.session.BeginStillClose());
+    for (int poll = 0; poll < 5; ++poll) {
+        agent.dispatcher.Tick();
+        CHECK(agent.session.PollStillClose() == Session::StillCloseProgress::waiting);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(world.check_held && !world.check_hold_expired);
+    world.check_held = false;
+    auto progress = Session::StillCloseProgress::waiting;
+    CHECK(PumpUntil(agent, [&] { progress = agent.session.PollStillClose(); return progress != Session::StillCloseProgress::waiting; }, 30000));
+    CHECK(progress == Session::StillCloseProgress::closed);
+    agent.session.EndStillClose();
+    // The restart of the capture's Live View is judged by the same decision: nothing waits for it any more.
+    CHECK(!agent.session.LiveStartWaitsForSessionEnd());
+    const int discovered = world.discover_calls;
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(world.discover_calls == discovered + 1 || PumpUntil(agent, [&] { return world.discover_calls == discovered + 1; }, 10000));
+    CHECK(DrawnAt(agent, serial + 1));
+    CHECK(!LogHas(kStartRefusedLine));
+}
+
+// "Closed" and "may start" are two facts (#457): while the check of a hand step is held after StopLive, stage 1 has closed its session (no run, no starter,
+// no close under way), so the camera sessions are closed, yet StartLive's row refuses because of the wait. The work that opens a camera, writes into the
+// settings folder or releases a hold reads the first (LiveSessionsClosed); the path that sends StartLive and the rows that recommend it read the second.
+void SessionsAreClosedWhileTheWaitHolds(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    (void)HeldCheckAndLiveStopped(agent);
+    CHECK(WaitUntilOnlyTheWaitRefuses(agent));
+    // The check is held: closed is true, the wait is true, StartLive's row refuses with the sentence of a session that ends, and no worker is under way.
+    CHECK(world.check_held && !world.check_hold_expired);
+    CHECK(agent.session.LiveSessionsClosed());
+    CHECK(agent.session.LiveStartWaitsForSessionEnd());
+    CHECK(agent.session.LiveWorkersIdle() && !agent.session.LiveBlocked());
+    const auto state = State(agent);
+    CHECK(state.presses.size() == 3 && !state.presses[0].allowed && state.presses[0].reason == kAgentReasonStopping);
+    CHECK(BothCamerasStopped(agent));
+    // The release: the wait ends by itself; closed stays true on every round, and the row follows once the wait is over.
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] {
+        CHECK(agent.session.LiveSessionsClosed() && agent.session.LiveWorkersIdle());
+        return !agent.session.LiveStartWaitsForSessionEnd();
+    }, 30000));
+    CHECK(agent.session.LiveSessionsClosed() && agent.session.LiveWorkersIdle());
+    CHECK(State(agent).presses[0].allowed);
+}
+
+// LiveSessionsClosed is stage 1's own judgment: while nothing waits it equals the row of StartLive, whatever stage 1 is doing (never started, starting,
+// running, stopping, closed).
+void LiveSessionsClosedIsStageOnesJudgment(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    const auto agrees = [&](const char* when) {
+        // Equal only when stage 2 has no wait of its own; with a wait the row also refuses (see SessionsAreClosedWhileTheWaitHolds).
+        if (agent.session.LiveStartWaitsForSessionEnd()) return;
+        const bool closed = agent.session.LiveSessionsClosed();
+        const bool row = State(agent).presses[0].allowed;
+        Expect(closed == row, std::string("LiveSessionsClosed equals the row of StartLive when nothing waits: ") + when);
+    };
+    agrees("never started");
+    CHECK(agent.session.LiveSessionsClosed());
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        agrees("starting");
+        CHECK(!agent.session.LiveSessionsClosed());
+        return CompositeFrame(agent).has_value();
+    }));
+    agrees("running");
+    CHECK(!agent.session.LiveSessionsClosed());
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        agrees("stopping");
+        return agent.session.LiveSessionsClosed();
+    }));
+    agrees("closed");
+    CHECK(PumpUntil(agent, [&] { return !agent.session.LiveStartWaitsForSessionEnd(); }));
+    CHECK(agent.session.LiveSessionsClosed() && State(agent).presses[0].allowed);
+}
+
+// What the camera sessions' safety rests on (v3 reads "closed" as every camera Stopped and LiveSessionsClosed): whenever both hold, no starter, worker or
+// close of stage 1 is under way (LiveWorkersIdle). Followed through a start, a stop with a check held, and the release of the check.
+void ClosedMeansNoCameraWorkIsUnderWay(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    const auto round = [&] {
+        const bool closed = BothCamerasStopped(agent) && agent.session.LiveSessionsClosed();
+        if (closed) CHECK(agent.session.LiveWorkersIdle() && !agent.session.LiveBlocked());
+        return closed;
+    };
+    CHECK(round());   // nothing was started yet: closed, and idle
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] {
+        CHECK(!round());
+        const auto picture = CompositeFrame(agent);
+        return picture && picture->placement_serial == State(agent).placement.serial;
+    }));
+    (void)HoldACheckWithTwoWaiting(agent);
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    // Stopping while the check is held: never closed before the workers are idle; once closed, closed stays while the check is held.
+    CHECK(PumpUntil(agent, [&] { return round(); }));
+    CHECK(world.check_held && agent.session.LiveStartWaitsForSessionEnd());
+    for (int again = 0; again < 5; ++again) {
+        agent.dispatcher.Tick();
+        CHECK(round());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    world.check_held = false;
+    CHECK(PumpUntil(agent, [&] {
+        CHECK(round());
+        return !agent.session.LiveStartWaitsForSessionEnd();
+    }, 30000));
+    // A new start leaves the closed state at once and the workers are under way again.
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(!round());
+}
+
+// StartLive comes while the check of the session before still runs and two presses wait (#457: the start used to wait for the check inside the host
+// lock, and was taken afterwards): it is refused at once and the check is not waited for. The two presses are dropped when the session ends, with the
+// development preview's sentence of a stop (not the one of a session start: no session begins while the check runs), and the position that the check
+// accepted goes with P into the session that a person starts afterwards. The drop of a session start (Drain) is kept by
+// HandLaneDropsWhatWaitsWhenASessionBegins, on the lane alone.
+void StartLiveRefusedWhilePressesWait(const fs::path& folder) {
     ClearLog();
     Agent agent(Boundaries(folder));
     CHECK(StartAndDraw(agent).has_value());
     const auto serial = HoldACheckWithTwoWaiting(agent);
     CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
-    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
+    CHECK(PumpUntil(agent, [&] { return BothCamerasStopped(agent); }));
     CHECK(agent.session.HandBusy());
-    std::thread release([] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        world.check_held = false;
-    });
+    CHECK(WaitUntilOnlyTheWaitRefuses(agent));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressNotAllowed");
+    // The press did not wait for the check, and nothing of the two presses that wait was dropped by it.
+    CHECK(world.check_held && !world.check_hold_expired);
+    CHECK(!LogHas("reason=session-begin") && !LogHas("agent_hand_lost_by_stop") && agent.session.HandBusy());
+    world.check_held = false;
+    const auto lost = LiveHandQueueLostText(2, true);
+    CHECK(PumpUntil(agent, [&] { return HandNotice(State(agent)) == lost; }, 30000));
+    CHECK(LogHas("C ui_live_hand_presses_dropped reason=live-stopped presses=2 "));
+    CHECK(LogHas("C agent_hand_lost_by_stop presses=2 "));
+    CHECK(!LogHas("reason=session-begin"));
+    CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }));
     CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
-    release.join();
-    CHECK(HandNotice(State(agent)) == LiveHandQueueLostText(2));
-    CHECK(LogHas("C ui_live_hand_presses_dropped reason=session-begin presses=2 "));
-    CHECK(!LogHas("agent_hand_lost_by_stop"));
+    CHECK(HandNotice(State(agent)) == "<none>");
+    CHECK(!LogHas("reason=session-begin"));
     CHECK(DrawnAt(agent, serial + 1));
     CHECK(State(agent).placement.source == WpdAgentV2PlacementSource::Manual);
+}
+
+// The lane alone, as a session start meets it: a check runs, two presses wait, and the session begins (AgentHandSessionEnds). The start waits for the
+// check, takes its result, drops the two presses with the sentence of a session start, and the line says so. No Agent session reaches this any more
+// (a StartLive is refused while a check runs, #457), so the lane is driven as in LaneWaitsForItsCheck.
+void HandLaneDropsWhatWaitsWhenASessionBegins(const fs::path& folder) {
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    CHECK(source.loaded_v3.has_value());
+    if (!source.loaded_v3) return;
+    const auto& loaded = *source.loaded_v3;
+    std::atomic<bool> hold{true};
+    std::atomic<int> entered{0};
+    LiveRegistrationRuntime::Config config;
+    config.base_pose = loaded.condition.base_pose;
+    config.live_enabled = false;
+    config.condition_sha256 = loaded.file_sha256;
+    config.hand_check = [&](const m2::RegisteredMapping& base, const m2::HandCounts&) {
+        ++entered;
+        while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        LiveHandCheck check;
+        check.status = LiveHandCheck::Status::accepted;
+        check.mapping = base;
+        check.mapping.pose.tx_mm += 0.05;
+        return check;
+    };
+    auto runtime = std::make_shared<LiveRegistrationRuntime>(std::move(config), loaded.profile.parameters);
+    const auto choice = ChoosePreviewC(source, m2::MountOrientation::normal, kFrameWidth, kFrameHeight);
+    CHECK(choice.mode == PreviewCMode::fixed_composite);
+    runtime->PublishBase(choice.plan);
+    std::vector<std::string> lines;
+    std::mutex lines_mutex;
+    LiveHandHost host;
+    host.runtime = [runtime] { return runtime; };
+    host.drawn_plan = [runtime] { return runtime->BasePlan(); };
+    host.stopping = [] { return false; };
+    host.closing = [] { return false; };
+    host.log = [&](const std::string& line) {
+        std::lock_guard lock(lines_mutex);
+        lines.push_back(line);
+    };
+    host.redact = [](std::string_view) { return std::string("redacted"); };
+    auto lane = std::make_unique<LiveHandLane>(std::move(host));
+    const auto serial = runtime->Status().placement.serial;
+    CHECK(AgentHandPress(*lane, LiveHandButton::right, false, serial) == LiveHandPressResult::started);
+    const auto limit = Clock::now() + std::chrono::seconds(10);
+    while (entered == 0 && Clock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(entered == 1);
+    for (int press = 0; press < 2; ++press) CHECK(AgentHandPress(*lane, LiveHandButton::up, false, serial) == LiveHandPressResult::queued);
+    CHECK(lane->Busy() && lane->queued_presses == 2);
+    std::atomic<bool> ended{false};
+    unsigned dropped = 0;
+    std::thread session_ends([&] {
+        dropped = AgentHandSessionEnds(*lane);
+        ended = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(!ended);   // the start waits for the check that runs
+    hold = false;
+    session_ends.join();
+    CHECK(ended && dropped == 2);
+    CHECK(lane->notice == LiveHandQueueLostText(2));
+    CHECK(!lane->Busy() && lane->queued_presses == 0);
+    {
+        std::lock_guard lock(lines_mutex);
+        bool line = false;
+        for (const auto& text : lines) line = line || text == "C ui_live_hand_presses_dropped reason=session-begin presses=2 quality_accepted=0";
+        CHECK(line);
+    }
+    // The position that the check accepted is in the machine that the next session carries over.
+    CHECK(runtime->Status().placement.hand_wanted.has_value() || runtime->Status().placement.source == LivePlacementSource::manual);
 }
 
 // "自動に戻す" from the pipe (#437). The stage 3 product's boundary hands the press to ReturnToAutomatic of this session, so these are the cases of the
@@ -1904,8 +2303,24 @@ int main(int argc, char* argv[]) {
         UnreadableAfterRead(normal);
         step("presses dropped by the stop");
         PressesDroppedByTheStop(normal);
-        step("presses dropped when a session begins");
-        PressesDroppedWhenASessionBegins(normal);
+        step("StartLive refused while presses wait");
+        StartLiveRefusedWhilePressesWait(normal);
+        step("hand lane drops what waits when a session begins");
+        HandLaneDropsWhatWaitsWhenASessionBegins(normal);
+        step("StartLive refused while a check is held");
+        StartLiveRefusedWhileACheckIsHeld(normal);
+        step("StartLive refused while the lanes end");
+        StartLiveRefusedWhileTheLanesEnd(normal);
+        step("a refused start leaves the check result alone");
+        RefusedStartLeavesTheCheckResultAlone(normal);
+        step("capture close then StartLive");
+        CaptureCloseThenStartLive(normal);
+        step("the sessions are closed while the wait holds");
+        SessionsAreClosedWhileTheWaitHolds(normal);
+        step("LiveSessionsClosed is stage one's judgment");
+        LiveSessionsClosedIsStageOnesJudgment(normal);
+        step("closed means no camera work is under way");
+        ClosedMeansNoCameraWorkIsUnderWay(normal);
         step("back to automatic from the pipe");
         ReturnToAutomaticFromThePipe(normal);
         step("back to automatic while a hand check runs");
@@ -1968,6 +2383,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "unexpected exception: " << e.what() << '\n';
     }
     Expect(!world.check_hold_expired, "no held check waited for its limit");
+    Expect(!world.encoder_hold_expired, "no held encoder waited for its limit");
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

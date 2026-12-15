@@ -577,6 +577,14 @@ inline std::string Bool(bool value){return value?"true":"false";}
 // default of EvidenceCounts). The default is not shown as a number.
 inline bool OuterIterationsCarried(const rc::Verification& v){return v.evidence.outer_iterations!=cr::EvidenceCounts{}.outer_iterations;}
 inline std::string OuterIterationsJson(const rc::Verification& v){return OuterIterationsCarried(v)?std::to_string(v.evidence.outer_iterations):std::string("null");}
+// The block counts that the classification of an estimate reads, for the log: the anchors, the unique blocks, the blocks that agree with the fit,
+// the anchors among those, and the anchors that pointed to another place than the vote's winner. The rival count shows a dash when the estimate
+// did not carry it (the default of EvidenceCounts, as for the outer iterations above).
+inline std::string EvidenceCountsLogText(const cr::EvidenceCounts& e){
+    return "anchor_blocks="+std::to_string(e.anchor_blocks)+" unique_blocks="+std::to_string(e.unique_blocks)+
+        " consistent_blocks="+std::to_string(e.consistent_blocks)+" consistent_anchor_blocks="+std::to_string(e.consistent_anchor_blocks)+
+        " rival_anchor_support="+(e.rival_anchor_support!=cr::EvidenceCounts{}.rival_anchor_support?std::to_string(e.rival_anchor_support):std::string("-"));
+}
 // The change of the pose's displacement in each outer iteration, the numbers with `separator` between them.
 inline std::string ChangeHistoryText(const rc::Verification& v,const char* separator){
     std::string text;
@@ -777,6 +785,12 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
 [[nodiscard]] inline std::string_view UnverifiedPolicyCode(UnverifiedPolicy policy){
     return policy==UnverifiedPolicy::confirm_with_warning?"confirm-with-warning":"refuse-to-confirm";
 }
+[[nodiscard]] inline std::string_view SuspectContentPolicyCode(SuspectContentPolicy policy){
+    return policy==SuspectContentPolicy::allow_with_warning?"allow-with-warning":"reject";
+}
+[[nodiscard]] inline std::string_view LineNotMetPolicyCode(LineNotMetPolicy policy){
+    return policy==LineNotMetPolicy::allow_with_warning?"allow-with-warning":"reject";
+}
 
 // ---- The job ----
 // Never writes into the settings folder, and makes no file itself: what it keeps goes to `sink`. `request.staging_folder` names the record's
@@ -833,7 +847,9 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         out.seconds=seconds();
         out.screen_lines=RecalibrationScreenLines(out.verdict,out.findings,out.facts);
         log_line("recalibration_verdict verdict="+std::string(RecalibrationVerdictCode(out.verdict))+" unverified="+(out.unverified()?"1":"0")+
-            " policy="+report.policy+" candidate="+(out.candidate?"1":"0")+" total_s="+Num(out.seconds)+" camera_operations=0 settings_written=0");
+            " policy="+report.policy+" candidate="+(out.candidate?"1":"0")+" total_s="+Num(out.seconds)+" camera_operations=0 settings_written=0"+
+            " suspect_content_policy="+std::string(SuspectContentPolicyCode(request.suspect_content_policy))+
+            " line_not_met_policy="+std::string(LineNotMetPolicyCode(request.line_not_met_policy)));
         // The raster that the candidate has, when it is not the one in force: width, height and the top and bottom edges, before and after.
         if(const auto& d=out.facts.display;d.has_new && (d.width_new_px!=d.width_previous_px || d.height_new_px!=d.height_previous_px ||
             d.top_new_mm!=d.top_previous_mm || d.bottom_new_mm!=d.bottom_previous_mm))
@@ -846,7 +862,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 " outer_iterations="+(OuterIterationsCarried(verification)?std::to_string(verification.evidence.outer_iterations):std::string("-"))+
                 " converged="+(verification.converged?"1":"0")+" last_change_px="+Num(verification.last_change_px)+" change_history_px="+ChangeHistoryText(verification,";")+
                 " second_start="+std::string(cr::SecondStartCode(verification.second_start))+" second_start_difference_px="+Num(verification.second_start_difference_px)+
-                " fit_window_grown="+(verification.fit_window.grown?"1":"0"));
+                " fit_window_grown="+(verification.fit_window.grown?"1":"0")+" "+EvidenceCountsLogText(verification.evidence));
         for(const auto& f:out.findings)
             log_line("recalibration_finding class="+std::string(FindingClassCode(f.klass))+" code="+f.code+(f.reason.empty()?std::string{}:" reason="+f.reason));
         if(staging_made){
@@ -879,14 +895,17 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         const auto selection=m2e::SelectFixedComposite(request.settings_folder/m2e::kFixedCompositeConditionName,request.hash);
         const auto* active=selection.loaded?std::get_if<m2e::LoadedFixedCompositeConditionV3>(&*selection.loaded):nullptr;
         std::optional<m2e::LoadedFixedCompositeConditionV3> beyond_range;
-        if(!selection.loaded && selection.reason==m2e::FixedCompositeSkip::pose_outside_envelope){
+        const bool beyond_range_tried=!selection.loaded && selection.reason==m2e::FixedCompositeSkip::pose_outside_envelope;
+        if(beyond_range_tried){
             try{beyond_range=m2e::LoadActiveFixedCompositeRevisionV3(request.settings_folder/std::string(m2e::kFixedCompositeRevisionFolderName),request.hash);}
             catch(const std::exception&){log_line("recalibration_condition_unreadable_beyond_range=1");}
             if(beyond_range){active=&*beyond_range;log_line("recalibration_condition_outside_envelope=1");}
         }
         if(!active){
             find(FindingClass::no_candidate,"no-v3-condition");
-            log_line("recalibration_condition_unusable reason="+(selection.loaded?std::string("not-v3"):std::string(m2e::FixedCompositeSkipCode(selection.reason))));
+            // A condition beyond the range that could not be read again keeps its own code, apart from the plain "outside the range".
+            log_line("recalibration_condition_unusable reason="+(selection.loaded?std::string("not-v3"):
+                beyond_range_tried?std::string("unreadable-beyond-range"):std::string(m2e::FixedCompositeSkipCode(selection.reason))));
             return finish();
         }
         const auto& limits=active->condition.registration.limits;
@@ -1065,7 +1084,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             if(originals_usable){
                 review_folder=sink.SampleReviewFolder();
                 const auto selected=rc::SelectionOfCandidate(*out.candidate);
-                // The registered composite does not use the live view's grid; the values are the ones a pair capture records.
+                // The registered composite does not use these values: they are fixed numbers, the same as the window's smoke passes. (A pair capture
+                // records the live view's values.)
                 m2e::PreviewReviewGeometry geometry{460,307,229,3,11,out.candidate->condition.orientation};
                 m2e::StillReviewRequest review{a,b,review_folder,shas[0],shas[1],out.pair_id,geometry,Clock::now()+request.sample_window};
                 composed=ComposePairWithSelection(selected,std::move(review),std::nullopt);
@@ -1097,6 +1117,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             for(auto& line:DescribeRegistrationReview(*composed.review).log)log_line(std::move(line));
         }
         for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy,request.line_not_met_policy))out.findings.push_back(std::move(f));
+        if(sample.composed)log_line("recalibration_sample_evidence "+EvidenceCountsLogText(sample.estimate_evidence));
 
         // 6. The seam at native size, for the screen (a failure here loses the crops, not the result).
         if(stop_asked())return finish();   // before the crops (the sample is in the staging folder, nothing of it is offered)

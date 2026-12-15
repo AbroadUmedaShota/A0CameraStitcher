@@ -172,6 +172,10 @@ struct World {
     // slow, so that a picture is being made when the ending begins) and the checks of a hand step.
     std::atomic<bool> cameras_gone{false};
     std::atomic<int> encoder_delay_ms{0}, encoder_after_gone{0}, checks_after_gone{0};
+    // The encoder can be held inside its call (the loop of C is then in the middle of a picture and cannot end), for 60 seconds at most (then
+    // `encoder_hold_expired` is set and the call goes on). `encoder_blocked` counts the calls that were held.
+    std::atomic<bool> encoder_held{false}, encoder_hold_expired{false};
+    std::atomic<int> encoder_blocked{0};
     // The identifiers of the two bodies the backend finds (a test may put recognisable ones).
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
 };
@@ -282,6 +286,18 @@ std::string PixelsSha(const LiveFramePixels& p) {
 std::vector<std::uint8_t> FakeEncoder(const LiveFramePixels& p) {
     ++encoder_calls;
     if (world.cameras_gone) ++world.encoder_after_gone;
+    bool counted = false;
+    for (const auto limit = Clock::now() + std::chrono::seconds(60); world.encoder_held;) {
+        if (!counted) {
+            ++world.encoder_blocked;
+            counted = true;
+        }
+        if (Clock::now() >= limit) {
+            world.encoder_hold_expired = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     if (const int delay = world.encoder_delay_ms.load(); delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     if (world.cameras_gone) ++world.encoder_after_gone;
     std::vector<std::uint8_t> out{0xFF, 0xD8};

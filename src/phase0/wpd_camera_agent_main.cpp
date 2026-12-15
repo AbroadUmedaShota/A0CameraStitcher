@@ -293,6 +293,10 @@ static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives
 
 using ProductLiveSession = WpdCameraAgentV2Session<ProductLiveCamera, ProductAgentBackend>;
 using ProductSession = WpdCameraAgentV3Session<ProductLiveSession>;
+// The stage 3 session reads these two of the stage 2 session only when it has them (#457). The product's has both: without them stage 3
+// would judge "closed" by the row of the start of Live View, which now also waits for the session before.
+static_assert(requires(ProductLiveSession& s) { s.LiveSessionsClosed(); s.LiveStartWaitsForSessionEnd(); },
+    "the product's stage 2 session tells stage 3 that its sessions are closed and that a start of Live View would wait");
 
 // What the stage 2 session is given by the product: the settings folder of the condition, the Agent's own JPEG encoder (COM of the lane's
 // thread is started once, at its first picture), the entrance of the estimate of the live C (the development preview's, with its draft design:

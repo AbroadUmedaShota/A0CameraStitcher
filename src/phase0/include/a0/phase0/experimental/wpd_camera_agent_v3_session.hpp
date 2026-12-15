@@ -788,7 +788,7 @@ public:
                 else state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
             state.presses.push_back({WpdAgentV3Press::CapturePair, !capture, std::string(capture_reason)});
             add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live, state.placement));
-            add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(*live, holds));
+            add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(SessionsClosed(*live), holds));
             add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
         }
 
@@ -1384,7 +1384,7 @@ public:
         }
         if (request.press == Press::ReleaseCameraHold) {
             if (capture_close_unconfirmed_) return Code::LiveRunning;
-            if (const auto refusal = ReleaseAvailability(*live, holds)) return refusal;
+            if (const auto refusal = ReleaseAvailability(SessionsClosed(*live), holds)) return refusal;
             const auto seen = std::find_if(visible_holds_.begin(), visible_holds_.end(), [&](const CameraHold& hold) {
                 return static_cast<std::uint32_t>(hold.hold_serial) == request.seen_hold_serial;
             });
@@ -1550,17 +1550,27 @@ private:
         });
     }
 
-    static bool SessionsClosed(const WpdAgentV2StatePayload& state) {
-        // V2 allows a new start only once it can prove no run, start, or uncertain close remains.
-        return !state.cameras.empty() && std::ranges::all_of(state.cameras, [](const auto& camera) {
-            return camera.state == WpdAgentCameraState::Stopped;
-        }) && std::ranges::any_of(state.presses, [](const auto& press) {
-            return press.press == WpdAgentV2Press::StartLive && press.allowed;
-        });
+    // The camera sessions are closed: every camera is Stopped and stage 1 can prove no run, start, or uncertain close remains. That is not "StartLive
+    // may be pressed" (#457): while the check of a hand step or the lanes of C of the session before still end, stage 2 refuses StartLive, yet
+    // those hold no camera session, so the cameras stay closed. The work that opens a camera, writes into the settings folder or releases a hold
+    // looks at this fact; the path that sends StartLive and the rows that recommend it look at StartLive's row. A stage 2 that cannot say
+    // (LiveSessionsClosed) is judged by StartLive's row, as before. Called only inside the host lock (a tick or a press); the two reads then
+    // cannot disagree except toward "not closed" (a start under way shows its cameras as Starting or Stopping).
+    bool SessionsClosed(const WpdAgentV2StatePayload& state) {
+        if (state.cameras.empty() || !std::ranges::all_of(state.cameras, [](const auto& camera) {
+                return camera.state == WpdAgentCameraState::Stopped;
+            })) return false;
+        if constexpr (requires(Stage2Session& stage) { stage.LiveSessionsClosed(); }) {
+            return stage2_.LiveSessionsClosed();
+        } else {
+            return std::ranges::any_of(state.presses, [](const auto& press) {
+                return press.press == WpdAgentV2Press::StartLive && press.allowed;
+            });
+        }
     }
 
-    static std::optional<Code> ReleaseAvailability(const WpdAgentV2StatePayload& state, const CameraHolds& holds) {
-        if (!SessionsClosed(state)) return Code::LiveRunning;
+    static std::optional<Code> ReleaseAvailability(bool sessions_closed, const CameraHolds& holds) {
+        if (!sessions_closed) return Code::LiveRunning;
         if (!holds.holds_readable) return Code::HoldRecordUnreadable;
         if (holds.holds.empty()) return Code::HoldNotFound;
         return std::nullopt;
@@ -2520,6 +2530,11 @@ private:
         try {
             // A close that was not confirmed refuses StartLive for good, and the Agent that said it sends nothing more keeps its word.
             if (LiveRestartBlocked() || Stage1LiveBlocked() || sends_ended_) return false;
+            // Stage 2 still ends the session before (#457): its StartLive would be refused, so the host is not told of a restart and nothing is
+            // sent. A stage 2 that does not say has no such wait.
+            if constexpr (requires(Stage2Session& stage) { stage.LiveStartWaitsForSessionEnd(); }) {
+                if (stage2_.LiveStartWaitsForSessionEnd()) return false;
+            }
             const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
             if (!current.holds_readable || !current.holds.empty()) return false;
             boundaries_.before_capture_restart();

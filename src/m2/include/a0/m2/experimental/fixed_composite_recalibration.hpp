@@ -125,7 +125,8 @@ struct Inputs {
     // its measurer (1..256; the result does not depend on it).
     content_registration::RegistrationDesign design{};
     unsigned thread_count{1};
-    // Asked often by the estimator and between the stages; true ends the work (Refusal::stopped).
+    // Asked often by the estimator and between the stages; true ends the work (Refusal::stopped). It is not asked inside the wide search or
+    // inside the creation check: a stop is seen when they end, so it is late by at most the length of that stage.
     content_registration::RegistrationControl control;
     // The time of the new revision (the caller's clock).
     std::chrono::system_clock::time_point now{};
@@ -281,10 +282,10 @@ struct Display {
     // found a pose, so that a refusal after it can still show where the wide search saw B.
     bool has_start_motion{};
     OutputFrameDisplay start_motion;
-    // The narrowest overlap of A and B over the rows of the new raster (mm), and where.
     // True when the active revision's hand adjustment is beyond the envelope (pose_outside_envelope): the raster and the motion above are
     // measured from the profile's own placement (pose 0), not from that base pose.
     bool previous_outside_envelope{};
+    // The narrowest overlap of A and B over the rows of the new raster (mm), and where.
     bool has_overlap{};
     double narrowest_overlap_mm{};
     std::uint32_t narrowest_overlap_row{};
@@ -324,8 +325,9 @@ struct Verification {
     bool performed{};
     content_registration::RegistrationState state{content_registration::RegistrationState::undetermined};
     std::vector<std::string> reasons;
-    // The counted points of the last fit and the inliers among them (the estimate's diagnostics). What
-    // content_registration::AssessEvidenceShortage needs, with the reasons, to tell "too few marks" from "does not fit". 0 when no fit ran.
+    // The counted points of the last fit and the inliers among them (the estimate's diagnostics). Only the report's writer reads these two
+    // fields; the classification (content_registration::AssessEvidenceShortage, with the reasons, to tell "too few marks" from "does not
+    // fit") reads the same two counts in `evidence` below. 0 when no fit ran.
     std::uint32_t inliers{},points{};
     // The same two counts and the other counts AssessEvidenceShortage reads, copied from the estimate's diagnostics. When no estimate
     // ran they keep the defaults of EvidenceCounts, which mean "not carried" and are read as a doubt.
@@ -379,7 +381,9 @@ struct Proposal {
 // R1 to R4 and the verification. Reads no file and writes none; the images are not modified. Throws std::invalid_argument for a
 // programming error (missing images or hash, an invalid pair identity, a profile that the active revision does not name) and
 // passes std::bad_alloc on; every other failure is a refusal in the proposal (`ready` false). `stop` of the control ends the work
-// early with Refusal::stopped.
+// early with Refusal::stopped. It is asked between the stages and inside the estimator, not inside the wide search or the creation check
+// (a stop is seen when they end, so it is late by at most the length of that stage); the path of the mat and the path from one pair both
+// take it so.
 [[nodiscard]] Proposal ProposeRecalibration(const Inputs& inputs);
 
 // R3 and R4 for a pose that is already known (the pieces after the estimate; no images, no estimator): the new profile from
