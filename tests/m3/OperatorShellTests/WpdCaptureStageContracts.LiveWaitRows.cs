@@ -294,7 +294,8 @@ internal static partial class WpdCaptureStageContracts
     // come (#456, the owner's answer of 2026-12-15). The list follows the view the moment it changes, and the sentences are not changed.
     private static async Task LiveWaitRowsStayInTheCaptureRowsOfTheViewOfEachCameraAsync()
     {
-        var client = new FakeClient();
+        // The view of each camera reads the picture of each camera at a state read, so the fake gives one.
+        var client = new FakeClient { FrameFor = AfFrames() };
         client.AcceptHello();
         var root = Directory.CreateTempSubdirectory("a0-wpd-live-wait-rows-");
         var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
