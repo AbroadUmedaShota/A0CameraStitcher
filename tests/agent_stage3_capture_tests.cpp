@@ -2367,7 +2367,7 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
             }
             return pair;
         }();
-        for (const auto* pair : {&exposed, &uncertain, &complete, &passed}) {
+        for (const VerifiedStillPair* pair : std::initializer_list<const VerifiedStillPair*>{&exposed, &uncertain, &complete, &passed}) {
             auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
             const auto before = result.rows.size();
             capture_detail::AddCheckRefusalRows(result, *pair, capture_stage_text::ResultReason::StoppedBeforeCapture);

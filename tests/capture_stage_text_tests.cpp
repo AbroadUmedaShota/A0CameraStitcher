@@ -815,6 +815,11 @@ void CheckPreflightRefusalText() {
             std::array<const VerifiedStillPreflight*, 2> refused{};
             refused[body] = &item.status;
             const auto rows = pre::AgentRefusalRows(refused);
+            if (!pre::HasRowOfItsOwn(item.status)) {
+                // The refusal with no kind has a sentence for the development window and no row of its own in the camera agent's result.
+                Require(rows.empty(), "a refusal without a row of its own gives no row");
+                continue;
+            }
             Require(rows.size() == 1, "one refused body gives one row");
             Require(row_ok(rows.front()), "a row of a refused body is refused by the pipe's rules");
             Require(rows.front().kind == (body == 0 ? "refusalLeft" : "refusalRight"), "the row kind names the place of the body");
