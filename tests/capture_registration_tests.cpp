@@ -857,6 +857,8 @@ void BandStageAnchors(){
         CHECK(gf.placement!=rg::PlacementBasis::estimate || (gf.placement_by_estimate &&
             gf.placement_by_estimate->unique_blocks==pf.capture.registration.diagnostics.unique_blocks &&
             gf.placement_by_estimate->consistent_blocks==pf.capture.registration.diagnostics.consistent_blocks));
+        // As a capture does before it writes its record: the photo correction's step fills the members that v11 and later carry.
+        ex::ApplyPhotoCorrection(few,pf);
         const auto text_v13=ReportTextV13(ex::RecordOfCapture(Identity(),few,pf,kHash));
         CHECK(Reads(text_v13) && text_v13.find("\"bandMeasureHalfWidthPx\":"+std::to_string(expected_band))!=std::string::npos);
     }
@@ -3900,7 +3902,9 @@ A0_TEST_OWN_FRAME void ReportV12(){
 // layout.bandMeasureHalfWidthPx, registration.diagnostics.counts.anchorBlocks and gate.placement.byEstimate. Nothing reads them for a decision; the
 // older versions have no such members.
 A0_TEST_OWN_FRAME ex::SavedFixedCompositeRegistration RecordV13(){
-    auto r=Record(ex::GeometryLevel::g2);
+    // A record a capture writes from v11 on (the surface rule of v10 and the three members of v11, as row 1 of the photo correction has them),
+    // with the three numbers of v13.
+    auto r=RecordOfRow(1,LambdaOf(Record(ex::GeometryLevel::g2),60));
     r.registration.band_measure_half_width_px=128;
     r.registration.registration.diagnostics.anchor_blocks=5;
     r.registration.gate.placement_by_estimate=rg::PlacementByEstimate{r.registration.registration.diagnostics.unique_blocks,r.registration.registration.diagnostics.consistent_blocks};
@@ -3956,7 +3960,9 @@ A0_TEST_OWN_FRAME void ReportV13(){
     not_run.registration.gate.state=rg::GateState::not_run;
     CHECK(!WriterRefusal(not_run,ex::RegistrationReportFormat::v13).empty());
     // A record that has none of the three (a gate given no estimate, no band measured): null, 0 and null, and it reads back as it was.
-    auto none=Record(ex::GeometryLevel::g4);
+    auto none=r;
+    none.registration.band_measure_half_width_px.reset();none.registration.registration.diagnostics.anchor_blocks=0;none.registration.gate.placement_by_estimate.reset();
+    ex::DeriveSavedFixedCompositeRegistration(none,kHash);
     CHECK(WriterRefusal(none,ex::RegistrationReportFormat::v13).empty());
     const auto none_text=ReportTextV13(none);
     CHECK(none_text.find("\"bandMeasureHalfWidthPx\":null")!=std::string::npos && none_text.find("\"anchorBlocks\":0")!=std::string::npos &&
@@ -3980,9 +3986,10 @@ A0_TEST_OWN_FRAME void ReportV13(){
     for(const char* older:{"v8","v9","v10","v11","v12"})
         CHECK(!Reads(REPLACED(text,"a0.uncalibrated-still-review.v13",std::string("a0.uncalibrated-still-review.")+older)));
     CHECK(!Reads(REPLACED(v12_text,"a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v13")));
-    // Every older version still writes and reads its own record (a v11 record, with the warnings that v11 has).
+    // Every older version still writes and reads its own record: v11 this one (with the warnings that v11 has), and v10 one without the members of v11.
     CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v11).empty() && Reads(ReportTextV11(r)));
-    CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v10).empty() && Reads(ReportTextV10(r)));
+    const auto v10=AsV10(Record(ex::GeometryLevel::g2),LambdaOf(Record(ex::GeometryLevel::g2),60));
+    CHECK(WriterRefusal(v10,ex::RegistrationReportFormat::v10).empty() && Reads(ReportTextV10(v10)));
 }
 
 // ---- The reason that says "the patterns disagreed" (#456, Q21) ----
