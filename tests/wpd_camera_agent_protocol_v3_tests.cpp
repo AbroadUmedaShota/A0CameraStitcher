@@ -298,7 +298,6 @@ std::optional<Code> RefusalOf(const SessionFacts& facts, const WpdAgentV3Request
     case Press::Recalibration:
     case Press::CaptureOne:
     case Press::MoveAfAreaJoined:
-    case Press::FocusAfterJoinedMove:
     case Press::AdjustResult:
     case Press::DismissResult:
         break;
@@ -3112,8 +3111,8 @@ void CheckAfAreaSamples(const JsonValue& index, const fs::path& fixtures, const 
 
 
 // ---------------------------------------------------------------------------
-// The AF frame move from the joined picture (optional, #442): the presses MoveAfAreaJoined and FocusAfterJoinedMove and the answer to
-// `afAreaJoined`
+// The AF frame move from the joined picture (optional, #442): the press MoveAfAreaJoined and the answer to `afAreaJoined`. The press
+// FocusAfterJoinedMove (the second click of a double click) was withdrawn in #444 and removed in #456: its name is an unknown press.
 // ---------------------------------------------------------------------------
 
 // The fields of a MoveAfAreaJoined press after its id, as text so that a test can break one. No camera is named.
@@ -3123,38 +3122,35 @@ std::string JoinedFields(std::string_view seen_frame = "21", std::string_view se
            std::string(width) + ",\"frameHeight\":" + std::string(height) + ",\"x\":" + std::string(x) + ",\"y\":" + std::string(y);
 }
 
-constexpr WpdAgentV3OptionalParts kJoinedParts{.af_area_joined = true, .af_area_joined_focus = true};
+constexpr WpdAgentV3OptionalParts kJoinedParts{.af_area_joined = true};
 
 void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
     using Outcome = WpdAgentV3PressLedger::Outcome;
     const std::string id = PressId(81);
     const WpdAgentV3OptionalParts move_only{.af_area_joined = true};
 
-    // The fixed tables are the ones before: both presses are outside the eleven presses and the seventeen codes, and both are refused
-    // with the four codes of the focus presses.
+    // The fixed tables are the ones before: the press is outside the eleven presses and the seventeen codes, and it is refused with the
+    // four codes of the focus presses.
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
         "the joined AF area is outside the fixed tables");
     for (const std::string_view name : {"MoveAfAreaJoined", "FocusAfterJoinedMove"}) {
         Check(std::ranges::find(kWpdAgentV3PressNames, name) == kWpdAgentV3PressNames.end(), "the press table does not hold the press", name);
     }
-    Check(std::ranges::find(kWpdAgentV3Presses, Press::MoveAfAreaJoined) == kWpdAgentV3Presses.end() &&
-        std::ranges::find(kWpdAgentV3Presses, Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.end(), "the press list does not hold them");
-    for (const auto press : {Press::MoveAfAreaJoined, Press::FocusAfterJoinedMove}) {
+    Check(std::ranges::find(kWpdAgentV3Presses, Press::MoveAfAreaJoined) == kWpdAgentV3Presses.end(), "the press list does not hold it");
+    for (const auto press : {Press::MoveAfAreaJoined}) {
         Check(std::ranges::equal(WpdAgentV3PressCodesOf(press), WpdAgentV3PressCodesOf(Press::AutoFocus)) &&
             WpdAgentV3PressCodesOf(press).size() == 4U, "the press is refused with the four codes of the focus presses");
     }
     Check(WpdAgentV3PressName(Press::MoveAfAreaJoined) == "MoveAfAreaJoined" &&
-        WpdAgentV3PressName(Press::FocusAfterJoinedMove) == "FocusAfterJoinedMove" &&
         WpdAgentV3PressFromName("MoveAfAreaJoined") == Press::MoveAfAreaJoined &&
-        WpdAgentV3PressFromName("FocusAfterJoinedMove") == Press::FocusAfterJoinedMove &&
-        !WpdAgentV3PressFromName("moveAfAreaJoined") && !WpdAgentV3PressFromName("focusAfterJoinedMove"), "the press names are exact");
+        !WpdAgentV3PressFromName("FocusAfterJoinedMove") &&
+        !WpdAgentV3PressFromName("moveAfAreaJoined") && !WpdAgentV3PressFromName("focusAfterJoinedMove"), "the press names are exact, and the removed press has no name");
     Check(WpdAgentV3OperationName(Operation::AfAreaJoined) == "afAreaJoined" && WpdAgentV3OperationFromName("afAreaJoined") == Operation::AfAreaJoined &&
         WpdAgentV3SuccessCode(Operation::AfAreaJoined) == "AfAreaJoined" && kWpdAgentV3ResultAfAreaJoined == "AfAreaJoined" &&
         !WpdAgentV3OperationFromName("AfAreaJoined"), "the names of the operation and of its answer");
-    // The enum values of the others stay: the new ones are appended at the end.
+    // The enum values of the others stay: the new one is appended at the end.
     Check(static_cast<std::size_t>(Press::CaptureOne) == kWpdAgentV3Presses.size() + 4U &&
-        static_cast<std::size_t>(Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U &&
-        static_cast<std::size_t>(Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U, "the new presses follow CaptureOne");
+        static_cast<std::size_t>(Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U, "the new press follows CaptureOne");
 
     // The first press: read with its fields, written back to the same bytes and kept in the payload of the answer.
     const auto request = RecalPressRequest("MoveAfAreaJoined", id, JoinedFields());
@@ -3189,24 +3185,15 @@ void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
         }
     }
 
-    // The second press: no field but its name and its id.
+    // The second press of a double click was removed (#456): its name is an unknown press, with the part of the first press and with every
+    // other part, whatever fields it carries. Nothing is read of it and nothing is sent for it.
     const auto focus_request = RecalPressRequest("FocusAfterJoinedMove", id);
-    const auto focus = ParseWpdAgentV3Request(focus_request, aliases, false, false, false, kJoinedParts);
-    Check(focus.ok && focus.request.press == Press::FocusAfterJoinedMove && focus.request.press_id == id &&
-        BuildWpdAgentV3Request(focus.request) == focus_request, "a FocusAfterJoinedMove press is read and round trips to the same bytes");
-    if (focus.ok && parsed.ok) {
-        const auto expectation = Expect(focus.request, aliases);
-        const auto answer = BuildWpdAgentV3PressResponse(focus.request.request_id, WpdAgentV3PressPayloadOf(focus.request));
-        const auto received = ParseWpdAgentV3Response(answer, expectation);
-        Check(received.ok && Rewrite(received.response, expectation, aliases) == answer, "the acceptance of the second press is read and written back");
-        const auto* payload = std::get_if<WpdAgentV3PressPayload>(&received.response.payload);
-        Check(payload != nullptr && payload->press == Press::FocusAfterJoinedMove && payload->press_id == id, "the acceptance repeats the press and its id");
-        Check(!ParseWpdAgentV3Response(BuildWpdAgentV3PressResponse(focus.request.request_id, WpdAgentV3PressPayloadOf(parsed.request)), expectation).ok,
-            "the acceptance of the first press is not the acceptance of the second");
+    for (const WpdAgentV3OptionalParts& offered : {kJoinedParts, move_only, WpdAgentV3OptionalParts{.af_area = true, .calibration = true, .one_camera_capture = true,
+             .af_area_joined = true, .af_area_marks = true, .result_adjust = true, .result_preview = true, .result_dismiss = true, .sends_ended = true,
+             .composite_overlap = true}}) {
+        const auto focus = ParseWpdAgentV3Request(focus_request, aliases, true, true, true, offered);
+        Check(!focus.ok && focus.rejection == Rejection::UnknownPress, "the removed second press is an unknown press");
     }
-    // The first press does not open the second: an Agent may have one and not the other.
-    const auto focus_unknown = ParseWpdAgentV3Request(focus_request, aliases, false, false, false, move_only);
-    Check(!focus_unknown.ok && focus_unknown.rejection == Rejection::UnknownPress, "the part of the first press does not open the second");
 
     // The limits of the numbers are inside.
     Check(ParseWpdAgentV3Request(RecalPressRequest("MoveAfAreaJoined", id, JoinedFields("1", "0", "1", "1", "0", "0")), aliases, false, false,
@@ -3233,9 +3220,10 @@ void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
         ",\"seenFrame\":21,\"seenSerial\":5,\"frameWidth\":960,\"frameHeight\":400,\"x\":1")) == Rejection::UnexpectedField, "a press without y");
     Check(refusal(RecalPressRequest("MoveAfAreaJoined", id,
         ",\"seenFrame\":21,\"frameWidth\":960,\"frameHeight\":400,\"x\":1,\"y\":1")) == Rejection::UnexpectedField, "a press without the serial");
-    Check(refusal(RecalPressRequest("FocusAfterJoinedMove", id, ",\"cameraAlias\":\"CAM-A\"")) == Rejection::UnexpectedField,
-        "the second press with a field");
-    Check(refusal(RecalPressRequest("FocusAfterJoinedMove", id, JoinedFields())) == Rejection::UnexpectedField, "the second press with the fields of the first");
+    Check(refusal(RecalPressRequest("FocusAfterJoinedMove", id, ",\"cameraAlias\":\"CAM-A\"")) == Rejection::UnknownPress,
+        "the removed second press with a field is unknown, not an unexpected field");
+    Check(refusal(RecalPressRequest("FocusAfterJoinedMove", id, JoinedFields())) == Rejection::UnknownPress,
+        "the removed second press with the fields of the first is unknown");
     const std::array<std::array<std::string_view, 6>, 22> numbers{{
         {"0", "5", "960", "400", "1", "1"}, {"-1", "5", "960", "400", "1", "1"}, {"2147483648", "5", "960", "400", "1", "1"},
         {"1.5", "5", "960", "400", "1", "1"}, {"\"21\"", "5", "960", "400", "1", "1"},
@@ -3252,13 +3240,12 @@ void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
     }
     for (const std::string bad : {"short", "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", "6262626262626262626262626262626"}) {
         Check(refusal(RecalPressRequest("MoveAfAreaJoined", bad, JoinedFields())) == Rejection::InvalidPressId, "a press id that is not valid", bad);
-        Check(refusal(RecalPressRequest("FocusAfterJoinedMove", bad)) == Rejection::InvalidPressId, "a press id of the second press that is not valid", bad);
+        Check(refusal(RecalPressRequest("FocusAfterJoinedMove", bad)) == Rejection::UnknownPress, "a removed second press is unknown before its id is read", bad);
     }
     Check(refusal(RecalPressRequest("MoveAfAreaJoined", "short", JoinedFields("21", "5", "960", "400", "960", "1"))) == Rejection::InvalidFieldType,
         "the types are judged before the id");
     // Without the part the press is unknown, whatever its fields; the other parts do not open it.
-    for (const auto& [name, text] : {std::pair<std::string_view, std::string>{"MoveAfAreaJoined", request},
-             std::pair<std::string_view, std::string>{"FocusAfterJoinedMove", focus_request}}) {
+    for (const auto& [name, text] : {std::pair<std::string_view, std::string>{"MoveAfAreaJoined", request}}) {
         const auto unknown = ParseWpdAgentV3Request(text, aliases);
         Check(!unknown.ok && unknown.rejection == Rejection::UnknownPress, "an Agent without the joined AF area does not know the press", name);
         const auto flags_only = ParseWpdAgentV3Request(text, aliases, true, true, true);
@@ -3319,26 +3306,21 @@ void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
     auto short_id = built;
     short_id.press_id = "short";
     Check(CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(short_id)); }), "a press id of the wrong shape is not written");
-    auto second = built;
-    second.press = Press::FocusAfterJoinedMove;
-    Check(!CalThrows([&] { static_cast<void>(BuildWpdAgentV3Request(second)); }) && BuildWpdAgentV3Request(second) == RecalOperationRequest("press",
-        "{\"press\":\"FocusAfterJoinedMove\",\"pressId\":\"" + id + "\"}", "wd-8001"), "the second press is written with its name and its id only");
-
-    // The ledger: both presses go to the table of the focus presses, with their capacity, and an id is single-use.
+    // The ledger: the press goes to the table of the focus presses, with their capacity, and an id is single-use.
     WpdAgentV3PressLedger ledger;
     Check(ledger.Remember(Press::MoveAfAreaJoined, PressId(1)) == Outcome::Fresh && ledger.FocusSize() == 1U && ledger.ControlSize() == 0U &&
         ledger.StepSize() == 0U && ledger.SettingsSize() == 0U, "a MoveAfAreaJoined press id goes to the focus table");
-    Check(ledger.Remember(Press::FocusAfterJoinedMove, PressId(2)) == Outcome::Fresh && ledger.FocusSize() == 2U && ledger.ControlSize() == 0U,
-        "a FocusAfterJoinedMove press id goes to the focus table");
+    Check(ledger.Remember(Press::MoveAfArea, PressId(2)) == Outcome::Fresh && ledger.FocusSize() == 2U && ledger.ControlSize() == 0U,
+        "a MoveAfArea press id goes to the focus table beside it");
     Check(ledger.Remember(Press::FocusNear, PressId(1)) == Outcome::AlreadySeen && ledger.Remember(Press::MoveAfArea, PressId(2)) == Outcome::AlreadySeen &&
-        ledger.Remember(Press::FocusAfterJoinedMove, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
+        ledger.Remember(Press::MoveAfAreaJoined, PressId(1)) == Outcome::AlreadySeen, "an id is single-use across the presses");
     Check(ledger.Remember(Press::StartLive, PressId(3)) == Outcome::Fresh && ledger.Remember(Press::MoveAfAreaJoined, PressId(3)) == Outcome::AlreadySeen,
         "an id of the control table is not reused");
     for (std::uint32_t i = 0; ledger.FocusSize() < kWpdAgentV3FocusLedgerCapacity; ++i) {
-        if (ledger.Remember(Press::FocusAfterJoinedMove, PressId(1000U + i)) != Outcome::Fresh) break;
+        if (ledger.Remember(Press::MoveAfAreaJoined, PressId(1000U + i)) != Outcome::Fresh) break;
     }
     Check(ledger.FocusSize() == kWpdAgentV3FocusLedgerCapacity && ledger.Remember(Press::MoveAfAreaJoined, PressId(0x400000U)) == Outcome::TableFull &&
-        ledger.Remember(Press::AutoFocus, PressId(0x400001U)) == Outcome::TableFull, "a full focus table refuses both presses and the focus presses");
+        ledger.Remember(Press::AutoFocus, PressId(0x400001U)) == Outcome::TableFull, "a full focus table refuses the press and the focus presses");
     Check(ledger.Remember(Press::StartLive, PressId(0x400002U)) == Outcome::Fresh, "a full focus table leaves the control table alone");
 
     // The judgement: no camera is looked up; a refusal is one of the four codes, and another code is a failure that is never sent.
@@ -3346,10 +3328,10 @@ void CheckAfAreaJoinedPress(const std::vector<std::string>& aliases) {
     auto judged = built;
     const auto taken = WpdAgentV3JudgePress(judged, fresh, aliases, [] { return std::optional<Code>(); });
     Check(!taken.rejection.has_value() && taken.IdRemembered(), "an accepted MoveAfAreaJoined press is remembered");
-    for (const auto press : {Press::MoveAfAreaJoined, Press::FocusAfterJoinedMove}) {
+    for (const auto press : {Press::MoveAfAreaJoined}) {
         judged.press = press;
         for (const auto code : WpdAgentV3PressCodesOf(press)) {
-            judged.press_id = PressId(100U + static_cast<std::uint32_t>(code) + (press == Press::FocusAfterJoinedMove ? 50U : 0U));
+            judged.press_id = PressId(100U + static_cast<std::uint32_t>(code));
             const auto refused = WpdAgentV3JudgePress(judged, fresh, aliases, [&] { return std::optional<Code>(code); });
             Check(refused.rejection == Rejection::PressNotAllowed && refused.code == code, "a code of the press is sent", WpdAgentV3PressCodeName(code));
             const auto bytes = BuildWpdAgentV3PressAnswer(judged, refused);
@@ -3567,8 +3549,8 @@ void CheckAfAreaJoinedAnswer(const std::vector<std::string>& aliases) {
         Check(!ParseWpdAgentV3Response(BuildWpdAgentV3Rejection(code, id), expectation).ok, "a refusal of another operation is refused",
             WpdAgentV3RejectionCode(code));
     }
-    // The refusals of the two presses: the codes of a press with no camera, so UnknownCameraAlias is not among them.
-    for (const auto press : {Press::MoveAfAreaJoined, Press::FocusAfterJoinedMove}) {
+    // The refusals of the press: the codes of a press with no camera, so UnknownCameraAlias is not among them.
+    for (const auto press : {Press::MoveAfAreaJoined}) {
         const auto press_expectation = Expectation::ForPressRefusal("wd-8311", press);
         for (const auto code : {Rejection::RequestTooLarge, Rejection::MalformedEnvelope, Rejection::UnexpectedField,
                  Rejection::InvalidFieldType, Rejection::WpdDualProtocolRequired, Rejection::InvalidRequestId,
@@ -3590,8 +3572,8 @@ void CheckAfAreaJoinedSamples(const JsonValue& index, const fs::path& fixtures, 
     const auto& section = index.object.at("afAreaJoined").object;
     Check(section.at("operation").string == WpdAgentV3OperationName(Operation::AfAreaJoined) &&
         section.at("resultCode").string == WpdAgentV3SuccessCode(Operation::AfAreaJoined) &&
-        section.at("press").string == WpdAgentV3PressName(Press::MoveAfAreaJoined) &&
-        section.at("focusPress").string == WpdAgentV3PressName(Press::FocusAfterJoinedMove), "afAreaJoined index names");
+        section.at("press").string == WpdAgentV3PressName(Press::MoveAfAreaJoined) && !section.contains("focusPress"),
+        "afAreaJoined index names");
     std::vector<std::string_view> own_codes;
     for (const auto code : WpdAgentV3PressCodesOf(Press::MoveAfAreaJoined)) own_codes.push_back(WpdAgentV3PressCodeName(code));
     Check(std::ranges::equal(Strings(section.at("pressNotAllowedCodes")), own_codes), "afAreaJoined index codes");
@@ -3611,7 +3593,7 @@ void CheckAfAreaJoinedSamples(const JsonValue& index, const fs::path& fixtures, 
         Check(item.object.at("id").string.rfind("af-area", 0) != 0U, "the afAreaJoined samples are not among the cases", item.object.at("id").string);
     }
     for (const auto press : Strings(index.object.at("presses"))) {
-        Check(press != section.at("press").string && press != section.at("focusPress").string, "the press table of hello does not hold the joined presses", press);
+        Check(press != section.at("press").string && press != "FocusAfterJoinedMove", "the press table of hello does not hold the joined presses", press);
     }
     const auto hello = ReadFile(fixtures / "hello.response.json");
     Check(hello.find("AfAreaJoined") == std::string::npos && hello.find("afAreaJoined") == std::string::npos &&
@@ -3643,8 +3625,8 @@ void CheckAfAreaJoinedSamples(const JsonValue& index, const fs::path& fixtures, 
             Check(ids.insert(id).second, "afAreaJoined sample id is unique", id);
             const auto& kind = fields.at("kind").string;
             const bool offered = fields.at("offered").boolean;
-            const bool focus_offered = fields.contains("focusOffered") ? fields.at("focusOffered").boolean : offered;
-            const WpdAgentV3OptionalParts parts{.af_area_joined = offered, .af_area_joined_focus = focus_offered};
+            Check(!fields.contains("focusOffered"), id, "the sample has no field of the removed second press");
+            const WpdAgentV3OptionalParts parts{.af_area_joined = offered};
             const bool is_press = fields.at("operation").string == "press";
             const auto request = ReadFile(fixtures / fields.at("request").string);
             const auto answer = ReadFile(fixtures / fields.at("response").string);
@@ -3699,7 +3681,7 @@ void CheckAfAreaJoinedSamples(const JsonValue& index, const fs::path& fixtures, 
             }
 
             // A press: the ledger and the session judge it, and the answer is the Agent's bytes.
-            Check(parsed.request.press == Press::MoveAfAreaJoined || parsed.request.press == Press::FocusAfterJoinedMove, id, "the press is a joined press");
+            Check(parsed.request.press == Press::MoveAfAreaJoined, id, "the press is a joined press");
             Check(received.ok, id, received.violation);
             if (!received.ok) continue;
             Check(Rewrite(received.response, expectation, aliases) == compact_answer, id, "response byte round trip");
@@ -3752,7 +3734,7 @@ void CheckAfAreaJoinedSamples(const JsonValue& index, const fs::path& fixtures, 
             Check(false, id, error.what());
         }
     }
-    Check(states == 4U && read_refusals == 2U && press_accepts == 3U && press_refusals == 20U, "afAreaJoined sample counts",
+    Check(states == 4U && read_refusals == 2U && press_accepts == 2U && press_refusals == 13U, "afAreaJoined sample counts",
         std::to_string(states) + "/" + std::to_string(read_refusals) + "/" + std::to_string(press_accepts) + "/" +
         std::to_string(press_refusals));
     Check(codes.size() == own_codes.size(), "every code of the presses has a refusal");
@@ -3804,8 +3786,7 @@ void CheckAfAreaMarksOperation(const std::vector<std::string>& aliases) {
         "an Agent without the marks does not know the operation");
     Check(!ParseWpdAgentV3Request(request, aliases, true, true, true).ok, "the three flags do not open the operation");
     for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
-             WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true},
-             WpdAgentV3OptionalParts{.af_area_joined = true, .af_area_joined_focus = true}}) {
+             WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true}}) {
         const auto wrong = ParseWpdAgentV3Request(request, aliases, true, true, true, other);
         Check(!wrong.ok && wrong.rejection == Rejection::UnsupportedOperation, "another part does not open the operation");
     }
@@ -5146,8 +5127,8 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
         "the new operation follows afAreaMarks and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
         std::ranges::find(kWpdAgentV3Presses, Press::AdjustResult) == kWpdAgentV3Presses.end(), "the adjustment is outside the fixed tables");
-    Check(static_cast<std::size_t>(Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U &&
-        static_cast<std::size_t>(Press::AdjustResult) == static_cast<std::size_t>(Press::FocusAfterJoinedMove) + 1U, "the new press follows the others");
+    Check(static_cast<std::size_t>(Press::AdjustResult) == kWpdAgentV3Presses.size() + 6U &&
+        static_cast<std::size_t>(Press::AdjustResult) == static_cast<std::size_t>(Press::MoveAfAreaJoined) + 1U, "the new press follows the others");
     for (const auto operation : {Operation::Hello, Operation::AfArea, Operation::AfAreaJoined, Operation::AfAreaMarks, Operation::Calibration}) {
         Check(WpdAgentV3SuccessCode(operation) != WpdAgentV3SuccessCode(Operation::ResultAdjust), "the answer has a name of its own");
     }
@@ -5274,7 +5255,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
         const auto flags_only = ParseWpdAgentV3Request(text, aliases, true, true, true);
         Check(!flags_only.ok && flags_only.rejection == Rejection::UnknownPress, "the three flags do not open the press");
         for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
-                 WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true, .af_area_joined_focus = true},
+                 WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true},
                  WpdAgentV3OptionalParts{.af_area_marks = true}}) {
             const auto wrong = ParseWpdAgentV3Request(text, aliases, false, false, false, other);
             Check(!wrong.ok && wrong.rejection == Rejection::UnknownPress, "another part does not open the press");
@@ -5392,7 +5373,7 @@ WpdAgentV3ResultAdjust AdjustAnswer() {
     answer.status = WpdAgentV3ResultAdjustStatus::Idle;
     answer.adjust_serial = 3U;
     answer.entered = "手直し: 左右 右へ 4 px・上下 0 px・回り 0°";
-    answer.rows = {result_adjust_text::HeadingText()};
+    answer.rows = {result_adjust_text::HeadingText(), result_adjust_text::OnlyThisSheetText()};
     answer.allowed = WpdAgentV3ResultAdjustAllowed{true, true, true};
     return answer;
 }
@@ -5424,11 +5405,13 @@ void CheckResultAdjustAnswer(const fs::path& fixtures, const std::vector<std::st
         return root.object.at("payload").object.at("rows").array.at(index).string;
     };
     Check(row_of("result-adjust-idle.response.json", 0) == result_adjust_text::HeadingText(), "the heading of the sample is the sentence of the function");
-    Check(row_of("result-adjust-checking.response.json", 1) == result_adjust_text::CheckingText(), "the checking row of the sample is the sentence of the function");
+    Check(row_of("result-adjust-idle.response.json", 1) == result_adjust_text::OnlyThisSheetText(), "the scope row of the sample is the sentence of the function");
+    Check(row_of("result-adjust-checking.response.json", 1) == result_adjust_text::OnlyThisSheetText(), "the scope row stands right after the heading while a step is checked");
+    Check(row_of("result-adjust-checking.response.json", 2) == result_adjust_text::CheckingText(), "the checking row of the sample is the sentence of the function");
     Check(row_of("result-adjust-not-offered.response.json", 0) == result_adjust_text::NotOfferedText(), "the row of a result that is not offered");
     Check(row_of("result-adjust-condition-changed.response.json", 0) == result_adjust_text::ConditionChangedText(), "the row of a changed condition");
-    Check(row_of("result-adjust-remaking.response.json", 1) == result_adjust_text::RemakingText(3U), "the row of a remake that runs");
-    Check(row_of("result-adjust-failed.response.json", 1) == result_adjust_text::RemakeFailedText(result_adjust_text::RemakeFailure::composite_unavailable),
+    Check(row_of("result-adjust-remaking.response.json", 2) == result_adjust_text::RemakingText(3U), "the row of a remake that runs");
+    Check(row_of("result-adjust-failed.response.json", 2) == result_adjust_text::RemakeFailedText(result_adjust_text::RemakeFailure::composite_unavailable),
         "the row of a remake that failed");
 
     // The rules that the answer decides alone: the writer refuses what the check refuses.
@@ -5864,7 +5847,7 @@ void CheckResultDismissPress(const fs::path& fixtures, const std::vector<std::st
         const auto flags_only = ParseWpdAgentV3Request(text, aliases, true, true, true);
         Check(!flags_only.ok && flags_only.rejection == Rejection::UnknownPress, "the three flags do not open the press");
         for (const WpdAgentV3OptionalParts& other : {WpdAgentV3OptionalParts{.af_area = true}, WpdAgentV3OptionalParts{.calibration = true},
-                 WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true, .af_area_joined_focus = true},
+                 WpdAgentV3OptionalParts{.one_camera_capture = true}, WpdAgentV3OptionalParts{.af_area_joined = true},
                  WpdAgentV3OptionalParts{.af_area_marks = true}, WpdAgentV3OptionalParts{.result_adjust = true},
                  WpdAgentV3OptionalParts{.result_preview = true}}) {
             const auto wrong = ParseWpdAgentV3Request(text, aliases, false, false, false, other);
@@ -6317,6 +6300,7 @@ void CheckResultAdjustSentences() {
         displayed(actual, what);
     };
     sentence(result_adjust_text::HeadingText(), "つなぎ目が合っていない時だけ、位置を手で直して作り直せます", "heading");
+    sentence(result_adjust_text::OnlyThisSheetText(), "この手直しは、この 1 枚だけに使います。次の撮影には使いません", "scope of the adjustment");
     sentence(result_adjust_text::EnteredText(a0::m2::experimental::HandCounts{}), "手直し: なし", "nothing entered");
     sentence(result_adjust_text::CheckingText(), "押したことを受け付けました。位置を確かめています…", "checking");
     sentence(result_adjust_text::RemakingReasonText(), "保存した 2 枚の写真から作り直しています（カメラは使いません）", "remaking reason");

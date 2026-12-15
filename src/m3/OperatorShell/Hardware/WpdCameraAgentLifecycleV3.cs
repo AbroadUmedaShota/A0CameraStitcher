@@ -350,11 +350,6 @@ internal sealed class WpdAgentTalkV3(
                 ? SendAsync(WpdV3Press.MoveAfAreaJoined, () => joined.MoveJoinedAfAreaAsync(press, cancellationToken))
                 : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
 
-        public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default) =>
-            inner is IWpdAfAreaJoinedClient joined
-                ? SendAsync(WpdV3Press.FocusAfterJoinedMove, () => joined.FocusAfterJoinedMoveAsync(cancellationToken))
-                : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
-
         public Task<WpdV3Reply<WpdV3AfAreaMarks>> ReadAfAreaMarksAsync(CancellationToken cancellationToken = default) =>
             inner is IWpdAfAreaMarksClient marks
                 ? marks.ReadAfAreaMarksAsync(cancellationToken)

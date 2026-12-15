@@ -66,7 +66,6 @@ public:
             parts.calibration = !stopping && CalibrationEnabled();
             parts.one_camera_capture = !stopping && OneCameraCaptureEnabled();
             parts.af_area_joined = !stopping && AfAreaJoinedEnabled();
-            parts.af_area_joined_focus = parts.af_area_joined && AfAreaJoinedFocusEnabled();
             parts.af_area_marks = !stopping && AfAreaMarksEnabled();
             parts.result_adjust = !stopping && ResultAdjustEnabled();
             parts.result_preview = !stopping && ResultPreviewEnabled();
@@ -233,29 +232,16 @@ private:
     }
 
     // The move of the AF frames of both cameras from the joined picture (optional, #442): offered only by a session that has it and says
-    // so. Otherwise the operation afAreaJoined is refused with UnsupportedOperation and the presses MoveAfAreaJoined and
-    // FocusAfterJoinedMove with UnknownPress, as by an Agent built without it. The answer is made by the session's entrance (the bytes of
-    // the whole answer), as the one of afArea is. The second press is offered only together with the first: a session that has the move
-    // and not the focus after it says so with SupportsAfAreaJoinedFocus.
+    // so. Otherwise the operation afAreaJoined is refused with UnsupportedOperation and the press MoveAfAreaJoined with UnknownPress, as by
+    // an Agent built without it. The answer is made by the session's entrance (the bytes of the whole answer), as the one of afArea is.
     static constexpr bool kSessionSupportsAfAreaJoined = requires(Session& session) {
         { session.SupportsAfAreaJoined() } -> std::same_as<bool>;
         { session.AfAreaJoinedResponse(std::string_view{}) } -> std::same_as<std::string>;
     };
 
-    static constexpr bool kSessionSupportsAfAreaJoinedFocus = requires(Session& session) {
-        { session.SupportsAfAreaJoinedFocus() } -> std::same_as<bool>;
-    };
-
     bool AfAreaJoinedEnabled() {
         if constexpr (kSessionSupportsAfAreaJoined) {
             return session_.SupportsAfAreaJoined();
-        }
-        return false;
-    }
-
-    bool AfAreaJoinedFocusEnabled() {
-        if constexpr (kSessionSupportsAfAreaJoined && kSessionSupportsAfAreaJoinedFocus) {
-            return session_.SupportsAfAreaJoinedFocus();
         }
         return false;
     }

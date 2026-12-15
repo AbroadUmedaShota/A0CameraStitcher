@@ -1,17 +1,16 @@
-// The move of both AF frames from one point of the merged picture, and the AF that a double click adds (#442), without a camera.
+// The move of both AF frames from one point of the merged picture (#442), without a camera. The AF that a double click once added
+// (the second press) was withdrawn in #444 and removed in #456: a move is never followed by an AF press.
 //  - the reservation of one press (ReserveProductLiveAfAreaJoinedCore): the same place that a click on each camera's own picture makes, one
 //    reservation for each camera, the nearest shown place of the row for a camera that does not show the pixel, no move for a row it does not
 //    show, a press that names a picture that is not the one shown, one camera that cannot take it, and both;
-//  - the second press (FollowAfAreaWithFocus of the turn, FollowProductLiveAfAreaJoinedCore): one AF for each camera whose frame was placed and
-//    for no other; none after a refusal, a move that sent nothing, a result that is not known (which stops the other camera's AF as well),
-//    after two seconds or on a third press; the flag is down after every end of a move;
+//  - the turn after a move: it goes idle after every end of the move, and no AF press is reserved or sent after it (a second press of a
+//    double click is taken by the screen and sends nothing);
 //  - the answer to `afAreaJoined`: the green outlines written back into the merged picture, the focus mark of the body for each (and nothing
 //    for a header that is not usable), the red outline, the reasons;
 //  - the answer to `afAreaMarks` (#442): the focus mark of each camera's newest header with the number of its frame, and nothing for a camera
 //    that has no usable header or is not in a running session.
 // The cameras are fakes with a real focus turn each; nothing is sent (the AF count is the number of times the focus turn reaches the send).
 #include "a0/phase0/experimental/wpd_product_live_af_area.hpp"
-#include "a0/phase0/experimental/wpd_product_live_af_area_follow.hpp"
 #include "a0/phase0/experimental/wpd_product_live_af_area_joined_session.hpp"
 #include <array>
 #include <chrono>
@@ -136,28 +135,21 @@ ProductLiveAfAreaJoinedClick ClickAt(std::uint32_t x,std::uint32_t y,std::uint64
     return ProductLiveAfAreaJoinedClick{7,serial,kOutW,kOutH,x,y};
 }
 
-// ---- The turn: the second press ----------------------------------------------------------------------------------------------------
-void ChainAfterPlacedMove(){
+// ---- The turn: no AF follows a move ------------------------------------------------------------------------------------------------
+void NoAfAfterPlacedMove(){
     Cam cam("c");
     const Time t=Clock::now();
     check(cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,t),"the move is reserved");
-    check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(100))==ProductLiveAfAreaFollow::Chained,"the second press of a reserved move is chained");
-    check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(120))==ProductLiveAfAreaFollow::Refused,"a second second press is refused");
-    check(!cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,Clock::now()),"a move is not reserved over a chained move");
+    check(!cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,t+Ms(100)),"a second press of a double click is not reserved over a reserved move");
     check(!cam.turn.Reserve(LiveFocusAction::AutoFocus,false,false,Clock::now()),"nor a focus press");
     check(RunAf(cam)==0 && cam.drives==0,"the AF is not run before the move is placed");
     check(RunMove(cam,ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed,"the move is placed");
-    const auto view=cam.turn.View(Clock::now());
-    check(view.running && !view.af_area && view.action==LiveFocusAction::AutoFocus,"the turn goes on to one AF press, with no gap");
-    check(!cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,Clock::now()),"nothing is reserved between the move and the AF");
-    check(!cam.turn.Reserve(LiveFocusAction::Near,false,false,Clock::now()),"nor a press of another kind");
-    check(RunAf(cam)==1 && cam.drives==1,"the AF press reaches the send once");
-    check(!cam.turn.View(Clock::now()).running,"the turn is free after the AF");
-    check(RunAf(cam)==0 && cam.drives==1,"and the AF does not run again");
-    // The flag is down: the next move is not followed.
+    check(!cam.turn.View(Clock::now()).running,"the turn goes idle: no AF press is reserved after the move");
+    check(RunAf(cam)==0 && cam.drives==0,"and no AF reaches the send");
+    // The turn takes the next move as it takes the first.
     check(cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,Clock::now()),"a new move is reserved");
     check(RunMove(cam,ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed && !cam.turn.View(Clock::now()).running,"it goes idle when placed");
-    check(RunAf(cam)==0 && cam.drives==1,"with no AF");
+    check(RunAf(cam)==0 && cam.drives==0,"with no AF");
 }
 
 void NoAfAfterOtherEnds(){
@@ -166,58 +158,21 @@ void NoAfAfterOtherEnds(){
         Cam cam("c");
         const Time t=Clock::now();
         check(cam.turn.ReserveAfArea(ProductLiveAfAreaSpot{600,400,1280,800},false,false,t),"reserved");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(50))==ProductLiveAfAreaFollow::Chained,"chained");
         check(RunMove(cam,end)==end,"the move ends as told");
         check(RunAf(cam)==0 && cam.drives==0,"no AF after a move that was not placed");
         check(cam.turn.View(Clock::now()).running==false,"nothing is left reserved");
         check(cam.turn.Retired()==(end==ProductLiveAfAreaEnd::Uncertain),"only an unknown result retires the turn");
         check(cam.turn.AfAreaRefused()==(end==ProductLiveAfAreaEnd::Refused),"and the refusal of the body is kept");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(60))==ProductLiveAfAreaFollow::Refused,"a second press after that end is refused");
     }
 }
 
-void FollowRules(){
+void NoAfInOtherTurns(){
     const ProductLiveAfAreaSpot spot{600,400,1280,800};
-    {   // two seconds after the first press, a capture, a settings write, another press
-        Cam cam("c");
-        const Time t=Clock::now();
-        check(cam.turn.ReserveAfArea(spot,false,false,t),"reserved");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+std::chrono::seconds(3))==ProductLiveAfAreaFollow::Refused,"after two seconds");
-        check(cam.turn.FollowAfAreaWithFocus(t,true,false,t+Ms(10))==ProductLiveAfAreaFollow::Refused,"while a capture runs");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,true,t+Ms(10))==ProductLiveAfAreaFollow::Refused,"while a settings write is not confirmed");
-        check(cam.turn.FollowAfAreaWithFocus(t-Ms(1),false,false,t+Ms(10))==ProductLiveAfAreaFollow::Refused,"for a press that is not this move's");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t-Ms(1))==ProductLiveAfAreaFollow::Refused,"before the first press");
-        check(RunMove(cam,ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed && !cam.turn.View(Clock::now()).running,"no AF came of them");
-        check(RunAf(cam)==0,"and none runs");
-    }
-    {   // a move that has been placed already: the AF is reserved now, once
-        Cam cam("c");
-        const Time t=Clock::now();
-        check(cam.turn.ReserveAfArea(spot,false,false,t),"reserved");
-        check(RunMove(cam,ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed,"placed");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(100))==ProductLiveAfAreaFollow::Reserved,"the AF is reserved after a placed move");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(110))==ProductLiveAfAreaFollow::Refused,"and not twice");
-        check(RunAf(cam)==1 && cam.drives==1,"one AF");
-    }
-    {   // a move that sent nothing is not followed
-        Cam cam("c");
-        const Time t=Clock::now();
-        check(cam.turn.ReserveAfArea(spot,false,false,t),"reserved");
-        check(RunMove(cam,ProductLiveAfAreaEnd::NotSent)==ProductLiveAfAreaEnd::NotSent,"not sent");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(100))==ProductLiveAfAreaFollow::Refused,"no AF after a move that sent nothing");
-    }
-    {   // a focus press is not a move: it is never followed
-        Cam cam("c");
-        const Time t=Clock::now();
-        check(cam.turn.Reserve(LiveFocusAction::AutoFocus,false,false,t),"a focus press is reserved");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(10))==ProductLiveAfAreaFollow::Refused,"it is not followed");
-    }
-    {   // a move that waits for the end of a frame, and the frame fails: the flag goes down with the move
+    {   // a move that waits for the end of a frame, and the frame fails: the move is dropped
         Cam cam("c");
         check(cam.turn.BeginFrame(),"a frame is being transferred");
         const Time t=Clock::now();
         check(cam.turn.ReserveAfArea(spot,false,false,t),"the move waits for the frame");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(10))==ProductLiveAfAreaFollow::Chained,"chained");
         cam.turn.EndFrame(std::nullopt);
         check(!cam.turn.View(Clock::now()).running,"the move was dropped");
         check(cam.turn.ReserveAfArea(spot,false,false,Clock::now()),"a new move is reserved");
@@ -228,11 +183,9 @@ void FollowRules(){
         Cam cam("c");
         const Time t=Clock::now();
         check(cam.turn.ReserveAfArea(spot,false,false,t),"reserved");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(10))==ProductLiveAfAreaFollow::Chained,"chained");
         cam.turn.Retire();
         check(!RunMove(cam,ProductLiveAfAreaEnd::Placed).has_value(),"a retired turn runs nothing");
         check(RunAf(cam)==0 && cam.drives==0,"and sends nothing");
-        check(cam.turn.FollowAfAreaWithFocus(t,false,false,t+Ms(20))==ProductLiveAfAreaFollow::Refused,"and takes no second press");
     }
 }
 
@@ -374,35 +327,25 @@ void ReserveRefusals(){
     }
 }
 
-// ---- The second press for both cameras ----------------------------------------------------------------------------------------------
-void FollowBothCameras(){
+// ---- No AF after the move of both cameras --------------------------------------------------------------------------------------------
+void NoAfAfterTheMoveOfBothCameras(){
     const auto shown=MakeShown();
-    {   // placed on both: one AF for each, and not a third time
+    {   // placed on both: no AF for either, whatever comes after the press
         auto cams=MakeCams();
         ProductLiveAfAreaJoinedRecord record;
-        ProductLiveAfAreaJoinedFollowState follow;
         const Time now=Clock::now();
         check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(150,30),true,now,record)==ProductLiveAfAreaPress::Reserved,"reserved");
-        const auto before=SayProductLiveAfAreaJoinedFollow(record,now+Ms(10),follow);
-        check(before.allowed && before.line.empty(),"the second press can be taken");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,true,now+Ms(100),follow)==ProductLiveAfAreaPress::Reserved,"the second press is taken");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,true,now+Ms(150),follow)==ProductLiveAfAreaPress::Refused,"the third is refused");
-        const auto after=SayProductLiveAfAreaJoinedFollow(record,now+Ms(200),follow);
-        check(!after.allowed && !after.reason.empty() && after.line==LiveAfJoinedFollowText(),"and the answer says what was done");
         for(int i=0;i<2;++i){
             check(RunMove(*cams[i],ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed,"placed");
-            check(cams[i]->turn.View(Clock::now()).running,"the camera is held until the AF ends");
-            check(RunAf(*cams[i])==1 && cams[i]->drives==1,"one AF for each camera");
-            check(RunAf(*cams[i])==0 && cams[i]->drives==1,"and no more");
+            check(!cams[i]->turn.View(Clock::now()).running,"the camera is free when the move ends");
+            check(RunAf(*cams[i])==0 && cams[i]->drives==0,"no AF for either camera");
         }
     }
     {   // one result is not known: the other camera sends no AF either
         auto cams=MakeCams();
         ProductLiveAfAreaJoinedRecord record;
-        ProductLiveAfAreaJoinedFollowState follow;
         const Time now=Clock::now();
         check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(150,30),true,now,record)==ProductLiveAfAreaPress::Reserved,"reserved");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,true,now+Ms(100),follow)==ProductLiveAfAreaPress::Reserved,"taken");
         const auto stop_both=[&]{cams[0]->stopped=true;cams[1]->stopped=true;};
         check(RunMove(*cams[0],ProductLiveAfAreaEnd::Uncertain,nullptr,stop_both)==ProductLiveAfAreaEnd::Uncertain,"the first is not known");
         check(RunMove(*cams[1],ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed,"the second was placed");
@@ -410,36 +353,23 @@ void FollowBothCameras(){
         (void)RunAf(*cams[1]);
         check(cams[0]->drives==0 && cams[1]->drives==0,"no AF reaches the send on either camera");
     }
-    {   // one refused by the body: only the other is followed
+    {   // one refused by the body: no AF for the other either
         auto cams=MakeCams();
         ProductLiveAfAreaJoinedRecord record;
-        ProductLiveAfAreaJoinedFollowState follow;
         const Time now=Clock::now();
         check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(150,30),true,now,record)==ProductLiveAfAreaPress::Reserved,"reserved");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,true,now+Ms(100),follow)==ProductLiveAfAreaPress::Reserved,"taken");
         check(RunMove(*cams[0],ProductLiveAfAreaEnd::Refused)==ProductLiveAfAreaEnd::Refused,"the first is refused");
         check(RunMove(*cams[1],ProductLiveAfAreaEnd::Placed)==ProductLiveAfAreaEnd::Placed,"the second is placed");
         (void)RunAf(*cams[0]);
         (void)RunAf(*cams[1]);
-        check(cams[0]->drives==0 && cams[1]->drives==1,"one AF, for the camera whose frame was placed");
+        check(cams[0]->drives==0 && cams[1]->drives==0,"no AF for either camera");
     }
-    {   // late, and with nothing reserved
+    {   // nothing reserved: a press on a picture that moved
         auto cams=MakeCams();
-        ProductLiveAfAreaJoinedRecord record;
-        ProductLiveAfAreaJoinedFollowState follow;
-        const Time now=Clock::now();
-        check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(150,30),true,now,record)==ProductLiveAfAreaPress::Reserved,"reserved");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,true,now+std::chrono::seconds(3),follow)==ProductLiveAfAreaPress::NotSent,"after two seconds");
-        check(SayProductLiveAfAreaJoinedFollow(record,now+std::chrono::seconds(3),follow).line==LiveAfJoinedFollowLateText(),"the sentence says when to press");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),record,false,now+Ms(100),follow)==ProductLiveAfAreaPress::Refused,"no lease");
-        ProductLiveAfAreaJoinedRecord none;
-        ProductLiveAfAreaJoinedFollowState other;
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),none,true,now+Ms(100),other)==ProductLiveAfAreaPress::NotSent,"with no press before");
         ProductLiveAfAreaJoinedRecord moved;
-        ProductLiveAfAreaJoinedFollowState third;
+        const Time now=Clock::now();
         check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(150,30,1),true,now,moved)==ProductLiveAfAreaPress::NotSent,"a picture that moved");
-        check(FollowProductLiveAfAreaJoinedCore(VisitorOf(cams),moved,true,now+Ms(100),third)==ProductLiveAfAreaPress::NotSent,"is not followed");
-        check(!SayProductLiveAfAreaJoinedFollow(moved,now+Ms(100),third).allowed,"and the second press is not offered");
+        check(RunAf(*cams[0])==0 && RunAf(*cams[1])==0 && cams[0]->drives==0 && cams[1]->drives==0,"nothing is sent");
     }
 }
 
@@ -544,9 +474,7 @@ void AnswerOfTheJoinedMove(){
         RowOf("first",WpdAgentV3AfRect{point.x-20,point.y-10,41,21},true,{}),
         RowOf("second",std::nullopt,false,"waiting")};
     const std::vector<std::optional<bool>> marks{true,std::nullopt};
-    ProductLiveAfAreaJoinedFocusSay say;
-    say.allowed=false;say.reason=LiveAfJoinedFollowLateText();
-    const auto answer=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},record,say,now+Ms(500));
+    const auto answer=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},record,now+Ms(500));
     check(answer.frame_number==7 && answer.placement_serial==42 && answer.frame_width==kOutW && answer.frame_height==kOutH,"the picture of the answer");
     check(answer.cameras.size()==2 && answer.cameras[0].alias=="first" && answer.cameras[1].alias=="second","one row for each camera, in order");
     check(answer.cameras[0].reported.has_value(),"the green outline is written back into the merged picture");
@@ -558,50 +486,49 @@ void AnswerOfTheJoinedMove(){
     check(!answer.cameras[1].reported && !answer.cameras[1].focus_mark.has_value(),"no outline and no mark for a header that is not usable");
     check(answer.cameras[0].reason.empty() && answer.cameras[1].reason=="waiting","the reason of a camera that cannot take it");
     check(answer.click.allowed && answer.click.reason.empty(),"a press can be taken when one camera can");
-    check(!answer.focus.allowed && !answer.focus.reason.empty(),"and the second press says why not");
+    check(!answer.focus.allowed && !answer.focus.reason.empty() && answer.focus.reason==ProductLiveAfAreaSentence(LiveAfJoinedNoFollowText()),"and the second press says why not");
     check(answer.requested.has_value(),"the outline of the press is shown for ten seconds");
     if(answer.requested){
         const auto& r=*answer.requested;
         check(r.x<=50 && 50<r.x+r.width && r.y<=10 && 10<r.y+r.height,"around the pixel that was pressed");
     }
-    const auto late=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},record,say,now+std::chrono::seconds(11));
+    const auto late=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},record,now+std::chrono::seconds(11));
     check(!late.requested.has_value(),"and it goes after that time");
     const std::vector<std::optional<bool>> false_marks{false,false};
-    const auto not_reported=BuildProductLiveAfAreaJoinedAnswer(rows,false_marks,shown,{},record,say,now);
+    const auto not_reported=BuildProductLiveAfAreaJoinedAnswer(rows,false_marks,shown,{},record,now);
     check(not_reported.cameras[0].focus_mark==std::optional<bool>(false),"the mark of the body, false");
     // The reason that holds every camera back.
-    const auto held=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,"held",record,say,now);
+    const auto held=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,"held",record,now);
     check(!held.click.allowed && held.click.reason=="held" && held.cameras[0].reason=="held" && held.cameras[1].reason=="held","a hold");
     // No picture is shown.
-    const auto none=BuildProductLiveAfAreaJoinedAnswer(rows,marks,std::nullopt,{},record,say,now);
+    const auto none=BuildProductLiveAfAreaJoinedAnswer(rows,marks,std::nullopt,{},record,now);
     check(none.frame_width==0 && !none.click.allowed && !none.click.reason.empty() && !none.cameras[0].reported.has_value() && !none.requested.has_value(),"no picture");
     // The picture moved after the press: no red outline, and the sentence.
     auto moved_shown=shown;moved_shown.placement_serial=43;
-    check(!BuildProductLiveAfAreaJoinedAnswer(rows,marks,moved_shown,{},record,say,now).requested.has_value(),"a press on another picture shows no outline");
+    check(!BuildProductLiveAfAreaJoinedAnswer(rows,marks,moved_shown,{},record,now).requested.has_value(),"a press on another picture shows no outline");
     ProductLiveAfAreaJoinedRecord moved;
     check(ReserveProductLiveAfAreaJoinedCore(VisitorOf(cams),shown,ClickAt(50,10,1),true,now,moved)==ProductLiveAfAreaPress::NotSent,"a press on a picture that moved");
-    const auto sentence=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},moved,ProductLiveAfAreaJoinedFocusSay{},now);
+    const auto sentence=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},moved,now);
     check(sentence.line==ProductLiveAfAreaSentence(LiveAfJoinedMovedText()) && !sentence.requested.has_value(),"it says the picture moved");
-    check(!sentence.focus.allowed && !sentence.focus.reason.empty(),"an Agent without the second press says so");
+    check(!sentence.focus.allowed && !sentence.focus.reason.empty(),"the second press is never allowed");
     // The sentences of the answer all pass the rules of the pipe.
     for(const auto& text:{LiveAfJoinedEdgeText(false),LiveAfJoinedEdgeText(true),LiveAfJoinedNotShownText(false),LiveAfJoinedNotShownText(true),
-            LiveAfJoinedMovedText(),LiveAfJoinedFollowText(),LiveAfJoinedFollowNotSentText(),LiveAfJoinedNoFollowText(),LiveAfJoinedFollowLateText(),
-            LiveAfJoinedHintText(false),LiveAfJoinedHintText(true)})
+            LiveAfJoinedMovedText(),LiveAfJoinedNoFollowText(),LiveAfJoinedHintText()})
         check(!ProductLiveAfAreaSentence(text).empty(),"a sentence of the merged picture passes the pipe's rules");
-    check(!ProductLiveAfAreaJoinedMergedHint(false).empty() && !ProductLiveAfAreaJoinedMergedHint(true).empty(),"the hints");
+    check(!ProductLiveAfAreaJoinedMergedHint().empty(),"the hint");
 }
 }
 
 int main(){
     // The AF press builds the request of the focus drive, which makes COM objects (as in the gate tests).
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
-    ChainAfterPlacedMove();
+    NoAfAfterPlacedMove();
     NoAfAfterOtherEnds();
-    FollowRules();
+    NoAfInOtherTurns();
     ReserveBothFramesLikeTheirOwnClicks();
     ReserveEdgeAndNotShown();
     ReserveRefusals();
-    FollowBothCameras();
+    NoAfAfterTheMoveOfBothCameras();
     FocusMarkOfHeader();
     MarksOfTheCameras();
     AnswerOfTheJoinedMove();

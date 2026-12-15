@@ -371,7 +371,6 @@ WpdAgentV3Request PressOf(Press press, std::uint32_t seen_serial = 0) {
     case Press::MoveAfArea: request.camera_alias = "CAM-A"; break;
     // The presses on the merged picture name no camera: they act on both.
     case Press::MoveAfAreaJoined:
-    case Press::FocusAfterJoinedMove: break;
     case Press::CapturePair:
     case Press::ReturnToAutomatic:
     case Press::AutoAdjust: request.seen_serial = seen_serial; break;

@@ -191,28 +191,27 @@
 
 ## 結合画像からの AF 枠の移動（任意。#442）
 
-操作 `afAreaJoined` と押下 `MoveAfAreaJoined`・`FocusAfterJoinedMove` の見本。結合した画像の 1 か所を押すと、2 台の AF 枠が一緒に動く。二度押しの 2 回目は、動かした後に 1 台ずつ AF を 1 回送る。押した画素から各カメラの位置を出すのは Agent で、画面は押した画素と、押した時に見えていた画像の番号・配置の通し番号・大きさだけを送る。`index.json` の `cases` には入れず、別の節 `afAreaJoined` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-joined` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。`focusOffered` が偽の事例は、枠の移動は持つが「移動の後の AF」を持たない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+操作 `afAreaJoined` と押下 `MoveAfAreaJoined` の見本。結合した画像の 1 か所を押すと、2 台の AF 枠が一緒に動く。二度押しの 2 回目以降は何も送らない。動かした後に AF を 1 回送る押下 `FocusAfterJoinedMove`（#442）は、所有者の判断（2026-12-10、#444）で取り下げ、押下・見本・組み込みの選択肢を #456 で外した。その名は、どの Agent にとっても知らない押下（`UnknownPress`）である。答えの `focus`（2 回目を送れるか）の欄は、答えの形を変えないために残してあり、Agent は常に「送れない」と書く（見本の `focus` が「送れる」の物は、読む側が両方を受けることの確認で、Agent が書く値ではない）。押した画素から各カメラの位置を出すのは Agent で、画面は押した画素と、押した時に見えていた画像の番号・配置の通し番号・大きさだけを送る。`index.json` の `cases` には入れず、別の節 `afAreaJoined` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-joined` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
 
 | 見本 | 状態 |
 | --- | --- |
-| `af-area-joined-ready` | 画像あり（番号 21・通し番号 5・960 × 400）。1 回目も 2 回目も押せる。頼んだ枠あり。CAM-A は報告された枠と `focusMark` が真、CAM-B は報告された枠と `focusMark` が偽 |
-| `af-area-joined-busy` | 移動中。どちらの押下も押せない（理由と行がある）。CAM-A は `focusMark` が偽と文を持ち、CAM-B はこの画像に枠が無い（`reported` と `focusMark` が null） |
-| `af-area-joined-one-side` | 片方だけ位置が出る。CAM-A は枠あり・`focusMark` が真、CAM-B は枠が無く理由を持つ。1 回目は押せるが、2 回目（AF）は押せない |
-| `af-area-joined-no-picture` | Agent にまだ画像が無い。番号・通し番号・大きさは 0、どちらの押下も押せない、頼んだ枠も無い |
+| `af-area-joined-ready` | 画像あり（番号 21・通し番号 5・960 × 400）。押下は押せる（`focus` も「送れる」の形で、読む側の確認用）。頼んだ枠あり。CAM-A は報告された枠と `focusMark` が真、CAM-B は報告された枠と `focusMark` が偽 |
+| `af-area-joined-busy` | 移動中。押下も `focus` も押せない（理由と行がある）。CAM-A は `focusMark` が偽と文を持ち、CAM-B はこの画像に枠が無い（`reported` と `focusMark` が null） |
+| `af-area-joined-one-side` | 片方だけ位置が出る。CAM-A は枠あり・`focusMark` が真、CAM-B は枠が無く理由を持つ。押下は押せ、`focus` は「送れない」 |
+| `af-area-joined-no-picture` | Agent にまだ画像が無い。番号・通し番号・大きさは 0、押下も `focus` も押せない、頼んだ枠も無い |
 | `af-area-joined-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
 | `af-area-joined-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
 | `af-area-joined-press-move`・`-press-move-corner` | 受けた押下（欄をそのまま返す）。後者は番号・通し番号・大きさの最大と画像の最後の画素 |
-| `af-area-joined-press-focus` | 2 回目の押下。欄は `press` と `pressId` だけ |
-| `af-area-joined-refuse-*`（`live-not-running`・`capture-running`・`settings-write-hold`・`focus-unavailable`）、`af-area-joined-focus-refuse-*`（同じ 4 つ） | 2 つの押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
+| `af-area-joined-refuse-*`（`live-not-running`・`capture-running`・`settings-write-hold`・`focus-unavailable`） | 押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
 | `af-area-joined-refuse-invalid-field-type-*` | 範囲の外（画素が画像の外・画像の番号 0・通し番号が 2^53・画像の幅が 1024 超）。範囲の外の数は、v3 のほかの所と同じく `InvalidFieldType` |
-| `af-area-joined-refuse-unexpected-field-*`、`-focus-refuse-unexpected-field-extra` | `y` の無い押下、カメラの別名を足した押下（この押下はカメラを名指さない）、欄を足した 2 回目の押下 |
+| `af-area-joined-refuse-unexpected-field-*` | `y` の無い押下、カメラの別名を足した押下（この押下はカメラを名指さない） |
 | `af-area-joined-refuse-invalid-press-id`・`-refuse-press-reuse` | 書式の違う `pressId`、同じ `pressId` の使い回し |
-| `af-area-joined-press-unsupported`・`-focus-unsupported`・`-focus-unsupported-with-move` | 組み込んでいない Agent の `UnknownPress`。最後の 1 つは、枠の移動だけを持つ Agent が 2 回目の押下を知らない場合 |
+| `af-area-joined-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
 
 - 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
 - 値は作り物（960 × 400 の結合画像、番号 21〜23）。矩形は結合画像の画素。`seenSerial` と `placementSerial` は 0 から 2^53 - 1 まで（JSON の数が正確に持てる最大）。画像の大きさは 1〜1024（結合画像の JPEG の上限）
 - 各カメラの `focusMark` は、本体の合焦の印（ヘッダの報告）で、光学的な合焦の判定ではない。真・偽・null の 3 つを、見本のどれかが持つ。`reported` が null の時は必ず null
-- 押下 `MoveAfAreaJoined` の欄は `seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順（カメラの別名は無い）。`FocusAfterJoinedMove` は欄を持たない
+- 押下 `MoveAfAreaJoined` の欄は `seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順（カメラの別名は無い）
 - 答えの `cameras` は hello の順で、台数も同じ。`click` と `focus` は `allowed` が真の時は `reason` が空、偽の時は空でない
 
 ## AF 枠の合焦の印（任意。#442）
@@ -306,6 +305,7 @@
 | `state-capture-composite-revision` | 状態。作り直した合成。結果の最後の欄が `revision`（2）で、行に kind `revision` がある |
 
 - 文は見本の文。本物の文は Agent が 1 度だけ作る（`result_adjust_text`）。見本は文の中身を決めない
+- 手直しを出せる答え（`available` が真）の `rows` は、1 行目が見出し、2 行目がこの手直しの効く範囲の文（「この手直しは、この 1 枚だけに使います。次の撮影には使いません」。`result_adjust_text::OnlyThisSheetText`。#456）、3 行目からが確かめ中・断り・進み・失敗の文。出せない答え（`available` が偽）には 2 行目の文は無い
 - 値は作り物（run、通し番号 3〜7）。`adjustSerial` は 0 から 2^31 - 1 まで、`revision` は 1 から 999 まで。状態の結果の `revision` は 2 以上の時だけ書く。版 1 と合成の無い結果には欄そのものが無い
 - 押下の欄の順は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`、矢印だけ続けて `direction`・`size`。量（px・度）は線に載せない
 - 答えの `allowed` が全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間

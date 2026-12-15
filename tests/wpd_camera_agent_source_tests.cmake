@@ -338,22 +338,15 @@ endif()
 if(LIVE_AF_AREA_ENABLED AND NOT LIVE_FOCUS_ENABLED)
     message(FATAL_ERROR "wpd camera agent source check: LIVE_AF_AREA_ENABLED needs LIVE_FOCUS_ENABLED")
 endif()
-# The merged-picture move (LIVE_AF_AREA_JOINED_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED; #442) and the one AF after it
-# (LIVE_AF_AREA_JOINED_FOCUS_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS). Neither adds an operation code or a send
-# statement: the joined session only reserves, and the one AF that follows is the existing focus press (0x90C1) through the same four fixed
-# functions. What they add is read below: the headers each build reads, the names of the joined session and of the chain, and the one
-# statement that raises the chain flag.
+# The merged-picture move (LIVE_AF_AREA_JOINED_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED; #442). It adds no operation code
+# and no send statement: the joined session only reserves. What it adds is read below: the headers its build reads and the names of the
+# joined session. The second press of a double click on that picture (one AF after the move; its build option, its chain flag, its deadline
+# and its function) was withdrawn in #444 and removed in #456: no build holds any name of it.
 if(NOT DEFINED LIVE_AF_AREA_JOINED_ENABLED)
     set(LIVE_AF_AREA_JOINED_ENABLED OFF)
 endif()
-if(NOT DEFINED LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-    set(LIVE_AF_AREA_JOINED_FOCUS_ENABLED OFF)
-endif()
 if(LIVE_AF_AREA_JOINED_ENABLED AND NOT LIVE_AF_AREA_ENABLED)
     message(FATAL_ERROR "wpd camera agent source check: LIVE_AF_AREA_JOINED_ENABLED needs LIVE_AF_AREA_ENABLED")
-endif()
-if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED AND NOT LIVE_AF_AREA_JOINED_ENABLED)
-    message(FATAL_ERROR "wpd camera agent source check: LIVE_AF_AREA_JOINED_FOCUS_ENABLED needs LIVE_AF_AREA_JOINED_ENABLED")
 endif()
 set(af_build_signature "inline WpdValues BuildLiveAfAreaRequest(DWORD x, DWORD y) {")
 set(af_admit_signature "inline bool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {")
@@ -406,61 +399,9 @@ set(af_camera_admission "gate_.AdmitAfArea(*focus,request,Clock::now())")
 set(af_camera_statement "if(drive?(af_area?!gate_.AdmitAfArea(*focus,request,Clock::now()):!gate_.AdmitFocus(*focus,request,Clock::now())):!gate_.Admit(request))")
 set(af_camera_drive "reply=Send(request,&focus_turn_,true);")
 set(af_camera_between "void AfAreaBetweenFrames(){(void)ProductLiveAfAreaStep(focus_turn_,*this);}")
-# The chain of the double click on the merged picture (#442): the move of the AF frame that ended placed, and that the second press asked
-# AF to follow, goes on to one AF press of the same turn. It adds no operation code and no send: the AF press runs through RunReserved and is
-# admitted by AdmitFocus like any other (the four fixed functions above and the one send are unchanged). What the chain adds is read here:
-#   the flag    af_then_focus_ is lowered everywhere and raised in one statement of one function (FollowAfAreaWithFocus), which only the build
-#               with LIVE_AF_AREA_JOINED_FOCUS_ENABLED reads (wpd_product_live_af_area_follow.hpp); in every other build it is never raised;
-#   the branch  RunAfAreaReservation has one statement that reads the flag, af_chain_branch (the move ended placed, the flag is up and the
-#               time is not over: the turn becomes a focus press of the same turn; every other end goes idle);
-#   the files   the session of the merged picture and the follow file only reserve: no send word, no admission, no gate.
-# The branch and the second press are compared as whole token sequences (a0_focus_canonical), like the fixed bodies above.
-set(af_chain_branch_regex "if[ \t\n]*[(][ \t\n]*end[ \t\n]*==[ \t\n]*ProductLiveAfAreaEnd::Placed[ \t\n]*&&[ \t\n]*af_then_focus_[ \t\n]*&&[ \t\n]*Clock::now[(][)][ \t\n]*<[ \t\n]*follow_deadline_[ \t\n]*[)][ \t\n]*[{][^{}]*[}][ \t\n]*else[ \t\n]*[{][^{}]*[}]")
-set(af_chain_branch [==[
-if (end == ProductLiveAfAreaEnd::Placed && af_then_focus_ && Clock::now() < follow_deadline_) {
-    kind_ = Kind::Focus;
-    action_ = LiveFocusAction::AutoFocus;
-    last_action_ = LiveFocusAction::AutoFocus;
-    last_.reset();
-    deadline_ = follow_deadline_;
-    phase_ = Phase::Pending;
-} else {
-    phase_ = Phase::Idle;
-}
-]==])
-set(af_follow_signature_regex "inline[ \t\n]+ProductLiveAfAreaFollow[ \t\n]+ProductLiveFocusTurn::FollowAfAreaWithFocus[ \t\n]*[(][^;{}()]*[)][ \t\n]*[{]")
-set(af_follow_body [==[
-    std::lock_guard lock(mutex_);
-    if (capture || writing || af_refused_ || af_then_focus_ || kind_ != Kind::AfArea || pressed_ != first_press || now < first_press ||
-        now - first_press >= kProductLiveAfAreaFollowWindow) return ProductLiveAfAreaFollow::Refused;
-    switch (phase_) {
-    case Phase::FrameWaiting:
-    case Phase::Pending:
-    case Phase::Checking:
-    case Phase::ArmedAfArea:
-    case Phase::Consumed:
-        af_then_focus_ = true;
-        follow_deadline_ = now + kProductLiveFocusDeadline;
-        return ProductLiveAfAreaFollow::Chained;
-    case Phase::Idle:
-    case Phase::Frame:
-        if (af_end_ != ProductLiveAfAreaEnd::Placed || !FreshLocked(now)) return ProductLiveAfAreaFollow::Refused;
-        phase_ = phase_ == Phase::Frame ? Phase::FrameWaiting : Phase::Pending;
-        kind_ = Kind::Focus;
-        action_ = LiveFocusAction::AutoFocus;
-        last_action_ = LiveFocusAction::AutoFocus;
-        last_.reset();
-        pressed_ = now;
-        deadline_ = now + kProductLiveFocusDeadline;
-        return ProductLiveAfAreaFollow::Reserved;
-    case Phase::Armed:
-    case Phase::Retired: break;
-    }
-    return ProductLiveAfAreaFollow::Refused;
-]==])
-# The files of the merged picture: the session that reserves, the writer of its answer, the pure geometry and (second press) the follow file,
+# The files of the merged picture: the session that reserves, the writer of its answer and the pure geometry,
 # and the writer of the answer of the marks of the AF frames (afAreaMarks, read in every build with the move of the AF frame): none of them sends.
-set(af_joined_files_regex "/(wpd_product_live_af_area_joined_session|wpd_product_live_af_area_follow|wpd_camera_agent_v3_af_area_joined|wpd_camera_agent_v3_af_area_marks|live_composite_point)[.]hpp$")
+set(af_joined_files_regex "/(wpd_product_live_af_area_joined_session|wpd_camera_agent_v3_af_area_joined|wpd_camera_agent_v3_af_area_marks|live_composite_point)[.]hpp$")
 # What none of those files holds: a send, an admission, a request builder, the gate or the product camera.
 set(af_joined_forbidden_regex "SendCommand|AdmitAfArea|AdmitFocus|BuildLiveAfAreaRequest|BuildLiveFocusRequest|RunLiveAfArea|RunReserved|WpdProductLiveGate|ProductLiveCamera|[.>]Admit[ \t\n]*[(]|(^|[^A-Za-z0-9_])gate_([^A-Za-z0-9_]|$)")
 # 0x90C1 and 0x9204 (the focus codes) and 0x9205 (the move of the AF frame) as decimal numbers.
@@ -798,60 +739,19 @@ function(a0_chain_expect_regex text regex expected label)
     endif()
 endfunction()
 
-# The merged picture and its chain (#442), read in every build with the focus press; what each option adds is fixed by counts, and the
-# chain by whole token sequences. all: every repository line of the unit; afgate: the text of wpd_product_live_af_area.hpp (empty without the
-# move of the AF frame); joined: the text of the files of the merged picture (af_joined_files_regex); follow: the text of
-# wpd_product_live_af_area_follow.hpp (empty without the second press). The names are counted over the unit, so a flag raised, a deadline set
-# or the second press called from another file changes a count.
-function(a0_af_chain_violations afgate all joined follow out)
+# The merged picture (#442), read in every build with the focus press; and the names of its removed second press (the chain of the double
+# click: a flag that carried the AF after the move, its deadline, the function that raised it, its time and its entrance), which no build holds.
+# all: every repository line of the unit; afgate: the text of wpd_product_live_af_area.hpp (empty without the move of the AF frame); joined:
+# the text of the files of the merged picture (af_joined_files_regex).
+function(a0_af_chain_violations afgate all joined out)
     set(violations "")
-    # What the headers hold in each build: the focus build lowers the flag in three places and declares it and the deadline (wpd_product_live_focus.hpp);
-    # the move of the AF frame adds three lowerings, the one read of the branch and two reads of the deadline; the second press adds one raising,
-    # one read of the flag and one setting of the deadline, and the second press is defined and called once.
-    if(LIVE_AF_AREA_ENABLED)
-        set(then_total 8)
-        set(then_false 6)
-        set(deadline_names 3)
-    else()
-        set(then_total 4)
-        set(then_false 3)
-        set(deadline_names 1)
-    endif()
-    set(then_true 0)
-    set(deadline_set 0)
-    set(follow_names 1)
-    set(follow_defined 0)
-    set(window_names 1)
-    if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-        math(EXPR then_total "${then_total}+2")
-        set(then_true 1)
-        math(EXPR deadline_names "${deadline_names}+1")
-        set(deadline_set 1)
-        set(follow_names 3)
-        set(follow_defined 1)
-        set(window_names 4)
-    endif()
-    math(EXPR then_assigned "${then_false}+${then_true}")
-    a0_focus_expect_count("${all}" "af_then_focus_" ${then_total} "the name af_then_focus_ in the unit")
-    a0_chain_expect_regex("${all}" "af_then_focus_[ \t\n]*=[ \t\n]*false[ \t\n]*;" ${then_false} "the lowering of af_then_focus_")
-    a0_chain_expect_regex("${all}" "af_then_focus_[ \t\n]*=[ \t\n]*true[ \t\n]*;" ${then_true} "the raising of af_then_focus_")
-    a0_chain_expect_regex("${all}" "af_then_focus_[ \t\n]*=[^=]" ${then_assigned} "an assignment of af_then_focus_")
-    a0_chain_expect_regex("${all}" "af_then_focus_[ \t\n]*([-+*/%^&|]|<<|>>)=" 0 "a compound assignment of af_then_focus_")
-    a0_chain_expect_regex("${all}" "(([+][+]|--)[ \t\n]*af_then_focus_|af_then_focus_[ \t\n]*([+][+]|--))" 0 "an increment of af_then_focus_")
-    a0_chain_expect_regex("${all}" "[^&][&][ \t\n]*af_then_focus_" 0 "the address of af_then_focus_")
-    a0_chain_expect_regex("${all}" "(exchange|swap)[ \t\n]*[(][^;]*af_then_focus_" 0 "an exchange or swap of af_then_focus_")
-    a0_focus_expect_count("${all}" "follow_deadline_" ${deadline_names} "the name follow_deadline_ in the unit")
-    a0_chain_expect_regex("${all}" "follow_deadline_[ \t\n]*=[^=]" ${deadline_set} "an assignment of follow_deadline_")
-    a0_chain_expect_regex("${all}" "follow_deadline_[ \t\n]*([-+*/%^&|]|<<|>>)=" 0 "a compound assignment of follow_deadline_")
-    a0_chain_expect_regex("${all}" "[^&][&][ \t\n]*follow_deadline_" 0 "the address of follow_deadline_")
-    # The second press: declared once with the focus turn, defined and called once in the build with it and nowhere else.
-    a0_focus_expect_count("${all}" "FollowAfAreaWithFocus" ${follow_names} "the name FollowAfAreaWithFocus in the unit")
-    a0_chain_expect_regex("${all}" "ProductLiveAfAreaFollow[ \t\n]+FollowAfAreaWithFocus[ \t\n]*[(][^;{}]*[)][ \t\n]*;" 1 "the declaration of FollowAfAreaWithFocus")
-    a0_chain_expect_regex("${all}" "ProductLiveFocusTurn::FollowAfAreaWithFocus[ \t\n]*[(]" ${follow_defined} "the definition of FollowAfAreaWithFocus")
-    a0_chain_expect_regex("${all}" "[.]FollowAfAreaWithFocus[ \t\n]*[(]" ${follow_defined} "a call of FollowAfAreaWithFocus")
-    # Its time: two seconds, the name stands in the focus header and in the second press only.
-    a0_focus_expect_count("${all}" "kProductLiveAfAreaFollowWindow" ${window_names} "the name kProductLiveAfAreaFollowWindow in the unit")
-    a0_chain_expect_regex("${all}" "kProductLiveAfAreaFollowWindow[ \t\n]*[{][ \t\n]*2[ \t\n]*[}]" 1 "the time of the second press (two seconds)")
+    # The removed second press: none of its names stands in the unit, whichever build it is.
+    a0_chain_expect_regex("${all}" "af_then_focus_" 0 "the name af_then_focus_")
+    a0_chain_expect_regex("${all}" "follow_deadline_" 0 "the name follow_deadline_")
+    a0_chain_expect_regex("${all}" "FollowAfAreaWithFocus|ProductLiveAfAreaFollow" 0 "a name of the second press (FollowAfAreaWithFocus, ProductLiveAfAreaFollow)")
+    a0_chain_expect_regex("${all}" "kProductLiveAfAreaFollowWindow" 0 "the name kProductLiveAfAreaFollowWindow")
+    a0_chain_expect_regex("${all}" "AfAreaJoinedFollow|FollowProductLiveAfAreaJoined" 0 "a name of the entrance of the second press")
+    a0_chain_expect_regex("${all}" "FocusAfterJoinedMove|af_area_follow_press" 0 "a name of the removed press or its boundary")
     # The marks of the AF frames (afAreaMarks): the boundary that answers them is assigned once, by InstallProductLiveAfArea, and only in a build
     # with the move of the AF frame (the declaration of the boundary and its calls are no assignment).
     if(LIVE_AF_AREA_ENABLED)
@@ -860,63 +760,32 @@ function(a0_af_chain_violations afgate all joined follow out)
         set(marks_assigned 0)
     endif()
     a0_chain_expect_regex("${all}" "af_area_marks_answer[ \t\n]*=[^=]" ${marks_assigned} "an assignment of af_area_marks_answer")
-    # The names of the merged picture stand in the build with it only, and the names of the second press in the build with that only.
+    # The names of the merged picture stand in the build with it only.
     if(NOT LIVE_AF_AREA_JOINED_ENABLED)
         a0_chain_expect_regex("${all}" "ProductLiveAfAreaJoined|WpdAgentV3AfAreaJoined|WpdAgentV3AfClick|wpd_agent_v3_af_area_joined_detail" 0 "a name of the merged picture in a build without it")
     endif()
-    if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-        a0_chain_expect_regex("${all}" "AfAreaJoinedFollow|FollowProductLiveAfAreaJoined" 0 "a name of the second press in a build without it")
-    endif()
-    # The chain branch of the move: one statement, the fixed one.
-    if(LIVE_AF_AREA_ENABLED)
-        a0_focus_expect_count("${afgate}" "af_then_focus_" 4 "the name af_then_focus_ in wpd_product_live_af_area.hpp")
-        a0_focus_expect_count("${afgate}" "follow_deadline_" 2 "the name follow_deadline_ in wpd_product_live_af_area.hpp")
-        a0_chain_expect_regex("${afgate}" "${af_chain_branch_regex}" 1 "the chain branch of RunAfAreaReservation")
-        string(REGEX MATCH "${af_chain_branch_regex}" branch "${afgate}")
-        a0_focus_canonical("${branch}" branch_seen)
-        a0_focus_canonical("${af_chain_branch}" branch_wanted)
-        if(NOT "${branch_seen}" STREQUAL "${branch_wanted}")
-            list(APPEND violations "the chain branch of RunAfAreaReservation is not the fixed one (tests/wpd_camera_agent_source_tests.cmake af_chain_branch)")
-        endif()
-    endif()
-    # The files of the merged picture: read in the build with it, never a send word in them (the second press included).
+    # The files of the merged picture: read in the build with it, never a send word in them.
     if(LIVE_AF_AREA_JOINED_ENABLED)
         if(NOT "${joined}" MATCHES "ReserveProductLiveAfAreaJoined")
             list(APPEND violations "the session of the merged picture is not seen: the check may be blind")
         endif()
     endif()
-    if("${joined}\n${follow}" MATCHES "${af_joined_forbidden_regex}")
+    if("${joined}" MATCHES "${af_joined_forbidden_regex}")
         list(APPEND violations "a file of the merged picture holds a send, an admission, a request builder, the gate or the product camera")
-    endif()
-    # The second press: the one function, whole.
-    if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-        a0_focus_expect_count("${follow}" "af_then_focus_" 2 "the name af_then_focus_ in wpd_product_live_af_area_follow.hpp")
-        a0_focus_expect_count("${follow}" "follow_deadline_" 1 "the name follow_deadline_ in wpd_product_live_af_area_follow.hpp")
-        a0_focus_expect_count("${follow}" "FollowAfAreaWithFocus" 2 "the name FollowAfAreaWithFocus in wpd_product_live_af_area_follow.hpp")
-        a0_chain_expect_regex("${follow}" "${af_follow_signature_regex}" 1 "the definition of FollowAfAreaWithFocus in wpd_product_live_af_area_follow.hpp")
-        string(REGEX MATCH "${af_follow_signature_regex}" follow_signature "${follow}")
-        if("${follow_signature}" STREQUAL "")
-            list(APPEND violations "FollowAfAreaWithFocus is not found in wpd_product_live_af_area_follow.hpp: the check may be blind")
-        else()
-            a0_focus_definition("${follow}" "${follow_signature}" "${af_follow_body}" follow_definition follow_fixed)
-            if(NOT follow_fixed)
-                list(APPEND violations "the body of FollowAfAreaWithFocus is not the fixed one (tests/wpd_camera_agent_source_tests.cmake af_follow_body)")
-            endif()
-        endif()
     endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
 # Everything the focus build asks of one unit's text: the two places, then the unchanged forbidden words and the literals on what remains.
-# afgate: the text of wpd_product_live_af_area.hpp (read in the build with the move of the AF frame only); joined and follow: see
+# afgate: the text of wpd_product_live_af_area.hpp (read in the build with the move of the AF frame only); joined: see
 # a0_af_chain_violations.
-function(a0_focus_all_violations operation gate camera all afgate joined follow out)
+function(a0_focus_all_violations operation gate camera all afgate joined out)
     a0_focus_site_violations("${operation}" "${gate}" "${camera}" "${all}" violations)
     if(LIVE_AF_AREA_ENABLED)
         a0_af_site_violations("${afgate}" "${camera}" "${all}" af_violations)
         list(APPEND violations ${af_violations})
     endif()
-    a0_af_chain_violations("${afgate}" "${all}" "${joined}" "${follow}" chain_violations)
+    a0_af_chain_violations("${afgate}" "${all}" "${joined}" chain_violations)
     list(APPEND violations ${chain_violations})
     a0_focus_mask("${all}" masked)
     a0_check_forbidden("${masked}" forbidden)
@@ -2033,18 +1902,13 @@ if(LIVE_FOCUS_ENABLED)
             src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area.hpp
             src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_camera.hpp
             src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_session.hpp)
-        # The move on the merged picture (#442): the writer of its answer and the session that only reserves. The one AF after it adds the
-        # file that defines the second press. A build without them reads none of the three.
+        # The move on the merged picture (#442): the writer of its answer and the session that only reserves. A build without them reads
+        # neither.
         if(LIVE_AF_AREA_JOINED_ENABLED)
             set(focus_folder on_af_joined)
             list(APPEND expected_main_headers
                 src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_af_area_joined.hpp
                 src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_joined_session.hpp)
-            if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-                set(focus_folder on_af_joined_focus)
-                list(APPEND expected_main_headers
-                    src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_follow.hpp)
-            endif()
         endif()
     endif()
 else()
@@ -2179,26 +2043,23 @@ if(LIVE_FOCUS_ENABLED)
                 list(APPEND failures "[${prefix} AF frame] ${violation}")
             endforeach()
         endif()
-        # The merged picture and the chain of the double click (#442): counts of the names, the branch and the second press as whole texts.
+        # The merged picture (#442) and the names of its removed second press: counts of the names.
         set(chain_gate_text "")
         if(LIVE_AF_AREA_ENABLED)
             a0_join_sections(${prefix} "/wpd_product_live_af_area[.]hpp$" "<none>" chain_gate_text)
         endif()
         a0_join_sections(${prefix} "${af_joined_files_regex}" "<none>" chain_joined_text)
-        a0_join_sections(${prefix} "/wpd_product_live_af_area_follow[.]hpp$" "<none>" chain_follow_text)
-        a0_af_chain_violations("${chain_gate_text}" "${${prefix}_all}" "${chain_joined_text}" "${chain_follow_text}" chain_violations)
+        a0_af_chain_violations("${chain_gate_text}" "${${prefix}_all}" "${chain_joined_text}" chain_violations)
         foreach(violation IN LISTS chain_violations)
             list(APPEND failures "[${prefix} AF chain] ${violation}")
         endforeach()
     endforeach()
     set(agent_af_gate "")
     set(agent_af_joined "")
-    set(agent_af_follow "")
     if(LIVE_AF_AREA_ENABLED)
         a0_join_sections(agent "/wpd_product_live_af_area[.]hpp$" "<none>" agent_af_gate)
     endif()
     a0_join_sections(agent "${af_joined_files_regex}" "<none>" agent_af_joined)
-    a0_join_sections(agent "/wpd_product_live_af_area_follow[.]hpp$" "<none>" agent_af_follow)
     a0_join_sections(agent "/live_focus_operation[.]hpp$" "<none>" agent_focus_operation)
     a0_join_sections(agent "/wpd_product_live_focus[.]hpp$" "<none>" agent_focus_gate)
     set(agent_focus_camera "${agent_camera}")
@@ -3171,7 +3032,7 @@ a0_expect("an #if in the generated header" pragma_violations "a0_live_view_map_v
 #    elsewhere or in another spelling, the direction or the step changed, an extra argument, a second generation or comparison, the
 #    admission taken apart from the send) and must fail.
 if(LIVE_FOCUS_ENABLED)
-    a0_focus_all_violations("${agent_focus_operation}" "${agent_focus_gate}" "${agent_focus_camera}" "${agent_focus_all}" "${agent_af_gate}" "${agent_af_joined}" "${agent_af_follow}" focus_clean)
+    a0_focus_all_violations("${agent_focus_operation}" "${agent_focus_gate}" "${agent_focus_camera}" "${agent_focus_all}" "${agent_af_gate}" "${agent_af_joined}" focus_clean)
     if(focus_clean)
         list(APPEND failures "the focus check reports the unchanged unit (${focus_clean})")
     endif()
@@ -3183,7 +3044,6 @@ if(LIVE_FOCUS_ENABLED)
         set(camera "${agent_focus_camera}")
         set(afgate "${agent_af_gate}")
         set(joined "${agent_af_joined}")
-        set(follow "${agent_af_follow}")
         set(all "${agent_focus_all}")
         if("${from}" STREQUAL "")
             if(NOT part STREQUAL "all")
@@ -3199,7 +3059,7 @@ if(LIVE_FOCUS_ENABLED)
             endif()
             set(${part} "${changed}")
         endif()
-        a0_focus_all_violations("${operation}" "${gate}" "${camera}" "${all}" "${afgate}" "${joined}" "${follow}" violations)
+        a0_focus_all_violations("${operation}" "${gate}" "${camera}" "${all}" "${afgate}" "${joined}" violations)
         if(violations)
             set(a0_focus_blind_failure "" PARENT_SCOPE)
         else()
@@ -3295,8 +3155,8 @@ if(LIVE_FOCUS_ENABLED)
             endif()
         endforeach()
     endif()
-    # The merged picture and the chain of the double click (#442): each copy has one change made on purpose and must fail. Parts are the
-    # ones of a0_focus_blind and two more: joined (the files of the merged picture) and follow (the second press).
+    # The merged picture (#442) and the names of its removed second press: each copy has one change made on purpose and must fail. Parts are
+    # the ones of a0_focus_blind and one more: joined (the files of the merged picture).
     function(a0_focus_blind_copy copy)
         string(REPLACE "|" ";" fields "${copy}")
         list(GET fields 0 name)
@@ -3322,7 +3182,6 @@ if(LIVE_FOCUS_ENABLED)
             "an assignment of the chain deadline|all||follow_deadline_ = Clock::now()@SC@"
             "the address of the chain deadline|all||auto* injected_deadline = &follow_deadline_@SC@"
             "a second call of the second press|all||void injected_follow(){turn.FollowAfAreaWithFocus(a,b,c,d)@SC@}"
-            "the time of the second press changed|gate|kProductLiveAfAreaFollowWindow{2}|kProductLiveAfAreaFollowWindow{20}"
             "a second use of the time of the second press|all||auto injected_window=kProductLiveAfAreaFollowWindow@SC@"
             "a second assignment of the marks boundary|all||void injected_marks(){boundaries.af_area_marks_answer = nullptr@SC@}")
         a0_focus_blind_copy("${copy}")
@@ -3331,35 +3190,18 @@ if(LIVE_FOCUS_ENABLED)
         a0_focus_blind_copy("a name of the merged picture in a build without it|all||ProductLiveAfAreaJoinedRecord injected_record@SC@")
         a0_focus_blind_copy("a name of the answer of the merged picture in a build without it|all||WpdAgentV3AfAreaJoinedAnswer injected_answer@SC@")
     endif()
-    if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-        a0_focus_blind_copy("a name of the second press in a build without it|all||auto injected_follow=FollowProductLiveAfAreaJoined@SC@")
-    endif()
-    if(LIVE_AF_AREA_ENABLED)
-        foreach(copy
-                "the chain branch without the flag|afgate|ProductLiveAfAreaEnd::Placed && af_then_focus_ && Clock::now()|ProductLiveAfAreaEnd::Placed && Clock::now()"
-                "the chain branch without its time limit|afgate|af_then_focus_ && Clock::now() < follow_deadline_|af_then_focus_"
-                "the chain branch for another end|afgate|end == ProductLiveAfAreaEnd::Placed && af_then_focus_|end != ProductLiveAfAreaEnd::NotSent && af_then_focus_"
-                "the chain branch with one more statement|afgate|deadline_ = follow_deadline_@SC@|deadline_ = follow_deadline_@SC@ phase_ = Phase::Armed@SC@")
-            a0_focus_blind_copy("${copy}")
-        endforeach()
-    endif()
+    foreach(copy
+            "a name of the entrance of the second press|all||auto injected_follow=FollowProductLiveAfAreaJoined@SC@"
+            "a name of the removed press|all||auto injected_press=WpdAgentV3Press::FocusAfterJoinedMove@SC@"
+            "a name of the removed boundary|all||auto injected_boundary=boundaries.af_area_follow_press@SC@")
+        a0_focus_blind_copy("${copy}")
+    endforeach()
     if(LIVE_AF_AREA_JOINED_ENABLED)
         foreach(copy
                 "a send in the merged picture|joined||void injected_send(){device->SendCommand(0,request,0)@SC@}"
                 "an admission in the merged picture|joined||void injected_admit(){gate_.AdmitFocus(0,request,0)@SC@}"
                 "a request builder in the merged picture|joined||void injected_build(){(void)BuildLiveAfAreaRequest(1,2)@SC@}"
                 "a run of the reserved press in the merged picture|joined||void injected_run(){focus_turn_.RunReserved(0,0,0,0)@SC@}")
-            a0_focus_blind_copy("${copy}")
-        endforeach()
-    endif()
-    if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-        foreach(copy
-                "a send in the second press|follow||void injected_send(){device->SendCommand(0,request,0)@SC@}"
-                "the guard of the second press loosened|follow|af_refused_ @OR@@OR@ af_then_focus_ @OR@@OR@|af_refused_ @OR@@OR@"
-                "a phase added to the cases that raise the flag|follow|case Phase::Consumed:|case Phase::Consumed: case Phase::Armed:"
-                "the answer of the cases that raise the flag changed|follow|return ProductLiveAfAreaFollow::Chained@SC@|return ProductLiveAfAreaFollow::Reserved@SC@"
-                "the deadline of the chain widened|follow|follow_deadline_ = now + kProductLiveFocusDeadline@SC@|follow_deadline_ = now + kProductLiveFocusDeadline + kProductLiveFocusDeadline@SC@"
-                "the flag lowered in the place of the raising|follow|af_then_focus_ = true@SC@|af_then_focus_ = false@SC@")
             a0_focus_blind_copy("${copy}")
         endforeach()
     endif()

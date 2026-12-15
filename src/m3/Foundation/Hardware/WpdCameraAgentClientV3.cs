@@ -147,7 +147,7 @@ public interface IWpdAfAreaClient
 /// The AF frame move of both cameras from the joined picture of an Agent built with it (#442, optional). The first read tells whether the
 /// Agent has it: a refusal with <c>UnsupportedOperation</c> means this Agent has no such move, and the app shows none. The first press
 /// names the joined picture that was clicked (its number, its placement serial and its size) and the clicked pixel; it never carries a
-/// camera or a position, which the Agent computes. The second press asks for one AF after that move and carries nothing.
+/// camera or a position, which the Agent computes. The second click of a double click has no press.
 /// </summary>
 public interface IWpdAfAreaJoinedClient
 {
@@ -160,11 +160,6 @@ public interface IWpdAfAreaJoinedClient
     /// </summary>
     Task<WpdV3Reply<WpdV3PressResult>> MoveJoinedAfAreaAsync(WpdV3AfAreaJoinedPress press, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// The second click of a double click, made by a person: one AF after the move that was just sent. Whether and when the AF is sent,
-    /// and to which camera, is the Agent's.
-    /// </summary>
-    Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -742,17 +737,6 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.MoveAfAreaJoined, PressId = pressId, AfAreaJoined = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
-    }
-
-    /// <summary>The Agent takes the press at once, as it takes a focus press; the AF goes on afterwards and is read from <c>state</c>.</summary>
-    public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default)
-    {
-        var hello = RequireTrustedHello();
-        var requestId = _requestIdFactory();
-        var pressId = NewUnusedPressId();
-        var request = WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(requestId, pressId);
-        var sent = new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = pressId };
         return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 

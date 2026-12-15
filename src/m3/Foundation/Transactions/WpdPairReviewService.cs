@@ -97,7 +97,7 @@ internal sealed class WpdPairReviewService
 
         var path = WpdPairReviewFiles.FixedLocalPath(destination);
         if (RefusesExportInto(path))
-            throw new InvalidDataException("An export cannot be written into the Camera Agent's evidence or the app's own records and settings.");
+            throw new WpdExportException(WpdExportFailure.OwnFolder, "An export cannot be written into the Camera Agent's evidence or the app's own records and settings.");
         if (!Path.GetExtension(path).Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
             !Path.GetExtension(path).Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Choose a JPEG export file.");
@@ -118,7 +118,8 @@ internal sealed class WpdPairReviewService
         }
     }
 
-    // The Camera Agent's evidence, the app's records and the app's settings, each with everything below it.
+    // The Camera Agent's evidence, the app's records and the app's settings, each with everything below it. The set is the three folders and
+    // nothing else (the owner's answer of 2026-12-15, #456); a folder beside them or above them is not refused here.
     private bool RefusesExportInto(string path) =>
         _files.IsEvidencePath(path) || _ownFolders.Any(folder => WpdPairReviewFiles.IsSameOrBelow(path, folder));
 
@@ -138,7 +139,7 @@ internal sealed class WpdPairReviewService
         {
             return WpdExportFailure.Other;
         }
-        if (RefusesExportInto(path)) return WpdExportFailure.Other;
+        if (RefusesExportInto(path)) return WpdExportFailure.OwnFolder;
         if (!Directory.Exists(path)) return WpdExportFailure.FolderMissing;
         try
         {
@@ -205,7 +206,8 @@ internal sealed class WpdPairReviewService
     }
 }
 
-internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, ReparsePoint, Other }
+// OwnFolder: the folder is one of the app's own (the Camera Agent's evidence, the app's records or its settings), which an export never writes into.
+internal enum WpdExportFailure { NameTaken, FolderMissing, NotFixedLocal, ReparsePoint, Other, OwnFolder }
 
 // A failed export to a chosen folder. Failure says which kind; InnerException is the original error when there is one.
 internal sealed class WpdExportException(WpdExportFailure failure, string message, Exception? innerException = null)

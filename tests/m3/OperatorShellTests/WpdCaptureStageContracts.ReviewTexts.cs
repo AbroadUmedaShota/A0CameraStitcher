@@ -18,9 +18,15 @@ internal static partial class WpdCaptureStageContracts
         "保存先に同じ名前のファイルがあります。本体が「日付」なので、同じ日の 2 枚目は同じ名前になります。本体を「日付+時間」にするか、接頭辞か接尾辞を変えてください";
     private const string NameTakenAfterPressByClock =
         "同じ名前のファイルがあります。上書きはしません。本体を「日付+時間」にするか、接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
+    private const string NameTakenAfterPressByDateTime =
+        "同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
     private const string NameTakenAfterPressSequence = "同じ名前のファイルがあります。名前か次番を変えて、もう一度［出力する］を押してください";
     private const string ReparsePointFolderSentence =
         "このフォルダには出力できません。OneDrive などで同期しているフォルダや、ほかの場所につないだフォルダは使えません。ほかのフォルダを選んでください";
+    private const string OwnFolderChosenSentence =
+        "このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
+    private const string OwnFolderWindowSentence =
+        "このフォルダには書き出せません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
     private const string NamingSaveProblemSentence =
         "名前の決まりを保存できませんでした。アプリを閉じるまでは今の決まりで出力します。開き直すと前の決まりに戻ります";
 
@@ -33,6 +39,8 @@ internal static partial class WpdCaptureStageContracts
         await ReviewTextsNameTakenBeforeThePressAsync();
         await ReviewTextsNameTakenAfterThePressAsync();
         await ReviewTextsReparsePointFolderAsync();
+        await ReviewTextsOwnFolderAsync();
+        await ReviewTextsOutputWithoutAdoptionAsync();
     }
 
     // The button is there while a composite is unchecked and nowhere else. It reads the files again, sends nothing, and once the composite
@@ -282,10 +290,12 @@ internal static partial class WpdCaptureStageContracts
         Check.True(File.ReadAllBytes(taken).SequenceEqual(other) && rig.Saved.Count == 0, "Nothing is replaced and nothing else is written.");
         Check.True(rig.Stage.HasAcceptedReview, "The adoption stays.");
 
+        // A name with the time in it does not offer the time again (#456): the sentence is the one without that suggestion.
         rig.Naming.SelectedCore = "日付+時間";
         File.WriteAllBytes(Path.Combine(rig.Folder.FullName, "A0_20261210-090807.jpg"), other);
         await rig.PressOutputAsync();
-        Check.Equal(OutputNotWritten + NameTakenAfterPressByClock, rig.Stage.Notice);
+        Check.Equal(WpdExportNamingViewModel.NameTakenByDateTimeText, NameTakenAfterPressByDateTime);
+        Check.Equal(OutputNotWritten + NameTakenAfterPressByDateTime, rig.Stage.Notice);
 
         rig.Naming.SelectedCore = "連番";
         File.WriteAllBytes(Path.Combine(rig.Folder.FullName, "A0_0001.jpg"), other);
@@ -322,5 +332,73 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-capture-screen a folder behind a reparse point is refused with its own sentence");
+    }
+
+    // The app's own folders (the three that the export already refused) have their own sentence, in the folder row and in the notice of the
+    // window route (#456). The folders are the same three as before: one that only starts with the same letters is still taken.
+    private static async Task ReviewTextsOwnFolderAsync()
+    {
+        using var rig = await OneStepRigAsync();
+        var naming = rig.Naming;
+        var app = Path.Combine(rig.Root.FullName, "A0CameraStitcher");
+        Check.Equal(OwnFolderChosenSentence, WpdExportNamingViewModel.OwnFolderText);
+        Check.Equal(OwnFolderWindowSentence, WpdExportNamingViewModel.OwnFolderExportText);
+
+        foreach (var name in new[] { "operator-wpd", "operator-wpd-review", "operator-wpd-preferences" })
+        {
+            var own = Directory.CreateDirectory(Path.Combine(app, name)).FullName;
+            rig.ChooseFolder(own);
+            Check.True(naming.Folder is null && naming.HasFolderMessage && naming.FolderMessage == OwnFolderChosenSentence,
+                $"The folder {name} is not taken and the sentence says it is the app's own.");
+            rig.ChooseFolder(Directory.CreateDirectory(Path.Combine(own, "below")).FullName);
+            Check.True(naming.Folder is null && naming.FolderMessage == OwnFolderChosenSentence,
+                $"A folder below {name} is refused with the same sentence.");
+        }
+
+        rig.ChooseFolder();
+        Check.True(naming.Folder == rig.Folder.FullName && !naming.HasFolderMessage, "A usable folder is taken and the sentence goes.");
+        rig.ChooseFolder(Path.Combine(app, "operator-wpd"));
+        Check.True(naming.Folder == rig.Folder.FullName && naming.FolderMessage == OwnFolderChosenSentence,
+            "A refused folder after a good one keeps the good one and says why.");
+
+        // A folder beside them is still taken.
+        var beside = Directory.CreateDirectory(Path.Combine(app, "operator-wpd-copy")).FullName;
+        rig.ChooseFolder(beside);
+        Check.True(naming.Folder == beside && !naming.HasFolderMessage, "A folder that only starts with the same letters is taken.");
+
+        // The window route: a file chosen in one of them writes nothing and says the window's sentence.
+        await rig.PressOutputAsync();
+        Check.True(rig.Stage.ExportCommand.CanExecute(null), "After the adoption the window route is offered.");
+        var refused = Path.Combine(app, "operator-wpd-review", "chosen.jpg");
+        rig.Stage.ChooseExportFile = () => refused;
+        await ((AsyncRelayCommand)rig.Stage.ExportCommand).ExecuteAsync(null);
+        Check.Equal(OwnFolderWindowSentence, rig.Stage.Notice);
+        Check.False(File.Exists(refused), "Nothing is written into the app's own folder.");
+
+        Console.WriteLine("  wpd-capture-screen the app's own folders are refused with their own sentences, and the three folders are the same");
+    }
+
+    // A press of the output whose adoption fails says that nothing was adopted and nothing was output, and a second press can still do it.
+    private static async Task ReviewTextsOutputWithoutAdoptionAsync()
+    {
+        using var rig = await OneStepRigAsync();
+        rig.ChooseFolder();
+        var held = ResultVerifyHoldLock(rig.Root);
+        try
+        {
+            await rig.PressOutputAsync();
+            Check.Equal(WpdCaptureStageViewModel.ReviewNotAdoptedText, rig.Stage.Notice);
+            Check.True(rig.Saved.Count == 0 && rig.FileNames().Count == 0, "Nothing is written when the adoption fails.");
+            Check.False(rig.Stage.HasAcceptedReview, "The composite is not adopted.");
+        }
+        finally
+        {
+            held.Dispose();
+        }
+
+        await rig.PressOutputAsync();
+        Check.True(rig.Stage.HasAcceptedReview && rig.Saved.Count == 1, "The same press adopts and writes once the record can be written.");
+
+        Console.WriteLine("  wpd-capture-screen an output that could not adopt the composite says so and can be pressed again");
     }
 }

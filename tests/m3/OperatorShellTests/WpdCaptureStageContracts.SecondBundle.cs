@@ -40,6 +40,21 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal("同じ名前のファイルがあります。上書きはしません。別の名前を選んで、もう一度［書き出す］を押してください",
             WpdCaptureStageViewModel.ExportNameTakenText);
         Check.Equal("カメラの状態を確認し、撮影の準備画面で止めを解いてください", WpdCaptureStageViewModel.ReleaseHoldInstruction);
+        // The sentences the owner approved on 2026-12-15 (#456), character for character.
+        Check.Equal("手直しした画像を確かめられませんでした。前の画像のまま［出力する］か、［撮り直す］を押してください",
+            WpdCaptureStageViewModel.ReviewNewVersionUnavailable);
+        Check.Equal("この合成画像を採用できず、出力していません。もう一度［出力する］を押してください", WpdCaptureStageViewModel.ReviewNotAdoptedText);
+        Check.Equal("［PCへ取り込む準備］の結果を確かめられませんでした。もう一度押すには、アプリを閉じて開き直してください",
+            WpdCaptureStageViewModel.RecordingDestinationUnconfirmed);
+        Check.Equal("このカメラの写真を確かめられなかったため、表示していません。要る時は［撮り直す］で撮り直してください",
+            WpdCaptureStageViewModel.OneCameraUnconfirmed);
+        Check.Equal("撮影を止める記録が読めないため、準備できません。技術担当へ知らせてください", WpdCaptureStageViewModel.HoldRecordUnreadableText);
+        Check.Equal("同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください",
+            WpdExportNamingViewModel.NameTakenByDateTimeText);
+        Check.Equal("このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください",
+            WpdExportNamingViewModel.OwnFolderText);
+        Check.Equal("このフォルダには書き出せません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください",
+            WpdExportNamingViewModel.OwnFolderExportText);
         Check.Equal("撮影を止める", WpdCaptureStageViewModel.LiveActionStopCapture);
         Check.Equal("CAM-B の AF は送りませんでした。ピントを確かめ、要るならもう一度 Ctrl+F を押してください",
             WpdCaptureStageViewModel.FocusNotSentText("CAM-B"));

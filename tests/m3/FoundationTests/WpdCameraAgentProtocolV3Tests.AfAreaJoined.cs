@@ -4,7 +4,7 @@ using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
 /// The tests of the AF frame move of both cameras from the joined picture of <c>a0.camera-agent.wpd-dual.v3</c> (#442): the operation
-/// <c>afAreaJoined</c> and the presses <c>MoveAfAreaJoined</c> and <c>FocusAfterJoinedMove</c>. The answers of the first tests are built
+/// <c>afAreaJoined</c> and the press <c>MoveAfAreaJoined</c>. The second press of the double-click AF (#442) was removed (#456). The answers of the first tests are built
 /// in code; the last tests read the section <c>afAreaJoined</c> of the index, as the C++ codec's tests do. The sentences are
 /// placeholders: the Agent makes the real ones.
 /// </summary>
@@ -12,7 +12,7 @@ static partial class WpdCameraAgentProtocolV3Tests
 {
     private const string AfAreaJoinedRequestId = "wd-8301";
     private static readonly string AfAreaJoinedMovePressId = string.Concat(Enumerable.Repeat("62", 16));
-    private static readonly string AfAreaJoinedFocusPressId = string.Concat(Enumerable.Repeat("63", 16));
+    private static readonly string AfAreaJoinedOtherPressId = string.Concat(Enumerable.Repeat("63", 16));
 
     // ---- the answers and the presses, built in code ---------------------------------------------------
 
@@ -85,23 +85,22 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal("afAreaJoined", WpdCameraAgentProtocolV3.Operations.AfAreaJoined);
         Check.Equal("AfAreaJoined", WpdCameraAgentProtocolV3.ResultCodes.AfAreaJoined);
         Check.Equal("MoveAfAreaJoined", WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined);
-        Check.Equal("FocusAfterJoinedMove", WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove);
         Check.Equal(9_007_199_254_740_991L, WpdCameraAgentProtocolV3.MaximumJoinedSerial);
 
-        // Both presses are outside the fixed table of eleven presses, follow CaptureOne in the press type, and are refused with the four
-        // codes of the focus presses; the seventeen codes of the fixed table stay as they were.
+        // The press is outside the fixed table of eleven presses, follows CaptureOne in the press type, and is refused with the four
+        // codes of the focus presses; the seventeen codes of the fixed table stay as they were. The second press of the double-click AF
+        // (#442) was removed (#456): its name is no press of the agreement, and nothing follows MoveAfAreaJoined but the press after it.
         Check.Equal(11, WpdCameraAgentProtocolV3.PressNames.Required.Count);
         Check.Equal(17, WpdCameraAgentProtocolV3.PressNotAllowedCodes.Count);
         Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains("MoveAfAreaJoined"), "MoveAfAreaJoined is outside the fixed press table.");
-        Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains("FocusAfterJoinedMove"), "FocusAfterJoinedMove is outside the fixed press table.");
+        Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains("FocusAfterJoinedMove"), "The removed press is not in the fixed press table.");
+        Check.False(WpdCameraAgentProtocolV3.PressCodes.ContainsKey("FocusAfterJoinedMove"), "The removed press has no codes.");
         Check.Equal(WpdV3Press.CaptureOne + 1, WpdV3Press.MoveAfAreaJoined);
-        Check.Equal(WpdV3Press.MoveAfAreaJoined + 1, WpdV3Press.FocusAfterJoinedMove);
+        Check.False(Enum.GetNames<WpdV3Press>().Contains("FocusAfterJoinedMove"), "The removed press is not in the press type.");
         var focusCodes = WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.Required[(int)WpdV3Press.AutoFocus]];
-        foreach (var name in new[] { WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined, WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove })
-        {
-            Check.SequenceEqual(new[] { "liveNotRunning", "captureRunning", "settingsWriteHold", "focusUnavailable" }, WpdCameraAgentProtocolV3.PressCodes[name]);
-            Check.SequenceEqual(focusCodes, WpdCameraAgentProtocolV3.PressCodes[name]);
-        }
+        var joinedName = WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined;
+        Check.SequenceEqual(new[] { "liveNotRunning", "captureRunning", "settingsWriteHold", "focusUnavailable" }, WpdCameraAgentProtocolV3.PressCodes[joinedName]);
+        Check.SequenceEqual(focusCodes, WpdCameraAgentProtocolV3.PressCodes[joinedName]);
 
         // Hello does not name the part, and the samples of the part are not among the counted cases.
         var hello = Read("hello.response.json");
@@ -165,11 +164,10 @@ static partial class WpdCameraAgentProtocolV3Tests
         Violates("InvalidPressId", () => WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest("wd-8203", "short", press));
         Check.Throws<ArgumentNullException>(() => WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest("wd-8203", AfAreaJoinedMovePressId, null!));
 
-        // The second press carries its name and its ID, and nothing else.
-        var focus = WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest("wd-8321", AfAreaJoinedFocusPressId);
-        Check.Equal(Compact(Read("af-area-joined-press-focus.request.json")), focus);
-        Check.SequenceEqual(new[] { "press", "pressId" }, JsonNode.Parse(focus)!["payload"]!.AsObject().Select(pair => pair.Key));
-        Violates("InvalidPressId", () => WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest("wd-8321", "short"));
+        // The second press of the removed double-click AF (#442, #456) has no writer, and no sample of it is left in the folder.
+        Check.False(typeof(WpdCameraAgentProtocolV3Codec).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance).Any(method => method.Name.Contains("FocusAfterJoinedMove", StringComparison.Ordinal)),
+            "The codec has no writer of the removed press.");
+        Check.False(Directory.EnumerateFiles(FixtureDirectory, "af-area-joined-press-focus*").Any(), "No sample of the removed press is left.");
         return Task.CompletedTask;
     }
 
@@ -203,7 +201,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Broken(payload => payload["cameraAlias"] = "CAM-A");
         Broken(payload => payload.Remove("y"));
         Broken(payload => payload["press"] = "MoveAfArea");
-        Broken(payload => payload["pressId"] = AfAreaJoinedFocusPressId);
+        Broken(payload => payload["pressId"] = AfAreaJoinedOtherPressId);
         Broken(payload => payload["x"] = "480");
         Broken(payload => payload["seenSerial"] = 5.5);
         Broken(payload => payload["seenSerial"] = "5");
@@ -235,26 +233,6 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
             Answer(), RequestId, sent with { AfAreaJoined = press with { X = 960 } }, hello));
 
-        // The second press: the acceptance repeats its name and its ID only.
-        const string FocusRequestId = "wd-8321";
-        var focusSent = new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = AfAreaJoinedFocusPressId };
-        string FocusAnswer(Action<JsonObject>? edit = null) => Mutate("press-start.response.json", root =>
-        {
-            root["requestId"] = FocusRequestId;
-            root["payload"] = JsonNode.Parse(WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(FocusRequestId, AfAreaJoinedFocusPressId))!["payload"]!.DeepClone();
-            edit?.Invoke(root["payload"]!.AsObject());
-        });
-        var focusAccepted = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(FocusAnswer(), FocusRequestId, focusSent, hello);
-        Check.True(focusAccepted.Succeeded && focusAccepted.Value!.Press == WpdV3Press.FocusAfterJoinedMove && focusAccepted.Value.AfAreaJoined is null,
-            "The acceptance of the second press is read.");
-        Check.Throws<HardwareProtocolViolationException>(() =>
-            WpdCameraAgentProtocolV3Codec.DeserializePressResponse(FocusAnswer(payload => payload["cameraAlias"] = "CAM-A"), FocusRequestId, focusSent, hello));
-        Check.Throws<HardwareProtocolViolationException>(() =>
-            WpdCameraAgentProtocolV3Codec.DeserializePressResponse(FocusAnswer(payload => payload["pressId"] = AfAreaJoinedMovePressId), FocusRequestId, focusSent, hello));
-        Check.Throws<HardwareProtocolViolationException>(() =>
-            WpdCameraAgentProtocolV3Codec.DeserializePressResponse(FocusAnswer(payload => payload["press"] = "MoveAfAreaJoined"), FocusRequestId, focusSent, hello));
-        Check.Throws<ArgumentException>(() => WpdCameraAgentProtocolV3Codec.DeserializePressResponse(
-            FocusAnswer(), FocusRequestId, focusSent with { AfAreaJoined = press }, hello));
         return Task.CompletedTask;
     }
 
@@ -469,7 +447,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal(WpdCameraAgentProtocolV3.Operations.AfAreaJoined, section.GetProperty("operation").GetString()!);
         Check.Equal(WpdCameraAgentProtocolV3.ResultCodes.AfAreaJoined, section.GetProperty("resultCode").GetString()!);
         Check.Equal(WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined, section.GetProperty("press").GetString()!);
-        Check.Equal(WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove, section.GetProperty("focusPress").GetString()!);
+        Check.False(section.TryGetProperty("focusPress", out _), "The section names no second press: it was removed (#456).");
         var ownCodes = WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined];
         Check.SequenceEqual(ownCodes, IndexList(section, "pressNotAllowedCodes"));
         var limits = section.GetProperty("limits");
@@ -482,8 +460,8 @@ static partial class WpdCameraAgentProtocolV3Tests
         // The fixed tables and the counts of the cases are the ones before.
         Check.False(LoadCases().Any(sample => sample.Id.StartsWith("af-area", StringComparison.Ordinal)), "The joined AF area samples are not among the counted cases.");
         var tablePresses = IndexList(document.RootElement, "presses");
-        Check.False(tablePresses.Contains(WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined) || tablePresses.Contains(WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove),
-            "The press table of hello does not hold the joined presses.");
+        Check.False(tablePresses.Contains(WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined) || tablePresses.Contains("FocusAfterJoinedMove"),
+            "The press table of hello does not hold the joined press or the removed one.");
 
         // Every joined AF area file of the folder is listed once, and every listed file is there.
         var listed = new SortedSet<string>(StringComparer.Ordinal);
@@ -578,25 +556,12 @@ static partial class WpdCameraAgentProtocolV3Tests
             var payload = Node(requestFile)["payload"]!.AsObject();
             var pressName = payload["press"]!.GetValue<string>();
             var pressId = payload["pressId"]!.GetValue<string>();
-            var isFocus = pressName == WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove;
-            Check.True(isFocus || pressName == WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined, $"{id}: the press is a joined press.");
-            var press = isFocus ? null : AfAreaJoinedPressOfSample(payload);
-            bool canWrite;
-            if (isFocus)
+            Check.Equal(WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined, pressName);
+            var press = AfAreaJoinedPressOfSample(payload);
+            var canWrite = ClientWritesAfAreaJoinedPress(requestId, pressId, press);
+            if (canWrite)
             {
-                canWrite = payload.Count == 2 && ClientWritesFocusAfterJoinedMovePress(requestId, pressId);
-                if (canWrite)
-                {
-                    Check.Equal(Compact(Read(requestFile)), WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(requestId, pressId));
-                }
-            }
-            else
-            {
-                canWrite = ClientWritesAfAreaJoinedPress(requestId, pressId, press);
-                if (canWrite)
-                {
-                    Check.Equal(Compact(Read(requestFile)), WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest(requestId, pressId, press!));
-                }
+                Check.Equal(Compact(Read(requestFile)), WpdCameraAgentProtocolV3Codec.CreateMoveAfAreaJoinedPressRequest(requestId, pressId, press!));
             }
 
             if (!canWrite)
@@ -611,29 +576,19 @@ static partial class WpdCameraAgentProtocolV3Tests
                 }
             }
 
-            var sent = isFocus
-                ? new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = canWrite ? pressId : new string('d', 32) }
-                : new WpdV3PressResult
-                {
-                    Press = WpdV3Press.MoveAfAreaJoined,
-                    PressId = canWrite ? pressId : new string('d', 32),
-                    AfAreaJoined = canWrite ? press : AfAreaJoinedPress(),
-                };
+            var sent = new WpdV3PressResult
+            {
+                Press = WpdV3Press.MoveAfAreaJoined,
+                PressId = canWrite ? pressId : new string('d', 32),
+                AfAreaJoined = canWrite ? press : AfAreaJoinedPress(),
+            };
             var pressReply = WpdCameraAgentProtocolV3Codec.DeserializePressResponse(answer, requestId, sent, hello);
             Check.True(pressReply.Succeeded == (kind == "accept"), $"{id}: read as an {(kind == "accept" ? "acceptance" : "refusal")}.");
             if (kind == "accept")
             {
                 pressAccepts++;
-                Check.Equal(isFocus ? WpdV3Press.FocusAfterJoinedMove : WpdV3Press.MoveAfAreaJoined, pressReply.Value!.Press);
-                if (isFocus)
-                {
-                    Check.True(pressReply.Value.AfAreaJoined is null, $"{id}: the acceptance of the second press carries no fields.");
-                }
-                else
-                {
-                    Check.Equal(press!, pressReply.Value.AfAreaJoined!);
-                }
-
+                Check.Equal(WpdV3Press.MoveAfAreaJoined, pressReply.Value!.Press);
+                Check.Equal(press!, pressReply.Value.AfAreaJoined!);
                 continue;
             }
 
@@ -656,8 +611,8 @@ static partial class WpdCameraAgentProtocolV3Tests
 
         Check.Equal(4, states);
         Check.Equal(2, readRefusals);
-        Check.Equal(3, pressAccepts);
-        Check.Equal(20, pressRefusals);
+        Check.Equal(2, pressAccepts);
+        Check.Equal(13, pressRefusals);
         Check.Equal(ownCodes.Count, codes.Count);
         Check.True(marks.SetEquals(["true", "false", "null"]), "The focus mark is true, false and null in some sample.");
         foreach (var needed in new[] { "UnexpectedField", "InvalidFieldType", "UnknownPress", "InvalidPressId", "PressAlreadySeen", "PressNotAllowed", "UnsupportedOperation" })
@@ -666,19 +621,6 @@ static partial class WpdCameraAgentProtocolV3Tests
         }
 
         return Task.CompletedTask;
-    }
-
-    private static bool ClientWritesFocusAfterJoinedMovePress(string requestId, string pressId)
-    {
-        try
-        {
-            _ = WpdCameraAgentProtocolV3Codec.CreateFocusAfterJoinedMovePressRequest(requestId, pressId);
-            return true;
-        }
-        catch (HardwareProtocolViolationException)
-        {
-            return false;
-        }
     }
 
     // The sources of the joined AF area hold no sentence of the refusal table and no Japanese character: the sentences are the Agent's.

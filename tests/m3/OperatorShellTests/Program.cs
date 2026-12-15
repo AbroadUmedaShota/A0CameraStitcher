@@ -262,6 +262,20 @@ if (args is ["--wpd-second-bundle"])
         return 1;
     }
 }
+if (args is ["--wpd-owner-answers"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOwnerAnswersAsync);
+        Console.WriteLine("PASS the sentences and the question of the owner's answers of 2026-12-15 on the capture screen: the close during a capture, the close that could not be confirmed (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the owner's answers of the capture screen: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-live-wait-rows"])
 {
     try

@@ -135,6 +135,11 @@ A0_TEST_OWN_FRAME std::string ReportTextV10(const ex::SavedFixedCompositeRegistr
     return "{\"schema\":\"a0.uncalibrated-still-review.v10\",\"fixedCompositeRegistration\":"+ex::FixedCompositeRegistrationJson(r,ex::RegistrationReportFormat::v10)+
         ",\"warnings\":"+ex::RegistrationWarningsJson(r.warnings)+",\"assessment\":"+ex::RegistrationAssessmentJson(r.assessment)+"}";
 }
+// The report v13 text of a record: what a capture writes now (v12's members and three numbers that are record only, #456).
+A0_TEST_OWN_FRAME std::string ReportTextV13(const ex::SavedFixedCompositeRegistration& r){
+    return "{\"schema\":\"a0.uncalibrated-still-review.v13\",\"fixedCompositeRegistration\":"+ex::FixedCompositeRegistrationJson(r,ex::RegistrationReportFormat::v13)+
+        ",\"warnings\":"+ex::RegistrationWarningsJson(r.warnings)+",\"assessment\":"+ex::RegistrationAssessmentJson(r.assessment)+"}";
+}
 bool Reads(const std::string& text){try{(void)ex::ReadFixedCompositeRegistrationReport(text,kHash);}catch(const std::invalid_argument&){return false;}return true;}
 bool HasCode(const std::vector<ex::RegistrationWarning>& v,ex::WarningCode code){for(const auto& w:v)if(w.code==code)return true;return false;}
 
@@ -844,6 +849,16 @@ void BandStageAnchors(){
         CHECK(gf.seam_gate && ga.seam_gate && gf.seam_gate->global_evaluated==n && ga.seam_gate->global_evaluated==all && gf.seam_gate->global_candidates==ga.seam_gate->global_candidates);
         CHECK(gf.seam_gate && ga.seam_gate && gf.seam_gate->global_contradicted<=ga.seam_gate->global_contradicted && gf.seam_gate->global_verified<=ga.seam_gate->global_verified);
         CHECK(Reads(ReportTextV10(ex::RecordOfCapture(Identity(),few,pf,kHash))));
+        // Report v13 (#456): the three numbers are what this capture measured. The band's half width is the smaller of the design's (0: the estimator's)
+        // and the estimator's band; the estimate the gate was given carries the estimate's own counts; the record is one the v13 writer writes and reads back.
+        const std::uint32_t estimator_band=few.estimator.geometry.band_half_width_px;
+        const std::uint32_t expected_band=few.design.band_measure_half_width_px?std::min<std::uint32_t>(few.design.band_measure_half_width_px,estimator_band):estimator_band;
+        CHECK(pf.capture.band_measure_half_width_px && *pf.capture.band_measure_half_width_px==expected_band);
+        CHECK(gf.placement!=rg::PlacementBasis::estimate || (gf.placement_by_estimate &&
+            gf.placement_by_estimate->unique_blocks==pf.capture.registration.diagnostics.unique_blocks &&
+            gf.placement_by_estimate->consistent_blocks==pf.capture.registration.diagnostics.consistent_blocks));
+        const auto text_v13=ReportTextV13(ex::RecordOfCapture(Identity(),few,pf,kHash));
+        CHECK(Reads(text_v13) && text_v13.find("\"bandMeasureHalfWidthPx\":"+std::to_string(expected_band))!=std::string::npos);
     }
     // The correct rows' reference measurement evaluates one anchor and gives the same maxima whatever the stage's setting.
     CHECK(pa.capture.gate.corrected_measurement && pa.capture.gate.corrected_measurement->global.evaluated==1 &&
@@ -3881,6 +3896,116 @@ A0_TEST_OWN_FRAME void ReportV12(){
     CHECK(WriterRefusal(before,ex::RegistrationReportFormat::v12)=="report v12 record is not consistent: warnings");
 }
 
+// ---- The report v13 (#456): three numbers kept to look back on ----
+// layout.bandMeasureHalfWidthPx, registration.diagnostics.counts.anchorBlocks and gate.placement.byEstimate. Nothing reads them for a decision; the
+// older versions have no such members.
+A0_TEST_OWN_FRAME ex::SavedFixedCompositeRegistration RecordV13(){
+    auto r=Record(ex::GeometryLevel::g2);
+    r.registration.band_measure_half_width_px=128;
+    r.registration.registration.diagnostics.anchor_blocks=5;
+    r.registration.gate.placement_by_estimate=rg::PlacementByEstimate{r.registration.registration.diagnostics.unique_blocks,r.registration.registration.diagnostics.consistent_blocks};
+    ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+    return r;
+}
+A0_TEST_OWN_FRAME void ReportV13(){
+    std::cout<<"report v13: the band's half width, the anchors count and what the gate was given as an estimate\n";
+    const auto r=RecordV13();
+    CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v13).empty());
+    const auto text=ReportTextV13(r);
+    // Where the three sit in the JSON.
+    CHECK(text.find("\"layout\":{\"mixingWidthPx\":8,\"omegaMarginPx\":8,\"guardPx\":16,\"bandHalfWidthPx\":256,\"bandMeasureHalfWidthPx\":128}")!=std::string::npos);
+    CHECK(text.find("\"anchorBlocks\":5")!=std::string::npos);
+    CHECK(text.find("\"placement\":{\"verifiedBy\":")!=std::string::npos && text.find("\"byEstimate\":{\"uniqueBlocks\":8,\"consistentBlocks\":8}")!=std::string::npos);
+    // It reads back as it was written.
+    CHECK(Reads(text));
+    if(Reads(text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+        CHECK(back.registration.band_measure_half_width_px && *back.registration.band_measure_half_width_px==128);
+        CHECK(back.registration.registration.diagnostics.anchor_blocks==5);
+        CHECK(back.registration.gate.placement_by_estimate && back.registration.gate.placement_by_estimate->unique_blocks==8 &&
+            back.registration.gate.placement_by_estimate->consistent_blocks==8);
+        CHECK(ReportTextV13(back)==text);
+    }
+    // The one mechanism: the two numbers of the estimate the gate was given are the estimate's own counts (registration.diagnostics.counts), and the
+    // v13 reader and writer refuse a record whose two sets differ.
+    auto differs=r;
+    differs.registration.gate.placement_by_estimate=rg::PlacementByEstimate{8,7};
+    ex::DeriveSavedFixedCompositeRegistration(differs,kHash);
+    CHECK(WriterRefusal(differs,ex::RegistrationReportFormat::v13)=="report v13 record is not consistent: placement by estimate counts");
+    CHECK(!Reads(REPLACED(text,"\"byEstimate\":{\"uniqueBlocks\":8,\"consistentBlocks\":8}","\"byEstimate\":{\"uniqueBlocks\":8,\"consistentBlocks\":7}")));
+    // A band that is 0 or wider than the estimator's band is not a band layer 2 was measured on.
+    for(const std::uint32_t band:{0u,257u}){
+        auto bad=r;bad.registration.band_measure_half_width_px=band;
+        ex::DeriveSavedFixedCompositeRegistration(bad,kHash);
+        CHECK(WriterRefusal(bad,ex::RegistrationReportFormat::v13)=="report v13 record is not consistent: layer two band");
+        CHECK(ReadRefusal(REPLACED(text,"\"bandMeasureHalfWidthPx\":128","\"bandMeasureHalfWidthPx\":"+std::to_string(band)))=="report v13: layer two band");
+    }
+    {   // The widest band that is possible (the estimator's own) and the narrowest are written and read.
+        for(const std::uint32_t band:{1u,256u}){
+            auto edge=r;edge.registration.band_measure_half_width_px=band;
+            ex::DeriveSavedFixedCompositeRegistration(edge,kHash);
+            CHECK(WriterRefusal(edge,ex::RegistrationReportFormat::v13).empty() && Reads(ReportTextV13(edge)));
+        }
+    }
+    // A placement verified by the estimate was given one; an estimate given to a gate that did not run is not a record.
+    auto verified=r;
+    verified.registration.gate.placement=rg::PlacementBasis::estimate;verified.registration.gate.placement_by_estimate.reset();
+    ex::DeriveSavedFixedCompositeRegistration(verified,kHash);
+    CHECK(WriterRefusal(verified,ex::RegistrationReportFormat::v13)=="report v13 record is not consistent: placement verified by estimate without one");
+    auto not_run=r;
+    not_run.registration.gate.state=rg::GateState::not_run;
+    CHECK(!WriterRefusal(not_run,ex::RegistrationReportFormat::v13).empty());
+    // A record that has none of the three (a gate given no estimate, no band measured): null, 0 and null, and it reads back as it was.
+    auto none=Record(ex::GeometryLevel::g4);
+    CHECK(WriterRefusal(none,ex::RegistrationReportFormat::v13).empty());
+    const auto none_text=ReportTextV13(none);
+    CHECK(none_text.find("\"bandMeasureHalfWidthPx\":null")!=std::string::npos && none_text.find("\"anchorBlocks\":0")!=std::string::npos &&
+        none_text.find("\"byEstimate\":null")!=std::string::npos);
+    CHECK(Reads(none_text));
+    if(Reads(none_text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(none_text,kHash);
+        CHECK(!back.registration.band_measure_half_width_px && back.registration.registration.diagnostics.anchor_blocks==0 && !back.registration.gate.placement_by_estimate);
+        CHECK(ReportTextV13(back)==none_text);
+    }
+    // The older writers leave the three out, so a record written as v12 reads as v12 and the three are empty, 0 and empty.
+    const auto v12_text=ReportTextV12(r);
+    CHECK(v12_text.find("bandMeasureHalfWidthPx")==std::string::npos && v12_text.find("anchorBlocks")==std::string::npos && v12_text.find("byEstimate")==std::string::npos);
+    CHECK(Reads(v12_text));
+    if(Reads(v12_text)){
+        const auto back=ex::ReadFixedCompositeRegistrationReport(v12_text,kHash);
+        CHECK(!back.registration.band_measure_half_width_px && back.registration.registration.diagnostics.anchor_blocks==0 && !back.registration.gate.placement_by_estimate);
+        CHECK(ReportTextV12(back)==v12_text);
+    }
+    // The members are strict both ways: a v8 to v12 reader refuses a report that has them, and the v13 reader refuses one that has not.
+    for(const char* older:{"v8","v9","v10","v11","v12"})
+        CHECK(!Reads(REPLACED(text,"a0.uncalibrated-still-review.v13",std::string("a0.uncalibrated-still-review.")+older)));
+    CHECK(!Reads(REPLACED(v12_text,"a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v13")));
+    // Every older version still writes and reads its own record (a v11 record, with the warnings that v11 has).
+    CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v11).empty() && Reads(ReportTextV11(r)));
+    CHECK(WriterRefusal(r,ex::RegistrationReportFormat::v10).empty() && Reads(ReportTextV10(r)));
+}
+
+// ---- The reason that says "the patterns disagreed" (#456, Q21) ----
+// registration.reasons is an open list of strings: the code content_registration::kPatternsDisagreeReason, put after the estimator's own reasons by
+// the capture's estimate site, is written and read back as it is in every report version, and a record that has no such code reads as it did.
+A0_TEST_OWN_FRAME void ReportPatternsDisagree(){
+    std::cout<<"report: the code that says the patterns disagreed\n";
+    const std::vector<std::string> with_code{"unique-blocks",cr::kPatternsDisagreeReason};
+    for(const auto& reasons:{with_code,std::vector<std::string>{"too-few-points",cr::kPatternsDisagreeReason},std::vector<std::string>{"unique-blocks"}}){
+        auto r=Record(ex::GeometryLevel::g4);
+        r.registration.registration.state=cr::RegistrationState::undetermined;
+        r.registration.registration.has_estimate=false;
+        r.registration.registration.reasons=reasons;
+        ex::DeriveSavedFixedCompositeRegistration(r,kHash);
+        const auto text=ReportText(r);
+        CHECK(Reads(text));
+        if(!Reads(text))continue;
+        const auto back=ex::ReadFixedCompositeRegistrationReport(text,kHash);
+        CHECK(back.registration.registration.reasons==reasons && cr::HasPatternsDisagreeReason(back.registration.registration.reasons)==(reasons.size()==2));
+        CHECK(ReportText(back)==text);
+    }
+}
+
 int main(int argc,char** argv){
     // Every line is written at once, so that the last one before a crash is in the log.
     std::cout<<std::unitbuf;
@@ -3892,6 +4017,8 @@ int main(int argc,char** argv){
             ReportV11DecisionGrid(lambda);
             ReportV11RemadeUnverified(lambda);
             ReportV12();
+            ReportV13();
+            ReportPatternsDisagree();
         }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}
         std::cout<<checks<<" checks, "<<failures<<" failures\n";
         return failures?1:0;
@@ -3929,6 +4056,8 @@ int main(int argc,char** argv){
             ReportV11RemadeUnverified(lambda);
         }
         ReportV12();
+        ReportV13();
+        ReportPatternsDisagree();
         PhotoCorrectionCapture();
         PhotoCorrectionCaptureScenes();
     }catch(const std::exception& error){std::cerr<<"unexpected exception: "<<error.what()<<'\n';return 1;}

@@ -20,9 +20,15 @@ public sealed class WpdExportNamingViewModel : ObservableObject
     // What the output press says when the name is taken: the sequence's own sentence, and the one for the cores that are made from the clock.
     internal const string NameTakenText = "同じ名前のファイルがあります。名前か次番を変えて、もう一度［出力する］を押してください";
     internal const string NameTakenByClockText = "同じ名前のファイルがあります。上書きはしません。本体を「日付+時間」にするか、接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
+    // The same, when the core is already "日付+時間": that core is not offered as a way out, so only the prefix and the suffix are named.
+    internal const string NameTakenByDateTimeText = "同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
     // What the card says under the preview before any press, when the name it shows is already in the folder.
     internal const string NameTakenInFolderSequenceText = "保存先に同じ名前のファイルがあります。次番を変えてください";
     internal const string NameTakenInFolderDateText = "保存先に同じ名前のファイルがあります。本体が「日付」なので、同じ日の 2 枚目は同じ名前になります。本体を「日付+時間」にするか、接頭辞か接尾辞を変えてください";
+    // The folder is one of the app's own records or settings (#456): said at the folder field and at the output press, and, for a file chosen in
+    // the window of the export button, with its own verb.
+    internal const string OwnFolderText = "このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
+    internal const string OwnFolderExportText = "このフォルダには書き出せません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
     internal const string ReparsePointText = "このフォルダには出力できません。OneDrive などで同期しているフォルダや、ほかの場所につないだフォルダは使えません。ほかのフォルダを選んでください";
     internal const string SaveProblemText = "名前の決まりを保存できませんでした。アプリを閉じるまでは今の決まりで出力します。開き直すと前の決まりに戻ります";
     internal const string FolderMissingText = "保存先のフォルダが見つかりません。［変更］で選び直してください";
@@ -307,14 +313,20 @@ public sealed class WpdExportNamingViewModel : ObservableObject
 
     /// <summary>
     /// The sentence for a failed write or a folder that cannot be taken. The core names which sentence a taken name gets: the date cores are
-    /// told to change the core or the prefix and suffix; without a core (or with the sequence) it is the sequence's sentence.
+    /// told to change the core or the prefix and suffix, and the date and time core only the prefix and suffix; without a core (or with the sequence) it is the sequence's sentence.
     /// </summary>
     internal static string FailureText(WpdExportFailure failure, WpdExportNameCore? core = null) => failure switch
     {
-        WpdExportFailure.NameTaken => core is WpdExportNameCore.Date or WpdExportNameCore.DateTime ? NameTakenByClockText : NameTakenText,
+        WpdExportFailure.NameTaken => core switch
+        {
+            WpdExportNameCore.Date => NameTakenByClockText,
+            WpdExportNameCore.DateTime => NameTakenByDateTimeText,
+            _ => NameTakenText,
+        },
         WpdExportFailure.FolderMissing => FolderMissingText,
         WpdExportFailure.NotFixedLocal => NotFixedLocalText,
         WpdExportFailure.ReparsePoint => ReparsePointText,
+        WpdExportFailure.OwnFolder => OwnFolderText,
         _ => WpdCaptureStageViewModel.SaveUnavailable,
     };
 

@@ -28,6 +28,7 @@ internal static partial class WpdCaptureStageContracts
         await LiveWaitRowsAreSaidAfterACaptureEndedAsync();
         await LiveWaitRowsAreLeftOutOfTheCaptureRowsAsync();
         await LivePixelScaleRowIsShownAmongTheCaptureRowsAsync();
+        await LiveWaitRowsStayInTheCaptureRowsOfTheViewOfEachCameraAsync();
         await LiveWaitRowsChangeNothingForOtherStatesAsync();
         await LiveWaitRowsOfTheSharedSamplesAsync();
         LiveWaitRowsSources();
@@ -287,6 +288,61 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-live-wait-rows a livePixelScale row is shown among the capture rows as it comes");
+    }
+
+    // In the view of each camera the place of the joined picture is not used, so the two wait rows are said among the capture rows, as they
+    // come (#456, the owner's answer of 2026-12-15). The list follows the view the moment it changes, and the sentences are not changed.
+    private static async Task LiveWaitRowsStayInTheCaptureRowsOfTheViewOfEachCameraAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        var root = Directory.CreateTempSubdirectory("a0-wpd-live-wait-rows-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.SetScreenAllowsActions(true);
+        try
+        {
+            var plain = State("state-live");
+            var changed = new List<string>();
+            stage.PropertyChanged += (_, args) => changed.Add(args.PropertyName ?? string.Empty);
+
+            // The joined view leaves the two rows out; the view of each camera keeps them, in the Agent's order, with the other rows.
+            var starting = LiveWaitStateWith(plain, LiveWaitRow("position", "row-position"), LiveWaitRow("liveStarting", LiveWaitStarting3),
+                LiveWaitRow("drawingSwap", LiveWaitDrawingSwap));
+            await OnePollAsync(client, stage, starting);
+            Check.True(stage.IsJoinedView && stage.CaptureRows.Select(row => row.Kind).SequenceEqual(["position", "drawingSwap"]),
+                "The joined view leaves the starting row out.");
+
+            changed.Clear();
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            Check.True(changed.Contains(string.Empty) || changed.Contains(nameof(WpdCaptureStageViewModel.CaptureRows)), "The change of the view is told.");
+            Check.True(stage.CaptureRows.Select(row => row.Kind).SequenceEqual(["position", "liveStarting", "drawingSwap"]),
+                "The view of each camera keeps the starting row among the capture rows.");
+            Check.Equal(LiveWaitStarting3, stage.CaptureRows[1].Text);
+            Check.Equal(string.Empty, stage.LivePlaceholderText);
+
+            // The next read's sentence replaces it, and the idle row is kept in the same way.
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, LiveWaitRow("liveStarting", LiveWaitStarting4)));
+            Check.True(stage.CaptureRows.Select(row => row.Text).SequenceEqual([LiveWaitStarting4]), "The row of the state that is held now is shown.");
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, LiveWaitRow("liveIdle", LiveWaitIdle)));
+            Check.True(stage.CaptureRows.Select(row => row.Text).SequenceEqual([LiveWaitIdle]), "The stopped row is shown in the view of each camera.");
+            await OnePollAsync(client, stage, plain);
+            Check.Equal(0, stage.CaptureRows.Count);
+
+            // Back to the joined view the rows are left out again, and the same state gives the same list.
+            await OnePollAsync(client, stage, LiveWaitStateWith(plain, LiveWaitRow("liveIdle", LiveWaitIdle)));
+            stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+            Check.Equal(0, stage.CaptureRows.Count);
+            Check.Equal(LiveWaitIdle, stage.LivePlaceholderText);
+            Check.True(ReferenceEquals(stage.CaptureRows, stage.CaptureRows), "The same state and view give the same list.");
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-live-wait-rows the view of each camera keeps the two wait rows among the capture rows");
     }
 
     // While a capture runs the place of the picture says the progress row as it did; a wait row that comes with it is not said there, and the

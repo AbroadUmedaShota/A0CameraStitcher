@@ -3040,6 +3040,9 @@
                                                                             <TextBlock Text="{Binding AdjustHeading}" TextWrapping="Wrap" />
                                                                         </Expander.Header>
                                                                         <StackPanel>
+                                                                            <TextBlock x:Name="WpdCaptureStage_ResultAdjustScopeNote" Text="{Binding AdjustScopeNote}" TextWrapping="Wrap"
+                                                                                       Margin="0,0,0,4" Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                       Visibility="{Binding HasAdjustScopeNote, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <TextBlock x:Name="WpdCaptureStage_ResultAdjustEntered" Text="{Binding AdjustEntered}" TextWrapping="Wrap"
                                                                                        Foreground="{StaticResource TextPrimaryBrush}"
                                                                                        Visibility="{Binding HasAdjustEntered, Converter={StaticResource BoolToVisibilityConverter}}" />

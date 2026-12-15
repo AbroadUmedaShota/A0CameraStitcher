@@ -60,7 +60,7 @@ public sealed record WpdV3AfAreaJoined
     /// <summary>Whether the first click (<c>MoveAfAreaJoined</c>) may be sent. Never allowed without a picture.</summary>
     public required WpdV3AfClick Click { get; init; }
 
-    /// <summary>Whether the second click of a double click (<c>FocusAfterJoinedMove</c>) may be sent.</summary>
+    /// <summary>Whether the second click of a double click may be sent. The Agent never allows it (the AF after the move was withdrawn in #444); the field stays so that the answer keeps its shape.</summary>
     public required WpdV3AfClick Focus { get; init; }
 
     /// <summary>The sentence of the focus line while the frames move. May be empty.</summary>

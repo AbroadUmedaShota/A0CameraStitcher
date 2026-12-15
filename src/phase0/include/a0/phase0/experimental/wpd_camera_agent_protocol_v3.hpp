@@ -149,10 +149,9 @@ enum class WpdAgentV3Press {
     Recalibration,
     CaptureOne,
     // Optional (#442), after the presses above so that their numbers stay: the click on the merged picture (the pixel of the
-    // composite picture that was on the screen; the Agent works out the place in each camera) and the second click of a double
-    // click (move done, then one AF for each camera). Neither names a camera.
+    // composite picture that was on the screen; the Agent works out the place in each camera). It names no camera. The second click
+    // of a double click has no press (the AF after the move was withdrawn in #444 and removed in #456).
     MoveAfAreaJoined,
-    FocusAfterJoinedMove,
     // Optional (#445), not in the hello table either: the hand adjustment of the result screen (one step, back to no hand amount, or the
     // composite again from the saved photos). Its `action` says which, see WpdAgentV3ResultAdjustAction.
     AdjustResult,
@@ -324,7 +323,7 @@ inline constexpr std::string_view kWpdAgentV3ResultAfArea = "AfArea";
 // wpd_camera_agent_v3_one_camera.hpp. The press `CaptureOne` is answered with the ordinary answer of a press.
 inline constexpr std::string_view kWpdAgentV3ResultOneCameraCapture = "OneCameraCapture";
 // The joined AF area (optional, #442): the name of the answer to `afAreaJoined`, written by wpd_camera_agent_v3_af_area_joined.hpp. The
-// presses `MoveAfAreaJoined` and `FocusAfterJoinedMove` are answered with the ordinary answer of a press.
+// press `MoveAfAreaJoined` is answered with the ordinary answer of a press.
 inline constexpr std::string_view kWpdAgentV3ResultAfAreaJoined = "AfAreaJoined";
 // The marks of the AF frames (optional, #442): the name of the answer to `afAreaMarks`, written by wpd_camera_agent_v3_af_area_marks.hpp.
 inline constexpr std::string_view kWpdAgentV3ResultAfAreaMarks = "AfAreaMarks";
@@ -345,7 +344,6 @@ inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
 inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaJoinedPressName = "MoveAfAreaJoined";
-inline constexpr std::string_view kWpdAgentV3FocusAfterJoinedMovePressName = "FocusAfterJoinedMove";
 inline constexpr std::string_view kWpdAgentV3AdjustResultPressName = "AdjustResult";
 inline constexpr std::string_view kWpdAgentV3DismissResultPressName = "DismissResult";
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
@@ -500,7 +498,6 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (press == WpdAgentV3Press::Recalibration) return kWpdAgentV3RecalibrationPressName;
     if (press == WpdAgentV3Press::CaptureOne) return kWpdAgentV3CaptureOnePressName;
     if (press == WpdAgentV3Press::MoveAfAreaJoined) return kWpdAgentV3MoveAfAreaJoinedPressName;
-    if (press == WpdAgentV3Press::FocusAfterJoinedMove) return kWpdAgentV3FocusAfterJoinedMovePressName;
     if (press == WpdAgentV3Press::AdjustResult) return kWpdAgentV3AdjustResultPressName;
     if (press == WpdAgentV3Press::DismissResult) return kWpdAgentV3DismissResultPressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
@@ -513,7 +510,6 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (name == kWpdAgentV3RecalibrationPressName) return WpdAgentV3Press::Recalibration;
     if (name == kWpdAgentV3CaptureOnePressName) return WpdAgentV3Press::CaptureOne;
     if (name == kWpdAgentV3MoveAfAreaJoinedPressName) return WpdAgentV3Press::MoveAfAreaJoined;
-    if (name == kWpdAgentV3FocusAfterJoinedMovePressName) return WpdAgentV3Press::FocusAfterJoinedMove;
     if (name == kWpdAgentV3AdjustResultPressName) return WpdAgentV3Press::AdjustResult;
     if (name == kWpdAgentV3DismissResultPressName) return WpdAgentV3Press::DismissResult;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
@@ -590,9 +586,8 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfArea) == kWpdAgent
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::Recalibration) == kWpdAgentV3Presses.size() + 3U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgentV3Presses.size() + 4U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U);
-static_assert(static_cast<std::size_t>(WpdAgentV3Press::FocusAfterJoinedMove) == kWpdAgentV3Presses.size() + 6U);
-static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 7U);
-static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 8U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 6U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 7U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
 static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 4U == kWpdAgentV3OperationNames.size());
 static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 3U == kWpdAgentV3OperationNames.size());
@@ -676,9 +671,8 @@ inline constexpr std::array<C, 3> kAdjustResultCodes{C::CaptureRunning, C::SeenS
     case WpdAgentV3Press::Recalibration: return kCapturePairCodes;
     case WpdAgentV3Press::MoveAfArea: return kFocusCodes;
     case WpdAgentV3Press::CaptureOne: return kCapturePairCodes;
-    // The joined AF area presses are refused with the codes of the focus presses, as MoveAfArea is (#442).
-    case WpdAgentV3Press::MoveAfAreaJoined:
-    case WpdAgentV3Press::FocusAfterJoinedMove: return kFocusCodes;
+    // The joined AF area press is refused with the codes of the focus presses, as MoveAfArea is (#442).
+    case WpdAgentV3Press::MoveAfAreaJoined: return kFocusCodes;
     case WpdAgentV3Press::AdjustResult: return kAdjustResultCodes;
     // The put-away of the result (#449) is never refused with PressNotAllowed: the Agent takes it and does nothing when it has no use
     // for it. No code of its own either.
@@ -962,11 +956,6 @@ struct WpdAgentV3MoveAfAreaJoinedPress {
     friend bool operator==(const WpdAgentV3MoveAfAreaJoinedPress&, const WpdAgentV3MoveAfAreaJoinedPress&) = default;
 };
 
-// A FocusAfterJoinedMove press has no field besides its id (#442).
-struct WpdAgentV3FocusAfterJoinedMovePress {
-    friend bool operator==(const WpdAgentV3FocusAfterJoinedMovePress&, const WpdAgentV3FocusAfterJoinedMovePress&) = default;
-};
-
 [[nodiscard]] inline WpdAgentV3MoveAfAreaJoinedPress WpdAgentV3MoveAfAreaJoinedPressOf(const WpdAgentV3Request& request) noexcept {
     return WpdAgentV3MoveAfAreaJoinedPress{request.af_seen_frame, request.af_joined_seen_serial, request.af_frame_width,
         request.af_frame_height, request.af_x, request.af_y};
@@ -988,11 +977,10 @@ struct WpdAgentV3AdjustResultPress {
 }
 
 // The optional parts that the Agent offers beyond the three that have their own flags of the reader (recording destination
-// preparation, camera settings, seam view): the AF area, the one-button recalibration, the capture of one camera and the two joined
-// AF area parts (#442). A part that is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press
+// preparation, camera settings, seam view): the AF area, the one-button recalibration, the capture of one camera and the joined
+// AF area part (#442). A part that is not offered is refused as an operation that is not known (UnsupportedOperation) and as a press
 // that is not known (UnknownPress), as an Agent built without it answers. All are off unless the caller says so. `af_area_joined`
-// offers the operation `afAreaJoined` and the press MoveAfAreaJoined; `af_area_joined_focus` offers the press FocusAfterJoinedMove (an
-// Agent offers it only together with `af_area_joined`: that is the caller's rule, this reader does not tie the two). `af_area_marks`
+// offers the operation `afAreaJoined` and the press MoveAfAreaJoined. `af_area_marks`
 // offers the operation `afAreaMarks` (#442); it has no press, and an Agent offers it with the AF area (the caller's rule again).
 // `result_adjust` offers the operation `resultAdjust` and the press AdjustResult (#445). `result_preview` offers the operation
 // `resultPreview` (#446); it has no press, and an Agent offers it with `result_adjust` (the caller's rule again). `result_dismiss`
@@ -1004,7 +992,6 @@ struct WpdAgentV3OptionalParts {
     bool calibration{false};
     bool one_camera_capture{false};
     bool af_area_joined{false};
-    bool af_area_joined_focus{false};
     bool af_area_marks{false};
     bool result_adjust{false};
     bool result_preview{false};
@@ -1081,9 +1068,6 @@ namespace wpd_agent_v3_detail {
         // The clicked pixel of the composite picture that was on the screen and which picture it was, and nothing else: no camera,
         // no place of a camera, no opcode, no value.
         return HasExactKeys(payload, {"press", "pressId", "seenFrame", "seenSerial", "frameWidth", "frameHeight", "x", "y"});
-    case WpdAgentV3Press::FocusAfterJoinedMove:
-        // No field: it names no picture, no camera and no place.
-        return HasExactKeys(payload, {"press", "pressId"});
     case WpdAgentV3Press::AdjustResult:
         // The fields depend on the action: AdjustResultFieldsMatch.
         return false;
@@ -1425,7 +1409,6 @@ namespace wpd_agent_v3_detail {
             (*known_press == WpdAgentV3Press::Recalibration && !optional_parts.calibration) ||
             (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture) ||
             (*known_press == WpdAgentV3Press::MoveAfAreaJoined && !optional_parts.af_area_joined) ||
-            (*known_press == WpdAgentV3Press::FocusAfterJoinedMove && !optional_parts.af_area_joined_focus) ||
             (*known_press == WpdAgentV3Press::AdjustResult && !optional_parts.result_adjust) ||
             (*known_press == WpdAgentV3Press::DismissResult && !optional_parts.result_dismiss)) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);

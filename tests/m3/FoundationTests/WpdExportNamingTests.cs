@@ -213,9 +213,9 @@ static class WpdExportNamingTests
         // The Camera Agent's evidence root, and anything under it, is not a place to export to.
         var evidence = Path.Combine(fixture.Directory, "A0CameraStitcher", "operator-wpd");
         Check.True(Directory.Exists(evidence), "The fixture made the evidence folder.");
-        Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(evidence));
-        Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(Path.Combine(evidence, "pairs")));
-        await ExpectFailureAsync(WpdExportFailure.Other,
+        Check.Equal<WpdExportFailure?>(WpdExportFailure.OwnFolder, fixture.Service.FolderProblem(evidence));
+        Check.Equal<WpdExportFailure?>(WpdExportFailure.OwnFolder, fixture.Service.FolderProblem(Path.Combine(evidence, "pairs")));
+        await ExpectFailureAsync(WpdExportFailure.OwnFolder,
             () => fixture.Service.ExportToFolderAsync(fixture.Accepted, evidence, "A0_0001.jpg"));
         Check.False(File.Exists(Path.Combine(evidence, "A0_0001.jpg")), "Nothing is written into the evidence.");
 
@@ -261,19 +261,19 @@ static class WpdExportNamingTests
 
         foreach (var refused in new[] { records, recordsChild, settings, settingsChild })
         {
-            Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(refused));
-            await ExpectFailureAsync(WpdExportFailure.Other,
+            Check.Equal<WpdExportFailure?>(WpdExportFailure.OwnFolder, fixture.Service.FolderProblem(refused));
+            await ExpectFailureAsync(WpdExportFailure.OwnFolder,
                 () => fixture.Service.ExportToFolderAsync(fixture.Accepted, refused, "A0_0001.jpg"));
             Check.False(File.Exists(Path.Combine(refused, "A0_0001.jpg")), "Nothing is written into the app's own folders.");
 
             // The write of a chosen file path is refused with the same rule.
-            await Check.ThrowsAsync<InvalidDataException>(
+            await ExpectFailureAsync(WpdExportFailure.OwnFolder,
                 () => fixture.Service.ExportAsync(fixture.Accepted, Path.Combine(refused, "chosen.jpg")));
             Check.False(File.Exists(Path.Combine(refused, "chosen.jpg")), "A chosen file is not written into the app's own folders.");
         }
 
         // The case of the letters does not matter on Windows.
-        Check.Equal<WpdExportFailure?>(WpdExportFailure.Other, fixture.Service.FolderProblem(records.ToUpperInvariant()));
+        Check.Equal<WpdExportFailure?>(WpdExportFailure.OwnFolder, fixture.Service.FolderProblem(records.ToUpperInvariant()));
 
         // Folders beside them, with a name that starts the same way, are still places to export to.
         foreach (var beside in new[] { "operator-wpd-review-copy", WpdExportPreferencesStore.FolderName + "-copy" })

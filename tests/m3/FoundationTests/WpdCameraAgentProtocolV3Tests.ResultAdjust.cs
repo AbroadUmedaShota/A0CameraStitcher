@@ -12,6 +12,9 @@ static partial class WpdCameraAgentProtocolV3Tests
 {
     private const string ResultAdjustRequestId = "wd-8501";
     private const string ResultAdjustRunId = "run-111-1";
+
+    // The Agent's second sentence of an offered answer (#456), held here only to pin its place in the samples. The screen holds no sentence.
+    private const string OnlyThisSheetSentence = "この手直しは、この 1 枚だけに使います。次の撮影には使いません";
     private static readonly string ResultAdjustStepPressId = string.Concat(Enumerable.Repeat("a5", 16));
     private static readonly string ResultAdjustResetPressId = string.Concat(Enumerable.Repeat("a6", 16));
     private static readonly string ResultAdjustRemakePressId = string.Concat(Enumerable.Repeat("a7", 16));
@@ -93,12 +96,12 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.Equal(999, WpdCameraAgentProtocolV3.MaximumResultRevision);
         Check.Equal(ResultAdjustRequestId, RequestIdOf("result-adjust.request.json"));
 
-        // The press is outside the fixed table of eleven presses, follows FocusAfterJoinedMove in the press type, and is refused with three
+        // The press is outside the fixed table of eleven presses, follows MoveAfAreaJoined in the press type, and is refused with three
         // of the codes of the fixed table; the seventeen codes of the table stay as they were.
         Check.Equal(11, WpdCameraAgentProtocolV3.PressNames.Required.Count);
         Check.Equal(17, WpdCameraAgentProtocolV3.PressNotAllowedCodes.Count);
         Check.False(WpdCameraAgentProtocolV3.PressNames.Required.Contains("AdjustResult"), "AdjustResult is outside the fixed press table.");
-        Check.Equal(WpdV3Press.FocusAfterJoinedMove + 1, WpdV3Press.AdjustResult);
+        Check.Equal(WpdV3Press.MoveAfAreaJoined + 1, WpdV3Press.AdjustResult);
         var ownCodes = WpdCameraAgentProtocolV3.PressCodes[WpdCameraAgentProtocolV3.PressNames.AdjustResult];
         Check.SequenceEqual(new[] { "captureRunning", "seenSerialChanged", "compositeNotReady" }, ownCodes);
         foreach (var code in ownCodes)
@@ -717,6 +720,20 @@ static partial class WpdCameraAgentProtocolV3Tests
                 Check.Equal(written["adjustSerial"]!.GetValue<int>(), read.AdjustSerial);
                 Check.Equal(written["entered"]!.GetValue<string>(), read.Entered);
                 Check.SequenceEqual(written["rows"]!.AsArray().Select(row => row!.GetValue<string>()).ToList(), read.Rows);
+
+                // The order of the rows the screen takes by position (#456): an offered answer has the heading, then the sentence of what
+                // the adjustment is used for, then the rest; an answer that is not offered has no such sentence. The text is the Agent's
+                // (the C++ tests judge the same samples); this test holds it only to pin the place.
+                if (read.Available)
+                {
+                    Check.True(read.Rows.Count >= 2 && read.Rows[1] == OnlyThisSheetSentence && !read.Rows.Skip(2).Contains(OnlyThisSheetSentence) &&
+                        read.Rows[0] != OnlyThisSheetSentence, $"{id}: the second row of an offered answer is the sentence of what the adjustment is used for.");
+                }
+                else
+                {
+                    Check.False(read.Rows.Contains(OnlyThisSheetSentence), $"{id}: an answer that is not offered has no such sentence.");
+                }
+
                 Check.Equal(written["allowed"]!["step"]!.GetValue<bool>(), read.Allowed.Step);
                 Check.Equal(written["allowed"]!["reset"]!.GetValue<bool>(), read.Allowed.Reset);
                 Check.Equal(written["allowed"]!["remake"]!.GetValue<bool>(), read.Allowed.Remake);

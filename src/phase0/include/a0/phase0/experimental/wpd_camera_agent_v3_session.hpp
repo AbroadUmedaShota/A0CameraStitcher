@@ -490,18 +490,15 @@ struct WpdAgentStage3Boundaries {
     std::function<WpdAgentAfAreaPress(Stage2Session&, const std::string&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
         std::uint32_t)> af_area_press;
     // The move of both AF frames from one point of the merged picture (#442), installed after the move of the AF frame above (it needs both of
-    // that move's entrances). The three are empty in an Agent that does not offer them: the operation afAreaJoined and the press MoveAfAreaJoined
-    // (the first two) and the press FocusAfterJoinedMove (the third, which also needs the first two) are then not offered either.
+    // that move's entrances). The two are empty in an Agent that does not offer them: the operation afAreaJoined and the press MoveAfAreaJoined
+    // are then not offered either.
     //   af_area_joined_answer: the whole answer to afAreaJoined (as af_area_answer: request id, the aliases in the order of hello, the reason
     //     that holds every camera back, or empty).
     //   af_area_joined_press: the aliases in the order of hello, the number of the picture that was clicked, its placement serial, its size and
     //     the clicked pixel. The Agent checks the serial and the size against the picture it shows, and the pixel against that picture.
-    //   af_area_follow_press: the aliases in the order of hello. The second press of a double click: one AF for each camera whose frame was moved
-    //     by the last press on the merged picture and is placed.
     std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&, const std::string&)> af_area_joined_answer;
     std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&, std::uint32_t, std::uint64_t, std::uint32_t,
         std::uint32_t, std::uint32_t, std::uint32_t)> af_area_joined_press;
-    std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&)> af_area_follow_press;
     // The marks of the AF frames of the cameras (#442), installed with the move of the AF frame above (it reads what that move's entrance
     // reads). Empty in an Agent that does not offer it: the operation afAreaMarks is then not offered either. The whole answer to
     // afAreaMarks: request id and the aliases in the order of hello. It reads the headers that the cameras already hold and sends nothing,
@@ -958,11 +955,10 @@ public:
         return boundaries_.af_area_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
     }
 
-    // The optional afAreaJoined operation and the presses MoveAfAreaJoined and FocusAfterJoinedMove (#442): an Agent that gave the session the
-    // entrances of the move of both frames (and, for the second press, the third entrance). The answer is made by the entrance from what the
+    // The optional afAreaJoined operation and the press MoveAfAreaJoined (#442): an Agent that gave the session the
+    // entrances of the move of both frames. The answer is made by the entrance from what the
     // cameras keep and from the picture that is shown, with the same one reason that holds every camera back as afArea.
     bool SupportsAfAreaJoined() const noexcept { return AfAreaJoinedConnected(); }
-    bool SupportsAfAreaJoinedFocus() const noexcept { return AfAreaJoinedConnected() && static_cast<bool>(boundaries_.af_area_follow_press); }
 
     std::string AfAreaJoinedResponse(std::string_view request_id) {
         if (!AfAreaJoinedConnected()) throw std::runtime_error("the move of both AF frames is unavailable");
@@ -1057,6 +1053,7 @@ public:
         answer.status = adjust.status;
         answer.entered = say::EnteredText(adjust.delta);
         answer.rows.push_back(say::HeadingText());
+        answer.rows.push_back(say::OnlyThisSheetText());
         if (remake_) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(WpdAgentStillClock::now() - remake_->started).count();
             answer.rows.push_back(say::RemakingText(static_cast<std::uint32_t>(std::clamp<long long>(elapsed, 0, 999999))));
@@ -1319,22 +1316,19 @@ public:
             }
             return Code::FocusUnavailable;
         }
-        // MoveAfAreaJoined and FocusAfterJoinedMove (#442): judged as MoveAfArea is (Live runs, no settings write is unconfirmed, no estimate is
+        // MoveAfAreaJoined (#442): judged as MoveAfArea is (Live runs, no settings write is unconfirmed, no estimate is
         // asked for or runs), with no camera of their own: the entrance reads the picture that is shown and asks each camera once. Reserved and
         // NotSent are both answers (the sentence is in the answer to afAreaJoined), Refused is focusUnavailable. A capture, a preparation, the
-        // calibration and the settings screen were refused above. Neither reads a hand position, position in force, composite serial of the
-        // press, estimate or approval, and neither changes one.
-        if (request.press == Press::MoveAfAreaJoined || request.press == Press::FocusAfterJoinedMove) {
-            const bool follow = request.press == Press::FocusAfterJoinedMove;
-            if (follow ? !SupportsAfAreaJoinedFocus() : !AfAreaJoinedConnected()) throw std::logic_error("the move of both AF frames is unavailable");
+        // calibration and the settings screen were refused above. It reads no hand position, position in force, composite serial of the
+        // press, estimate or approval, and changes none.
+        if (request.press == Press::MoveAfAreaJoined) {
+            if (!AfAreaJoinedConnected()) throw std::logic_error("the move of both AF frames is unavailable");
             if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
             if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
             if (EstimateAskedOrRunning()) return Code::FocusUnavailable;
             const auto aliases = RegisteredAliases();
-            const auto pressed = follow
-                ? boundaries_.af_area_follow_press(stage2_, aliases)
-                : boundaries_.af_area_joined_press(stage2_, aliases, request.af_seen_frame, request.af_joined_seen_serial,
-                    request.af_frame_width, request.af_frame_height, request.af_x, request.af_y);
+            const auto pressed = boundaries_.af_area_joined_press(stage2_, aliases, request.af_seen_frame, request.af_joined_seen_serial,
+                request.af_frame_width, request.af_frame_height, request.af_x, request.af_y);
             switch (pressed) {
             case WpdAgentAfAreaPress::Reserved:
             case WpdAgentAfAreaPress::NotSent: return std::nullopt;
@@ -1853,7 +1847,6 @@ private:
         case WpdAgentV3Press::AutoAdjust:
         case WpdAgentV3Press::MoveAfArea:
         case WpdAgentV3Press::MoveAfAreaJoined:
-        case WpdAgentV3Press::FocusAfterJoinedMove:
         case WpdAgentV3Press::Recalibration:
         case WpdAgentV3Press::CaptureOne:
         case WpdAgentV3Press::AdjustResult:
@@ -2607,7 +2600,8 @@ private:
         WpdAgentV3ResultAdjustStatus status{WpdAgentV3ResultAdjustStatus::Idle};
         std::optional<result_adjust_text::RemakeFailure> failure;
         std::optional<LiveHandResult> step_refusal;       // the last step that the check refused, until the next press is taken
-        std::uint32_t steps_dropped{0};                   // the waiting steps dropped with `step_refusal` (#446)
+        std::uint32_t steps_dropped{0};                   // the steps dropped with `step_refusal`: the ones that waited, and the late ones (#446)
+        std::uint32_t refused_serial{0};                  // adjustSerial of the answer that first carries `step_refusal` (meaningful only while it is set)
         bool condition_changed{false};                    // the condition in force was found not to be the capture's
         LiveHandChecker checker;                          // made on the first step
     };
@@ -2748,6 +2742,15 @@ private:
         if (!SeenAdjustSerialTaken(press)) return Code::SeenSerialChanged;
         switch (press.action) {
         case WpdAgentV3ResultAdjustAction::Step:
+            // A step pressed on an answer older than the one that carries the refusal was pressed before the person could see it: it is
+            // not entered, and the Agent counts it with the steps that waited, so that the sentence of the refusal says how many presses
+            // were not entered. It is taken (not refused), is not checked and moves nothing; a press on the answer of the refusal or a
+            // later one is a new press and is handled below.
+            if (auto& adjust = *result_adjust_; adjust.step_refusal && press.seen_adjust_serial < adjust.refused_serial) {
+                if (adjust.steps_dropped < kWpdAgentV3MaxCounter) ++adjust.steps_dropped;
+                BumpAdjustSerial();
+                return std::nullopt;
+            }
             if (ResultStepChecking()) {
                 pending_steps_.push_back(press);
                 BumpAdjustSerial();
@@ -2795,6 +2798,7 @@ private:
             adjust.step_refusal = std::move(refused);
             DropPendingSteps(adjust);
             BumpAdjustSerial();
+            adjust.refused_serial = adjust_serial_;
             return std::nullopt;
         }
         if (delta.IsZero() || total.IsZero()) {
@@ -2823,6 +2827,7 @@ private:
             DropPendingSteps(adjust);
         }
         BumpAdjustSerial();
+        if (adjust.step_refusal) adjust.refused_serial = adjust_serial_;
         return std::nullopt;
     }
 
@@ -2909,6 +2914,7 @@ private:
             LiveHandCheck check;
             try { check = ended.worker.get(); }
             catch (...) { check.status = LiveHandCheck::Status::error; check.detail = "the check of the step failed"; }
+            ResultAdjustState* refused_now = nullptr;
             if (result_adjust_ && result_adjust_->run_id == ended.run_id) {
                 auto& adjust = *result_adjust_;
                 if (check.status == LiveHandCheck::Status::accepted) {
@@ -2920,11 +2926,13 @@ private:
                 } else {
                     adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(check, ended.total);
                     DropPendingSteps(adjust);
+                    refused_now = &adjust;
                     LogWpdCapture(boundaries_.capture_log, {{"stage", "result_step"}, {"outcome", "refused"},
                         {"reason", LiveHandOutcomeCode(adjust.step_refusal->outcome)}});
                 }
             }
             BumpAdjustSerial();
+            if (refused_now) refused_now->refused_serial = adjust_serial_;
             // The steps pressed meanwhile start now, one after the other (#446).
             RunPendingSteps();
         }

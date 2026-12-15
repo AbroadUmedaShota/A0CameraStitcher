@@ -167,7 +167,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 client moves the AF area by a press that names the clicked frame (#351, #426)", WpdCameraAgentClientV3Tests.AfAreaIsMovedByAPressThatNamesTheClickedFrameAsync),
     ("WPD dual v3 joined AF area names and tables are the names of the agreement (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 afAreaJoined request has an empty payload (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedRequestHasAnEmptyPayloadAsync),
-    ("WPD dual v3 MoveAfAreaJoined and FocusAfterJoinedMove press requests are written field for field (#442)", WpdCameraAgentProtocolV3Tests.MoveAfAreaJoinedPressRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v3 MoveAfAreaJoined press requests are written field for field (#442)", WpdCameraAgentProtocolV3Tests.MoveAfAreaJoinedPressRequestsAreWrittenFieldForFieldAsync),
     ("WPD dual v3 joined AF area press answers are read against the press that was sent (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedAnswersAreReadAgainstThePressThatWasSentAsync),
     ("WPD dual v3 afAreaJoined answer is read as the Agent said it (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedAnswerIsReadAsTheAgentSaidItAsync),
     ("WPD dual v3 afAreaJoined answer broken in one place is a violation (#442)", WpdCameraAgentProtocolV3Tests.BrokenAfAreaJoinedAnswersAreViolationsAsync),

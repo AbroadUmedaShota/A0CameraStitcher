@@ -2640,11 +2640,10 @@
     ]
   },
   "afAreaJoined": {
-    "note": "the optional operation afAreaJoined and the optional presses MoveAfAreaJoined and FocusAfterJoinedMove, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. A case with focusOffered false is read by an Agent that has the operation and the first press and not the second.",
+    "note": "the optional operation afAreaJoined and the optional press MoveAfAreaJoined, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. The second click of a double click (FocusAfterJoinedMove) was withdrawn in #444 and its press and samples were removed in #456: its name is an unknown press.",
     "operation": "afAreaJoined",
     "resultCode": "AfAreaJoined",
     "press": "MoveAfAreaJoined",
-    "focusPress": "FocusAfterJoinedMove",
     "pressNotAllowedCodes": [
       "liveNotRunning",
       "captureRunning",
@@ -2738,16 +2737,6 @@
         "response": "af-area-joined-press-move-corner.response.json",
         "resultCode": "PressAccepted",
         "note": "the largest frame number, the largest serial (2^53 - 1), the largest picture and its last pixel"
-      },
-      {
-        "id": "af-area-joined-press-focus",
-        "operation": "press",
-        "kind": "accept",
-        "offered": true,
-        "request": "af-area-joined-press-focus.request.json",
-        "response": "af-area-joined-press-focus.response.json",
-        "resultCode": "PressAccepted",
-        "note": "the second click of a double click: no field but the name and the id; the acceptance repeats them"
       },
       {
         "id": "af-area-joined-refuse-live-not-running",
@@ -2885,81 +2874,6 @@
         "response": "af-area-joined-press-unsupported.response.json",
         "resultCode": "UnknownPress",
         "note": "an Agent built without the joined AF area does not know MoveAfAreaJoined"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-live-not-running",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-live-not-running.request.json",
-        "response": "af-area-joined-focus-refuse-live-not-running.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "liveNotRunning",
-        "note": "FocusAfterJoinedMove refused with the code liveNotRunning"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-capture-running",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-capture-running.request.json",
-        "response": "af-area-joined-focus-refuse-capture-running.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "captureRunning",
-        "note": "FocusAfterJoinedMove refused with the code captureRunning"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-settings-write-hold",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-settings-write-hold.request.json",
-        "response": "af-area-joined-focus-refuse-settings-write-hold.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "settingsWriteHold",
-        "note": "FocusAfterJoinedMove refused with the code settingsWriteHold"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-focus-unavailable",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-focus-unavailable.request.json",
-        "response": "af-area-joined-focus-refuse-focus-unavailable.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "focusUnavailable",
-        "note": "FocusAfterJoinedMove refused with the code focusUnavailable"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-unexpected-field-extra",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-unexpected-field-extra.request.json",
-        "response": "af-area-joined-focus-refuse-unexpected-field-extra.response.json",
-        "resultCode": "UnexpectedField",
-        "note": "the press has no field but its name and its id: a camera alias is refused"
-      },
-      {
-        "id": "af-area-joined-focus-unsupported",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": false,
-        "request": "af-area-joined-focus-unsupported.request.json",
-        "response": "af-area-joined-focus-unsupported.response.json",
-        "resultCode": "UnknownPress",
-        "note": "an Agent built without the joined AF area does not know FocusAfterJoinedMove"
-      },
-      {
-        "id": "af-area-joined-focus-unsupported-with-move",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "focusOffered": false,
-        "request": "af-area-joined-focus-unsupported-with-move.request.json",
-        "response": "af-area-joined-focus-unsupported-with-move.response.json",
-        "resultCode": "UnknownPress",
-        "note": "an Agent that moves the frames but cannot ask for AF after the move does not know FocusAfterJoinedMove"
       }
     ]
   },

@@ -329,6 +329,22 @@ void PlacementTexts(){
     CHECK(tie_text!=LiveEstimateReasonText({"repeating-only"}));
     CHECK(!Contains(tie_text,"模様") && !Contains(tie_text,"繰り返") && !Contains(tie_text,"紙"));
     CHECK(LiveEstimateReasonText({"too-dark","no-overlap"})==LiveEstimateReasonText({"too-dark"}));   // the first code
+    // #456 Q21: patterns that were there and disagreed ("模様が食い違いました") are told apart from too few patterns ("模様が足りません") by the code that the
+    // estimate's caller added after counting; a list without the code (an older one, or one the caller did not count) keeps the sentence it had.
+    {
+        const std::string disagree=ex::content_registration::kPatternsDisagreeReason;
+        for(const char* reason:{"unique-blocks","too-few-points"}){
+            CHECK(LiveEstimateReasonText({reason,disagree})=="模様が食い違いました");
+            CHECK(LiveEstimateReasonText({reason})=="模様が足りません");
+        }
+        // The code means nothing beside another first reason, and the coarse stage's "no unique block" is never a disagreement.
+        for(const char* reason:{"coarse-no-unique-blocks","repeating-only","too-dark","no-overlap","coarse-ambiguous","something-new"})
+            CHECK(LiveEstimateReasonText({reason,disagree})==LiveEstimateReasonText({reason}));
+        CHECK(LiveEstimateReasonText({disagree})==LiveEstimateReasonText({"something-new"}));
+        CHECK(LiveEstimateReasonText({"unique-blocks",disagree})!=LiveEstimateReasonText({"coarse-no-unique-blocks",disagree}));
+        // One line and no internal code on the screen.
+        CHECK(!Contains(LiveEstimateReasonText({"unique-blocks",disagree}),"patterns") && LiveEstimateReasonText({"unique-blocks",disagree}).find('\n')==std::string::npos);
+    }
     // A position that could not be drawn.
     view.outcome=LivePlacementOutcomeKind::placed;view.source=LivePlacementSource::after_capture;
     text=LivePlacementStateText(view,true);

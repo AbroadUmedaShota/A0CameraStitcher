@@ -85,7 +85,7 @@ RegisteredComposite CheckRegisteredComposite(const StillReviewRequest& r){
     const RegisteredComposite out{g.condition,g.profile};
     // A position the report cannot carry is refused before anything is created.
     if(g.confirmed_position)ValidateConfirmedPosition(*g.confirmed_position);
-    // The report is v12, which carries no position with a slope across the width (as v10).
+    // The report is v13, which carries no position with a slope across the width (as v10).
     if(g.confirmed_position){if(const char* fault=ConfirmedPositionV10Fault(*g.confirmed_position);*fault)throw std::invalid_argument(std::string("confirmed position: ")+fault);}
     // A capture draws with the condition, so a base pose outside the envelope is refused here whatever the revision's kind.
     try{ValidateFixedCompositeConditionV3(*out.condition);RequireFixedCompositeBasePoseInEnvelopeV3(*out.condition);}
@@ -113,7 +113,7 @@ void CheckRegisteredFrames(const FixedCompositeConditionV3& c,const StillReviewR
         throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
 }
 // #445: the pair's first composite, whose estimate a remake from the saved photos copies (stages 1 to 3 are not run again). It must
-// be a report v11 or v12 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
+// be a report v11 to v13 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
 // anything else is refused before anything is created. Its report stays locked (parent_file) through the new report's persistence, as a
 // restitch parent's does.
 CaptureRegistration LoadPriorRegistration(const StillReviewRequest& r,const FixedCompositeConditionV3& c,const FixedCompositeProfileBinding& profile,
@@ -484,7 +484,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     std::ostringstream report;
     report.imbue(std::locale::classic());report<<std::setprecision(17);
     const bool similarity=r.manual_revision && (r.manual_revision->rotation_degrees!=0 || r.manual_revision->scale!=1);
-    const char* schema=reg_record?"a0.uncalibrated-still-review.v12":lens_record?"a0.uncalibrated-still-review.v7":fixed_record?"a0.uncalibrated-still-review.v6":automatic?"a0.uncalibrated-still-review.v5":similarity?"a0.uncalibrated-still-review.v3":r.manual_revision?"a0.uncalibrated-still-review.v2":"a0.uncalibrated-still-review.v1";
+    const char* schema=reg_record?"a0.uncalibrated-still-review.v13":lens_record?"a0.uncalibrated-still-review.v7":fixed_record?"a0.uncalibrated-still-review.v6":automatic?"a0.uncalibrated-still-review.v5":similarity?"a0.uncalibrated-still-review.v3":r.manual_revision?"a0.uncalibrated-still-review.v2":"a0.uncalibrated-still-review.v1";
     report<<"{\"schema\":\""<<schema<<"\",\"pairId\":\""<<r.pair_id
         <<"\",\"state\":\"UncalibratedReviewReady\",\"productQualityAccepted\":false,\"physicalScaleVerified\":false,\"liveToStillFieldOfViewVerified\":false,\"automaticRetryCount\":0,\"inputs\":["
         <<"{\"alias\":\"CAM-A\",\"path\":\""<<ReviewPathJson(a_path)<<"\",\"sha256\":\""<<r.camera_a_sha256<<"\",\"bytes\":"<<a.compressed.size()<<"},"
@@ -521,7 +521,7 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         }else report<<"null";
         report<<"}";
     }
-    if(reg_record){report<<",\"geometryBasis\":\"fixed-composite-registration\",\"fixedCompositeRegistration\":"<<FixedCompositeRegistrationJson(*reg_record,RegistrationReportFormat::v12);WriteFixedSeamBlendJson(report,*seam);
+    if(reg_record){report<<",\"geometryBasis\":\"fixed-composite-registration\",\"fixedCompositeRegistration\":"<<FixedCompositeRegistrationJson(*reg_record,RegistrationReportFormat::v13);WriteFixedSeamBlendJson(report,*seam);
         report<<",\"warnings\":"<<RegistrationWarningsJson(reg_record->warnings)<<",\"assessment\":"<<RegistrationAssessmentJson(reg_record->assessment);}
     else if(lens_record){report<<",\"geometryBasis\":\"fixed-composite-lens\"";WriteFixedCompositeLensJson(report,*lens_record);WriteFixedSeamBlendJson(report,*seam);}
     else if(fixed_record){report<<",\"geometryBasis\":\"fixed-composite\",\"adjustment\":{\"anchor\":\"image-center\",\"rotationDegrees\":"<<fixed_condition->mapping.rotation_degrees<<",\"scale\":"<<fixed_condition->mapping.scale<<"},\"crop\":{\"left\":"<<parameters.crop.left<<",\"top\":"<<parameters.crop.top<<",\"right\":"<<parameters.crop.right<<",\"bottom\":"<<parameters.crop.bottom<<"}";

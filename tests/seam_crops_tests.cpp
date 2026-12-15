@@ -702,11 +702,11 @@ fs::path AsV8(const fs::path& root,const StillReviewResult& made,const std::stri
         Check(once);replaced=replaced && once;
         if(once)text.replace(at,from.size(),to);
     };
-    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v12),
+    replace_once("\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(written,RegistrationReportFormat::v13),
         "\"fixedCompositeRegistration\":"+FixedCompositeRegistrationJson(before));
     replace_once("\"warnings\":"+RegistrationWarningsJson(written.warnings)+",\"assessment\":"+RegistrationAssessmentJson(written.assessment),
         "\"warnings\":"+RegistrationWarningsJson(before.warnings)+",\"assessment\":"+RegistrationAssessmentJson(before.assessment));
-    replace_once("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v8");
+    replace_once("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v8");
     if(!replaced)return folder/"uncalibrated-review.json";
     { std::ofstream out(folder/"uncalibrated-review.json",std::ios::binary|std::ios::trunc);out.write(text.data(),static_cast<std::streamsize>(text.size())); }
     fs::copy_file(made.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
@@ -842,8 +842,8 @@ void Registered(const fs::path& root,const fs::path& inspector,const fs::path& f
         Check(ReadBytes(made.jpeg)!=ReadBytes(by_hand.jpeg));   // the position changed the saved JPEG: the two cases do not show the same picture
         SeamViewOfRegistered(made.report);SeamViewOfRegistered(by_hand.report);
         const std::vector<fs::path> guarded{settings.folder,fixture};
-        OneRegistered(root,inspector,made.report,turned,name,{"v12",false},guarded);
-        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v12",true},guarded);
+        OneRegistered(root,inspector,made.report,turned,name,{"v13",false},guarded);
+        OneRegistered(root,inspector,by_hand.report,turned,name+"-hand",{"v13",true},guarded);
         // The report in the form of a capture made before v9: the seam view of it is the plan of its record as well.
         const auto v8_report=AsV8(root,made,name);
         SeamViewOfRegistered(v8_report);

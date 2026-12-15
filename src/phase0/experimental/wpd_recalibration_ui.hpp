@@ -370,21 +370,8 @@ void UpdateRecalibrationControls(HWND hwnd){
     }
 }
 
-// Two sentences of the job are for a caller that made a mistake, not for the person: this window cannot make them (the folder is new every
-// time, Live is stopped before the job is asked), and if one ever came back the screen would say that nothing was started.
-struct RecalibrationLines {std::vector<std::string> lines;size_t reasons_end{};};
-RecalibrationLines RecalibrationDisplayLines(const a0::phase0::experimental::RecalibrationJobOutcome& outcome){
-    using namespace a0::phase0::experimental;
-    RecalibrationLines result;
-    for(const auto& finding:outcome.findings)
-        if(finding.code=="staging-exists" || finding.code=="live-not-stopped" || finding.code=="staging-in-settings"){
-            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),RecalibrationNotStartedText()};
-            result.reasons_end=2;return result;
-        }
-    result.lines=outcome.screen_lines;
-    result.reasons_end=std::min(result.lines.size(),1+outcome.findings.size());
-    return result;
-}
+// The lines of a result (and the three findings that a caller's mistake makes) come from RecalibrationDisplayLines of
+// recalibration_job_core.hpp, the same function that the camera program's rows use.
 // ---- The screens ----
 // Draws `text` wrapped in the width, returns the y under it. Nothing is drawn below `limit`.
 int DrawRecalibrationText(HDC dc,const std::wstring& text,int left,int top,int width,int limit,COLORREF color){

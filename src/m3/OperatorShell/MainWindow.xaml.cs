@@ -520,7 +520,10 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            result = new WpdAgentShutdownResult(false, WpdLiveStageText.AlertCloseNotConfirmed);
+            // The sentence of the capture screen is the screen's own (the stage says it and marks the screen); the other routes keep theirs.
+            result = _viewModel.WpdCaptureStage is { } stage
+                ? stage.CloseNotConfirmed()
+                : new WpdAgentShutdownResult(false, WpdLiveStageText.AlertCloseNotConfirmed);
         }
 
         if (result.Completed)

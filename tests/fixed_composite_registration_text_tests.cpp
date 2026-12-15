@@ -647,6 +647,39 @@ int main() {
         }
         cr::RegistrationResult none;
         CheckSentence(RegistrationPoseSummaryText(none, c), "pose summary, no reason");
+        // #456 Q21: patterns that were there and disagreed are told apart from too few patterns by the code that the estimate's caller added
+        // (cr::kPatternsDisagreeReason). Without the code the sentence is the one it was (an older report, a list the caller did not count).
+        for (const char* reason : {"unique-blocks", "too-few-points"}) {
+            cr::RegistrationResult d;
+            d.state = cr::RegistrationState::undetermined;
+            d.reasons = {reason};
+            const auto before = RegistrationPoseSummaryText(d, c);
+            Check(!Contains(before, "食い違いました"), std::string("pose summary, no code, ") + reason);
+            d.reasons = {reason, cr::kPatternsDisagreeReason};
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 位置を決める手がかりの模様どうしが食い違いました）", std::string("pose summary, patterns disagreed, ") + reason);
+            d.has_estimate = true;
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢の推定は確かではありません（理由: 位置を決める手がかりの模様どうしが食い違いました）", std::string("pose summary, untrusted, patterns disagreed, ") + reason);
+            CheckSentence(RegistrationPoseSummaryText(d, c), std::string("pose summary, patterns disagreed: ") + reason);
+        }
+        // The code is read only beside the two reasons it belongs to; beside any other reason the sentence is the one that reason had.
+        for (const char* reason : {"coarse-no-unique-blocks", "repeating-only", "residual-shape", "time-budget", "something-new"}) {
+            cr::RegistrationResult d;
+            d.state = cr::RegistrationState::undetermined;
+            d.reasons = {reason};
+            const auto before = RegistrationPoseSummaryText(d, c);
+            d.reasons = {reason, cr::kPatternsDisagreeReason};
+            CheckText(RegistrationPoseSummaryText(d, c), before, std::string("pose summary, the code beside another reason: ") + reason);
+        }
+        {
+            cr::RegistrationResult d;
+            d.state = cr::RegistrationState::undetermined;
+            d.reasons = {"coarse-no-unique-blocks"};
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 位置を決める手がかりになる模様が足りません）", "pose summary, coarse-no-unique-blocks stays");
+            d.reasons = {"unique-blocks"};
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 位置を決める手がかりになる模様が足りません）", "pose summary, unique-blocks without the code stays");
+            d.reasons = {"too-few-points"};
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 測れた点が足りません）", "pose summary, too-few-points without the code stays");
+        }
     }
 
     // ---- the camera's direction before the shot (the owner's request) ----

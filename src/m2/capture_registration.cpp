@@ -57,6 +57,7 @@ std::string QuantitiesJson(const rg::GateQuantities& q){
     return "{\"maximumPx\":"+OptNum(q.maximum_px)+",\"twoDirectionalPx\":"+OptNum(q.maxima.two_directional_px)+",\"oneDirectionalPx\":"+OptNum(q.maxima.one_directional_px)+"}";
 }
 std::string CanonicalText(const std::string& text);
+bool AtLeastV13(RegistrationReportFormat f);   // defined with the other AtLeast functions below
 bool GateRan(const rg::RegistrationGateResult& g){return g.state!=rg::GateState::not_run;}
 // Why a stage is in timeBudget.skipped: the time plan dropped it, or it threw and the capture went on without it (the composite
 // is made in every case, the owner's decision 1).
@@ -71,9 +72,34 @@ bool StageFailed(const TimeBudgetRecord& t,ReviewStage stage){
     return std::any_of(t.skipped.begin(),t.skipped.end(),[&](const SkippedStage& s){return s.stage==stage && s.reason==kStageFailedReason;});
 }
 
-std::string LayoutJson(const cr::RegistrationGeometry& g){
+// bandMeasureHalfWidthPx (v13 and later only): the half width of the band layer 2's points were measured on (CaptureRegistration::band_measure_half_width_px),
+// or null when no band was measured.
+std::string LayoutJson(const cr::RegistrationGeometry& g,RegistrationReportFormat format,const std::optional<std::uint32_t>& band_measure_half_width_px){
     return "{\"mixingWidthPx\":"+Int(g.mixing_width_px)+",\"omegaMarginPx\":"+Int(g.omega_margin_px)+",\"guardPx\":"+Int(g.guard_px)+
-        ",\"bandHalfWidthPx\":"+Int(g.band_half_width_px)+"}";
+        ",\"bandHalfWidthPx\":"+Int(g.band_half_width_px)+
+        (AtLeastV13(format)?",\"bandMeasureHalfWidthPx\":"+(band_measure_half_width_px?Int(*band_measure_half_width_px):std::string("null")):std::string{})+"}";
+}
+// What a report cannot carry of the band layer 2 was measured on (empty: it can): a half width that is 0, or wider than the estimator's band (the band
+// measured is the smaller of the two, so it never is). The v13 writer and the v13 reader call this one function.
+const char* BandMeasureFault(const SavedFixedCompositeRegistration& r){
+    const auto& v=r.registration.band_measure_half_width_px;
+    if(!v)return "";
+    if(*v<1 || *v>r.layout.band_half_width_px)return "layer two band";
+    return "";
+}
+// What a v13 report cannot carry of gate.placement.byEstimate against the rest of the record (empty: it can). Only a gate that ran was given an estimate;
+// the two numbers are the estimate's own counts (the capture path fills them from registration.diagnostics, so they are the same numbers as
+// registration.diagnostics.counts.uniqueBlocks and .consistentBlocks); and a placement verified by the estimate was given one (the gate verifies by
+// the estimate only when it was handed one). Older versions have no member, so nothing is asked of their records. The v13 writer and reader call this.
+const char* PlacementByEstimateFault(const CaptureRegistration& c,RegistrationReportFormat format){
+    if(!AtLeastV13(format))return "";
+    const auto& g=c.gate;
+    if(g.placement_by_estimate){
+        if(!GateRan(g))return "placement by estimate of a gate not run";
+        if(g.placement_by_estimate->unique_blocks!=c.registration.diagnostics.unique_blocks || g.placement_by_estimate->consistent_blocks!=c.registration.diagnostics.consistent_blocks)
+            return "placement by estimate counts";
+    }else if(g.placement==rg::PlacementBasis::estimate)return "placement verified by estimate without one";
+    return "";
 }
 std::string LimitsJson(const RegistrationLines& l){
     std::string s="{\"envelope\":{\"positionMm\":"+Num(l.envelope.position_mm)+",\"rotationDeg\":"+Num(l.envelope.rotation_deg)+",\"tiltDeg\":"+
@@ -89,14 +115,17 @@ bool LevelAppliesEstimate(GeometryLevel l){return l==GeometryLevel::g1 || l==Geo
 // The versions that carry the confirmed position and its check, the level confirmed and the warnings of v9: v9 and every later one.
 bool AtLeastV9(RegistrationReportFormat f){return f!=RegistrationReportFormat::v8;}
 // The versions that carry the surface rule (v10 and every later one).
-bool AtLeastV10(RegistrationReportFormat f){return f==RegistrationReportFormat::v10 || f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12;}
+bool AtLeastV10(RegistrationReportFormat f){return f==RegistrationReportFormat::v10 || f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12 || f==RegistrationReportFormat::v13;}
 // The versions that carry the photo correction, the composite fallback, the warning tolerance and the level photo-corrected (v11).
-bool AtLeastV11(RegistrationReportFormat f){return f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12;}
+bool AtLeastV11(RegistrationReportFormat f){return f==RegistrationReportFormat::v11 || f==RegistrationReportFormat::v12 || f==RegistrationReportFormat::v13;}
 // The versions that carry the warning seam-unused-rows-beyond (v12, #456).
-bool AtLeastV12(RegistrationReportFormat f){return f==RegistrationReportFormat::v12;}
+bool AtLeastV12(RegistrationReportFormat f){return f==RegistrationReportFormat::v12 || f==RegistrationReportFormat::v13;}
+// The versions that carry the three record-only numbers (v13, #456): layout.bandMeasureHalfWidthPx, registration.diagnostics.counts.anchorBlocks and
+// gate.placement.byEstimate.
+bool AtLeastV13(RegistrationReportFormat f){return f==RegistrationReportFormat::v13;}
 // The version's name in the writer's refusals ("report v10 record is not consistent: ...").
 const char* ReportVersionName(RegistrationReportFormat f){
-    return f==RegistrationReportFormat::v12?"report v12":f==RegistrationReportFormat::v11?"report v11":f==RegistrationReportFormat::v10?"report v10":f==RegistrationReportFormat::v9?"report v9":"report v8";
+    return f==RegistrationReportFormat::v13?"report v13":f==RegistrationReportFormat::v12?"report v12":f==RegistrationReportFormat::v11?"report v11":f==RegistrationReportFormat::v10?"report v10":f==RegistrationReportFormat::v9?"report v9":"report v8";
 }
 // geometryLevel.surfaceRule.rule (v10): the only rule a v10 report knows.
 constexpr std::string_view kSurfaceRuleLevelThroughSeamLine="level-through-seam-line";
@@ -108,7 +137,8 @@ std::string OutputFrameJson(const std::optional<OutputFrameDisplay>& f){
         ",\"rotationClockwiseDeg\":"+Num(f->rotation_clockwise_deg)+",\"surfaceHighSide\":"+PointJson(f->surface_high_side)+
         ",\"baselineEquivalentMotionMm\":"+PointJson(f->baseline_equivalent_motion_mm)+"}";
 }
-std::string RegistrationJson(const cr::RegistrationResult& r,GeometryLevel level){
+// diagnostics.counts.anchorBlocks (v13 and later only, after consistentBlocks): the anchors among the estimate's unique blocks (record only).
+std::string RegistrationJson(const cr::RegistrationResult& r,GeometryLevel level,RegistrationReportFormat format){
     std::string s="{\"state\":"+Text(cr::RegistrationStateCode(r.state))+",\"reasons\":"+Strings(r.reasons)+",\"hasEstimate\":"+Bool(r.has_estimate)+
         ",\"pose\":"+(r.has_estimate?PoseJson(r.pose):std::string("null"))+",\"poseSigma\":"+(r.has_estimate?PoseJson(r.pose_sigma):std::string("null"))+",\"covariance\":";
     if(r.has_estimate){s+="[";for(std::size_t i=0;i<r.covariance.size();++i)s+=(i?",":"")+Num(r.covariance[i]);s+="]";}else s+="null";
@@ -120,7 +150,8 @@ std::string RegistrationJson(const cr::RegistrationResult& r,GeometryLevel level
         ",\"tiltDeg\":"+Num(d.tilt_deg)+",\"rxDeg\":"+Num(d.rx_deg)+",\"ryDeg\":"+Num(d.ry_deg)+",\"heightPercent\":"+Num(d.height_percent)+",\"heightMm\":"+Num(d.height_mm)+
         ",\"outputFrame\":"+OutputFrameJson(d.output_frame)+"},\"applied\":"+Bool(LevelAppliesEstimate(level))+",\"design\":{},\"diagnostics\":{\"counts\":{\"outerIterations\":"+Int(r.diagnostics.outer_iterations)+
         ",\"points\":"+Int(r.diagnostics.points)+",\"inliers\":"+Int(r.diagnostics.inliers)+",\"gatePoints\":"+Int(r.diagnostics.gate_points)+
-        ",\"uniqueBlocks\":"+Int(r.diagnostics.unique_blocks)+",\"consistentBlocks\":"+Int(r.diagnostics.consistent_blocks)+"}}}";
+        ",\"uniqueBlocks\":"+Int(r.diagnostics.unique_blocks)+",\"consistentBlocks\":"+Int(r.diagnostics.consistent_blocks)+
+        (AtLeastV13(format)?",\"anchorBlocks\":"+Int(r.diagnostics.anchor_blocks):std::string{})+"}}}";
     return s;
 }
 std::string SurfaceJson(const SurfaceEstimate& f){
@@ -260,7 +291,12 @@ std::string LevelJson(const GeometryLevelDecision& d,const std::optional<Uniform
     if(surface_rule_lambda)s+=",\"surfaceRule\":{\"rule\":"+Text(kSurfaceRuleLevelThroughSeamLine)+",\"lambda\":"+Num(*surface_rule_lambda)+"}";
     return s+"}";
 }
-std::string GateJson(const rg::RegistrationGateResult& g,const std::optional<std::string>& seam_gate_json){
+// placement.byEstimate (v13 and later only, after verifiedBy): null, or the two numbers of the estimate the gate was given to place B (record only).
+std::string PlacementByEstimateJson(const std::optional<rg::PlacementByEstimate>& p){
+    if(!p)return "null";
+    return "{\"uniqueBlocks\":"+Int(p->unique_blocks)+",\"consistentBlocks\":"+Int(p->consistent_blocks)+"}";
+}
+std::string GateJson(const rg::RegistrationGateResult& g,const std::optional<std::string>& seam_gate_json,RegistrationReportFormat format){
     const bool ran=GateRan(g);
     std::vector<std::pair<std::string,std::string>> findings,own;
     for(const auto& f:g.findings)findings.emplace_back(f.reason,f.remedy);
@@ -286,7 +322,8 @@ std::string GateJson(const rg::RegistrationGateResult& g,const std::optional<std
     }else s+="null";
     s+=",\"anchors\":{\"range\":";
     s+=g.anchor_columns?"{\"firstColumn\":"+Int(g.anchor_columns->first)+",\"lastColumn\":"+Int(g.anchor_columns->second)+"}":std::string("null");
-    s+="},\"placement\":{\"verifiedBy\":"+Text(rg::PlacementBasisCode(g.placement))+"},\"wideSearch\":";
+    s+="},\"placement\":{\"verifiedBy\":"+Text(rg::PlacementBasisCode(g.placement))+
+        (AtLeastV13(format)?",\"byEstimate\":"+PlacementByEstimateJson(g.placement_by_estimate):std::string{})+"},\"wideSearch\":";
     if(g.wide_search){const auto& w=*g.wide_search;
         s+="{\"radiusPx\":"+Int(w.radius_px)+",\"blocks\":"+Int(w.blocks)+",\"uniqueBlocks\":"+Int(w.unique_blocks)+",\"agreeingBlocks\":"+Int(w.agreeing_blocks)+
             ",\"offsetPx\":"+OptNum(w.offset_px)+",\"offsetMm\":"+OptNum(w.offset_mm)+",\"rows\":"+
@@ -323,14 +360,14 @@ std::string RecordJsonUnchecked(const SavedFixedCompositeRegistration& r,Registr
         ",\"fileSha256\":"+Text(r.profile_file_sha256)+",\"fingerprintSha256\":"+Text(r.profile_fingerprint_sha256)+",\"profileId\":"+(r.profile_id?Text(*r.profile_id):std::string("null"))+
         "},\"raster\":{\"regionUm\":{\"left\":"+std::to_string(g.left)+",\"top\":"+std::to_string(g.top)+",\"right\":"+std::to_string(g.right)+",\"bottom\":"+std::to_string(g.bottom)+
         "},\"dpi\":"+Int(r.raster.dpi)+",\"widthPixels\":"+Int(r.raster.width_pixels)+",\"heightPixels\":"+Int(r.raster.height_pixels)+"},\"seam\":{\"column\":"+Int(r.seam_column)+
-        ",\"origin\":"+Text(r.seam_origin)+"},\"layout\":"+LayoutJson(r.layout)+",\"basePose\":"+PoseJson(r.base_pose)+",\"limits\":"+LimitsJson(r.limits)+
-        ",\"registration\":"+RegistrationJson(c.registration,c.level.level)+",\"surface\":"+SurfaceJson(c.surface)+",\"parallax\":"+ParallaxJson(c.parallax,c.level.level)+
+        ",\"origin\":"+Text(r.seam_origin)+"},\"layout\":"+LayoutJson(r.layout,format,c.band_measure_half_width_px)+",\"basePose\":"+PoseJson(r.base_pose)+",\"limits\":"+LimitsJson(r.limits)+
+        ",\"registration\":"+RegistrationJson(c.registration,c.level.level,format)+",\"surface\":"+SurfaceJson(c.surface)+",\"parallax\":"+ParallaxJson(c.parallax,c.level.level)+
         ",\"folds\":"+FoldsJson(c.parallax.folds)+",\"pointSource\":"+PointSourceJson(c.point_source)+
         (AtLeastV9(format)?",\"confirmedPosition\":"+ConfirmedPositionJson(c.confirmed_position)+",\"confirmedPositionCheck\":"+ConfirmedCheckJson(c.confirmed_check):std::string{})+
         (AtLeastV11(format)?",\"photoCorrection\":"+PhotoCorrectionJson(c.photo_correction)+",\"compositeFallback\":"+
             (c.composite_fallback?Text(*c.composite_fallback):std::string("null"))+",\"warningTolerance\":"+WarningToleranceJson(c.warning_tolerance)+
             ",\"refusedPosition\":"+RefusedPositionJson(c.refused_position):std::string{})+
-        ",\"geometryLevel\":"+LevelJson(c.level,c.coarse_shift,surface_rule_lambda)+",\"gate\":"+GateJson(c.gate,r.seam_gate_json)+
+        ",\"geometryLevel\":"+LevelJson(c.level,c.coarse_shift,surface_rule_lambda)+",\"gate\":"+GateJson(c.gate,r.seam_gate_json,format)+
         ",\"timeBudget\":"+TimeBudgetJson(c.time_budget)+",\"geometryHash\":"+Text(c.geometry_hash)+"}";
     return s;
 }
@@ -593,10 +630,14 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
     const auto& seam=At(v,"seam");Fields(seam,{"column","origin"});
     r.seam_column=ReadU32(At(seam,"column"));r.seam_origin=ReadText(At(seam,"origin"));
     if(r.seam_column>=r.raster.width_pixels || (r.seam_origin!="band-center-provisional" && r.seam_origin!="operator"))Reject("seam");
-    const auto& layout=At(v,"layout");Fields(layout,{"mixingWidthPx","omegaMarginPx","guardPx","bandHalfWidthPx"});
+    const auto& layout=At(v,"layout");
+    if(AtLeastV13(format))Fields(layout,{"mixingWidthPx","omegaMarginPx","guardPx","bandHalfWidthPx","bandMeasureHalfWidthPx"});
+    else Fields(layout,{"mixingWidthPx","omegaMarginPx","guardPx","bandHalfWidthPx"});
     r.layout.seam_column=r.seam_column;r.layout.mixing_width_px=static_cast<std::uint32_t>(ReadUnsigned(At(layout,"mixingWidthPx"),4096));
     r.layout.omega_margin_px=static_cast<std::uint32_t>(ReadUnsigned(At(layout,"omegaMarginPx"),65535));r.layout.guard_px=static_cast<std::uint32_t>(ReadUnsigned(At(layout,"guardPx"),65535));
     r.layout.band_half_width_px=static_cast<std::uint32_t>(ReadUnsigned(At(layout,"bandHalfWidthPx"),65535));
+    if(AtLeastV13(format) && !IsNull(At(layout,"bandMeasureHalfWidthPx")))r.registration.band_measure_half_width_px=static_cast<std::uint32_t>(ReadUnsigned(At(layout,"bandMeasureHalfWidthPx"),65535));
+    if(*BandMeasureFault(r)!=0)Reject(BandMeasureFault(r));
     r.base_pose=ReadPose(At(v,"basePose"));
     // limits
     const auto& lim=At(v,"limits");Fields(lim,{"envelope","surfaceEnvelope","applyBeyondEnvelope","surfaceScaleWarnPercent","maxLiftMm","seamGate"});
@@ -644,9 +685,11 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
         }
         (void)ReadBool(At(g,"applied"));Fields(At(g,"design"),{});
         const auto& diag=At(g,"diagnostics");Fields(diag,{"counts"});const auto& n=At(diag,"counts");
-        Fields(n,{"outerIterations","points","inliers","gatePoints","uniqueBlocks","consistentBlocks"});
+        if(AtLeastV13(format))Fields(n,{"outerIterations","points","inliers","gatePoints","uniqueBlocks","consistentBlocks","anchorBlocks"});
+        else Fields(n,{"outerIterations","points","inliers","gatePoints","uniqueBlocks","consistentBlocks"});
         e.diagnostics.outer_iterations=ReadU32(At(n,"outerIterations"));e.diagnostics.points=ReadU32(At(n,"points"));e.diagnostics.inliers=ReadU32(At(n,"inliers"));
         e.diagnostics.gate_points=ReadU32(At(n,"gatePoints"));e.diagnostics.unique_blocks=ReadU32(At(n,"uniqueBlocks"));e.diagnostics.consistent_blocks=ReadU32(At(n,"consistentBlocks"));
+        if(AtLeastV13(format))e.diagnostics.anchor_blocks=ReadU32(At(n,"anchorBlocks"));
     }
     // surface
     {
@@ -857,8 +900,17 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
         const auto& anchors=At(g,"anchors");Fields(anchors,{"range"});
         if(!IsNull(At(anchors,"range"))){const auto& a=At(anchors,"range");Fields(a,{"firstColumn","lastColumn"});
             t.anchor_columns=std::pair{ReadU32(At(a,"firstColumn")),ReadU32(At(a,"lastColumn"))};if(t.anchor_columns->second<t.anchor_columns->first)Reject("anchors");}
-        {const auto& pl=At(g,"placement");Fields(pl,{"verifiedBy"});const auto basis=rg::ParsePlacementBasis(ReadText(At(pl,"verifiedBy")));if(!basis)Reject("placement");t.placement=*basis;
-            if(!ran && t.placement!=rg::PlacementBasis::none)Reject("placement of a gate not run");}
+        {const auto& pl=At(g,"placement");
+            if(AtLeastV13(format))Fields(pl,{"verifiedBy","byEstimate"});else Fields(pl,{"verifiedBy"});
+            const auto basis=rg::ParsePlacementBasis(ReadText(At(pl,"verifiedBy")));if(!basis)Reject("placement");t.placement=*basis;
+            if(!ran && t.placement!=rg::PlacementBasis::none)Reject("placement of a gate not run");
+            // v13: the estimate the gate was given (record only). Its two numbers are the estimate's own counts (the capture path hands the gate the
+            // diagnostics' unique and consistent blocks), only a gate that ran was given one, and a placement verified by the estimate was given one.
+            if(AtLeastV13(format) && !IsNull(At(pl,"byEstimate"))){
+                const auto& b=At(pl,"byEstimate");Fields(b,{"uniqueBlocks","consistentBlocks"});
+                t.placement_by_estimate=rg::PlacementByEstimate{ReadU32(At(b,"uniqueBlocks")),ReadU32(At(b,"consistentBlocks"))};
+            }
+            if(*PlacementByEstimateFault(c,format)!=0)Reject(PlacementByEstimateFault(c,format));}
         if(!IsNull(At(g,"wideSearch"))){const auto& w=At(g,"wideSearch");Fields(w,{"radiusPx","blocks","uniqueBlocks","agreeingBlocks","offsetPx","offsetMm","rows"});
             rg::GateWideSearch s;s.radius_px=ReadU32(At(w,"radiusPx"));s.blocks=ReadU32(At(w,"blocks"));s.unique_blocks=ReadU32(At(w,"uniqueBlocks"));
             s.agreeing_blocks=ReadU32(At(w,"agreeingBlocks"));s.offset_px=ReadOptNum(At(w,"offsetPx"));s.offset_mm=ReadOptNum(At(w,"offsetMm"));
@@ -1464,6 +1516,11 @@ std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration
     const auto check=[&](bool ok,const char* what){if(!ok)throw std::logic_error(name+" record is not consistent: "+what);};
     // v10 has the surface rule (and its lambda) the G1 and G2 mappings were made with; checked before the text is made, which needs the lambda.
     if(AtLeastV10(format))check(*SurfaceRuleFault(r.registration)==0,SurfaceRuleFault(r.registration));
+    // v13 has the three record-only numbers; the band's half width and the estimate's numbers are checked against the rest of the record (the reader checks the same).
+    if(AtLeastV13(format)){
+        check(*BandMeasureFault(r)==0,BandMeasureFault(r));
+        check(*PlacementByEstimateFault(r.registration,format)==0,PlacementByEstimateFault(r.registration,format));
+    }
     // v11 has the photo correction, the composite fallback and the warning tolerance; before v11 none of them, and not the level photo-corrected.
     if(AtLeastV11(format))check(*PhotoCorrectionFault(r)==0,PhotoCorrectionFault(r));
     else check(!r.registration.photo_correction && !r.registration.composite_fallback && !r.registration.warning_tolerance && !r.registration.refused_position &&
@@ -1883,7 +1940,10 @@ CaptureStages RunEstimateStages(const CaptureRegistrationRequest& r){
             control.stop=[remaining=r.remaining_ms,after]{return remaining()<after;};
         }
         // Settings the estimator refuses, or an estimate that throws: G4, with the reason (estimate-failed).
-        if(!RunStage([&]{cr::ValidateRegistrationSettings(settings);g_capture_estimate_runs.fetch_add(1,std::memory_order_relaxed);c.registration=cr::EstimateRegistration(*r.camera_a,*r.camera_b,*r.parameters,settings,r.thread_count,control);})){
+        if(!RunStage([&]{cr::ValidateRegistrationSettings(settings);g_capture_estimate_runs.fetch_add(1,std::memory_order_relaxed);c.registration=cr::EstimateRegistration(*r.camera_a,*r.camera_b,*r.parameters,settings,r.thread_count,control);
+            // Q21: a lack of patterns and patterns that disagree share a reason code; the counts that tell them apart are in memory here and not
+            // in the report, so the answer is kept in the reasons (the same function as the live estimate: content_registration.hpp).
+            c.registration.reasons=cr::ReasonsWithPatternsNote(c.registration,settings.limits);})){
             c.registration=UnestimatedRegistration(r.lines,kEstimateFailed);
             plan.Drop(ReviewStage::fine_and_fit,kStageFailedReason);plan.Drop(ReviewStage::coarse,kStageFailedReason);
         }
@@ -1918,6 +1978,9 @@ CaptureStages RunEstimateStages(const CaptureRegistrationRequest& r){
         out.layout_before_layer_two=rg::MakeRegistrationGateLayout(request);
         // Few anchors (design.band_stage_anchors): this band is kept only for a level that places B by the estimate.
         out.band=MeasureSeamWithAnchors(*r.camera_a,*r.camera_b,out.layout_before_layer_two->band,r.design.band,request.gate_limits,request.prediction,r.thread_count,r.design.band_stage_anchors);
+        // Record only (report v13): the half width this band was measured on, the smaller of the design's and the estimator's band as the layout made it
+        // (registration_gate.cpp, MakeRegistrationGateLayout).
+        c.band_measure_half_width_px=request.band_measure_half_width_px?std::min(request.band_measure_half_width_px,request.layout.band_half_width_px):request.layout.band_half_width_px;
         out.milliseconds.stage[static_cast<std::size_t>(ReviewStage::band_measurement)]=plan.End(ReviewStage::band_measurement);
         if(!plan.Begin(ReviewStage::parallax))c.parallax=pc::UnestimatedParallax(pc::ParallaxState::not_applied,"time-budget");
         else{
@@ -1974,6 +2037,7 @@ CaptureStages StagesOfRecord(const CaptureRegistrationRequest& r,const CaptureRe
     c.parallax=prior.parallax;
     c.point_source=prior.point_source;
     c.coarse_shift=prior.coarse_shift;
+    c.band_measure_half_width_px=prior.band_measure_half_width_px;   // layer 2 is copied with the band its points were measured on (empty when the prior report does not say)
     return stages;
 }
 // Stage 4: the level and its mapping with the cheap check, the position's record and its check, and the band kept for the gate only at a
@@ -2166,6 +2230,7 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     else if(schema=="a0.uncalibrated-still-review.v10"){format=RegistrationReportFormat::v10;g_report_name="report v10: ";}
     else if(schema=="a0.uncalibrated-still-review.v11"){format=RegistrationReportFormat::v11;g_report_name="report v11: ";}
     else if(schema=="a0.uncalibrated-still-review.v12"){format=RegistrationReportFormat::v12;g_report_name="report v12: ";}
+    else if(schema=="a0.uncalibrated-still-review.v13"){format=RegistrationReportFormat::v13;g_report_name="report v13: ";}
     else Reject("schema");
     const auto& fcr=At(root,"fixedCompositeRegistration");const auto& warnings=At(root,"warnings");const auto& assessment=At(root,"assessment");
     auto r=ReadRecord(fcr,format);

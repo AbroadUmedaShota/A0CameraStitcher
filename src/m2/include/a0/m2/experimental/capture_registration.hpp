@@ -501,6 +501,12 @@ struct CaptureRegistration {
     // Report v11: the position the window gave that the entrance refused (empty: none was refused). Then confirmed_position and confirmed_check
     // are empty, the outcome is not-given and a composite fallback is set. The v8 to v10 writers refuse a record that has it.
     std::optional<RefusedPositionRecord> refused_position;
+    // Report v13 (#456): the half width of the band the band-measurement stage measured layer 2's points on, output px: the seam column +- this
+    // (the smaller of the design's band_measure_half_width_px, 0 meaning the estimator's, and the estimator's band, layout.band_half_width_px).
+    // Empty: the stage did not measure a band (time plan, untrusted estimate, layer 2 off, a stage that threw), or the report this record was
+    // read from is older than v13 and does not say. A remade capture (#445) copies it from the report it was remade from, since layer 2 is
+    // copied with it. Record only: nothing reads it for a decision. The v8 to v12 writers do not write it.
+    std::optional<std::uint32_t> band_measure_half_width_px;
 };
 
 // The four range components of p-hat - p_b (11.19.2): |(dtx, dty)| mm, |drz| deg, |(drx, dry)| deg, |dtz| percent, each against
@@ -580,7 +586,13 @@ struct SavedFixedCompositeRegistration {
 // seam): the seam gate passed on its check rows, but the correct rows of the split (gate.corrected, which the decision never reads) measured a
 // displacement past the same line. The members are v11's, name for name; a v8 to v11 reader refuses the code, and a v12 record that has the
 // warning cannot be written as v8 to v11.
-enum class RegistrationReportFormat {v8,v9,v10,v11,v12};
+// v13 (schema a0.uncalibrated-still-review.v13, #456) is v12 with three numbers that are record only (nothing on the screen, the composite or any
+// decision reads them): layout.bandMeasureHalfWidthPx (CaptureRegistration::band_measure_half_width_px; null when no band was measured),
+// registration.diagnostics.counts.anchorBlocks (RegistrationDiagnostics::anchor_blocks) and gate.placement.byEstimate
+// (RegistrationGateResult::placement_by_estimate: null, or {uniqueBlocks, consistentBlocks}). The v8 to v12 readers refuse a report that has
+// them (strict members); the v13 reader reads every older report as it was (the three are then empty, 0 and empty). The v8 to v12 writers
+// leave them out, so a record writes as an older version without them.
+enum class RegistrationReportFormat {v8,v9,v10,v11,v12,v13};
 // What a v10 report cannot carry of a confirmed position (empty: it can): a slope across the width that is not 0, compared by value (-0 is
 // 0). The v10 writer, the v10 reader and the capture's entrance that writes v10 call this one function; PositionFault (all versions) is
 // not changed by it.

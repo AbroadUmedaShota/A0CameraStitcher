@@ -139,7 +139,7 @@ internal static partial class WpdCaptureStageContracts
     }
 
     // T-P7 1. A step pressed while another is being sent is kept, and the kept steps are sent in order, each after the answer to the one
-    // before, against the serial read last. At most StepClickQueueMax are kept. Nothing that writes, puts away or remakes the result can be
+    // before, against the serial of the answer on the screen when it was pressed (Q11). At most StepClickQueueMax are kept. Nothing that writes, puts away or remakes the result can be
     // pressed while steps are kept or sent.
     private static async Task ResultPreviewStepsPressedWhileSendingAreKeptAndSentInOrderAsync()
     {
@@ -180,8 +180,8 @@ internal static partial class WpdCaptureStageContracts
                 { WpdV3StepDirection.Left, WpdV3StepDirection.Right, WpdV3StepDirection.Up }), "The kept steps are sent in the order pressed.");
             Check.True(client.AdjustPresses.All(press => press.Action == WpdV3ResultAdjustAction.Step && press.RunId == shown.RunId &&
                 press.Size == WpdV3StepSize.Fine), "Each is a step of the result on the screen, at the size it was pressed with.");
-            Check.True(client.AdjustPresses.Select(press => press.SeenAdjustSerial).SequenceEqual(new[] { 5, 6, 7 }),
-                "Each names the serial of the answer read last, after the step before it.");
+            Check.True(client.AdjustPresses.Select(press => press.SeenAdjustSerial).SequenceEqual(new[] { 5, 5, 5 }),
+                "Each names the serial of the answer that was on the screen when it was pressed (Q11), not one read while it waited.");
             Check.Equal(0, stage.PendingStepClicks);
             Check.True(stage.AdjustRemakeCommand.CanExecute(null) && stage.OutputCommand.CanExecute(null) && stage.RetakeCommand.CanExecute(null),
                 "Once every kept step is sent, the remake, the output and the retake follow the Agent again.");

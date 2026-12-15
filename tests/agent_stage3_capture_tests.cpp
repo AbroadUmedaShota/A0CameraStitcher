@@ -3042,7 +3042,7 @@ void ResultStepKeepsTheAmountWhenRefused() {
     }
     const auto run = rig.Capture();
     auto answer = rig.Settle();
-    Check(answer.available && answer.revision == 1U && answer.entered == say::EnteredText({}) && answer.rows == std::vector{say::HeadingText()} &&
+    Check(answer.available && answer.revision == 1U && answer.entered == say::EnteredText({}) && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()} &&
         answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false}, "a composite with a root is offered with nothing entered");
 
     WpdAgentV3Request old;
@@ -3070,7 +3070,7 @@ void ResultStepKeepsTheAmountWhenRefused() {
     Check(!rig.Adjust(Action::Reset), "reset is taken");
     answer = rig.Settle();
     Check(answer.entered == say::EnteredText({}) && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false} &&
-        answer.rows == std::vector{say::HeadingText()}, "reset takes the amount off and the refusal with it");
+        answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()}, "reset takes the amount off and the refusal with it");
     Check(!rig.Adjust(Action::Remake) && !fs::exists(rig.RunPath() / "review-r0002") && !fs::exists(rig.RunPath() / "state"),
         "a remake of what is shown makes nothing");
 
@@ -3197,8 +3197,9 @@ void ResultRemakeHoldsOnlyWhatItMust() {
 
     const auto answer = rig.session->ResultAdjust();
     Check(CheckWpdAgentV3ResultAdjust(answer) == nullptr && answer.status == WpdAgentV3ResultAdjustStatus::Remaking &&
-        answer.allowed == WpdAgentV3ResultAdjustAllowed{} && answer.rows.size() == 2U && answer.rows[0] == say::HeadingText() &&
-        answer.rows[1].starts_with(say::RemakingReasonText()), "the answer says the remake runs and allows nothing");
+        answer.allowed == WpdAgentV3ResultAdjustAllowed{} && answer.rows.size() == 3U && answer.rows[0] == say::HeadingText() &&
+        answer.rows[1] == say::OnlyThisSheetText() && answer.rows[2].starts_with(say::RemakingReasonText()),
+        "the answer says the remake runs and allows nothing, with the scope of the adjustment right after the heading");
 
     const auto state_variant = rig.session->State();
     const auto* state = std::get_if<WpdAgentV3StatePayload>(&state_variant);
@@ -3298,7 +3299,7 @@ void NextCaptureReplacesTheHandAdjustment() {
     const auto second = rig.Capture();
     auto answer = rig.Settle();
     Check(second != first && answer.run_id == second && answer.revision == 1U && answer.entered == say::EnteredText({}) &&
-        answer.rows == std::vector{say::HeadingText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false},
+        answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()} && answer.allowed == WpdAgentV3ResultAdjustAllowed{true, false, false},
         "the next capture starts from its own root with nothing entered");
     const auto shown = rig.ShownResult();
     Check(shown && shown->run_id == second && !shown->revision, "the next capture's own composite is version 1");
@@ -3441,7 +3442,7 @@ void ResultStepsPressedQuicklyAllEnter() {
         const std::lock_guard lock(rig.mutex);
         Check(rig.checked == expected, "each step is checked once, in the order pressed, on the amount entered before it");
     }
-    Check(answer.entered == say::EnteredText(sum) && answer.rows == std::vector{say::HeadingText()} &&
+    Check(answer.entered == say::EnteredText(sum) && answer.rows == std::vector{say::HeadingText(), say::OnlyThisSheetText()} &&
         answer.allowed == WpdAgentV3ResultAdjustAllowed{true, true, true}, "all five steps are entered");
 
     // The basis: a reset moves it; a step on an answer from before it is refused, a step on any answer from it on is taken.
@@ -3557,6 +3558,80 @@ void ResultStepRefusedDropsTheStepsBehindIt() {
     }
     Check(answer.entered == say::EnteredText({}) && HasRow(answer, say::StepsDroppedText(range, 2)),
         "the step past the end is refused before the check, the two behind it are dropped, and the amount is the last one taken");
+}
+
+// Q11 (#456, owner's answer of 2026-12-15): the number in the sentence of a refused step is the number of presses that were not entered.
+// The Agent decides it from what it holds: the steps that waited behind the refused one, and every step that arrives later against an
+// answer older than the one that carries the refusal (the person pressed it before the refusal could be seen, and the screen sends it
+// once, in its own order, later). Each press is counted once; a press on the answer that carries the refusal, or on a later one, is a new
+// press. The sentence has the same words as before and no field is added: an Agent without this rule enters those late steps as it did.
+void ResultStepsPressedBeforeTheRefusalWasSeenAreCounted() {
+    using Action = WpdAgentV3ResultAdjustAction;
+    namespace say = result_adjust_text;
+    AdjustRig rig;
+    (void)rig.Capture();
+    auto answer = rig.Settle();
+    const auto fine = LiveHandCountsOf(LiveHandButton::right, true);
+    const auto two = m2::AddHandCounts(fine, fine);
+    {
+        const std::lock_guard lock(rig.mutex);
+        rig.step_limit = two.seam_dx < 0 ? -two.seam_dx : two.seam_dx;
+    }
+    const LiveHandResult any;
+    const auto dropped = [&any](std::uint32_t count) { return say::StepsDroppedText(any, count).substr(say::StepRefusedText(any).size()); };
+    // Whether the answer's rows hold the sentence of the refusal that says `count` presses were not entered (none when `count` is 0).
+    const auto sentence_of = [&](const WpdAgentV3ResultAdjust& read, std::uint32_t count) {
+        return std::ranges::any_of(read.rows, [&](const std::string& row) {
+            return row.starts_with("範囲の端です") &&
+                (count == 0U ? row.find("続けて押した残りの") == std::string::npos : row.ends_with(dropped(count)));
+        });
+    };
+
+    // Five steps on the answer before the first: the first and the second are entered, the third is refused, the two behind it are dropped.
+    const auto seen = answer.adjust_serial;
+    rig.HoldCheck(true);
+    for (int i = 0; i < 5; ++i) Check(!rig.StepOn(seen), "a step is taken");
+    rig.HoldCheck(false);
+    answer = rig.Settle();
+    Check(answer.entered == say::EnteredText(two) && sentence_of(answer, 2), "the refusal says the two steps that waited behind it were not entered");
+    const auto refused_at = answer.adjust_serial;
+    std::size_t checked = 0;
+    {
+        const std::lock_guard lock(rig.mutex);
+        checked = rig.checked.size();
+    }
+
+    // Three more steps pressed on the answer from before the refusal arrive: they are taken, not entered, not checked, and counted once each.
+    for (int i = 0; i < 3; ++i) {
+        const auto before = rig.session->ResultAdjust().adjust_serial;
+        Check(!rig.StepOn(seen), "a step pressed before the refusal could be seen is taken");
+        const auto read = rig.session->ResultAdjust();
+        Check(read.adjust_serial > before && read.entered == say::EnteredText(two) && sentence_of(read, 2U + static_cast<std::uint32_t>(i) + 1U),
+            "it is counted with the others in the sentence of the refusal and enters nothing");
+    }
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked.size() == checked, "the late steps are never checked");
+    }
+    Check(answer.entered == say::EnteredText(two) && sentence_of(answer, 5) && !sentence_of(answer, 2),
+        "five presses after the refused one were not entered: the two that waited and the three that came later");
+
+    // A press on the answer that carries the refusal is a new press: it is checked, and its own refusal has no step behind it.
+    Check(!rig.StepOn(refused_at), "a step on the answer that carries the refusal is a new press");
+    answer = rig.Settle();
+    {
+        const std::lock_guard lock(rig.mutex);
+        Check(rig.checked.size() == checked + 1U, "the new press is checked");
+    }
+    Check(answer.entered == say::EnteredText(two) && sentence_of(answer, 0), "its refusal says no step behind it was dropped");
+
+    // A reset ends it: the sentence is gone, and a step on the answer after the reset enters.
+    Check(!rig.Adjust(Action::Reset), "reset is taken");
+    answer = rig.Settle();
+    Check(!std::ranges::any_of(answer.rows, [](const std::string& row) { return row.starts_with("範囲の端です"); }),
+        "no sentence of a refusal is left after a reset");
+    Check(!rig.StepOn(answer.adjust_serial) && rig.Settle().entered == say::EnteredText(fine), "a step after the reset is entered");
 }
 
 // T-P6 5: the preview is drawn for the newest Δ: one job at a time, a Δ entered while a drawing runs makes that drawing old (dropped when it
@@ -4777,6 +4852,7 @@ int main() {
         ResultAdjustIsAnOptionalPart();
         ResultStepsPressedQuicklyAllEnter();
         ResultStepRefusedDropsTheStepsBehindIt();
+        ResultStepsPressedBeforeTheRefusalWasSeenAreCounted();
         ResultPreviewDrawsTheNewestDelta();
         ResultPreviewLetsThePhotosGo();
         StopAndCloseWaitsForThePreview();

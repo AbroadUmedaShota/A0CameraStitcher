@@ -635,6 +635,7 @@ RegistrationGateResult DecideRegistrationGate(const RegistrationGateRequest& r, 
     else if (seam_result.global_verified >= decided.design.global_minimum_anchors) out.placement = PlacementBasis::anchors;
     else if (r.placement_by_estimate) out.placement = PlacementBasis::estimate;
     else out.placement = PlacementBasis::none;
+    out.placement_by_estimate = r.placement_by_estimate;   // a record of what was given (report v13); no decision below reads it
     const bool placement_unverified = !seam_result.global_contradicted && out.placement == PlacementBasis::none;
     const auto& rows = out.rows;
     const bool unconfirmed = rows.rows_unconfirmed > 0, one_sided = rows.rows_one_sided > 0;

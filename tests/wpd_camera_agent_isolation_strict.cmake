@@ -322,9 +322,11 @@ set(strict_af_turn_names ReserveAfArea RunAfAreaReservation ArmedAfArea ProductL
 # pure geometry's caller. They stand in no text of a build without that option, the build with the move of the AF frame alone included. The bare
 # word AfAreaJoined is not one of them: the protocol, the session and the dispatcher carry it in every build.
 set(strict_joined_names ProductLiveAfAreaJoined WpdAgentV3AfAreaJoined WpdAgentV3AfClick wpd_agent_v3_af_area_joined_detail)
-# The names of the second press (LIVE_AF_AREA_JOINED_FOCUS_ENABLED): in a build without that option the chain flag is never raised, the deadline
-# of the chain never set, and the second press neither defined nor called (it is only declared, with the focus turn).
-set(strict_follow_names AfAreaJoinedFollow FollowProductLiveAfAreaJoined)
+# The names of the second press of a double click on the merged picture. It was withdrawn (#444) and removed (#456), with its build option: no
+# build holds any of these names (the chain flag and its deadline, the function that raised them, its time, its entrance, its press and its
+# boundary), and none is even declared.
+set(strict_follow_names AfAreaJoinedFollow FollowProductLiveAfAreaJoined FollowAfAreaWithFocus ProductLiveAfAreaFollow af_then_focus_ follow_deadline_
+    kProductLiveAfAreaFollowWindow FocusAfterJoinedMove af_area_follow_press)
 
 # Violations of one text: none of the names of the AF frame's own headers.
 function(a0_strict_af_names text label out)
@@ -364,12 +366,11 @@ function(a0_strict_af_declarations text with_focus_turn label out)
     if(NOT run_named EQUAL ${turn_expected} OR NOT run_declared EQUAL ${turn_expected})
         list(APPEND violations "AF-2: ${label} names RunAfAreaReservation ${run_named} times and declares it ${run_declared} times (${turn_expected} each, as a declaration only)")
     endif()
-    # The second press of the double click on the merged picture (#442) is declared with the focus turn, once, and defined and called nowhere here
-    # (its definition is the follow file's, read only in the build with that option).
+    # The second press of the double click on the merged picture (#442) was removed (#456): it is not declared with the focus turn either.
     a0_count("${text}" "${a0_name_boundary_start}FollowAfAreaWithFocus${a0_name_boundary_end}" follow_named)
     a0_count("${text}" "ProductLiveAfAreaFollow[ \t\n]+FollowAfAreaWithFocus[ \t\n]*[(][^;{}]*[)][ \t\n]*;" follow_declared)
-    if(NOT follow_named EQUAL ${turn_expected} OR NOT follow_declared EQUAL ${turn_expected})
-        list(APPEND violations "AF-2: ${label} names FollowAfAreaWithFocus ${follow_named} times and declares it ${follow_declared} times (${turn_expected} each, as a declaration only)")
+    if(NOT follow_named EQUAL 0 OR NOT follow_declared EQUAL 0)
+        list(APPEND violations "AF-2: ${label} names FollowAfAreaWithFocus ${follow_named} times and declares it ${follow_declared} times (0 each: the second press was removed)")
     endif()
     # The worker's step between frames is only asked for (worker.AfAreaBetweenFrames), never defined or declared here.
     a0_count("${text}" "(^|[^.A-Za-z0-9_])AfAreaBetweenFrames" between_defined)
@@ -425,8 +426,8 @@ function(a0_strict_joined_sections prefix label out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Violations of one text in a build without the second press (#442): the chain flag is never raised, the deadline of the chain never set, the
-# second press neither defined nor called, and none of the names of the follow file stands.
+# Violations of one text, in every build: the second press (#442, removed in #456) is neither defined nor called, the chain flag is never raised, the
+# deadline of the chain is never set, and none of the names of the second press stands.
 function(a0_strict_chain_names text label out)
     set(violations "")
     a0_count("${text}" "ProductLiveFocusTurn::FollowAfAreaWithFocus[ \t\n]*[(]" defined)
@@ -454,7 +455,7 @@ function(a0_strict_chain_names text label out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Violations of the sections of a unit in a build without the second press: the follow file and the focus folder with it are not read.
+# Violations of the sections of a unit in every build: the removed follow file and the removed focus folder are not read.
 function(a0_strict_chain_sections prefix label out)
     set(violations "")
     if(${prefix}_COUNT GREATER 0)
@@ -508,9 +509,9 @@ if(NOT LIVE_AF_AREA_ENABLED)
         endforeach()
     endforeach()
 endif()
-# The merged picture (#442) and its second press: a build without the option holds none of the names, reads none of the files and none of the
-# focus folders of it. These run in every build that lacks the option, the build with the move of the AF frame alone included (the source check
-# reads the build that has it).
+# The merged picture (#442): a build without the option holds none of the names, reads none of the files and none of the focus folders of it.
+# These run in every build that lacks the option, the build with the move of the AF frame alone included (the source check reads the build
+# that has it). Its removed second press is checked below, in every build.
 if(NOT LIVE_AF_AREA_JOINED_ENABLED)
     a0_strict_joined_names("${agent_all}" "the main unit" strict_joined_main_names)
     a0_strict_joined_names("${product_all}" "the product path" strict_joined_product_names)
@@ -527,22 +528,20 @@ if(NOT LIVE_AF_AREA_JOINED_ENABLED)
         endforeach()
     endforeach()
 endif()
-if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-    a0_strict_chain_names("${agent_all}" "the main unit" strict_chain_main_names)
-    a0_strict_chain_names("${product_all}" "the product path" strict_chain_product_names)
-    a0_strict_chain_sections(agent "the main unit" strict_chain_main_sections)
-    a0_strict_chain_sections(product "the product path" strict_chain_product_sections)
-    foreach(violation IN LISTS strict_chain_main_names strict_chain_product_names strict_chain_main_sections strict_chain_product_sections)
+a0_strict_chain_names("${agent_all}" "the main unit" strict_chain_main_names)
+a0_strict_chain_names("${product_all}" "the product path" strict_chain_product_names)
+a0_strict_chain_sections(agent "the main unit" strict_chain_main_sections)
+a0_strict_chain_sections(product "the product path" strict_chain_product_sections)
+foreach(violation IN LISTS strict_chain_main_names strict_chain_product_names strict_chain_main_sections strict_chain_product_sections)
+    list(APPEND failures "[strict second press] ${violation}")
+endforeach()
+foreach(strict_unit RANGE 1 ${unit_total})
+    a0_strict_chain_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_chain_unit_names)
+    a0_strict_chain_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_chain_unit_sections)
+    foreach(violation IN LISTS strict_chain_unit_names strict_chain_unit_sections)
         list(APPEND failures "[strict second press] ${violation}")
     endforeach()
-    foreach(strict_unit RANGE 1 ${unit_total})
-        a0_strict_chain_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_chain_unit_names)
-        a0_strict_chain_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_chain_unit_sections)
-        foreach(violation IN LISTS strict_chain_unit_names strict_chain_unit_sections)
-            list(APPEND failures "[strict second press] ${violation}")
-        endforeach()
-    endforeach()
-endif()
+endforeach()
 
 # --- blindness: every check refuses a copy with one change made on purpose --------------------------------------------------------------------
 
@@ -610,7 +609,7 @@ a0_expect("B12b: a hand-written 'one_camera'" strict_copy "OC-9: 1 comparisons")
 # move (where the Agent holds the move's names and the first two checks below are not run on it) the three shared declarations alone, which is the
 # text of a build without it.
 if(LIVE_AF_AREA_ENABLED)
-    set(strict_af_base "bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);\nProductLiveAfAreaFollow FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now);")
+    set(strict_af_base "bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);")
 else()
     set(strict_af_base "${agent_all}")
 endif()
@@ -652,7 +651,7 @@ a0_strict_af_sections(strict_section_copy "the copy" strict_copy)
 if(strict_copy)
     list(APPEND failures "the AF section check reports the focus turn's header (${strict_copy})")
 endif()
-# The second press is declared with the focus turn and defined nowhere in a build without it (the same copies, with the declaration of the base).
+# The second press was removed (#456): it is neither declared nor defined, and a definition or a call of it is refused (the same copies, on the base).
 a0_strict_af_declarations("${strict_af_base}\ninline ProductLiveAfAreaFollow ProductLiveFocusTurn::FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now){return ProductLiveAfAreaFollow::Refused;}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2f: a definition of FollowAfAreaWithFocus" strict_copy "AF-2: the copy names FollowAfAreaWithFocus [12] times")
@@ -703,16 +702,11 @@ foreach(strict_joined_allowed
     endif()
 endforeach()
 
-# The second press (#442), in a build without it. The base text is the Agent's own text in a build without the option, and in the build with it the
-# declaration of the second press and the lowerings of the chain flag alone (what the focus turn's header holds in a build without it).
-if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-    set(strict_chain_base "ProductLiveAfAreaFollow FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now);\nbool af_then_focus_{};\nClock::time_point follow_deadline_{};\nvoid injected_lowering(){af_then_focus_ = false;}\n")
-else()
-    set(strict_chain_base "${agent_all}")
-endif()
+# The second press (#442, removed in #456), in every build. The base text is the Agent's own text.
+set(strict_chain_base "${agent_all}")
 a0_strict_chain_names("${strict_chain_base}" "the base" strict_copy)
 if(strict_copy)
-    list(APPEND failures "the second-press check reports the declaration and the lowerings alone (${strict_copy})")
+    list(APPEND failures "the second-press check reports the Agent's own text (${strict_copy})")
 endif()
 a0_strict_chain_names("${strict_chain_base}\ninline ProductLiveAfAreaFollow ProductLiveFocusTurn::FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now){return ProductLiveAfAreaFollow::Refused;}\n"
     "the copy" strict_copy)

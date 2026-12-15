@@ -110,7 +110,7 @@ native `--report ... --smoke` は作業の明示保存、点/用途/調整値の
 
 `scripts/Invoke-StillPairCorrection.ps1` は、明示選択した保存reviewの原画像二枚を、既存のdraft校正・幾何補正・任意の色補正評価へ渡すカメラ不要の開発用入口。PowerShell 7.2以上を使用する。撮影やLive Viewを開始せず、通常の撮影画面の動作も変更しない。元の手動translation/回転/倍率はreviewの来歴として保持し、この評価では明示したdraft profileと補正jobを適用する。
 
-最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1〜v3とv5〜v12（v4は読まない）のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
+最初に `A0CameraStitcher.StillReview --report <絶対パス> --evaluation-inputs` を実行する。既存strict readerでv1〜v3とv5〜v13（v4は読まない）のschema、品質未承認flags、A/B alias、原画像/保存JPEGのsize・hash・寸法と直前の親revisionを検証する。画面は作らず、失敗時にもdialogを出さない。戻る `a0.saved-review-evaluation-inputs.v1` JSONはローカルの橋渡し専用で、実ファイルの絶対パスを含むため公開しない。
 
 scriptはreview・保存JPEG・親report・原画像・profile・jobのfile/ancestorを読み取り用に保持して検証し、既存 `StitchEval` を一度だけ呼ぶ。profile、幾何job、出力ラスタ、resampling、未使用の出力directoryと、既存評価CLIの除外対象product rootをすべて明示する。色jobは任意。人工fixtureのpolicyを実写用の承認値として自動採用しない。
 
@@ -928,7 +928,7 @@ pairs\<runId>\
   review-fallback\                   版 1 の置き場のもう 1 つ（今までどおり）
   review-r0002\                      版 2 の合成と報告
     uncalibrated-review.jpg
-    uncalibrated-review.json         報告 v12
+    uncalibrated-review.json         報告 v13
   review-r0003\                      版 3 …（review-r0999 まで）
   state\revision-0002.json           版 2 の意図の記録
   state\revision-0003.json           …
@@ -938,9 +938,9 @@ pairs\<runId>\
 - 版の番号: 結果ごとに 1 つずつ増え、使い直さない。失敗した版のフォルダと意図の記録も残す。報告の無い合成の扱いは、撮影の合成と同じ決まり（`RemoveReportlessComposite`）に従う
 - 意図の記録 `state\revision-NNNN.json`: 版のフォルダを作った直後、合成より前に、記録の置き場の `WriteRunFileExclusive` で書く（在れば書かない）。何を作り直そうとしたかを残すための記録で、Agent は読まない。書式は [書式の文書](design/fixed-composite-registration-formats.md) の 4.16.2（schema `a0.wpd-result-revision.v1`）
 - 書き手（`WriteUncalibratedStillReview`）に渡す物: 版の位置（`fixed_composite_registration` の `confirmed_position`）と、版 1 の報告の絶対の道とその SHA-256（`StillReviewRequest::prior_stages`）。期限は押した時刻から 180 秒で、過ぎても合成と報告は保存し、警告を出す
-- 書き手が親（版 1 の報告）と照らす物: schema が v11 か v12、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
+- 書き手が親（版 1 の報告）と照らす物: schema が v11、v12、v13 のどれか、`fixedCompositeRegistration` がある、pair ID、元の写真の道とハッシュ、幾何、条件の SHA-256、profile のファイルと中身の SHA-256、継ぎ目の列、ラスタ、配置。1 つでも違えば作り直さずに断る。親は版 n−1 ではなく、いつも版 1 の報告（手の量は撮影の時の位置からの合計で持ち、版をつないで重ねない）。`prior_stages` だけで `confirmed_position` が無い要求と、`manual_revision` と同時の要求は `std::invalid_argument` で断る
 - 推定はやり直さない: 推定の段 1〜3（粗の段・細の段と当てはめ・層 2・折り目の当て直し）は版 1 の報告から写し（`PrepareCaptureRegistrationFromPrior`）、段 4〜5（段の選び・合成）とゲートを回す。撮影の道と作り直しの道は段 4〜5 を同じ関数（`FinishFromStages`）で回す
-- 報告: 版 2 以上も撮影と同じ報告 v12（書式は変えない）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
+- 報告: 版 2 以上も撮影と同じ報告 v13（書式は変えない）。親が v13 より前の報告なら、帯の幅（`layout.bandMeasureHalfWidthPx`）は null、`anchorBlocks` は 0 のまま写る（親が書いていない物）。手で直した版は `confirmedPosition` の `source` が `manual`、`manualEntered` が撮影の時の手の量と結果の画面の量の合計で、警告 `position-by-hand` が付く。合計が 0 の版は、根の位置の出どころのまま
 - 消さない・書き換えない物: `review\`、前の版の `review-rNNNN\`、元の写真、条件、profile、止めの記録、校正の印。作り直しが新しく作るのは、版のフォルダと意図の記録だけ
 - ログ: 作り直し 1 回ごとに `pair_review_revision_ms revision=<n> total_ms=<> composite_ms=<> gate_ms=<>` の 1 行。run ID も道も書かない
 

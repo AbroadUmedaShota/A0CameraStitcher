@@ -1652,6 +1652,9 @@ struct DriveOptions {
     bool confirm_sink_fails = false;
     bool read_back_fails = false;
     bool own_position = false;
+    // The folder that the job reads the settings from is the folder that holds the run folders, so that the job's record folder is among the settings
+    // (the finding staging-in-settings). Only TestDeskJobNotStarted sets it; the job refuses before it reads anything.
+    bool settings_read_holds_runs = false;
 };
 
 // The sink of the confirmation of the agent with one fault: its second reading of the revision in force (the read-back, step 5 of
@@ -1725,7 +1728,7 @@ public:
         else b.read_mark = [this] { return ReadRecalibrationMarkFromFolders(settings_, sandbox_.Root() / "earlier-records", ps::Hash()); };
         b.read_condition = [this] { return ReadConditionV3InForce(settings_, ps::Hash()); };
         b.compose_pair = a0::phase0::experimental::RecalibrationTestCompose();
-        b.settings_read_folder = settings_;
+        b.settings_read_folder = options.settings_read_holds_runs ? drawing_run_->Path().parent_path() : settings_;
         b.hash = ps::Hash();
         b.computation = FakeComputation(Fake::ready);
         const auto inner = b.computation.propose_from_mat;
@@ -2755,6 +2758,64 @@ void TestDeskAbort() {
     Check(!world.ticks.composed.has_value() && !Exists(world.DrawingRun().Path() / "review"), "abort: nothing is composed");
 }
 
+// A job that could not start (three findings that a caller's mistake makes: the live view was not stopped, the record folder was taken, the record
+// folder is among the settings) is said with the two sentences of the development window, for each of the three codes: the verdict line and
+// RecalibrationNotStartedText, and after them the note of an unusable result. Neither the sentence that tells a caller what to do nor the codes
+// reach the rows. The window's lines and the agent's rows come from the one function RecalibrationDisplayLines (recalibration_job_core.hpp); this
+// scene also compares the rows to the lines the window's function gives for an outcome with the same finding, and to the sentences themselves.
+void TestDeskJobNotStarted() {
+    const std::string verdict_line = "この校正は使えません";
+    const std::string not_started = "校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。";
+    const std::string unusable_note = "この校正は保存できません。前の校正のままです。";
+    Check(RecalibrationVerdictLine(RecalibrationVerdict::unusable) == verdict_line && RecalibrationNotStartedText() == not_started &&
+        RecalibrationUnusableNoteText() == unusable_note, "not started: the three sentences are the ones that the window says");
+    Check(IsWpdAgentV3DisplayText(verdict_line) && IsWpdAgentV3DisplayText(not_started) && IsWpdAgentV3DisplayText(unusable_note),
+        "not started: the pipe takes the sentences as rows");
+    struct Scene {
+        const char* code;
+        unsigned number;
+    };
+    const Scene scenes[] = {{"live-not-stopped", 1400}, {"staging-exists", 1410}, {"staging-in-settings", 1420}};
+    for (const auto& scene : scenes) {
+        const std::string label = std::string("not started (") + scene.code + ")";
+        DriveOptions options;
+        options.settings_read_holds_runs = std::string_view(scene.code) == "staging-in-settings";
+        DriveWorld world(scene.number, options);
+        Check(world.PressOpen() && world.PressShoot(RecalibrationShot::mat), label + ": the first shot");
+        world.EndShot(WpdAgentCapturePurpose::calibration_mat);
+        Check(world.PressShoot(RecalibrationShot::drawing), label + ": the second shot");
+        if (std::string_view(scene.code) == "live-not-stopped") world.facts.sessions_closed = false;
+        if (std::string_view(scene.code) == "staging-exists") fs::create_directories(world.DrawingRun().Path() / "recalibration");
+        world.EndShot(WpdAgentCapturePurpose::calibration_drawing);
+        Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::result; }, std::chrono::seconds(600)), label + ": the result arrives");
+        const auto log = world.LogCopy();
+        Check(std::ranges::any_of(log, [&](const std::string& line) { return line.find(std::string("code=") + scene.code) != std::string::npos; }),
+            label + ": the job refused with this finding");
+        const auto state = world.desk->StateOf(world.facts);
+        Check(CheckWpdAgentV3Calibration(state) == nullptr, label + ": the answer keeps the rules of the answer");
+        // The development window's lines for an outcome that has this finding.
+        RecalibrationJobOutcome mistaken;
+        mistaken.verdict = RecalibrationVerdict::unusable;
+        mistaken.findings = {RecalibrationFinding{FindingClass::no_candidate, scene.code, ""}};
+        mistaken.screen_lines = RecalibrationScreenLines(mistaken.verdict, mistaken.findings, mistaken.facts);
+        const auto window = RecalibrationDisplayLines(mistaken);
+        Check(window.lines == std::vector<std::string>{verdict_line, not_started} && window.reasons_end == 2, label + ": the window says the two sentences");
+        Check(mistaken.screen_lines != window.lines, label + ": the job's own lines for the finding are another sentence, which the window does not say");
+        Check(state.rows.size() == 3 && state.rows[0].kind == RecalibrationRowKindCode(RecalibrationRowKind::head) && state.rows[0].text == window.lines[0] &&
+            state.rows[1].kind == RecalibrationRowKindCode(RecalibrationRowKind::text) && state.rows[1].text == window.lines[1] &&
+            state.rows[2].kind == RecalibrationRowKindCode(RecalibrationRowKind::text) && state.rows[2].text == unusable_note,
+            label + ": the rows are the window's two lines, then the note of an unusable result");
+        for (const auto& row : state.rows) {
+            Check(row.text.find("ライブを止めてから") == std::string::npos && row.text.find("新しいフォルダ") == std::string::npos &&
+                row.text.find("設定のフォルダ") == std::string::npos && row.text.find(scene.code) == std::string::npos,
+                label + ": no sentence for a caller and no code in a row");
+        }
+        Check(state.outcome.has_value() && state.outcome->verdict == WpdAgentV3Verdict::Unusable, label + ": the verdict of the answer is unusable");
+        Check(Snapshot(world.Settings()) == world.Initial(), label + ": the settings folder is as it was");
+        CheckNoNeedles(world, label);
+    }
+}
+
 // A drawing shot that only the deadline stopped (ADR-0050 (d)): the desk composes the pair with the frozen view of the shot, calculates nothing and
 // writes nothing to the settings; its result says that nothing was calibrated. The development window judges such a shot the same way
 // (RecalibrationCaptureEndOf) and composes it through its decided pair, so the two composites are the same JPEG.
@@ -3157,6 +3218,7 @@ int main(int argc, char* argv[]) {
         TestDeskDecidedWithAnUnreadableCondition(summary);
         TestDeskRetake();
         TestDeskAbort();
+        TestDeskJobNotStarted();
         TestDeskStoppedDrawing(summary);
         TestDeskComposedOnEachMark();
         TestDeskConfirmationThatCannotBeWritten();

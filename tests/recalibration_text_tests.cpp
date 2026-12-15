@@ -115,7 +115,7 @@ void Sentences() {
     CHECK(distinct.size() == 14);   // fourteen codes, fourteen different sentences (the unchecked variant of reestimate-not-verified is a fifteenth)
     const char* lane[] = {"no-v3-condition", "staging-exists", "staging-in-settings", "live-not-stopped", "decode-failed", "hash-mismatch", "size-mismatch", "profile-unreadable", "out-of-memory", "job-failed",
         "gate-undetermined", "gate-nothing-measured", "gate-content-unmeasured", "gate-dx-unmeasured", "gate-placement-unverified", "gate-not-run", "gate-fail",
-        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "gate-line-not-met", "gate-line-unconfirmed",
+        "gate-unconfirmed-content", "gate-one-sided-content", "gate-transition-outside-band", "gate-unknown", "reestimate-doubtful", "estimate-doubtful", "gate-line-not-met", "gate-line-unconfirmed",
         "sample-estimate-undetermined", "sample-estimate-doubtful", "sample-estimate-out-of-envelope", "sample-skipped", "sample-failed"};
     for (const auto* code : lane) {
         const auto s = RecalibrationFindingSentence({FindingClass::rejected, code, {}});
@@ -133,6 +133,42 @@ void Sentences() {
     CHECK(Has(reason("too-few-points").reason, "点が足りません") && Has(reason("no-overlap").reason, "重なり"));
     CHECK(reason("coarse-no-unique-blocks").reason != reason("unique-blocks").reason);
     CHECK(reason("unique-blocks").reason != reason("residual-shape").reason && reason("anything-else").reason != reason("unique-blocks").reason);
+    // #456 Q27: the four rows of the table of "the position could not be decided". Each is the sentence the owner approved, word for word.
+    {
+        const auto doubt = [](const char* r) { return RecalibrationFindingSentence({FindingClass::no_candidate, "estimate-doubtful", r}); };
+        const auto retry = std::string("もう一度撮ってください。続く時は技術担当へ知らせてください");
+        // Row 1 and row 2: the computation did not finish, or failed half way. The same words wherever the reason comes from.
+        for (const auto& s : {reason("time-budget"), doubt("time-budget"), RecalibrationDoubtfulReasonSentence("time-budget")}) {
+            CHECK(s.reason == "位置の計算が時間内に終わりませんでした" && s.remedy == retry);
+        }
+        for (const auto& s : {reason("estimate-failed"), doubt("estimate-failed"), RecalibrationDoubtfulReasonSentence("estimate-failed")}) {
+            CHECK(s.reason == "位置の計算が途中で失敗しました" && s.remedy == retry);
+        }
+        CHECK(!Has(reason("time-budget").remedy, "模様の多い紙") && !Has(reason("estimate-failed").remedy, "模様の多い紙"));
+        // Row 3: the points were too few (the shortage side) is the new sentence; many points off (the doubtful side) is the sentence it was.
+        CHECK(reason("brown-lowe").reason == "位置を測れた点が少なく、確かな値になりません" && reason("brown-lowe").remedy == "文字や図形が多い紙で撮り直してください");
+        CHECK(doubt("brown-lowe").reason == "位置を測った点の多くが外れていて、確かな値になりません" && doubt("brown-lowe").remedy == "紙を替えて撮り直してください");
+        CHECK(RecalibrationDoubtfulReasonSentence("brown-lowe").reason == doubt("brown-lowe").reason);
+        CHECK(RecalibrationFindingSentence({FindingClass::rejected, "reestimate-doubtful", "brown-lowe"}).reason ==
+            "新しい校正で確かめたところ、合っていない疑いが見つかりました（位置を測った点の多くが外れていて、確かな値になりません）");
+        // Row 4: the patterns disagreed. The estimate-doubtful finding says it without a wrapper, as the sentence that was already in the table.
+        for (const char* r : {"unique-blocks", "too-few-points"}) {
+            CHECK(doubt(r).reason == "位置を決める模様どうしが、互いに合いませんでした" && doubt(r).remedy == "撮り直してください。続く時は技術担当へ知らせてください");
+            CHECK(!Has(doubt(r).reason, "足りません"));
+        }
+        // A shortage keeps its sentence under the code that says so.
+        CHECK(reason("unique-blocks").reason == "模様が足りません" && reason("unique-blocks").remedy == "文字や図形が上から下まである紙で撮り直してください");
+        // Every sentence of the four rows is plain: no digit ratio, no backslash, no camera alias, and it fits a row of the agent's table.
+        for (const char* r : {"time-budget", "estimate-failed", "brown-lowe", "unique-blocks"}) {
+            for (const auto& s : {reason(r), doubt(r)}) {
+                CHECK(Plain(s.reason) && Plain(s.remedy) && !Has(s.reason, "CAM-") && !Has(s.remedy, "CAM-") && !Has(s.reason, "\\") && !Has(s.remedy, "\\"));
+                CHECK((s.reason + "。" + s.remedy).size() <= 512);
+            }
+        }
+        // The pose over the line replaces the sentence of both codes of the estimate of the pair.
+        const auto lines = RecalibrationFindingLines({{FindingClass::rejected, "tilt-exceeded", {}}, {FindingClass::no_candidate, "estimate-doubtful", "unique-blocks"}}, nullptr, nullptr);
+        CHECK(lines.size() == 2 && Has(lines[1], "細かい合わせも確かな値になりませんでした") && !Has(lines[1], "互いに合いませんでした"));
+    }
     // `no-overlap` of the computation is the wide search's alone; its reasons give different sentences where the person's next move differs, and
     // it is not the sentence of the estimator's reason of the same name.
     {
@@ -629,6 +665,9 @@ void AfterTheDecision() {
     CHECK(Has(RecalibrationNotConfirmedText("condition-changed"), "撮り直してください"));
     CHECK(Has(RecalibrationNotConfirmedText("not-acknowledged"), "警告を見たうえで"));
     CHECK(Has(RecalibrationNotConfirmedText("write-failed"), "前の校正のまま"));
+    // #456 Q25: the sentence for a result that could not be written, word for word. A reason that is not named gets the same sentence.
+    CHECK(RecalibrationNotConfirmedText("write-failed") == "書けませんでした。前の校正のまま使います。続く時は技術担当へ知らせてください");
+    CHECK(RecalibrationNotConfirmedText("a-reason-nobody-knows") == RecalibrationNotConfirmedText("write-failed"));
     CHECK(RecalibrationNotConfirmedText("write-failed") != RecalibrationNotConfirmedText("readback-failed"));
 }
 

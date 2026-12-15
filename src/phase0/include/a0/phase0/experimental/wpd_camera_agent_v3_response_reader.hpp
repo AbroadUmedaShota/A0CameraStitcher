@@ -1005,8 +1005,6 @@ namespace wpd_agent_v3_detail {
         return left.af_seen_frame == right.af_seen_frame && left.af_joined_seen_serial == right.af_joined_seen_serial &&
                left.af_frame_width == right.af_frame_width && left.af_frame_height == right.af_frame_height &&
                left.af_x == right.af_x && left.af_y == right.af_y;
-    case WpdAgentV3Press::FocusAfterJoinedMove:
-        return true;
     case WpdAgentV3Press::AdjustResult:
         return left.adjust_action == right.adjust_action && left.adjust_run_id == right.adjust_run_id &&
                left.seen_adjust_serial == right.seen_adjust_serial &&
@@ -1400,8 +1398,8 @@ namespace wpd_agent_v3_detail {
     }
 }
 
-// The refusals an answer to afAreaJoined or to a MoveAfAreaJoined or FocusAfterJoinedMove press may carry (#442): the set of the AF
-// area without UnknownCameraAlias, since neither the operation nor these presses name a camera.
+// The refusals an answer to afAreaJoined or to a MoveAfAreaJoined press may carry (#442): the set of the AF
+// area without UnknownCameraAlias, since neither the operation nor this press names a camera.
 [[nodiscard]] constexpr bool IsAfAreaJoinedRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
     return refusal != WpdAgentV3Rejection::UnknownCameraAlias && IsAfAreaRefusal(refusal, is_press);
 }
@@ -2139,8 +2137,7 @@ namespace wpd_agent_v3_detail {
             !IsAfAreaRefusal(*rejection, af_area_press)) {
             return violation("the refusal code is not a code of the AF area");
         }
-        const bool af_area_joined_press = expectation.refused_press == WpdAgentV3Press::MoveAfAreaJoined ||
-                                          expectation.refused_press == WpdAgentV3Press::FocusAfterJoinedMove;
+        const bool af_area_joined_press = expectation.refused_press == WpdAgentV3Press::MoveAfAreaJoined;
         if ((af_area_joined_press || expectation.operation == WpdAgentV3Operation::AfAreaJoined) &&
             !IsAfAreaJoinedRefusal(*rejection, af_area_joined_press)) {
             return violation("the refusal code is not a code of the joined AF area");
