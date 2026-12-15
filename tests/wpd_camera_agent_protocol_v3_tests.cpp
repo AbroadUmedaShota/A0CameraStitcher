@@ -5787,7 +5787,7 @@ void CheckResultDismissPress(const fs::path& fixtures, const std::vector<std::st
         !WpdAgentV3PressFromName("ResultDismiss"), "the press name is exact");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
         std::ranges::find(kWpdAgentV3Presses, Press::DismissResult) == kWpdAgentV3Presses.end(), "the press is outside the fixed tables");
-    Check(static_cast<std::size_t>(Press::DismissResult) == kWpdAgentV3Presses.size() + 8U &&
+    Check(static_cast<std::size_t>(Press::DismissResult) == kWpdAgentV3Presses.size() + 7U &&
         static_cast<std::size_t>(Press::DismissResult) == static_cast<std::size_t>(Press::AdjustResult) + 1U, "the new press follows the others");
     Check(WpdAgentV3PressCodesOf(Press::DismissResult).empty(), "the press has no refusal code of its own");
 
