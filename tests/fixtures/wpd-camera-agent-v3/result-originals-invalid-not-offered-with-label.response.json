@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8901",
+  "success": true,
+  "resultCode": "ResultOriginals",
+  "payload": {
+    "offered": false,
+    "runId": null,
+    "originals": [],
+    "label": "元の画像を出力する",
+    "note": ""
+  }
+}

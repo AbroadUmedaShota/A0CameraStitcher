@@ -70,6 +70,9 @@ public static partial class WpdCameraAgentProtocolV3
     /// <summary>The largest value of a counter on the wire (serials, frame numbers).</summary>
     public const int MaximumCounter = int.MaxValue;
 
+    /// <summary>The most originals the answer to <c>resultOriginals</c> lists (#458): one for each of the two bodies of the rig.</summary>
+    public const int MaximumResultOriginals = 2;
+
     /// <summary>The largest version of a composite made again from the saved photos (#445). The smallest on the wire is 2: version 1 is the capture's own composite and has no field.</summary>
     public const int MaximumResultRevision = 999;
 
@@ -154,6 +157,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// without it refuses with <c>UnsupportedOperation</c>, and the app then closes only as it did before the operation existed.
         /// </summary>
         public const string SendsEnded = "readSendsEnded";
+
+        /// <summary>
+        /// Optional (#458): whether the saved originals of the result on the screen may be output as they are, which they are, and the name
+        /// of the button and the sentence under it. It takes no field and has no press, and it is not a choice of <c>state</c>. An Agent
+        /// built without it refuses with <c>UnsupportedOperation</c>, and the app then offers no output of the originals.
+        /// </summary>
+        public const string ResultOriginals = "resultOriginals";
     }
 
     public static class PressNames
@@ -263,6 +273,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string ResultAdjust = "ResultAdjust";
         public const string ResultPreview = "ResultPreview";
         public const string SendsEnded = "SendsEnded";
+        public const string ResultOriginals = "ResultOriginals";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -1687,6 +1698,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
 
     // The refusals of the operation resultAdjust: it takes no field and names no camera.
     private static readonly string[] ResultAdjustRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the operation resultOriginals (#458): it takes no field, names no camera and has no press.
+    private static readonly string[] ResultOriginalsRefusalCodes = [.. CommonRefusalCodes];
 
     // The refusals of the operation resultPreview: it names no camera and has no press. A field that is added, missing or of the wrong type
     // (a slot that is not in the table, a number out of range) is refused with the common codes.

@@ -37,6 +37,7 @@ Issue: #351（ADR-0050 の段 3）· 土台: `docs/HARDWARE_CAMERA_AGENT_WPD_DUA
 | `resultPreview` | v3 で増えた任意の操作（#446。書いて組み立ては通った。試験は一部が未了、実機は※要確認）。結果の画面の手直しの下見を持つ Agent だけが受ける（下の「結果の画面の手直しの下見」）。持たない Agent は `UnsupportedOperation` |
 | `readSendsEnded` | v3 で増えた任意の操作（#451。実装済み。試験と実機の状態は下の「撮影の画面の Agent の終わりと閉じ方」の状態の行）。答えは `{ "ended": bool }`、結果の印は `SendsEnded`。Agent が「どのカメラにももう何も送らない」状態かを答える。持つ Agent だけが受ける（下の「撮影の画面の Agent の終わりと閉じ方」）。持たない Agent は `UnsupportedOperation` |
 | `compositeOverlap` | v3 で増えた任意の操作（#454。書いた。組み立てと試験は※未検証）。表示中のつないだライブの映像のうち、左右のカメラの両方が写っている列を行ごとに返す。答えの印は `CompositeOverlap`。持つ Agent だけが受ける（下の「#454 つないだ映像の重なりの範囲」）。持たない Agent は `UnsupportedOperation` |
+| `resultOriginals` | v3 で増えた任意の操作（#458。書いた。組み立てと試験は※未実行）。表示中の結果に、保存済みの元の画像をそのまま出力してよいか、どの画像か、ボタンの名前とその下の文を返す。答えの印は `ResultOriginals`。選択肢（`choices`）には足さない。持つ Agent だけが受ける（下の「#458 結果の元の画像」）。持たない Agent は `UnsupportedOperation` |
 
 画像はパイプで運ばない。結果の画像（合成と原画像）は Agent が決まりの置き場に書き、`state` はその `runId` と、画像ごとの SHA-256 と大きさだけを渡す。パスは載せない。WPF は `runId` から置き場のパスを自分の決まりで作り、SHA-256 と大きさで確かめてから開く。例外は `resultPreview` の切り抜き（下見の JPEG 1 枚）で、これは保存しない画像なので置き場が無く、答えに載せて運ぶ（`frame`・`compositeFrame` と同じ base64 の欄）。
 
@@ -1491,6 +1492,103 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品�
 
 前例は `afAreaMarks` の置き場（C++: `wpd_camera_agent_v3_af_area_marks.hpp`・`wpd_camera_agent_protocol_v3.hpp`・`wpd_camera_agent_v3_dispatcher.hpp`・`wpd_camera_agent_v3_response_reader.hpp`・`wpd_camera_agent_v3_session.hpp`。C#: `WpdCameraAgentProtocolV3AfAreaMarks.cs`・`WpdCameraAgentAfAreaMarksV3.cs`・`WpdCameraAgentClientV3.cs`・`WpdCameraAgentLifecycleV3.cs`・`WpdCaptureStageViewModel.cs`）。重なりを求める所は `agent_stage2_composite.hpp` の `DrawOnce`。新しく足したファイルは、C++ が `wpd_camera_agent_v3_composite_overlap.hpp`（答えの検査と書き手）、C# が `WpdCameraAgentCompositeOverlapV3.cs`・`WpdCameraAgentProtocolV3CompositeOverlap.cs`（答えの型と読み手）・`WpdOverlapBandShape.cs`（塗りの形）。重なりを返す関数は `live_composite_point.hpp` の `LiveCompositeOverlapOf`。試験の名前は状態の行の下に書いた。
 
+#### #458 結果の元の画像（任意の読み `resultOriginals`）
+
+状態: 書いた。組み立てと試験は未実行（※未検証）。実機は※未検証。
+
+所有者の答え（2026-12-16）: 8 つの質問のうち「片台で撮った 1 枚を画面から出力できる」と「合成が作れなかった時に、保存済みの元の画像を取り出すボタン」の 2 つは、答えが「おすすめで」（おすすめは「はい」）。答えの言葉は原文のまま。
+
+##### 何のための読みか
+
+つないだ画像が作れなかった結果（合成できなかった組・片台の撮影・校正を決めた結果）でも、保存済みの元の画像を画面から取り出せるようにする。この読みは、取り出してよいか、どの画像か、ボタンの名前とその下の文をカメラ用プログラムから受け取るための物。画面（WPF）は受け取った物を出すだけで、取り出してよいかを自分では決めず、文も持たない。
+
+選択肢（`choices`）には足さない。選択肢は 3 つの語（`retake`・`output`・`calibrate`）の表で、古い画面は表にない語を読めずに断る。この読みは別の操作なので、読まない画面は何も知らされず、持たない Agent は `UnsupportedOperation` で断る。`state`・`result`・`hello` は 1 バイトも変えない（`resultAdjust`〔#445〕と同じ足し方）。
+
+##### 頼み
+
+`operation` は `resultOriginals`、`payload` は `{}`。欄を足した頼みは `UnexpectedField`（結果は選ばせない。答えは `state` が見せている結果のものだけ）。押下ではないので、`hello` の押下の表（11 個）と断りの符号の表（17 個）は変えない。読みは何も変えず、カメラへ何も送らない。
+
+```json
+{"schemaVersion":"a0.camera-agent.wpd-dual.v3","simulation":false,"marker":"WpdDual","requestId":"wd-8901","operation":"resultOriginals","payload":{}}
+```
+
+##### 答え
+
+`resultCode` は `ResultOriginals`。`payload` は次の 5 項目だけで、過不足は違反。
+
+```json
+{
+  "offered": true,
+  "runId": "run-111-1",
+  "originals": [
+    { "cameraAlias": "CAM-A", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "bytes": 644 },
+    { "cameraAlias": "CAM-B", "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "bytes": 652 }
+  ],
+  "label": "元の画像を出力する",
+  "note": "撮ったままの元の画像を出力します。つないだ画像ではありません"
+}
+```
+
+| 項目 | 中身 |
+| --- | --- |
+| `offered` | 真偽。元の画像を出力してよいか |
+| `runId` | `run-<数字>-<数字>` または `null`。答えが属する結果の run。`offered` が偽の時だけ `null` |
+| `originals` | 配列。要素は `cameraAlias`・`sha256`・`bytes` の 3 つだけ（役割も場所も持たない）。`offered` が真なら 1〜2 件、偽なら空 |
+| `label` | ボタンの名前。`offered` が偽なら空文字 |
+| `note` | ボタンの下の文。`offered` が偽なら空文字 |
+
+約束:
+
+- 出すのは、`state` が見せている結果が、つないだ画像を持たず（`kind` が `originalsOnly`）、画像が 1〜2 件ですべて元の画像の時だけ。撮影の目的や、つないだ画像が無い理由は問わない。つないだ画像のある結果、写真の無い結果、結果が無い時は出さない（`offered` が偽の答え）
+- `runId` と `originals` は、その結果の `runId` と `images` と同じ値・同じ並び。画面は、自分が見せている結果の `runId` と元の画像が答えと全部同じ時だけ答えを使う
+- `originals` の各要素: `cameraAlias` は `hello` の `cameras` のどれか（重複なし）、`sha256` は 64 桁の 16 進、`bytes` は 1〜2,147,483,647
+- 場所（パス）は答えに入れない。画面は `runId` とカメラで保存済みのファイルを探し、`bytes` と `sha256` を突き合わせる。一致しなければ出力しない
+- `label` と `note` は表示してよい文（長さは 512 バイトまで。カメラの別名・場所・時刻・日付・run を書かない）。文の字は Agent 側の `wpd_camera_agent_v3_result_originals.hpp`（`result_originals_text`）に 1 か所だけ置く。この 2 文は取り決めで、字を変えるなら両側の見本と試験を一緒に直す
+  - ボタン: 「元の画像を出力する」
+  - 下の文: 「撮ったままの元の画像を出力します。つないだ画像ではありません」
+- 書き手は、読み手が断る答えを作らない。出せない画像が混ざった結果は、答えを作らず `offered` が偽にする
+- `run` と SHA-256 はログに書かない
+
+##### 断り
+
+| 断り | 出る時 |
+| --- | --- |
+| `UnsupportedOperation` | 部品を持たないカメラ用プログラム（`WpdAgentV3OptionalParts::result_originals` を立てない版）、または止まる途中 |
+| `UnexpectedField` | 頼みの `payload` が `{}` でない |
+
+共通の断り（封筒・版・頼みの形の検査）は今までどおり。受けるのは共通の断りだけで、押下の断りやカメラの断りは違反。
+
+##### カメラ用プログラムの側
+
+- 答えは `ResultOriginalsOf(shown)`（`wpd_camera_agent_v3_result_originals.hpp`）が、`state` が見せている結果から作る。セッションの口は `ResultOriginals()` の 1 つだけで、撮影中（`state` が結果を見せない間）は「出さない」答えを返す
+- ディスパッチャは、セッションが `SupportsResultOriginals()` と `ResultOriginals()` を持つ時だけ操作を開く（`resultAdjust` と同じ「組み込みの検出」）。持たないセッションは `UnsupportedOperation`
+- 撮影の流れ・結果の組み立て・行の作りは変えない
+
+##### 画面の側（読み手）
+
+- `IWpdResultOriginalsClient.ReadResultOriginalsAsync` と、`WpdCameraAgentProtocolV3Codec.DeserializeResultOriginalsResponse`。項目の過不足なし、型、上の約束を確かめ、`hello` の `cameras` を渡して別名を照らす
+- 断りとして受けるのは共通の断りだけ。`UnsupportedOperation` なら、画面は元の画像の出力を出さない
+- `WpdCameraAgentLifecycleV3` の包みは新しい口を中へ渡し、口を持たない相手には `UnsupportedOperation` を返す（`ReadResultAdjustAsync` と同じ形）
+- ボタンと出力の画面側（`ViewModels/`・`MainWindow.xaml`・記録の書き出し）はこの取り決めの範囲外
+
+##### 古い画面・古いカメラ用プログラムとの組み合わせ
+
+| 画面 | カメラ用プログラム | 動き |
+| --- | --- | --- |
+| この読みを知らない | 部品を持つ | 画面は読まない。ほかの答えは 1 バイトも変わらない |
+| この読みを知る | 部品を持たない | `UnsupportedOperation`。元の画像の出力は出ない。止まらない |
+| この読みを知る | 部品を持つ | 上の取り決めどおり |
+
+##### 見本と試験
+
+`tests/fixtures/wpd-camera-agent-v3/result-originals*.json`（33 本）と、`index.json` の別の節 `resultOriginals`（`cases` の数と固定の表は変えない）。受け入れ 3・断り 2・読み手が拒むべき答え 26・頼み 2。値は全部作り物（SHA-256 は 16 桁の並びのくり返し、カメラは CAM-A・CAM-B だけ）。
+
+- C++: `wpd_camera_agent_protocol_v3_tests.cpp` の `CheckResultOriginalsOperation`・`ResultOriginalsAnswerRules`・`ResultOriginalsOfFollowsTheResult`・`OperationNamesKeepTheirPlaces`・`CheckResultOriginalsSamples`。`OperationNamesKeepTheirPlaces` は、操作の名前の表が 18 個になっても名前の位置と、`resultAdjust`・`state`・`compositeFrame` の答えが変わらない事を見る
+- C#: `WpdCameraAgentProtocolV3Tests.ResultOriginals.cs`・`WpdCameraAgentClientV3Tests.ResultOriginals.cs`
+- 試験は書いただけで、まだ流していない（※未実行）。流すのは最後の 1 回で、変えた所に当たる試験だけ
+
+置き場: C++ は `wpd_camera_agent_v3_result_originals.hpp`（新）、`wpd_camera_agent_protocol_v3.hpp`・`wpd_camera_agent_v3_dispatcher.hpp`・`wpd_camera_agent_v3_response_reader.hpp`・`wpd_camera_agent_v3_session.hpp`。C# は `WpdCameraAgentResultOriginalsV3.cs`・`WpdCameraAgentProtocolV3ResultOriginals.cs`（新）、`WpdCameraAgentProtocolV3.cs`・`WpdCameraAgentClientV3.cs`・`WpdCameraAgentLifecycleV3.cs`。
+
 ### `PressNotAllowed` の `code`
 
 `PressNotAllowed` の答えだけは、固定の文 `detail` のほかに `code`（符号）を持つ。ほかの拒否は `detail` だけ。`reason` は v3 でも文の欄の名前で、符号を入れない（`presses[].reason`・`capture.allowed.reason`）。符号の欄は `code`（`capture.allowed.code` と同じ名）と、止めの `cause`。
@@ -1800,6 +1898,7 @@ client は応答を受けたら、封筒と `payload` の項目の過不足に�
 26. 結果の `revision`: 欄の組が「9 項目」「9 項目 + `oneCamera`」「9 項目 + `revision`」のどれか。`revision` は 2〜999 で、`kind` が `composite` の時だけ
 27. `resultPreview`（任意、#446）: 項目が 6 つ（`runId`・`revision`・`previewSerial`・`status`・`rows`・`crop`）で、「結果の画面の手直しの下見」の「答えが守る事」の 7 つを満たす。加えて、`crop` の `slot` と `previewSerial` は依頼の値と同じ（違えば不正な答え）
 28. `compositeOverlap`（任意、#454）: 項目が 7 つ（`frameNumber`・`placementSerial`・`width`・`height`・`seamColumn`・`first`・`end`）で、どれも整数か整数の配列。`frameNumber` は 1〜2,147,483,647、`placementSerial` は 0〜2,147,483,647、`width`・`height` は 1〜1024、`seamColumn < width`。`first`・`end` の長さは `height` で（数を確かめてから読む）、全行で `0 ≤ first ≤ seamColumn < end ≤ width`。断りとして受けるのは、共通の断り・`UnsupportedOperation`・`CompositeFrameUnavailable`・`CompositeFrameTooLarge` だけ
+29. `resultOriginals`（任意、#458）: 項目が 5 つ（`offered`・`runId`・`originals`・`label`・`note`）。`offered` が偽なら `runId` が `null`、`originals` が空、`label` と `note` が空文字。真なら `runId` が `run-<数字>-<数字>`、`originals` が 1〜2 件（各要素は `cameraAlias`・`sha256`・`bytes` の 3 つだけで、`cameraAlias` は `hello` の `cameras` のどれかで重複なし、`sha256` は 64 桁の 16 進、`bytes` は 1〜2,147,483,647）、`label` と `note` が表示してよい文
 
 押下の表が 11 個と違う `hello`（`AutoAdjust` を持たない 10 個の表など）と、断りの文の表が 17 個と違う `hello` は不正な応答で、client はその Agent を使わない（`state` の押下の表も同じ）。撮影用アプリと Agent は同じ出力に入れて配るので、版の違う組は作らない前提で、混ざった時は止まる側に倒す。
 

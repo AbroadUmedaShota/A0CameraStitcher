@@ -305,7 +305,7 @@ public interface IWpdOneCameraClient
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
     IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient, IWpdOneCameraClient,
-    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
+    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient, IWpdResultOriginalsClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -749,6 +749,23 @@ public sealed class WpdCameraAgentClientV3 :
             request,
             _requestTimeout,
             json => WpdCameraAgentProtocolV3Codec.DeserializeResultAdjustResponse(json, requestId),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// One request with no field and no press ID: it changes nothing in the Agent, sends nothing to a camera and is not a press. The
+    /// answer is read against the cameras of <c>hello</c>; an answer that breaks the agreement is a violation and distrusts the Agent, as
+    /// for any other read. An Agent without the part refuses with <c>UnsupportedOperation</c>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3ResultOriginals>> ReadResultOriginalsAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateResultOriginalsRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeResultOriginalsResponse(json, requestId, aliases),
             cancellationToken);
     }
 

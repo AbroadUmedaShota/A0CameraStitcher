@@ -258,6 +258,35 @@
 - 実機で動かした答えや、実測の S のビルドの答えは写していない。行の数は手で作った物で、カメラの重なりを測った値ではない
 - 上限（`limits`）は `compositeFrame` と同じ: 一辺 1〜1024、`frameNumber` 1〜2,147,483,647、`placementSerial` 0〜2,147,483,647。断りとして受けるのは、共通の断りと `refusals` の 4 つだけ
 
+## 結果の元の画像（任意。#458）
+
+操作 `resultOriginals` の見本。つないだ画像が無い結果（合成できなかった組・片台の撮影・校正を決めた結果）について、保存済みの元の画像をそのまま出力してよいか、どの画像か、ボタンの名前とその下の文を返す。答えの 5 項目は `offered`・`runId`・`originals`（各要素は `cameraAlias`・`sha256`・`bytes` だけ。役割も場所も持たない）・`label`・`note`。`offered` が偽の時は `runId` が null、`originals` が空、`label` と `note` が空文字。真の時は `runId` が状態の結果の `runId`、`originals` が 1〜2 件で状態の結果の `images` と同じ並び・同じ値、`label` と `note` が表示してよい文。出すのは、状態が見せている結果の種類が `originalsOnly` で、画像が 1〜2 件ですべて元の画像の時だけ（撮影の目的は問わない）。つないだ画像のある結果と、写真の無い結果は出さない。選択肢（`choices`）には足さない。押下は無く、要求は欄を持たない。Agent はカメラへ何も送らず、何も変えない。`index.json` の `cases` には入れず、別の節 `resultOriginals` に一覧と表（`limits`・`refusals`・`texts`）を置く（`cases` の数と固定の表は変えない）。名は `result-originals` で始める。事例の `kind` は `accept`・`refuse` で、`offered` は「この部品を組み込んだ Agent の答えか」を表す（偽は組み込んでいない Agent の `UnsupportedOperation`）。読み手が拒むべき答えは節の中の `reader` に置き、`readerVerdict` は `violation`。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#458 結果の元の画像」。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `result-originals.request.json` | 1 | 読みの頼み（`payload` は `{}`、`requestId` は `wd-8901`）。下の答えと断りは、`extra-field` を除いてこの頼みの答え |
+| `result-originals-two.response.json` | 1 | 受け入れ。合成できなかった組が両方の元の画像を残した。CAM-A・CAM-B の 2 件 |
+| `result-originals-one.response.json` | 1 | 受け入れ。片台の撮影、または片方だけ残った組。CAM-B の 1 件 |
+| `result-originals-not-offered.response.json` | 1 | 受け入れ。出さない答え（結果が無い・つないだ画像がある・元の画像が無い）。`runId` は null、一覧と 2 つの文は空 |
+| `result-originals-unsupported.response.json` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `result-originals-extra-field.request.json`・`.response.json` | 2 | 頼みに欄（`runId`）を足した時の `UnexpectedField`（操作は中身を持たない。結果は選ばせない） |
+| `result-originals-invalid-not-offered-with-run`・`-original`・`-label`・`-note` | 4 | 出さない答えに、run・元の画像・名前・文のどれかが付いている |
+| `result-originals-invalid-offered-no-run`・`-no-original` | 2 | 出す答えに run が無い、または一覧が空 |
+| `result-originals-invalid-three-originals`・`-duplicate-camera`・`-unknown-camera` | 3 | 3 件ある、同じカメラが 2 件ある、hello に無いカメラ（CAM-C） |
+| `result-originals-invalid-short-digest`・`-digest-not-hex`・`-bytes-zero`・`-bytes-past-limit`・`-run-id-form` | 5 | 64 桁でない・16 進でない SHA-256、大きさが 0・上限超え、run の形が違う |
+| `result-originals-invalid-label-empty`・`-note-empty`・`-note-names-camera`・`-label-with-path` | 4 | 名前が空・文が空・文がカメラの別名を書く・名前に場所を書く |
+| `result-originals-invalid-extra-item`・`-missing-item` | 2 | 答えの項目が 6 つ、または 4 つ |
+| `result-originals-invalid-original-has-role`・`-original-missing-bytes`・`-original-extra-field`・`-original-without-camera` | 4 | 元の画像の要素が、役割を持つ・大きさが無い・欄が余る・カメラが無い |
+| `result-originals-invalid-offered-not-boolean`・`-originals-not-list` | 2 | `offered` が真偽でない、`originals` が配列でない |
+
+合わせて 33 本。受け入れ 3・断り 2（`unsupported`・`extra-field`）・読み手が拒むべき形 26・頼み 2。
+
+- 値は全部作り物。SHA-256 は 16 桁の並びを 4 回くり返した物、大きさは数百、カメラは CAM-A・CAM-B だけ。run は `run-111-1`
+- 場所（パス）は答えに入れない。画面は run とカメラで保存済みのファイルを探し、答えの大きさと SHA-256 と突き合わせる
+- 名前とその下の文は Agent が作る（`result_originals_text`）。画面はそのまま表示し、自分では文を持たない。`texts` に正本の字をそのまま置いてある
+- 実機で動かした答えは写していない
+- 上限（`limits`）は 1〜2 件、大きさ 1〜2,147,483,647、SHA-256 64 桁。断りとして受けるのは共通の断り（`UnsupportedOperation`・`UnexpectedField` ほか）だけ
+
 ## 片台の撮影（任意。#351）
 
 操作 `oneCameraCapture`・押下 `CaptureOne`・状態の結果の欄 `oneCamera` の見本。`index.json` の `cases` には入れず、別の節 `oneCamera` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `one-camera` で始める。状態の見本は `one-camera-state-` で始める（`state-` で始めると、ステージ 3 の見本の突き合わせの試験が、セッションの答えと比べてしまう）。`offered` が偽の事例は、片台の撮影を組み込んでいない Agent の答え。種別 `violation` は、読む側が断らなければならない答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。

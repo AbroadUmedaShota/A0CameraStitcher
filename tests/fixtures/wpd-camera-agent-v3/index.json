@@ -4330,5 +4330,215 @@
         }
       ]
     }
+  },
+  "resultOriginals": {
+    "note": "the optional operation resultOriginals (#458): whether the saved originals of the result on the screen may be output as they are, which they are, and the name of the button and the sentence under it. It takes no field, has no press and no refusal code of its own, and it is not a choice of state: the choices stay the three words they were, and a screen that does not read the operation is not told of it. The answer has exactly five items: offered, runId (a run id, or null), originals (the camera, the SHA-256 and the size of each, no role and no path), label and note. When offered is false the run is null, the list is empty and both sentences are empty. When offered is true the run is the run of the result on the screen, the list holds one or two originals in the order and with the values of that result's images, and label and note are sentences that may be shown. The originals are offered for a result that has no composite (kind originalsOnly) and holds one or two images that are all originals, whatever the purpose of the capture; a result with a composite and a result without a photo offer nothing. An Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation); the Agent sends nothing to a camera to answer it and changes nothing. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. The digests are made up, and the cameras are the aliases CAM-A and CAM-B. A sample whose file name has invalid in it is an answer that the reader must refuse.",
+    "operation": "resultOriginals",
+    "resultCode": "ResultOriginals",
+    "limits": {
+      "minOriginals": 1,
+      "maxOriginals": 2,
+      "minBytes": 1,
+      "maxBytes": 2147483647,
+      "sha256Length": 64
+    },
+    "refusals": [
+      "UnsupportedOperation",
+      "UnexpectedField"
+    ],
+    "texts": {
+      "label": "元の画像を出力する",
+      "note": "撮ったままの元の画像を出力します。つないだ画像ではありません"
+    },
+    "cases": [
+      {
+        "id": "result-originals-two",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-two.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 2,
+        "note": "a pair that could not be composed and saved both originals: both are offered, in the order of the result's images"
+      },
+      {
+        "id": "result-originals-one",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-one.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 1,
+        "note": "a capture of one camera, or a pair of which one original was saved: the one original is offered"
+      },
+      {
+        "id": "result-originals-not-offered",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-not-offered.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 0,
+        "note": "no result on the screen, a result with a composite, or a result without a saved original: nothing is offered, and the run, the list and both sentences are empty"
+      },
+      {
+        "id": "result-originals-unsupported",
+        "operation": "resultOriginals",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-originals.request.json",
+        "response": "result-originals-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the read does not know the operation: the app offers no output of the originals"
+      },
+      {
+        "id": "result-originals-extra-field",
+        "operation": "resultOriginals",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-originals-extra-field.request.json",
+        "response": "result-originals-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a run selector is refused"
+      }
+    ],
+    "reader": {
+      "note": "answers that a reader must refuse (a violation), one rule each",
+      "cases": [
+        {
+          "response": "result-originals-invalid-not-offered-with-run.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries a run"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-original.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered lists an original"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-label.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries the name of the button"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-note.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries the sentence under the button"
+        },
+        {
+          "response": "result-originals-invalid-offered-no-run.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is offered has no run"
+        },
+        {
+          "response": "result-originals-invalid-offered-no-original.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is offered lists no original"
+        },
+        {
+          "response": "result-originals-invalid-three-originals.response.json",
+          "readerVerdict": "violation",
+          "note": "three originals, one more than the limit"
+        },
+        {
+          "response": "result-originals-invalid-duplicate-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "two originals name the same camera"
+        },
+        {
+          "response": "result-originals-invalid-unknown-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "an original names a camera that hello does not list"
+        },
+        {
+          "response": "result-originals-invalid-short-digest.response.json",
+          "readerVerdict": "violation",
+          "note": "a digest of 63 characters"
+        },
+        {
+          "response": "result-originals-invalid-digest-not-hex.response.json",
+          "readerVerdict": "violation",
+          "note": "a digest with a character that is not a hex digit"
+        },
+        {
+          "response": "result-originals-invalid-bytes-zero.response.json",
+          "readerVerdict": "violation",
+          "note": "an original of 0 bytes"
+        },
+        {
+          "response": "result-originals-invalid-bytes-past-limit.response.json",
+          "readerVerdict": "violation",
+          "note": "an original size past the largest counter"
+        },
+        {
+          "response": "result-originals-invalid-run-id-form.response.json",
+          "readerVerdict": "violation",
+          "note": "a run that does not have the form run-<digits>-<digits>"
+        },
+        {
+          "response": "result-originals-invalid-label-empty.response.json",
+          "readerVerdict": "violation",
+          "note": "an offered answer with an empty name of the button"
+        },
+        {
+          "response": "result-originals-invalid-note-empty.response.json",
+          "readerVerdict": "violation",
+          "note": "an offered answer with an empty sentence"
+        },
+        {
+          "response": "result-originals-invalid-note-names-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "the sentence names a camera alias"
+        },
+        {
+          "response": "result-originals-invalid-label-with-path.response.json",
+          "readerVerdict": "violation",
+          "note": "the name of the button carries a path"
+        },
+        {
+          "response": "result-originals-invalid-extra-item.response.json",
+          "readerVerdict": "violation",
+          "note": "a sixth item next to the five"
+        },
+        {
+          "response": "result-originals-invalid-missing-item.response.json",
+          "readerVerdict": "violation",
+          "note": "the sentence under the button is missing"
+        },
+        {
+          "response": "result-originals-invalid-original-has-role.response.json",
+          "readerVerdict": "violation",
+          "note": "an original carries a role (the role of an original is not on the wire here)"
+        },
+        {
+          "response": "result-originals-invalid-original-missing-bytes.response.json",
+          "readerVerdict": "violation",
+          "note": "an original without its size"
+        },
+        {
+          "response": "result-originals-invalid-original-extra-field.response.json",
+          "readerVerdict": "violation",
+          "note": "an original with a field that is not part of the answer (a path)"
+        },
+        {
+          "response": "result-originals-invalid-offered-not-boolean.response.json",
+          "readerVerdict": "violation",
+          "note": "offered is a string, not a boolean"
+        },
+        {
+          "response": "result-originals-invalid-originals-not-list.response.json",
+          "readerVerdict": "violation",
+          "note": "originals is null, not a list"
+        },
+        {
+          "response": "result-originals-invalid-original-without-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "an original whose camera is null"
+        }
+      ]
+    }
   }
 }
