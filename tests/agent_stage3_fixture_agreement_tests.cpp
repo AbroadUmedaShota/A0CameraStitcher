@@ -8,7 +8,8 @@
 // Not compared, by name (each is counted in the output):
 //   - the focus rows of the live fixtures that the state does not decide (kUndecidedLiveFocusRows): an Agent built without the focus
 //     entrance says that the build has no focus, an Agent built with it says each camera's reason from its mode, turn and lease;
-//   - the tilt against the mat of state-live and state-live-ready: it is measured from a saved original, which no fake gives here;
+//   - the tilt against the mat of state-live, state-live-ready and the two states of one body (state-live-one-camera-a and -b): it is
+//     measured from a saved original, which no fake gives here;
 //   - the serials of holds and settings (random in the session) and the run id of a result (made by the session at the press).
 // The stage 2 parts and the capture result are given from the fixture: their comparison shows only that the stage 3 session passes
 // them on unchanged. The stage 2 session's own sentences are checked by its own tests, not here.
@@ -61,7 +62,8 @@ constexpr std::array<std::string_view, 12> kUndecidedLiveFocusRows{
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
     "state-live-settings-pending.response.json", "state-live-pixel-scale.response.json"};
 // The fixtures with a tilt against the mat.
-constexpr std::array<std::string_view, 2> kMeasuredTilt{"state-live.response.json", "state-live-ready.response.json"};
+constexpr std::array<std::string_view, 4> kMeasuredTilt{"state-live.response.json", "state-live-ready.response.json",
+    "state-live-one-camera-a.response.json", "state-live-one-camera-b.response.json"};
 
 void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -118,14 +120,37 @@ WpdAgentV3StatePayload Fixture(const std::string& name) {
 struct Stage2View {
     WpdAgentV2StatePayload state;
     std::optional<LivePlacementView> placement;
+    // The registered cameras that the search at the start of Live View did not find (#460), as the stage 1 session says them while it runs.
+    // No fixture has a word for it: it is read from the cameras (AbsentAliasesOf).
+    std::vector<std::string> absent;
     // The mark of the position machine that a result of a pair capture was put away (#453). The session sets it and takes it off; no
     // fixture carries it, so showing another fixture keeps it.
     bool result_closed{};
 };
 
+// The registered cameras that the search at the start of Live View did not find, from the cameras of a fixture. The stage 1 session says a
+// camera is absent while its session runs (a camera starts, runs or stops), and an absent camera is shown as stopped with no frame, no frame
+// age and no failure sentence. No fixture of two cameras has one: in each, either no camera starts, runs or stops, or no camera is
+// stopped with no frame (the cameras of the fixtures are stopped and stopped, live and live, or starting and starting).
+std::vector<std::string> AbsentAliasesOf(const std::vector<WpdAgentCameraStatus>& cameras) {
+    std::vector<std::string> absent;
+    const bool running = std::ranges::any_of(cameras, [](const WpdAgentCameraStatus& camera) {
+        return camera.state == WpdAgentCameraState::Starting || camera.state == WpdAgentCameraState::Live ||
+            camera.state == WpdAgentCameraState::Stopping;
+    });
+    if (!running) return absent;
+    for (const auto& camera : cameras) {
+        if (camera.state == WpdAgentCameraState::Stopped && camera.frame_count == 0U && !camera.frame_age_ms.has_value() &&
+            camera.failure_text.empty())
+            absent.push_back(camera.alias);
+    }
+    return absent;
+}
+
 Stage2View StageTwoViewOf(const WpdAgentV3StatePayload& fixture) {
     Stage2View view;
     view.state.cameras = fixture.cameras;
+    view.absent = AbsentAliasesOf(fixture.cameras);
     for (std::size_t index = 0; index < kWpdAgentV2Presses.size(); ++index) {
         const auto& row = fixture.presses.at(index);
         view.state.presses.push_back({kWpdAgentV2Presses[index], row.allowed, row.reason});
@@ -153,6 +178,9 @@ class FixtureStage2 final {
 public:
     explicit FixtureStage2(Stage2View& view) : view_(view) {}
     std::vector<std::string> RegisteredAliases() { return kAliases; }
+    // The cameras that the search at the start of Live View did not find (#460): the view's own word. Empty for every fixture of two cameras,
+    // so that the session judges them as it does with a stage 2 that has no such word.
+    [[nodiscard]] std::vector<std::string> AbsentAliases() const { return view_.absent; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() {
         return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
     }
@@ -771,6 +799,21 @@ void AgreeLive() {
         rig.Agree("state-live-ready.response.json");
         // The same live after the estimate button: the stage 2 view says the position came from it (auto-button, serial 1).
         rig.Agree("state-live-auto-adjusted.response.json");
+        agreed += rig.agreed_fixtures;
+    }
+    {
+        // The Live View runs with one body of the registered two (#460): the stage 2 view says one camera is live and the other is stopped
+        // with no frame, no frame age and no failure sentence, and the session says the camera is absent (FixtureStage2::AbsentAliases).
+        // Everything the session decides is compared: the presses that need both bodies and capture.allowed (the sentence of one body and
+        // compositeNotReady), the focus rows of the body that was not found, and the cameraMissing row of capture.rows. The rig is the one of
+        // state-live-ready: an Agent with the focus entrance, whose approved settings are the same on both bodies.
+        RigOptions options;
+        options.focus_offered = true;
+        Rig rig(options);
+        rig.ReleaseHolds();
+        rig.Approve(SameSettings());
+        rig.Agree("state-live-one-camera-a.response.json");
+        rig.Agree("state-live-one-camera-b.response.json");
         agreed += rig.agreed_fixtures;
     }
     {

@@ -51,6 +51,8 @@ struct FactoryStage {
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
+        // Which registered bodies were found when Live View started (#460); every body here.
+        std::array<bool, 2> present{true, true};
     };
     bool CanFreezeStillView() { return false; }
     bool BeginStillClose() { return false; }
