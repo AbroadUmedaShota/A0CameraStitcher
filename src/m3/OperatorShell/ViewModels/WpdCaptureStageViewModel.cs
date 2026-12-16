@@ -340,7 +340,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _client = client;
         _host = host;
         _reviews = reviews;
-        ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder));
+        ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder),
+            folderCheck: reviews.CheckFolder, formProblem: reviews.FormProblem);
         _options = options;
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
@@ -3323,7 +3324,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _exportedToFolder = true;
         naming.AfterExport();
         FileSaved?.Invoke(path);
-        return OutputDoneNotice(name.FileName);
+        // The first output into a removable drive or a network share after the start says so once (#458); it never stops the output.
+        var warning = naming.TakeFirstOutputWarning();
+        return warning.Length == 0 ? OutputDoneNotice(name.FileName) : OutputDoneNotice(name.FileName) + "\n" + warning;
     }
 
     private async Task ExportAsync()
@@ -3332,7 +3335,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             !CanExport || !ReferenceEquals(_verifiedReview, displayed))
             return;
         // A file that is already there is never replaced, so nothing is written and the sentence says why (the choosing window does not ask).
-        if (ExportTargetTaken(destination))
+        // The look runs off the window's thread and is given up after the preview limit (#458): the write itself never replaces a file.
+        var taken = await ExportTargetTakenAsync(destination).ConfigureAwait(true);
+        if (!CanExport || !ReferenceEquals(_verifiedReview, displayed))
+            return;
+        if (taken)
         {
             _notice = ExportNameTakenText;
             NotifyControls();
@@ -3342,7 +3349,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         var written = await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
             "書き出しました", SaveUnavailable).ConfigureAwait(true);
         // The file may have been made between the check and the write: the write refuses to replace it, and the sentence is the same.
-        if (!written && _notice == SaveUnavailable && ExportTargetTaken(destination))
+        if (!written && _notice == SaveUnavailable && await ExportTargetTakenAsync(destination).ConfigureAwait(true))
         {
             _notice = ExportNameTakenText;
             NotifyControls();
@@ -3355,6 +3362,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             NotifyControls();
         }
     }
+
+    private static Task<bool> ExportTargetTakenAsync(string destination) =>
+        WpdExportLooks.AnswerWithinAsync(() => ExportTargetTaken(destination), WpdExportTimeouts.Preview, false);
 
     private static bool ExportTargetTaken(string destination)
     {

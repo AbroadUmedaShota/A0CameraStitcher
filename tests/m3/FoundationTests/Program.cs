@@ -110,6 +110,14 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export preferences that are not exactly right read as the default (#443)", WpdExportNamingTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
     ("WPD export preferences that cannot be written leave the old file (#443)", WpdExportNamingTests.PreferencesThatCannotBeWrittenLeaveTheOldFileAsync),
     ("WPD export preferences live beside the evidence and not inside it (#443)", WpdExportNamingTests.PreferencesKnownFolderIsBesideTheEvidenceAndNotInsideItAsync),
+    ("WPD export destination takes a drive or a share, written exactly as Windows writes it (#458)", WpdExportNamingTests.DestinationFormsAreReadStrictlyAsync),
+    ("WPD export destination knows this PC by its names and addresses (#458)", WpdExportNamingTests.DestinationKnowsThisComputerByItsNamesAsync),
+    ("WPD export destination refuses the app's own folders by any other name (#458)", WpdExportNamingTests.DestinationRefusesTheAppsOwnFoldersByAnyOtherNameAsync),
+    ("WPD export destination never publishes a file that does not read back (#458)", WpdExportNamingTests.DestinationNeverPublishesAFileThatDoesNotReadBackAsync),
+    ("WPD export destination gives up a write that does not finish and leaves nothing (#458)", WpdExportNamingTests.DestinationGivesUpAWriteThatDoesNotFinishAsync),
+    ("WPD export destination failures name no path (#458)", WpdExportNamingTests.DestinationFailuresNameNoPathAsync),
+    ("WPD export destination warns about removable and network folders and still writes (#458)", WpdExportNamingTests.DestinationWarnsAboutRemovableAndNetworkFoldersAndStillWritesAsync),
+    ("WPD export destination shared entry checks its arguments (#458)", WpdExportNamingTests.DestinationSharedEntryChecksItsArgumentsAsync),
     ("WPD dual v3 codec reads and writes every accepted sample and the client writes the requests byte for byte (#351)", WpdCameraAgentProtocolV3Tests.AcceptedSamplesAsync),
     ("WPD dual v3 codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolV3Tests.RefusalSamplesAsync),
     ("WPD dual v3 codec reads an envelope of another version and a hello of another stage as a version mismatch (#351)", WpdCameraAgentProtocolV3Tests.AVersionThatDoesNotMatchIsReadAsOneAsync),
@@ -290,6 +298,12 @@ if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 if (args.SequenceEqual(new[] { "--wpd-export-naming" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests)).ToArray();
+}
+// The folder of the export since #458 (a drive or a share, the app's own folders by any name, the checked write): only its tests.
+if (args.SequenceEqual(new[] { "--wpd-export-destination" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests) &&
+        test.Run.Method.Name.StartsWith("Destination", StringComparison.Ordinal)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

@@ -192,6 +192,20 @@ if (args is ["--wpd-result-put-away"])
         return 1;
     }
 }
+if (args is ["--wpd-export-destination-screen"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunExportDestinationAsync);
+        Console.WriteLine("PASS the output folder: looks that do not answer hold nothing, warnings never stop the output (#458); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the output folder of #458: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-right-column"])
 {
     try

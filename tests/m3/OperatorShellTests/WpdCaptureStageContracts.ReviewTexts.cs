@@ -21,8 +21,9 @@ internal static partial class WpdCaptureStageContracts
     private const string NameTakenAfterPressByDateTime =
         "同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
     private const string NameTakenAfterPressSequence = "同じ名前のファイルがあります。名前か次番を変えて、もう一度［出力する］を押してください";
+    // Since #458 a folder synced outside the PC is taken with a warning; only a folder that stands for another place is refused.
     private const string ReparsePointFolderSentence =
-        "このフォルダには出力できません。OneDrive などで同期しているフォルダや、ほかの場所につないだフォルダは使えません。ほかのフォルダを選んでください";
+        "このフォルダには出力できません。ほかの場所につないだフォルダ（リンクやジャンクション）は使えません。ほかのフォルダを選んでください";
     private const string OwnFolderChosenSentence =
         "このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
     private const string OwnFolderWindowSentence =
@@ -220,8 +221,10 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-capture-screen the warning of the naming card is shown under the card and goes with the next save");
     }
 
-    // A name that is already in the folder is said under the preview before any press, with the sentence of the core. The folder is looked at
-    // when the card changes and when the state is read, never when the sentence is read. The core with the time says nothing.
+    // A name that is already in the folder is said under the preview before any press, with the sentence of the core. Since #458 the folder
+    // is looked at when the name or the folder changes, never when the sentence is read and never again at a read of the state that finds the
+    // same name: a look may go to a network. A file that comes or goes without a change of the card is found by the press. The core with the
+    // time says nothing.
     private static async Task ReviewTextsNameTakenBeforeThePressAsync()
     {
         using var rig = await OneStepRigAsync();
@@ -236,26 +239,25 @@ internal static partial class WpdCaptureStageContracts
         File.WriteAllBytes(Path.Combine(folder, "A0_0001.jpg"), [1]);
         Check.False(naming.HasNameProblem, "The folder is not looked at when the sentence is read.");
         await rig.Stage.ApplyStateAsync(State("state-initial"));
+        Check.False(naming.HasNameProblem, "A read of the state with the same name does not look at the folder again.");
+        Check.False(raised.Contains(nameof(WpdExportNamingViewModel.NameProblem)),
+            "A read of the state that finds the same name tells the card nothing about the sentence.");
+        naming.NextNumberUpCommand.Execute(null);
+        Check.False(naming.HasNameProblem, "The next number makes a free name.");
+        raised.Clear();
+        naming.NextNumberDownCommand.Execute(null);
         Check.True(naming.HasNameProblem && naming.NameProblem == NameTakenInFolderSequence, "A name that is taken is said before a press.");
         Check.True(raised.Contains(nameof(WpdExportNamingViewModel.NameProblem)) && raised.Contains(nameof(WpdExportNamingViewModel.HasNameProblem)),
             "The card is told about the sentence.");
-        raised.Clear();
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.True(raised.Count == 0, "A read of the state that finds the same thing tells the card nothing.");
-        naming.NextNumberUpCommand.Execute(null);
-        Check.False(naming.HasNameProblem, "The next number makes a free name.");
-        naming.NextNumberDownCommand.Execute(null);
-        Check.Equal(NameTakenInFolderSequence, naming.NameProblem);
         File.Delete(Path.Combine(folder, "A0_0001.jpg"));
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.False(naming.HasNameProblem, "The sentence goes when the file goes.");
+        naming.NextNumberUpCommand.Execute(null);
+        naming.NextNumberDownCommand.Execute(null);
+        Check.False(naming.HasNameProblem, "The sentence goes when the file has gone and the name is looked at again.");
 
         // The date: two files of a day have one name.
         naming.SelectedCore = "日付";
         Check.True(naming.Preview == "A0_20261210.jpg" && !naming.HasNameProblem, "A date name that is free has no sentence.");
         File.WriteAllBytes(Path.Combine(folder, "A0_20261210.jpg"), [1]);
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.Equal(NameTakenInFolderDate, naming.NameProblem);
         naming.Prefix = "B_";
         Check.False(naming.HasNameProblem, "Another prefix makes a free name.");
         naming.Prefix = "A0_";

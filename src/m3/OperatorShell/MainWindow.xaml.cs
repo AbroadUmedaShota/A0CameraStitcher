@@ -688,10 +688,12 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "撮影結果の保存先を選択（このPC内のフォルダのみ）",
+            Title = "撮影結果の保存先を選択",
             Multiselect = false,
         };
-        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        // The naming card gives the present folder only when its last look, made off this thread, found it (#458). The folder is not
+        // looked at here, where a share that does not answer would hold the window.
+        if (!string.IsNullOrWhiteSpace(current))
         {
             dialog.InitialDirectory = current;
         }

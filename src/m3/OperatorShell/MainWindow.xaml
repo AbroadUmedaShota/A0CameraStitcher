@@ -2720,6 +2720,11 @@
                                                                FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
                                                                Visibility="{Binding HasFolderMessage, Converter={StaticResource BoolToVisibilityConverter}}"
                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                    <!-- 保存先の注意（取り外せるドライブ・ネットワークの先・PC の外へ同期されるフォルダ・時間内に確かめられなかった時）。出力は止めないので注意の色。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_FolderWarning" Text="{Binding FolderWarning}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource CautionBrush}"
+                                                               Visibility="{Binding HasFolderWarning, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                                                     <!-- 名前の決まりを保存できなかった時。出力は今の決まりのまま続けられるので、止める色ではなく注意の色。 -->
                                                     <TextBlock x:Name="WpdCaptureStage_NamingSaveProblem" Text="{Binding SaveProblem}" Margin="0,4,0,0" TextWrapping="Wrap"
                                                                FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource CautionBrush}"
