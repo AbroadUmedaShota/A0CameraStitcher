@@ -502,7 +502,7 @@ void Decisions() {
             {"too-few-points, nothing counted on the first measurement (T0)", cr::RegistrationState::undetermined, {"too-few-points"}, 0, 0, 0, 0, 0, 0, 0, 1,
                 "estimate-not-verified", "too-few-points", "位置を測れる点が足りません"},
             {"too-few-points, stopped on the second measurement", cr::RegistrationState::undetermined, {"too-few-points"}, 0, 0, 0, 0, 0, 0, 0, 2,
-                "estimate-doubtful", "too-few-points", "互いに合いませんでした"},
+                "estimate-doubtful", "too-few-points", "位置を測れる点が足りません"},   // the code is the doubt's; the sentence is the lack of points, not "disagreed"
             {"brown-lowe, few points (the boundary: 11 points of 11 inliers)", cr::RegistrationState::undetermined, {"brown-lowe"}, 11, 11, 0, 0, 0, 0, 0, 1,
                 "estimate-not-verified", "brown-lowe", "位置を測れた点が少なく"},
             {"brown-lowe, many points off (12 of 30)", cr::RegistrationState::undetermined, {"brown-lowe"}, 12, 30, 0, 0, 0, 0, 0, 1,

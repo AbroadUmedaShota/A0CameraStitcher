@@ -152,10 +152,17 @@ void Sentences() {
         CHECK(RecalibrationFindingSentence({FindingClass::rejected, "reestimate-doubtful", "brown-lowe"}).reason ==
             "新しい校正で確かめたところ、合っていない疑いが見つかりました（位置を測った点の多くが外れていて、確かな値になりません）");
         // Row 4: the patterns disagreed. The estimate-doubtful finding says it without a wrapper, as the sentence that was already in the table.
-        for (const char* r : {"unique-blocks", "too-few-points"}) {
+        for (const char* r : {"unique-blocks"}) {
             CHECK(doubt(r).reason == "位置を決める模様どうしが、互いに合いませんでした" && doubt(r).remedy == "撮り直してください。続く時は技術担当へ知らせてください");
             CHECK(!Has(doubt(r).reason, "足りません"));
         }
+        // too-few-points in an estimate-doubtful finding (a stop on a later measurement) is not told as patterns that disagreed: it has the sentence it
+        // had as estimate-not-verified. The other doubtful findings (the check on the new profile, the sample) keep the sentence they had.
+        CHECK(doubt("too-few-points").reason == reason("too-few-points").reason && doubt("too-few-points").remedy == reason("too-few-points").remedy);
+        CHECK(doubt("too-few-points").reason == "位置を測れる点が足りません" && !Has(doubt("too-few-points").reason, "互いに合いません"));
+        CHECK(RecalibrationDoubtfulReasonSentence("too-few-points").reason == "位置を決める模様どうしが、互いに合いませんでした");
+        CHECK(RecalibrationFindingSentence({FindingClass::rejected, "reestimate-doubtful", "too-few-points"}).reason ==
+            "新しい校正で確かめたところ、合っていない疑いが見つかりました（位置を決める模様どうしが、互いに合いませんでした）");
         // A shortage keeps its sentence under the code that says so.
         CHECK(reason("unique-blocks").reason == "模様が足りません" && reason("unique-blocks").remedy == "文字や図形が上から下まである紙で撮り直してください");
         // Every sentence of the four rows is plain: no digit ratio, no backslash, no camera alias, and it fits a row of the agent's table.

@@ -1197,7 +1197,7 @@ void PatternsDisagreeLiveAndCaptureAgree(){
     };
     const std::string disagreed_live="模様が食い違いました";
     const std::string disagreed_capture="位置を決める手がかりの模様どうしが食い違いました";
-    int told_apart_shortage=0,told_apart_disagreement=0;
+    int told_apart_shortage=0,told_apart_disagreement=0,too_few_points_cases=0;
     for(const auto& k:cases){
         cr::RegistrationResult result;
         result.state=cr::RegistrationState::undetermined;
@@ -1208,7 +1208,9 @@ void PatternsDisagreeLiveAndCaptureAgree(){
         const auto stored=cr::ReasonsWithPatternsNote(result,limits);
         auto live_view=result;live_view.reasons=stored;
         auto capture_view=result;capture_view.reasons=stored;
-        const bool front_is_family=k.reasons.front()=="unique-blocks" || k.reasons.front()=="too-few-points";
+        // Only unique-blocks can be told as patterns that disagreed: too-few-points keeps its sentence whatever its counts say.
+        const bool front_is_family=k.reasons.front()=="unique-blocks";
+        const bool front_is_too_few_points=k.reasons.front()=="too-few-points";
         // The decision, read once more by hand from the one place that decides a lack of marks (the first reason alone).
         const bool shortage=cr::AssessEvidenceShortage(std::vector<std::string>{k.reasons.front()},cr::EvidenceCountsOf(result.diagnostics),limits).shortage_only;
         const bool disagreed=front_is_family && !shortage;
@@ -1233,9 +1235,16 @@ void PatternsDisagreeLiveAndCaptureAgree(){
         // The live row and the capture's sentence agree with each other.
         CHECK((live==disagreed_live)==(capture.find(disagreed_capture)!=std::string::npos));
         (disagreed?told_apart_disagreement:told_apart_shortage)+=front_is_family?1:0;
+        if(front_is_too_few_points){
+            // Whatever the counts say (also the ones AssessEvidenceShortage calls a doubt), a stop for want of points says what it said before:
+            // no code is kept, and the live row and the capture's sentence are the ones of "too few".
+            ++too_few_points_cases;
+            CHECK(!cr::PatternsDisagreed(result,limits) && !cr::HasPatternsDisagreeReason(stored) && stored==k.reasons);
+            CHECK(live=="模様が足りません" && capture.find("測れた点が足りません")!=std::string::npos);
+        }
     }
-    // The table had both kinds of the two reasons.
-    CHECK(told_apart_disagreement>=5 && told_apart_shortage>=3);
+    // The table had both kinds of unique-blocks, and every kind of too-few-points.
+    CHECK(told_apart_disagreement>=4 && told_apart_shortage>=3 && too_few_points_cases>=5);
     // The two estimate sites call that one function (a source check: the estimators themselves are not run here).
     const auto capture_site=ReadSourceFile("src/m2/capture_registration.cpp");
     const auto live_site=ReadSourceFile("src/phase0/include/a0/phase0/experimental/live_registration_estimate.hpp");
