@@ -1834,7 +1834,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // shutters that are not sent yet. The label says that; the press and its permission are the Agent's, as before.
     public string LiveAction => LivePress != WpdV3Press.StopLive ? "ライブを始める" :
         (_state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing) ? LiveActionStopCapture : "ライブを止める";
-    public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
+    // While the stop only acknowledges a failure, the sentence beside the button is the camera program's reason for refusing the start
+    // (it tells the person to press stop); otherwise it is the reason of the press the button sends (#461).
+    public string LiveReason => _state?.Presses.FirstOrDefault(row =>
+        row.Press == (StopAcknowledgesFailure ? WpdV3Press.StartLive : LivePress))?.Reason ?? string.Empty;
     public string Notice => _notice.Length > 0 ? _notice : ReviewProblem;
 
     /// <summary>The notice is shown under the buttons of the result's controls, while the result is on the screen.</summary>
@@ -2891,10 +2894,17 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         return SendAsync((client, token) => client.CapturePairAsync(displayed, token), capture: true);
     }
 
-    private WpdV3Press LivePress => _state?.Capture.Status is
+    private bool LiveIsRunning => _state?.Capture.Status is
             WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing ||
-        _state?.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping) == true
-        ? WpdV3Press.StopLive : WpdV3Press.StartLive;
+        _state?.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping) == true;
+
+    // After a failure the camera program keeps the failed camera on the screen until a stop is pressed (the stop is the acknowledgement),
+    // and it starts nothing before that. No camera runs then, StartLive is refused and StopLive is allowed: the one button offers the stop,
+    // as the composite screen does. Without this the button stays "start", cannot be pressed, and nothing else clears the failure (#461).
+    private bool StopAcknowledgesFailure =>
+        !LiveIsRunning && !AgentAllows(WpdV3Press.StartLive) && AgentAllows(WpdV3Press.StopLive);
+
+    private WpdV3Press LivePress => LiveIsRunning || StopAcknowledgesFailure ? WpdV3Press.StopLive : WpdV3Press.StartLive;
 
     private Task LiveAsync()
     {
