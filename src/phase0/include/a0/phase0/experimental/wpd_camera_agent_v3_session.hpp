@@ -1513,6 +1513,7 @@ public:
         auto previous_adjust = std::move(result_adjust_);
         // The start of Live View that is kept for that result goes back with it when the shot is refused (#449).
         auto previous_owed = std::move(live_owed_run_);
+        const bool previous_owed_one_camera = live_owed_one_camera_;
         live_owed_run_.reset();
         ClearCaptureResult();
         calibration_shot_.reset();
@@ -1523,6 +1524,7 @@ public:
             result_purpose_ = previous_purpose;
             ReplaceResultAdjust(std::move(previous_adjust));
             live_owed_run_ = std::move(previous_owed);
+            live_owed_one_camera_ = previous_owed_one_camera;
         }
         return refused;
     }
@@ -1585,6 +1587,10 @@ private:
         // row at the press), which the sentences of the result use.
         int one_camera_target{-1};
         std::string camera_word;
+        // A one-camera capture only: a registered camera was missing when it was pressed, that is, the search at the start of Live View did
+        // not find it (#460). Taken from the session's own word at the press, because the cameras are stopped, and no camera is said to be
+        // missing, by the time the capture ends. False for every other purpose.
+        bool had_absent_camera{false};
     };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
@@ -2033,7 +2039,10 @@ private:
         // result sends the start (PressRecalibration). So while the start can be sent, the flow is offered as it is when Live View runs; when
         // it cannot (a hold, a settings screen, a preparation, a capture that is not over) the facts are the real ones and `open` is refused.
         // A flow that is already open is asked with its real facts too: only an idle flow can be opened, so nothing but `open` needs these.
-        if (OwedLiveUsable(false) && !facts.stage3.hold_record_unreadable && !facts.stage3.camera_hold) {
+        // Not for a start that is kept after a capture of a session on one camera (#460): the start is sent whether or not the other camera
+        // is found again, and may bring Live View back on one camera only, so the open would be offered as a Live View of both that does
+        // not run. The facts are then the real ones, and `open` is refused with the code of a Live View that does not run.
+        if (OwedLiveUsable(false) && !live_owed_one_camera_ && !facts.stage3.hold_record_unreadable && !facts.stage3.camera_hold) {
             facts.stage3.live_running = true;
             facts.stage3.composite_ready = true;
         }
@@ -2371,6 +2380,7 @@ private:
         try {
             capture_->purpose = purpose;
             capture_->one_camera_target = one_camera_target;
+            capture_->had_absent_camera = one_camera && !AbsentAliases().empty();
             capture_->camera_word = std::move(camera_word);
             // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
             seam_view_.reset();
@@ -2494,6 +2504,7 @@ private:
             catch (...) {}
         }
         const auto purpose = capture_->purpose;
+        const bool absent_camera = capture_->had_absent_camera;
         if (IsCalibrationCapture(purpose)) {
             // A calibration shot: its end goes to the flow (TakeCalibrationShot), every end gives one, and a capture that ended without
             // saying how is a failed shot. No shot shows a result (R0 decision 3): the pair of a shot is the desk's, and the rows that say
@@ -2535,7 +2546,7 @@ private:
         // Every condition that lets Live View start after this capture holds. When the result is on the screen and a person can put it away
         // (it offers a retake), the one start is kept for that (#449) instead of sent now.
         if (KeepLiveForResult()) {
-            HoldLiveForResult();
+            HoldLiveForResult(absent_camera);
             return;
         }
         (void)RestartLiveAfterCapture();
@@ -2549,14 +2560,19 @@ private:
     }
 
     // Keeps the one start of Live View for the result that is shown now. Nothing is sent. The run id is held in memory only and is not logged.
-    void HoldLiveForResult() {
+    // `one_camera_absent`: the capture was one of a session that ran on one camera (#460). The kept start is then not a start of both
+    // cameras, so the calibration is not offered as if Live View ran (RecalibrationFacts). It is set here, with the run, and it falls with it
+    // (DropLiveOwed, UseLiveOwed). The log line is the same for both.
+    void HoldLiveForResult(bool one_camera_absent = false) {
         live_owed_run_ = capture_result_->run_id;
+        live_owed_one_camera_ = one_camera_absent;
         LogWpdCapture(boundaries_.capture_log, {{"live_restart", "held"}});
     }
 
     // Drops the kept start without sending it (a person started Live View, another capture begins, the result goes, the Agent stops). The
     // reason is a fixed word; no run id, device identifier or path is logged. Nothing is logged when nothing was kept.
     void DropLiveOwed(std::string_view reason) noexcept {
+        live_owed_one_camera_ = false;
         if (!live_owed_run_) return;
         live_owed_run_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", reason}});
@@ -2583,6 +2599,7 @@ private:
     void UseLiveOwed(std::string_view word, bool from_open) noexcept {
         if (!live_owed_run_) return;
         live_owed_run_.reset();
+        live_owed_one_camera_ = false;
         try {
             if (const char* blocker = LiveOwedBlocker(from_open)) {
                 LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", blocker}});
@@ -3462,6 +3479,10 @@ private:
     // only by a DismissResult press for the same run or by the opening of the calibration (UseLiveOwed), erased first; and it is dropped
     // when a person starts Live View, a capture begins, the result goes or is replaced, or the Agent stops (DropLiveOwed).
     std::optional<std::string> live_owed_run_;
+    // The start kept in live_owed_run_ is the one of a capture of a session that ran on one camera (#460). Set with live_owed_run_ by
+    // HoldLiveForResult, which always writes it, and dropped whenever live_owed_run_ is (DropLiveOwed, UseLiveOwed, the refused calibration
+    // shot of BeginCalibrationCapture puts it back with the run). Read only together with live_owed_run_.
+    bool live_owed_one_camera_{false};
     // The run of the result that a person put away with DismissResult (#453). Read only for the liveIdle row.
     std::optional<std::string> result_put_away_run_;
     // The moment the Agent sent the start of Live View that a camera is starting from, and whether a state has shown a camera starting since
