@@ -1576,7 +1576,8 @@ EvidenceShortage AssessEvidenceShortage(const RegistrationResult& result, const 
 bool PatternsDisagreed(const RegistrationResult& result, const RegistrationLimits& limits) {
     if (result.reasons.empty()) return false;
     const std::string& first = result.reasons.front();
-    if (first != "unique-blocks" && first != "too-few-points") return false;
+    // too-few-points is never told as a disagreement of patterns: a stop for want of points keeps the sentence it had.
+    if (first != "unique-blocks") return false;
     // Only the first reason is read, so the sentence that is about the first reason is the one that is told apart.
     return !AssessEvidenceShortage(std::vector<std::string>{first}, EvidenceCountsOf(result.diagnostics), limits).shortage_only;
 }

@@ -572,12 +572,12 @@ struct EvidenceCounts {
 [[nodiscard]] EvidenceShortage AssessEvidenceShortage(const RegistrationResult& result, const RegistrationLimits& limits);
 
 // "The patterns were there and did not agree", as opposed to "there were too few patterns" (#456, Q21). The two have one reason code
-// (unique-blocks, too-few-points) and are told apart only by the counts of the estimate, which a report read back from a file does not carry
+// (unique-blocks; too-few-points is never told as a disagreement) and are told apart only by the counts of the estimate, which a report read back from a file does not carry
 // (no anchor counts, no limits). So the estimate's caller decides it once, from the counts in memory, and keeps the answer as one more code at
 // the end of `reasons`: kPatternsDisagreeReason. Every sentence that tells the two apart reads that code and never counts again, so the live
 // row, the result of a capture (made from the saved report) and a remade capture say the same thing about the same estimate.
-//  PatternsDisagreed        the first reason is unique-blocks or too-few-points and AssessEvidenceShortage (the one place that decides it)
-//                           does not call that reason a lack of marks. coarse-no-unique-blocks and the other reasons are never disagreement.
+//  PatternsDisagreed        the first reason is unique-blocks and AssessEvidenceShortage (the one place that decides it)
+//                           does not call that reason a lack of marks. too-few-points, coarse-no-unique-blocks and the other reasons are never disagreement.
 //  ReasonsWithPatternsNote  `result.reasons` as they are, and kPatternsDisagreeReason at the end when PatternsDisagreed (not added twice).
 //                           The estimator itself does not call it: the capture path (EstimateRegistration) and the live path
 //                           (EstimateRegistrationOnGrid) both do, right after the estimate. A reason list that has the code does not change what

@@ -649,7 +649,8 @@ int main() {
         CheckSentence(RegistrationPoseSummaryText(none, c), "pose summary, no reason");
         // #456 Q21: patterns that were there and disagreed are told apart from too few patterns by the code that the estimate's caller added
         // (cr::kPatternsDisagreeReason). Without the code the sentence is the one it was (an older report, a list the caller did not count).
-        for (const char* reason : {"unique-blocks", "too-few-points"}) {
+        // Only unique-blocks takes it: a stop for want of points (too-few-points) keeps its own sentence, with or without the code (below).
+        for (const char* reason : {"unique-blocks"}) {
             cr::RegistrationResult d;
             d.state = cr::RegistrationState::undetermined;
             d.reasons = {reason};
@@ -661,8 +662,8 @@ int main() {
             CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢の推定は確かではありません（理由: 位置を決める手がかりの模様どうしが食い違いました）", std::string("pose summary, untrusted, patterns disagreed, ") + reason);
             CheckSentence(RegistrationPoseSummaryText(d, c), std::string("pose summary, patterns disagreed: ") + reason);
         }
-        // The code is read only beside the two reasons it belongs to; beside any other reason the sentence is the one that reason had.
-        for (const char* reason : {"coarse-no-unique-blocks", "repeating-only", "residual-shape", "time-budget", "something-new"}) {
+        // The code is read only beside unique-blocks; beside any other reason, too-few-points included, the sentence is the one that reason had.
+        for (const char* reason : {"too-few-points", "coarse-no-unique-blocks", "repeating-only", "residual-shape", "time-budget", "something-new"}) {
             cr::RegistrationResult d;
             d.state = cr::RegistrationState::undetermined;
             d.reasons = {reason};
@@ -679,6 +680,11 @@ int main() {
             CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 位置を決める手がかりになる模様が足りません）", "pose summary, unique-blocks without the code stays");
             d.reasons = {"too-few-points"};
             CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 測れた点が足りません）", "pose summary, too-few-points without the code stays");
+            // With the code beside it (a list written by the earlier change, or a hand-made one) the sentence is the same, trusted or not.
+            d.reasons = {"too-few-points", cr::kPatternsDisagreeReason};
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢を推定できませんでした（理由: 測れた点が足りません）", "pose summary, too-few-points with the code stays");
+            d.has_estimate = true;
+            CheckText(RegistrationPoseSummaryText(d, c), "B の姿勢の推定は確かではありません（理由: 測れた点が足りません）", "pose summary, untrusted, too-few-points with the code stays");
         }
     }
 

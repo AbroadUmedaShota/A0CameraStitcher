@@ -456,7 +456,9 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="estimate-not-verified")return RecalibrationEstimateReasonSentence(r);
     // The estimate of the pair was undetermined for a reason that is not "too few marks" (AssessEvidenceShortage found a disagreement, an
     // estimate that cannot be trusted, or a computation that did not finish): the sentence of the doubtful table, without a wrapper.
-    if(c=="estimate-doubtful")return RecalibrationDoubtfulReasonSentence(r);
+    // too-few-points is not told as patterns that disagreed here: it keeps the sentence the estimate had before estimate-doubtful (a stop for want of
+    // points). The checks on the new profile and the sample (reestimate-doubtful, sample-estimate-doubtful) keep the sentence they had.
+    if(c=="estimate-doubtful")return r=="too-few-points"?RecalibrationEstimateReasonSentence(r):RecalibrationDoubtfulReasonSentence(r);
     if(c=="tilt-exceeded")return {"カメラの向きが変わったようです（傾きが許容を超えています）","チャートでの校正が要ります。技術担当へ知らせてください"};
     if(c=="height-exceeded")return {"カメラの高さ、ピント、ズームのどれかが変わったようです","チャートでの校正が要ります。高さとピントリングとズームは触らないでください"};
     if(c=="creation-check-failed")return {"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてください（向きと量は「位置の変化」の行にあります）"};
