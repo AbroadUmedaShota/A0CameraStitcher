@@ -4456,10 +4456,6 @@ public:
     explicit OneCameraSessionRig(std::vector<std::string> absent = {})
         : root_(records::TrustedRecordRoot::ForKnownFolder()) {
         live.capture_transitions = true;
-        live.absent = std::move(absent);
-        live.camera = WpdAgentCameraState::Live;
-        live.start_allowed = false;
-        live.frame_age_ms = 5U;
         WpdAgentStage3Boundaries<Stage> boundaries{root_, [] { return kRegistration; }};
         boundaries.capture_log = [this](std::string_view line) { diagnostics.emplace_back(line); };
         boundaries.capture_ready = [](Stage&) { return true; };
@@ -4493,9 +4489,14 @@ public:
         };
         session.emplace(boundaries, live);
         dispatcher.emplace(*session, 1, [] { return true; });
+        // The hold of a new root is released while the cameras are stopped, as a person does it; Live starts after it (OneCameraRig).
         const auto initial = State(*dispatcher);
         Check(SendPress(*dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, ++sequence).success,
-            "the synthetic root is acknowledged before capture");
+            "the synthetic root is acknowledged before the session of one camera");
+        live.absent = std::move(absent);
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 5U;
     }
     OneCameraSessionRig(const OneCameraSessionRig&) = delete;
     OneCameraSessionRig& operator=(const OneCameraSessionRig&) = delete;
