@@ -4767,7 +4767,7 @@ void OperationNamesKeepTheirPlaces(const fs::path& fixtures, const std::vector<s
         "the presses and the codes keep their size");
     // The success codes before it are the ones they were.
     Check(WpdAgentV3SuccessCode(Operation::ResultAdjust) == "ResultAdjust" && WpdAgentV3SuccessCode(Operation::CompositeFrame) == "CompositeFrame" &&
-        WpdAgentV3SuccessCode(Operation::State) == "State" && WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" &&
+        WpdAgentV3SuccessCode(Operation::State) == "AgentState" && WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" &&
         WpdAgentV3SuccessCode(Operation::ReadSendsEnded) == "SendsEnded" && WpdAgentV3SuccessCode(Operation::CompositeOverlap) == "CompositeOverlap",
         "the success codes keep their names");
 

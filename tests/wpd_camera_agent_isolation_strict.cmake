@@ -13,7 +13,8 @@
 #        - the one-camera function holds no compose, seam view, tilt, review or pair word, and the pair function holds none of the one-camera
 #          words (OC-2)
 #        - the one-body engine gives every step the target body and no other (OC-3)
-#        - the approval check before the first shutter is tied to "no shutter was sent yet", not to a body index (OC-4)
+#        - the check of the registration and the settings write hold before the first shutter is tied to "no shutter was sent yet",
+#          not to a body index, and the approval record is not read there: it never stops a capture (#458) (OC-4)
 #        - the main names no word of the one-camera shot (OC-5)
 #        - the mark of the run is written before the runner, and a mark that cannot be written ends the function before any command (OC-6)
 #        - the admission of each function says which purpose it takes, and the product still calls the one-camera function by that purpose (OC-7)
@@ -205,7 +206,8 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
         list(APPEND violations "OC-3: the one-body engine calls ${step_calls} steps and ${target_calls} of them with the target (5 and all) and ${preflight_calls} preflight loops (1)")
     endif()
 
-    # OC-4: the approval check before the first shutter is tied to "no shutter was sent yet" and to nothing about which body it is.
+    # OC-4: the check before the first shutter (the registration and the settings write hold) is tied to "no shutter was sent yet" and to
+    # nothing about which body it is. The approval record is not read in the shutter step: it is not a reason to stop (#458).
     a0_strict_body("${cap}" "${strict_shutter_head}" shutter_body)
     if("${shutter_body}" STREQUAL "")
         list(APPEND violations "OC-4: the shutter step of the transaction is not found")
@@ -215,11 +217,14 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
         a0_count("${shutter_body}" "approved[ \t\n]*[(]" approval_checks)
         a0_count("${shutter_body}" "(^|[^A-Za-z0-9_])i[ \t\n]*(==|!=|<=|>=|<|>)" index_before)
         a0_count("${shutter_body}" "(==|!=|<=|>=|<|>)[ \t\n]*i([^A-Za-z0-9_]|$)" index_after)
-        if(NOT checked_words EQUAL 2 OR NOT registration_checks EQUAL 1 OR NOT approval_checks EQUAL 1)
-            list(APPEND violations "OC-4: the approval before the first shutter is not the one check behind the flag shutter_checked (${checked_words} flag words)")
+        if(NOT checked_words EQUAL 2 OR NOT registration_checks EQUAL 1)
+            list(APPEND violations "OC-4: the check before the first shutter is not the one check behind the flag shutter_checked (${checked_words} flag words, ${registration_checks} checks)")
+        endif()
+        if(approval_checks GREATER 0)
+            list(APPEND violations "OC-4: the shutter step reads the approval record (${approval_checks} times): the approval never stops a shutter")
         endif()
         if(index_before GREATER 0 OR index_after GREATER 0)
-            list(APPEND violations "OC-4: the approval before the first shutter is tied to the index of the body")
+            list(APPEND violations "OC-4: the check before the first shutter is tied to the index of the body")
         endif()
     endif()
     a0_count("${cap}" "bool[ \t\n]+shutter_checked[ \t\n]*=[ \t\n]*false[ \t\n]*;" checked_declared)
@@ -556,7 +561,12 @@ a0_expect("B2: the engine prepares another body than the target" strict_copy "OC
 
 a0_strict_replaced("B3" "${strict_cap}" "if (!shutter_checked) {" "if (!shutter_checked && i == 0) {" strict_b3)
 a0_strict_one_camera_files("${strict_b3}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
-a0_expect("B3: the approval before the first shutter tied to the index of the body" strict_copy "OC-4: the approval before the first shutter is tied to the index")
+a0_expect("B3: the check before the first shutter tied to the index of the body" strict_copy "OC-4: the check before the first shutter is tied to the index")
+
+# The approval record read in the shutter step, where it would stop a shutter again (#458).
+a0_strict_replaced("B3b" "${strict_cap}" "if (!shutter_checked) {" "if (!shutter_checked) { if (!approved()) return StillShutterOutcome{};" strict_b3b)
+a0_strict_one_camera_files("${strict_b3b}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B3b: the shutter step stops for the approval" strict_copy "OC-4: the shutter step reads the approval record")
 
 a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}\nvoid injected(){RunWpdAgentStillCaptureOne;}\n" "${strict_one}" strict_copy)
 a0_expect("B4: the main names the one-camera function" strict_copy "OC-5")
