@@ -1616,12 +1616,13 @@
                                                                                   controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                   Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
-                                                                                 （PictureSource）ので、映像とぴったり重なる。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
+                                                                                 （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
                                                                             <Grid IsHitTestVisible="False"
                                                                                   Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                                                                                 <controls:GridLinesOverlay IsHitTestVisible="False"
                                                                                                            Style="{StaticResource LiveGridOverlayStyle}"
                                                                                                            DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                           FitsPicture="True"
                                                                                                            PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
                                                                                                            AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
                                                                             </Grid>

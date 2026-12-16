@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
 using A0CameraStitcher.M3.OperatorShell.Controls;
@@ -37,6 +38,7 @@ internal static partial class WpdCaptureStageContracts
         LiveGridSaveFailureStopsNothing();
         LiveGridStageKeepsItsValues();
         await LiveGridSendsNothingAsync();
+        LiveGridFitsPictureNeedsAPicture();
         LiveGridSources();
     }
 
@@ -557,6 +559,13 @@ internal static partial class WpdCaptureStageContracts
             Check.True(element.Contains("マス目（まっすぐ置けているかの目安）", StringComparison.Ordinal), "The grid says what it is to a screen reader.");
         }
 
+        // Only the grid that is fitted to a picture (the plain picture of each camera) draws nothing while there is no picture; the other two
+        // are in a grid of the picture's own pixels and need no picture to be fitted to.
+        var fitted = elements.Where(element => element.Contains("FitsPicture=\"True\"", StringComparison.Ordinal)).ToArray();
+        Check.True(fitted.Length == 1 && fitted[0].Contains("PictureSource=", StringComparison.Ordinal) &&
+                   elements.Count(element => element.Contains("PictureSource=", StringComparison.Ordinal)) == 1,
+            "The grid of a plain picture is the one that is told its picture, and the only one that is fitted to it.");
+
         var style = Regex.Match(xaml, "<Style x:Key=\"LiveGridOverlayStyle\".*?</Style>", RegexOptions.Singleline).Value;
         Check.True(style.Contains("Property=\"IsHitTestVisible\" Value=\"False\"", StringComparison.Ordinal) &&
                    style.Contains("Property=\"IsThicknessInScreenPixels\" Value=\"True\"", StringComparison.Ordinal),
@@ -629,6 +638,110 @@ internal static partial class WpdCaptureStageContracts
 
     private static GridScreenMap LiveGridRenderedMap(GridLinesOverlay overlay) =>
         (GridScreenMap)typeof(GridLinesOverlay).GetField("_renderedMap", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)!;
+
+    // No window: the element is measured and arranged by hand. A grid that is fitted to a picture has no line while it has no picture; a grid
+    // that is not fitted covers the whole element, as it always did; a picture limits either of them to the part it shows. Working the lines
+    // out (LayoutNow) only reads: it does not touch the map that the last render recorded.
+    private static void LiveGridFitsPictureNeedsAPicture()
+    {
+        var overlay = new GridLinesOverlay { Columns = 4, Rows = 2, Width = 200, Height = 100 };
+        overlay.Measure(new Size(200, 100));
+        overlay.Arrange(new Rect(0, 0, 200, 100));
+        Check.True(overlay.ActualWidth == 200 && overlay.ActualHeight == 100, "The element has the size it was arranged with.");
+        Check.False(overlay.FitsPicture, "A grid is not fitted to a picture unless it is told so.");
+
+        var whole = overlay.LayoutNow() ?? throw new InvalidOperationException("A grid that is not fitted covers the element.");
+        Check.Equal(4, whole.Set.Lines.Count);
+        Check.True(whole.Origin == new Point(0, 0), "A grid that is not fitted starts at the element's corner.");
+
+        overlay.FitsPicture = true;
+        Check.True(overlay.LayoutNow() is null, "A grid that is fitted to a picture has no line while it has no picture.");
+
+        var square = BitmapSource.Create(100, 100, 96, 96, PixelFormats.Gray8, null, new byte[100 * 100], 100);
+        overlay.PictureSource = square;
+        var fitted = overlay.LayoutNow() ?? throw new InvalidOperationException("A fitted grid covers its picture.");
+        Check.Equal(4, fitted.Set.Lines.Count);
+        Check.True(LiveGridNear(fitted.Origin.X, 50) && LiveGridNear(fitted.Origin.Y, 0), "The grid starts at the corner of the picture in the middle of the element.");
+
+        overlay.FitsPicture = false;
+        var limited = overlay.LayoutNow() ?? throw new InvalidOperationException("A picture limits a grid that is not fitted too.");
+        Check.True(LiveGridNear(limited.Origin.X, 50) && LiveGridNear(limited.Origin.Y, 0), "A picture still limits the grid when it is not fitted.");
+
+        overlay.PictureSource = null;
+        Check.True(overlay.LayoutNow() is not null, "Taking the picture away from a grid that is not fitted leaves it covering the element.");
+
+        // LayoutNow records nothing: a map set as if a render had recorded it is the same after it.
+        var recorded = new GridScreenMap(2, 2, 5, 7, Snaps: true);
+        typeof(GridLinesOverlay).GetField("_renderedMap", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, recorded);
+        overlay.IsThicknessInScreenPixels = true;
+        _ = overlay.LayoutNow();
+        overlay.FitsPicture = true;
+        _ = overlay.LayoutNow();
+        Check.True(LiveGridRenderedMap(overlay) == recorded, "Working the lines out does not change the map that the last render recorded.");
+
+        Console.WriteLine("  wpd-live-grid a fitted grid has no line without a picture, and working the lines out records nothing");
+    }
+
+    // Waits until the dispatcher has run what is queued at the Background priority (the layout and render passes run above it). It does not
+    // wait for ever: a drawing that asks to be drawn again without end would keep the queue busy, and that is a failure of the check.
+    private static async Task LiveGridBackgroundAsync(MainWindow window)
+    {
+        var drained = window.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.Background).Task;
+        var finished = await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(10)));
+        Check.True(ReferenceEquals(finished, drained), "The dispatcher reaches the background priority: the grid is not drawn again without end.");
+    }
+
+    // Changes the window's size so that the enlargement of the element has to change: smaller when it can be (down to the window's minimum),
+    // larger when it is at its minimum already, and the other way when the first one left the enlargement as it was. Returns the enlargement
+    // before and after. The check fails when no size changed it: a comparison of two equal numbers would pass without testing the redraw.
+    private static async Task<(double Before, double After)> LiveGridResizeAsync(MainWindow window, FrameworkElement element)
+    {
+        var before = LiveGridScreenScale(window, element);
+        var width = window.ActualWidth;
+        var height = window.ActualHeight;
+        var smallerWidth = Math.Max(width * 0.7, window.MinWidth);
+        var smallerHeight = Math.Max(height * 0.7, window.MinHeight);
+        var canShrink = smallerWidth < width - 1 || smallerHeight < height - 1;
+
+        async Task<double> TryAsync(bool smaller)
+        {
+            window.Width = smaller ? smallerWidth : width * 1.3;
+            window.Height = smaller ? smallerHeight : height * 1.3;
+            window.UpdateLayout();
+            await FocusDrainAsync(window);
+            await FocusDrainAsync(window);
+            return LiveGridScreenScale(window, element);
+        }
+
+        var after = await TryAsync(canShrink);
+        if (LiveGridNear(before, after, 1e-3))
+            after = await TryAsync(!canShrink);
+        Check.False(LiveGridNear(before, after, 1e-3), $"A size of the window that changes the enlargement was found (it stayed {before}).");
+        return (before, after);
+    }
+
+    // Whether anything is drawn on the element: it is painted on a bitmap through a brush (the element's own offset in its parent does not
+    // move what is painted) and a pixel that is not transparent is looked for.
+    private static bool LiveGridHasInk(FrameworkElement element)
+    {
+        var width = (int)Math.Ceiling(element.ActualWidth);
+        var height = (int)Math.Ceiling(element.ActualHeight);
+        Check.True(width > 0 && height > 0, "The element that is checked for drawing has a size.");
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+            context.DrawRectangle(new VisualBrush(element), null, new Rect(0, 0, width, height));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        for (var index = 3; index < pixels.Length; index += 4)
+        {
+            if (pixels[index] != 0)
+                return true;
+        }
+
+        return false;
+    }
 
     private static (int, int, int, int, int) LiveGridTraffic(FakeClient client, int moves, int afPresses) =>
         (client.Calls.Count, client.SettingsPresses.Count, client.FocusAliases.Count, moves, afPresses);
@@ -811,25 +924,16 @@ internal static partial class WpdCaptureStageContracts
         ExpectLines(7, 11, false, 1);
         Check.True(grid.IsShown, "The reset leaves the grid shown.");
 
-        // The thickness is the same on the screen when the window is made smaller, and the grid is drawn again for it.
-        if (window.WindowState == WindowState.Normal)
+        // The thickness is the same on the screen when the window's size changes the enlargement, and the grid is drawn again for it. The size
+        // is chosen so that the enlargement has to change; when it does not, the check fails instead of passing without comparing anything.
+        Check.True(window.WindowState == WindowState.Normal, "The window is in its normal state, so that its size can be changed for this check.");
         {
             grid.Thickness = 3;
             await FocusDrainAsync(window);
-            var before = LiveGridScreenScale(window, overlay);
-            window.Width = Math.Max(window.ActualWidth * 0.7, window.MinWidth);
-            window.Height = Math.Max(window.ActualHeight * 0.7, window.MinHeight);
-            window.UpdateLayout();
-            await FocusDrainAsync(window);
-            await FocusDrainAsync(window);
-            var after = LiveGridScreenScale(window, overlay);
-            if (!LiveGridNear(before, after, 1e-3))
-            {
-                var rendered = LiveGridRenderedMap(overlay);
-                Check.True(LiveGridNear(rendered.ScaleX, after, 1e-3 * after),
-                    $"A change of the window's size draws the grid again for the new enlargement ({before} to {after}, drawn for {rendered.ScaleX}).");
-            }
-
+            var (before, after) = await LiveGridResizeAsync(window, overlay);
+            var rendered = LiveGridRenderedMap(overlay);
+            Check.True(LiveGridNear(rendered.ScaleX, after, 1e-3 * after),
+                $"A change of the window's size draws the grid again for the new enlargement ({before} to {after}, drawn for {rendered.ScaleX}).");
             ExpectLines(7, 11, false, 3);
             grid.Thickness = 1;
         }
@@ -900,9 +1004,77 @@ internal static partial class WpdCaptureStageContracts
         Check.True(traffic == LiveGridTraffic(client, client.Moves.Count, client.AfPresses.Count),
             "Switching the grid, changing its settings and opening them send nothing to the Agent.");
 
+        // The joined picture goes away (a capture is under way, Live stopped, no composite can be drawn) and comes back. While it is away the
+        // grid has nothing to lay over and draws nothing, and it does not ask to be drawn again and again; when the picture is back the grid
+        // is on it again, and a change of the window's size is still followed. Nothing below calls a function that changes the grid's state
+        // before the render counts are read.
+        window.UpdateLayout();
+        await LiveGridBackgroundAsync(window);
+        await LiveGridBackgroundAsync(window);
+        var mapWithPicture = LiveGridRenderedMap(overlay);
+        Check.False(GridScreenMap.IsSame(mapWithPicture, GridScreenMap.Identity),
+            "With the picture on screen the map of the grid is not the identity map, so a grid that forgot its map would be seen.");
+        Check.True(overlay.IsVisible && LiveGridNear(overlay.ActualWidth, JoinedWidth) && LiveGridNear(overlay.ActualHeight, JoinedHeight) && LiveGridHasInk(overlay),
+            "The grid is drawn on the joined picture before it goes away.");
+
+        await stage.ApplyStateAsync(State("state-capture-capturing"));
+        Check.True(stage.LivePictureWidth == 0 && stage.LivePictureHeight == 0, "No joined picture is held while a capture is under way.");
+        window.UpdateLayout();
+        await LiveGridBackgroundAsync(window);
+        await LiveGridBackgroundAsync(window);
+        Check.True(overlay.IsVisible && overlay.ActualWidth <= 0 && overlay.ActualHeight <= 0,
+            "The grid is still shown, over a picture that has no size.");
+        var settledRenders = overlay.RenderCount;
+        for (var round = 0; round < 3; round++)
+        {
+            window.UpdateLayout();
+            await LiveGridBackgroundAsync(window);
+        }
+
+        Check.Equal(settledRenders, overlay.RenderCount);
+        Check.True(overlay.LayoutNow() is null, "A grid with no picture has no line to draw.");
+
+        var back = State("state-live-ready");
+        await stage.ApplyStateAsync(back, new WpdV3CompositeFrameResult
+        {
+            FrameNumber = back.Composite.FrameNumber,
+            PlacementSerial = back.Placement.Serial,
+            Width = JoinedWidth,
+            Height = JoinedHeight,
+            SeamColumn = 100,
+            Jpeg = AfJpeg(JoinedWidth, JoinedHeight),
+        });
+        window.UpdateLayout();
+        await LiveGridBackgroundAsync(window);
+        await LiveGridBackgroundAsync(window);
+        Check.True(stage.LivePictureWidth == JoinedWidth && stage.LivePictureHeight == JoinedHeight, "The joined picture is back.");
+        Check.True(LiveGridNear(overlay.ActualWidth, JoinedWidth) && LiveGridNear(overlay.ActualHeight, JoinedHeight),
+            "The grid is as large as the joined picture again.");
+        var returned = overlay.LayoutNow() ?? throw new InvalidOperationException("The grid has a size again.");
+        Check.Equal((overlay.Columns - 1) + (overlay.Rows - 1), returned.Set.Lines.Count);
+        Check.True(returned.Origin == new Point(0, 0), "The grid starts at the picture's corner again.");
+        Check.True(LiveGridHasInk(overlay), "The grid is drawn on the picture again.");
+        var mapBack = LiveGridRenderedMap(overlay);
+        Check.True(GridScreenMap.IsSame(mapBack, mapWithPicture) && overlay.RenderCount > settledRenders,
+            "The grid was drawn again for the picture that came back, with the map it had before.");
+
+        // The change of the window's size is still followed after the picture came back.
+        var (scaleBefore, scaleAfter) = await LiveGridResizeAsync(window, overlay);
+        var mapResized = LiveGridRenderedMap(overlay);
+        Check.True(LiveGridNear(mapResized.ScaleX, scaleAfter, 1e-3 * scaleAfter),
+            $"A change of the window's size after the picture came back draws the grid for the new enlargement ({scaleBefore} to {scaleAfter}, drawn for {mapResized.ScaleX}).");
+        var rendersAfterResize = overlay.RenderCount;
+        for (var round = 0; round < 3; round++)
+        {
+            window.UpdateLayout();
+            await LiveGridBackgroundAsync(window);
+        }
+
+        Check.Equal(rendersAfterResize, overlay.RenderCount);
+
         Console.WriteLine(typingChecked
-            ? "  wpd-live-grid the window (joined picture): the layer, the three ways to the switch, the G key, the settings at once, the thickness on the screen"
-            : "  wpd-live-grid the window (joined picture): the layer, the three ways to the switch, the G key, the settings at once, the thickness on the screen (G in a text box: source check only, the keyboard focus could not be reached)");
+            ? "  wpd-live-grid the window (joined picture): the layer, the three ways to the switch, the G key, the settings at once, the thickness on the screen, the picture going away and back"
+            : "  wpd-live-grid the window (joined picture): the layer, the three ways to the switch, the G key, the settings at once, the thickness on the screen, the picture going away and back (G in a text box: source check only, the keyboard focus could not be reached)");
     }
 
     private static async Task LiveGridPerCameraWindowAsync()
@@ -1005,8 +1177,45 @@ internal static partial class WpdCaptureStageContracts
                 "No line leaves the picture.");
         }
 
-        // A camera whose picture is gone shows no grid over a missing picture.
+        // With both pictures on screen both grids have lines, and are drawn.
         Check.True(VisualDescendants<GridLinesOverlay>(window).Count(overlay => overlay.IsVisible) == 2, "Only the grids over pictures are on screen.");
+        Check.True(plain.All(overlay => overlay.LayoutNow() is not null && LiveGridHasInk(overlay)), "Each grid over a picture is drawn.");
+
+        // A camera whose picture is gone (its Agent did not answer) shows no grid: the grid is fitted to a picture, and with none there is
+        // nothing to lay it over, though the place where the picture was is still on screen with the sentence that says why. The other
+        // camera's grid is not touched.
+        var goneCamera = stage.Panes.First();
+        var goneOverlay = plain.Single(overlay => ReferenceEquals(overlay.PictureSource, goneCamera.Image));
+        var keptOverlay = plain.Single(overlay => !ReferenceEquals(overlay, goneOverlay));
+        Check.True(goneOverlay.FitsPicture && keptOverlay.FitsPicture, "The grids of the plain pictures are fitted to their pictures.");
+        goneCamera.MarkUnconfirmed();
+        window.UpdateLayout();
+        await LiveGridBackgroundAsync(window);
+        await LiveGridBackgroundAsync(window);
+        Check.True(!goneCamera.IsImageVisible && goneOverlay.PictureSource is null, "The camera has no picture, and its grid is told so.");
+        Check.True(goneOverlay.IsVisible && goneOverlay.ActualWidth > 0 && goneOverlay.ActualHeight > 0,
+            "The grid still has the whole place of the picture to lay over, so only the missing picture keeps it from drawing.");
+        Check.True(goneOverlay.LayoutNow() is null, "A grid with no picture to fit has no line.");
+        Check.False(LiveGridHasInk(goneOverlay), "Nothing is drawn over the place of a missing picture.");
+        Check.True(keptOverlay.LayoutNow() is { } keptNow && keptNow.Set.Lines.Count == 52 && LiveGridHasInk(keptOverlay),
+            "The other camera's grid is drawn as before.");
+        var settledPlain = goneOverlay.RenderCount;
+        var settledKept = keptOverlay.RenderCount;
+        for (var round = 0; round < 3; round++)
+        {
+            window.UpdateLayout();
+            await LiveGridBackgroundAsync(window);
+        }
+
+        Check.True(goneOverlay.RenderCount == settledPlain && keptOverlay.RenderCount == settledKept, "Neither grid is drawn again and again.");
+
+        // The picture comes back at the next read: the grid is on it again.
+        await AfPollAsync(client, stage);
+        window.UpdateLayout();
+        await LiveGridBackgroundAsync(window);
+        Check.True(goneCamera.IsImageVisible && ReferenceEquals(goneOverlay.PictureSource, goneCamera.Image), "The camera's picture is back, and its grid is told.");
+        Check.True(goneOverlay.LayoutNow() is { } backNow && backNow.Set.Lines.Count == 52 && LiveGridHasInk(goneOverlay),
+            "The grid is drawn on the picture that came back.");
 
         Check.True(traffic == LiveGridTraffic(client, 0, client.AfPresses.Count) && client.Calls.Count == 0,
             "Switching and setting the grid in the view of each camera sends nothing to the Agent.");

@@ -12,7 +12,8 @@ namespace A0CameraStitcher.M3.OperatorShell.Controls;
 /// The live grid of the capture screen (#459) uses the same element: <see cref="LineThickness"/> is then a number of screen pixels
 /// (<see cref="IsThicknessInScreenPixels"/>), so a line keeps its thickness however much the picture's grid is enlarged by a Viewbox;
 /// <see cref="ShowDiagonals"/> adds the two diagonals; <see cref="PictureSource"/> limits the grid to the part that a
-/// <c>Stretch="Uniform"</c> image shows. With none of these set it draws what it always drew.
+/// <c>Stretch="Uniform"</c> image shows, and <see cref="FitsPicture"/> makes it draw nothing while there is no such picture.
+/// With none of these set it draws what it always drew.
 /// </para>
 /// </summary>
 public sealed class GridLinesOverlay : FrameworkElement
@@ -58,6 +59,12 @@ public sealed class GridLinesOverlay : FrameworkElement
         typeof(ImageSource),
         typeof(GridLinesOverlay),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty FitsPictureProperty = DependencyProperty.Register(
+        nameof(FitsPicture),
+        typeof(bool),
+        typeof(GridLinesOverlay),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
 
     // The map from this element to the screen that the last render used. A change of it (the window or the Viewbox above was resized)
     // draws the grid again, because the thickness that is drawn depends on it.
@@ -123,10 +130,31 @@ public sealed class GridLinesOverlay : FrameworkElement
         set => SetValue(PictureSourceProperty, value);
     }
 
+    /// <summary>
+    /// When on, this grid belongs to a picture that it is fitted to: it covers the part that <see cref="PictureSource"/> shows, and with no
+    /// picture (or a picture that has no size) nothing is drawn. When off, a <see cref="PictureSource"/> still limits the grid, and without
+    /// one the grid covers the whole element.
+    /// </summary>
+    public bool FitsPicture
+    {
+        get => (bool)GetValue(FitsPictureProperty);
+        set => SetValue(FitsPictureProperty, value);
+    }
+
+    /// <summary>How many times this element has been drawn. A test reads it twice to see that the drawing does not go on repeating.</summary>
+    internal int RenderCount { get; private set; }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
+        RenderCount++;
+
+        // The map is recorded before anything is decided about drawing: a render that has nothing to draw (no size, no picture) must still
+        // let OnLayoutUpdated see the same map next time, or it would ask for this render again and again.
+        var map = CurrentMap();
+        _renderedMap = map;
+
         var brush = LineBrush;
-        if (brush is null || LayoutNow() is not { } layout || layout.Set.Lines.Count == 0)
+        if (brush is null || LayoutFor(map) is not { } layout || layout.Set.Lines.Count == 0)
         {
             return;
         }
@@ -159,9 +187,16 @@ public sealed class GridLinesOverlay : FrameworkElement
     /// <summary>
     /// The lines that are drawn now, with the thickness to draw them with and the place of the area they cover (the element's own
     /// origin, or the picture's corner when <see cref="PictureSource"/> is set). Null when there is nothing to draw on (no size, or a
-    /// source that has no size). This is what <see cref="OnRender"/> draws.
+    /// source that has no size, or <see cref="FitsPicture"/> with no source). This is what <see cref="OnRender"/> draws. It only works the
+    /// lines out: it changes no state of the element (the map that a render records is written by <see cref="OnRender"/> alone).
     /// </summary>
-    internal (GridLineSet Set, Point Origin)? LayoutNow()
+    internal (GridLineSet Set, Point Origin)? LayoutNow() => LayoutFor(CurrentMap());
+
+    // The map from this element to the screen as it is now. Reads only.
+    private GridScreenMap CurrentMap() => IsThicknessInScreenPixels ? ScreenMapNow() : GridScreenMap.Identity;
+
+    // The lines for a given map of the screen. Reads only.
+    private (GridLineSet Set, Point Origin)? LayoutFor(GridScreenMap map)
     {
         var width = ActualWidth;
         var height = ActualHeight;
@@ -183,9 +218,12 @@ public sealed class GridLinesOverlay : FrameworkElement
             area = fit.Size;
             origin = fit.TopLeft;
         }
+        else if (FitsPicture)
+        {
+            // Fitted to a picture that is not there: there is nothing to lay the grid over.
+            return null;
+        }
 
-        var map = IsThicknessInScreenPixels ? ScreenMapNow() : GridScreenMap.Identity;
-        _renderedMap = map;
         return (GridLineLayout.Layout(area, Columns, Rows, ShowDiagonals, LineThickness, map.Shifted(origin.X, origin.Y)), origin);
     }
 
@@ -227,7 +265,17 @@ public sealed class GridLinesOverlay : FrameworkElement
             return;
         }
 
-        if (IsVisible && !GridScreenMap.IsSame(_renderedMap, ScreenMapNow()))
+        // An element with no size has nothing to draw, so no map can make it draw again. When it gets a size, the size change itself
+        // draws it. Without this a picture that went away (the map of a Viewbox with a 0 by 0 child is not the one that was drawn) could
+        // ask for a render at every layout.
+        if (!IsVisible || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            return;
+        }
+
+        // OnRender records the map it saw whatever it draws, so after this request the same conditions compare as the same and no
+        // further request follows; only a map that changes again (the window or a Viewbox above was resized) asks once more.
+        if (!GridScreenMap.IsSame(_renderedMap, ScreenMapNow()))
         {
             InvalidateVisual();
         }
