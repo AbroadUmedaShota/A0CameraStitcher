@@ -70,8 +70,8 @@ static partial class WpdExportNamingTests
     }
 
     // H1: the app's own folders are refused by any other name of the same folder, and nothing is written into them. A junction is a reparse
-    // point that stands for another place (refused as such); a drive letter made for a folder, a short 8.3 name and a share of this PC are
-    // refused as the app's own folders.
+    // point that stands for another place (refused as such); a drive letter made for a folder and a share of this PC are refused as the app's
+    // own folders; a short 8.3 name is not the full path of its folder, so it is refused as a form that is not written to.
     internal static async Task DestinationRefusesTheAppsOwnFoldersByAnyOtherNameAsync()
     {
         using var fixture = await ExportFixture.CreateAsync();
@@ -126,7 +126,8 @@ static partial class WpdExportNamingTests
             }
         }
 
-        // The short 8.3 name of each folder, where the volume makes short names.
+        // The short 8.3 name of each folder, where the volume makes short names. The full path of such a name is the long name, so the name
+        // is refused by its form before the folder is looked at.
         foreach (var target in own)
         {
             if (ShortPathOf(target) is not { } shortName || string.Equals(shortName, target, StringComparison.OrdinalIgnoreCase))
@@ -134,7 +135,7 @@ static partial class WpdExportNamingTests
                 Console.WriteLine("  skipped: short 8.3 names are not made on this volume");
                 break;
             }
-            await ExpectRefusedEverywhereAsync(fixture, shortName, WpdExportFailure.OwnFolder);
+            await ExpectRefusedEverywhereAsync(fixture, shortName, WpdExportFailure.NotFixedLocal);
         }
 
         // A share of this PC: refused by its server before anything is opened, so the refusal needs no rights. Only an administrator's
