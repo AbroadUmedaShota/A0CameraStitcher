@@ -318,6 +318,20 @@ if (args is ["--wpd-live-wait-rows"])
         return 1;
     }
 }
+if (args is ["--wpd-one-body-live"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOneBodyLiveAsync);
+        Console.WriteLine("PASS the capture screen with the Live View of one body of the two shows the live body and the stopped one, takes the capture of one camera, the AF buttons, Ctrl+F and the click for the live body only, says the Agent's one sentence for every press that needs both bodies, asks for no joined picture, and holds none of the sentences (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the capture screen with the Live View of one body of the two: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-overlap-band"])
 {
     try

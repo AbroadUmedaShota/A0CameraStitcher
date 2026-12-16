@@ -389,11 +389,34 @@
 | `state-live-starting` | 止まっている所から `StartLive` を押し、本体を探している間。両台が `starting`、`StartLive` は「ライブを開始しています。しばらくお待ちください」で断り、`StopLive` は押せる。`capture.rows` に `liveStarting`（「ライブを始めています（0 秒）」。秒は Agent が開始を送ってからの秒で、見本は 0） |
 | `state-capture-drawing-swap` | 両台の撮影の結果を片付け、取っておいたライブの開始が送られた後。両台が `live`、結果は状態に残り（`capture.status` は `ended`、`liveHeld` の行は無い）、`capture.rows` に `drawingSwap`。フォーカスを組み込んだ Agent の形（`focus` の行は許可） |
 | `state-capture-composite-live-stopped` | 時間の枠を過ぎた撮影の結果（`state-capture-deadline` と同じ結果）を、結果のあいだライブを止めておく Agent が出した状態。開始は取っておかれず、カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveStopped` |
+| `state-live-one-camera-a`・`-b` | 登録した 2 台のうち 1 台だけでライブを映している間（#460）。見つかった本体は `live`、見つからなかった本体は `stopped`。`capture.rows` に `cameraMissing` が 1 行。下の節 |
 
 - 行が付く条件は `wpd_camera_agent_v3_session.hpp` の `State`・`AddLiveAndSwapRows`、文は `capture_stage_text.hpp`（`LiveStartingRowText`・`kLiveIdleRowText`・`kDrawingSwapRowText`・`kLiveStoppedRowText`）
 - `state-live-starting` の段 2 の部分（`StartLive`・`StopLive` の行、`composite` の「つないだ映像を待っています」）は、段 2 のセッションが本体を探している間に書く文
 - `tests/agent_stage3_fixture_agreement_tests.cpp` が 3 本とも本物の段 3 のセッションの状態と比べる。`liveStarting` は止めた時計、`drawingSwap` は片付けの押下でセッションが位置の機械に付ける印、`liveStopped` は開始を取っておけない撮影で出す
 - 値は作り物（run は `run-111-1`）
+
+## 1 台だけでライブを映す時（#460）
+
+登録した 2 台のうち、ライブを始めた時の探しで見つかったのが 1 台だけの時の状態の見本。登録は 2 台のまま（`hello` と `state` のカメラの数は 2）で、押下の表 11・状態の語 5 つ・断りの符号 17 は増えない。`index.json` では節 `liveRows` の `rowKinds` に `cameraMissing` を足し、見本 2 本を同じ節の `cases` に置いた（`index.json` の `cases` の 80 件は変わらない）。2 台そろった時の見本は 1 バイトも変えていない。
+
+意味の決まりは 4 つ。
+
+1. 動いている間の `stopped` は、ライブを始めた時に見つからなかった登録の本体。止めたからでも、止まったからでもない。`frameCount` は 0、`frameAgeMs` は `null`、`failureText` は空。この印は、探しの結果だけで決まる（途中で映像が来なくなっても `stopped` にはならない）
+2. その間は `capture.rows` に `cameraMissing` の行が 1 行。理由は文で言う（文にカメラの名前は入れない。読む側が断る）
+3. `oneCameraCapture` の `cameras` には、いない本体を書かない（`hello` の順の部分列。1 台だけを書く）。いない別名を `CaptureOne` で撮る頼みは、`PressNotAllowed` の符号 `compositeNotReady` で断る
+4. 1 台撮影で、撮らない側がいない本体の時は、開かず・読まず・止めの記録を作らない（カメラ用プログラムの動き。状態の答えには出ない）。撮る側の本体がいない時は、命令を 1 つも送らずに断る
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-one-camera-a` | 1 台目だけがいる。1 台目が `live`（フレームあり）、2 台目が `stopped`。`StopLive` は押せる。`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`AutoAdjust` は「カメラが 1 台だけなので押せません。…」で断り、`capture.allowed` は `CapturePair` の行と同じ文・符号 `compositeNotReady`。`AutoFocus`・`FocusNear`・`FocusFar` は 1 台目の行だけが許可で、押下の表は許可。2 台目の `focus` の 3 つは「このカメラは、ライブを始めた時に見つかりませんでした」で不許可、水準器の行の文も同じ。`composite` は `unavailable`（`unconfirmed` の行と、つないだ映像は作れないと言う `status` の行）。`capture.rows` は `cameraMissing` の 1 行 |
+| `state-live-one-camera-b` | 2 台目だけがいる。上の左右を入れ替えた形 |
+| `one-camera-subset-camera-a` | `oneCameraCapture` の答え。1 台目だけを書く（2 台目だけの答えは `one-camera-subset`） |
+| `one-camera-refuse-camera-missing-a`・`-b` | いない別名への `CaptureOne`（`-a` は 1 台目がいない時の 1 台目、`-b` は 2 台目がいない時の 2 台目）。`PressNotAllowed`、符号 `compositeNotReady` |
+
+- 文は 4 つ（字は `capture_stage_text.hpp` の正本。見本は正本の字をそのまま置く）。`cameraMissing` の行、つないだ映像の `status` の行、いない側の水準器の行と `focus` の理由（同じ文）、2 台だけの押下の理由と `capture.allowed` の理由（同じ文）
+- `state-live-one-camera-*` は `state-` で始まるので、`tests/agent_stage3_fixture_agreement_tests.cpp` が本物の段 3 のセッション（1 台だけがいる設定）の状態と比べる。`one-camera-` で始まる 3 種は、節 `oneCamera` の `cases` に置いた（C++ と C# の codec の試験が読む）
+- 値は作り物（`frameCount` は `state-live-ready` と同じ 30 と 29）。実機で動かした答えは写していない
 
 ## 手で直した位置の物差しの行（#456 R-1）
 

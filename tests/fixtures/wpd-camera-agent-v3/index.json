@@ -2982,6 +2982,16 @@
         "note": "a camera may be left out: the list is hello's list with cameras missing, never reordered"
       },
       {
+        "id": "one-camera-subset-camera-a",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-subset-camera-a.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the Live View runs with the first body only (#460): the list holds that camera and not the one that was not found, and its capture is allowed with no reason"
+      },
+      {
         "id": "one-camera-not-allowed",
         "operation": "oneCameraCapture",
         "kind": "accept",
@@ -3244,6 +3254,28 @@
         "resultCode": "PressNotAllowed",
         "code": "compositeNotReady",
         "note": "CaptureOne refused with the code compositeNotReady, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-camera-missing-b",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-camera-missing-b.request.json",
+        "response": "one-camera-refuse-camera-missing-b.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "CaptureOne for the second camera while the Live View runs with the first body only (#460): refused with compositeNotReady, the answer of any other compositeNotReady refusal"
+      },
+      {
+        "id": "one-camera-refuse-camera-missing-a",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-camera-missing-a.request.json",
+        "response": "one-camera-refuse-camera-missing-a.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "CaptureOne for the first camera while the Live View runs with the second body only (#460): refused with compositeNotReady"
       },
       {
         "id": "one-camera-refuse-camera-hold",
@@ -4059,12 +4091,13 @@
     ]
   },
   "liveRows": {
-    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0.",
+    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0. The cameraMissing row (#460) is in capture.rows while the Live View runs with one body of the registered two: the body that was not found when the Live View started is stopped in the state (frameCount 0, no failure text), and the row, the sentences of the joined picture, of the level line, of the focus rows and of the presses that only two bodies can take say why, none of them naming a camera. The samples state-live-one-camera-a and state-live-one-camera-b are the two shapes of that state.",
     "rowKinds": [
       "liveStarting",
       "liveIdle",
       "drawingSwap",
-      "liveStopped"
+      "liveStopped",
+      "cameraMissing"
     ],
     "limits": {
       "maxRows": 16,
@@ -4101,6 +4134,26 @@
         "response": "state-capture-composite-live-stopped.response.json",
         "resultCode": "AgentState",
         "note": "the result of a capture past its deadline in an Agent that keeps the live for a result: no start was kept, the cameras are stopped, StartLive is allowed, and the last row of the result is the liveStopped row"
+      },
+      {
+        "id": "state-live-one-camera-a",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "cameraMissing",
+        "request": "state.request.json",
+        "response": "state-live-one-camera-a.response.json",
+        "resultCode": "AgentState",
+        "note": "the Live View runs with the first body only (the second body was not found when it started): the second camera is stopped with no frame and no failure text, the first is live and its three focus presses are allowed, the second's rows say it was not found. StopLive is allowed; StepPosition, CapturePair, ReturnToAutomatic and AutoAdjust are refused with the sentence for one body, and capture.allowed is that of CapturePair with the code compositeNotReady. composite is unavailable with the unconfirmed row and the status row that says no joined picture is made, and capture.rows is the one cameraMissing row"
+      },
+      {
+        "id": "state-live-one-camera-b",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "cameraMissing",
+        "request": "state.request.json",
+        "response": "state-live-one-camera-b.response.json",
+        "resultCode": "AgentState",
+        "note": "the same with the second body only: the first camera is the one that is stopped, and the second camera is live with its focus presses allowed"
       }
     ]
   },

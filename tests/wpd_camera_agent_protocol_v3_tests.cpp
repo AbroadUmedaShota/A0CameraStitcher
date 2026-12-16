@@ -5624,7 +5624,7 @@ void CheckOneCameraSamples(const JsonValue& index, const fs::path& fixtures, con
             Check(false, id, error.what());
         }
     }
-    Check(answers == 3U && answer_violations == 17U && read_refusals == 2U && press_accepts == 2U && press_refusals == 16U && states == 3U &&
+    Check(answers == 4U && answer_violations == 17U && read_refusals == 2U && press_accepts == 2U && press_refusals == 18U && states == 3U &&
         state_violations == 10U, "oneCamera sample counts",
         std::to_string(answers) + "/" + std::to_string(answer_violations) + "/" + std::to_string(read_refusals) + "/" +
         std::to_string(press_accepts) + "/" + std::to_string(press_refusals) + "/" + std::to_string(states) + "/" + std::to_string(state_violations));
@@ -6687,8 +6687,21 @@ void CheckPositionRowSamples(const JsonValue& index, const fs::path& fixtures, c
 void CheckLiveRowSamples(const JsonValue& index, const fs::path& fixtures, const std::vector<std::string>& aliases) {
     namespace text = capture_stage_text;
     const auto& section = index.object.at("liveRows").object;
+    // The row of the Live View that runs with one body of the registered two (#460). The kind and the four sentences of that state are
+    // pinned here as the document states them; the sentences are the Agent's, and the row is looked at below with the reader's own types.
+    constexpr std::string_view kCameraMissingKind = "cameraMissing";
+    constexpr std::string_view kCameraMissingText =
+        "登録した 2 台のうち 1 台が見つからなかったので、見つかったカメラだけでライブを映しています。2 台で撮る時は、もう 1 台をつないでから、"
+        "ライブを止めて、もう一度始めてください";
+    constexpr std::string_view kOneBodyJoinedText = "カメラが 1 台だけなので、つないだ映像は作れません。カメラごとの表示で確かめてください";
+    constexpr std::string_view kAbsentBodyText = "このカメラは、ライブを始めた時に見つかりませんでした";
+    constexpr std::string_view kTwoBodiesOnlyText = "カメラが 1 台だけなので押せません。1 台で撮る時は、カメラごとの表示のボタンを使ってください";
     const std::vector<std::string_view> kinds{
-        text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind, text::kLiveStoppedRowKind};
+        text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind, text::kLiveStoppedRowKind, kCameraMissingKind};
+    // The Agent's constants are the document's words: a change of one of them is a change of the lines above.
+    Check(text::kCameraMissingRowKind == kCameraMissingKind && text::kCameraMissingRowText == kCameraMissingText &&
+            text::kOneCameraCompositeStatusText == kOneBodyJoinedText && text::kCameraNotFoundText == kAbsentBodyText &&
+            text::kOneCameraPressReasonText == kTwoBodiesOnlyText, "the sentences of the Live View with one body are the ones of capture_stage_text");
     Check(std::ranges::equal(Strings(section.at("rowKinds")), kinds), "liveRows index row kinds");
     const auto& limits = section.at("limits").object;
     Check(limits.at("maxRows").string == std::to_string(kWpdAgentV3MaxRows) && limits.at("maxTextBytes").string == std::to_string(kWpdAgentMaxTextBytes),
@@ -6822,14 +6835,69 @@ void CheckLiveRowSamples(const JsonValue& index, const fs::path& fixtures, const
                 Check(live_cameras(*state) == 0 && start_allowed(*state), id, "no camera is live and StartLive can be pressed");
                 Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
                         count_of(rows, text::kDrawingSwapRowKind) == 0, id, "the result is shown, so capture.rows has no row of the live view");
+            } else if (row_kind == kCameraMissingKind) {
+                // The Live View runs with one body of the registered two (#460): the body that was not found when it started is stopped in
+                // the state, with no frame and no failure text, and everything that only two bodies can do says why with a sentence that
+                // names no camera. The counts of the cameras, the presses and the codes are the fixed ones.
+                Check(state->capture.status == WpdAgentV3CaptureStatus::None && !state->capture.result, id, "no capture runs or is shown");
+                Check(state->cameras.size() == 2U && live_cameras(*state) == 1, id, "one of the two cameras is live");
+                const auto absent = std::ranges::find_if(state->cameras, [](const auto& camera) { return camera.state != WpdAgentCameraState::Live; });
+                Check(absent != state->cameras.end() && absent->state == WpdAgentCameraState::Stopped && absent->frame_count == 0U &&
+                        !absent->frame_age_ms.has_value() && absent->failure_text.empty(), id,
+                    "the body that was not found is stopped with no frame and no failure text");
+                if (absent != state->cameras.end()) {
+                    const auto absent_index = static_cast<std::size_t>(absent - state->cameras.begin());
+                    const auto present_index = 1U - absent_index;
+                    Check(count_of(rows, kCameraMissingKind) == 1 && rows.size() == 1U && rows.front().text == kCameraMissingText, id,
+                        "capture.rows is the one cameraMissing row, with the sentence of the document");
+                    Check(IsWpdAgentV3DisplayText(rows.front().text), id, "the cameraMissing sentence is a displayed sentence of the pipe");
+                    Check(count_of(rows, text::kLiveStartingRowKind) == 0 && count_of(rows, text::kLiveIdleRowKind) == 0 &&
+                            count_of(rows, text::kDrawingSwapRowKind) == 0, id, "the sample has no other row of the live view");
+
+                    // The presses: the Live View runs, so StopLive is allowed and StartLive is not; the four that need both bodies are
+                    // refused with the one sentence for two bodies only; the three focus presses are the present body's.
+                    const auto press_of = [&](Press press) -> const WpdAgentV3PressStatus& { return state->presses[static_cast<std::size_t>(press)]; };
+                    Check(press_of(Press::StopLive).allowed && !press_of(Press::StartLive).allowed, id, "StopLive is allowed and StartLive is not");
+                    for (const auto press : {Press::StepPosition, Press::CapturePair, Press::ReturnToAutomatic, Press::AutoAdjust}) {
+                        Check(!press_of(press).allowed && press_of(press).reason == kTwoBodiesOnlyText, id,
+                            "a press that needs both bodies is refused with the sentence for two bodies only");
+                    }
+                    Check(!state->capture.allowed.allowed && state->capture.allowed.code == Code::CompositeNotReady &&
+                            state->capture.allowed.reason == kTwoBodiesOnlyText, id,
+                        "capture.allowed is the CapturePair row, with the code compositeNotReady");
+                    for (const auto press : {Press::AutoFocus, Press::FocusNear, Press::FocusFar}) {
+                        Check(press_of(press).allowed, id, "the focus presses are allowed for the body that is live");
+                    }
+                    const auto& present_focus = state->focus[present_index];
+                    const auto& absent_focus = state->focus[absent_index];
+                    Check(present_focus.auto_focus.allowed && present_focus.focus_near.allowed && present_focus.focus_far.allowed, id,
+                        "the focus row of the live body is allowed");
+                    Check(!absent_focus.auto_focus.allowed && !absent_focus.focus_near.allowed && !absent_focus.focus_far.allowed &&
+                            absent_focus.auto_focus.reason == kAbsentBodyText && absent_focus.focus_near.reason == kAbsentBodyText &&
+                            absent_focus.focus_far.reason == kAbsentBodyText && absent_focus.status == WpdAgentV3FocusStatus::Idle &&
+                            absent_focus.text.empty(), id, "the focus row of the body that was not found says so in all three presses");
+                    Check(state->level[absent_index].text == kAbsentBodyText && state->level[present_index].text != kAbsentBodyText, id,
+                        "the level line of the body that was not found says so, and the other one does not");
+
+                    // No joined picture is made: the composite is unavailable, with the unconfirmed row and one status row.
+                    const auto& composite = state->composite;
+                    Check(composite.status == WpdAgentV2CompositeStatus::Unavailable && composite.frame_number == 0U && composite.rows.size() == 2U &&
+                            composite.rows[0].kind == "unconfirmed" && composite.rows[1].kind == "status" &&
+                            composite.rows[1].text == kOneBodyJoinedText, id,
+                        "the composite is unavailable with the status row that says no joined picture is made");
+                    for (const auto sentence : {kCameraMissingText, kOneBodyJoinedText, kAbsentBodyText, kTwoBodiesOnlyText}) {
+                        Check(sentence.size() <= kWpdAgentMaxTextBytes && IsWpdAgentV3DisplayText(std::string(sentence)), id,
+                            "each sentence of the state is a displayed sentence of the pipe and names no camera");
+                    }
+                }
             } else {
-                Check(false, id, "the row kind of a liveRows sample is one of liveStarting, drawingSwap and liveStopped");
+                Check(false, id, "the row kind of a liveRows sample is one of liveStarting, drawingSwap, liveStopped and cameraMissing");
             }
         } catch (const std::exception& error) {
             Check(false, id, error.what());
         }
     }
-    Check(states == 3U && sampled == std::set<std::string>{"drawingSwap", "liveStarting", "liveStopped"}, "liveRows sample counts",
+    Check(states == 5U && sampled == std::set<std::string>{"cameraMissing", "drawingSwap", "liveStarting", "liveStopped"}, "liveRows sample counts",
         std::to_string(states) + " states of " + std::to_string(sampled.size()) + " row kinds");
 }
 

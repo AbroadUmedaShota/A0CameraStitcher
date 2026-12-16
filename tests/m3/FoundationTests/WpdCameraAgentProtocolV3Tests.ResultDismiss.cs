@@ -282,7 +282,7 @@ static partial class WpdCameraAgentProtocolV3Tests
     {
         using var document = JsonDocument.Parse(Read("index.json"));
         var section = document.RootElement.GetProperty("liveRows");
-        Check.SequenceEqual(new[] { "liveStarting", "liveIdle", "drawingSwap", "liveStopped" },
+        Check.SequenceEqual(new[] { "liveStarting", "liveIdle", "drawingSwap", "liveStopped", "cameraMissing" },
             section.GetProperty("rowKinds").EnumerateArray().Select(item => item.GetString()!));
         Check.Equal(WpdCameraAgentProtocolV3.MaximumTextBytes, section.GetProperty("limits").GetProperty("maxTextBytes").GetInt32());
 
@@ -323,6 +323,14 @@ static partial class WpdCameraAgentProtocolV3Tests
                     Check.False(state.Capture.Result.Rows.Any(row => row.Kind == "liveHeld"), $"{id}: liveStopped and liveHeld do not stand together.");
                     Check.False(state.Capture.Rows.Any(row => row.Kind == kind), $"{id}: liveStopped is not a row of capture.rows.");
                     break;
+                case "cameraMissing":
+                    // The Live View runs with one body of the two (#460): the row is the only capture row, and no capture is shown.
+                    Check.Equal(WpdV3CaptureStatus.None, state.Capture.Status);
+                    Check.True(state.Capture.Result is null, $"{id}: no result is shown.");
+                    Check.Equal(1, state.Capture.Rows.Count);
+                    Check.Equal(kind, state.Capture.Rows[0].Kind);
+                    Check.Equal(1, state.Cameras.Count(camera => camera.State == WpdCameraState.Live));
+                    break;
                 default:
                     throw new InvalidOperationException($"{id}: no sample of the row kind {kind} is expected in the section.");
             }
@@ -330,7 +338,7 @@ static partial class WpdCameraAgentProtocolV3Tests
             seen.Add(kind);
         }
 
-        Check.SequenceEqual(new[] { "liveStarting", "drawingSwap", "liveStopped" }, seen);
+        Check.SequenceEqual(new[] { "liveStarting", "drawingSwap", "liveStopped", "cameraMissing", "cameraMissing" }, seen);
         return Task.CompletedTask;
     }
 }
