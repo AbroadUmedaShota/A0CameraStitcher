@@ -19,6 +19,7 @@ internal static partial class WpdCaptureStageContracts
         public required DirectoryInfo Root { get; init; }
         public required DirectoryInfo Folder { get; init; }
         public required WpdV3CaptureResult Result { get; init; }
+        public WpdV3StateResult? Ended { get; init; }
         public List<string> Saved { get; } = [];
         public int WindowChoices { get; set; }
         public WpdExportNamingViewModel Naming => Stage.ExportNaming;
@@ -58,7 +59,7 @@ internal static partial class WpdCaptureStageContracts
         stage.SetScreenAllowsActions(true);
         stage.ExportNaming.Clock = () => OutputClock;
         var ended = EndedWithRun(root.FullName, runId, out var result);
-        var rig = new OneStepRig { Stage = stage, Root = root, Folder = folder, Result = result };
+        var rig = new OneStepRig { Stage = stage, Root = root, Folder = folder, Result = result, Ended = ended };
         stage.ChooseExportFile = () =>
         {
             rig.WindowChoices++;
@@ -382,10 +383,13 @@ internal static partial class WpdCaptureStageContracts
         naming.ChangeFolderCommand.Execute(null);
         Check.True(naming.Folder is null && !naming.HasFolderMessage && naming.FolderText == "保存先を選んでください", "A cancelled choice changes nothing.");
 
-        // A folder on a share, and one that is not there: refused with a sentence, and the folder stays.
-        answer = @"\\server\share\out";
+        // A folder of a form that is not taken (a device path; a share is taken since #458), and one that is not there: refused with a
+        // sentence, and the folder stays.
+        answer = @"\\?\" + rig.Folder.FullName;
         naming.ChangeFolderCommand.Execute(null);
-        Check.True(naming.Folder is null && naming.FolderMessage == "この PC の内蔵ドライブのフォルダだけ選べます", "A folder on a share is not taken.");
+        Check.True(naming.Folder is null && naming.FolderMessage ==
+                "この形の保存先は使えません。ドライブ（C:\\ など）のフォルダか、ネットワークの共有（\\\\コンピューター名\\共有名）のフォルダを選んでください",
+            "A folder of a form that is not taken is not taken.");
         answer = Path.Combine(rig.Folder.FullName, "not-there");
         naming.ChangeFolderCommand.Execute(null);
         Check.True(naming.Folder is null && naming.FolderMessage == "保存先のフォルダが見つかりません。［変更］で選び直してください",
@@ -395,7 +399,7 @@ internal static partial class WpdCaptureStageContracts
         answer = rig.Folder.FullName;
         naming.ChangeFolderCommand.Execute(null);
         Check.True(naming.Folder == rig.Folder.FullName && !naming.HasFolderMessage && naming.HasFolder, "A usable folder is taken.");
-        answer = @"\\server\share\out";
+        answer = @"\\?\" + rig.Folder.FullName;
         naming.ChangeFolderCommand.Execute(null);
         Check.Equal(rig.Folder.FullName, naming.Folder ?? string.Empty);
         Check.True(naming.HasFolderMessage, "A refused choice after a good one keeps the good one and says why.");
