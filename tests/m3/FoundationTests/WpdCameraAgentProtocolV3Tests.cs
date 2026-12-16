@@ -1920,7 +1920,7 @@ static partial class WpdCameraAgentProtocolV3Tests
             rows.Insert(2, new JsonObject
             {
                 ["kind"] = "settingsUnapproved",
-                ["text"] = "警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください",
+                ["text"] = "警告　承認していない撮影の設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください",
             });
         });
         var warned = ReadState(shotWithoutApproval);

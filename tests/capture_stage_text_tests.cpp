@@ -879,7 +879,7 @@ void CheckSettingsApprovalText() {
     Require(text::kSettingsUnapprovedRowKind == "settingsUnapproved", "the kind of the row of unapproved settings changed");
     const auto unapproved = text::DescribeSettingsUnapproved();
     CheckDisplayRow(unapproved, "settingsUnapproved",
-        "警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください");
+        "警告　承認していない撮影の設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください");
     plain_display(unapproved.text);
     for (const auto kind : {text::kNoCompositeRowKind, text::kLiveHeldRowKind, text::kLiveStoppedRowKind}) {
         Require(text::kSettingsUnapprovedRowKind != kind, "the row of unapproved settings has the kind of another row");

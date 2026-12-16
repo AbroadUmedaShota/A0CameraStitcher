@@ -387,7 +387,7 @@ enum class ResultReason {
 // that it read. It is a warning only; the capture, the composite and its output go on as for an approved capture.
 inline constexpr std::string_view kSettingsUnapprovedRowKind = "settingsUnapproved";
 inline constexpr std::string_view kSettingsUnapprovedRowText =
-    "警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください";
+    "警告　承認していない撮影の設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください";
 [[nodiscard]] inline Row DescribeSettingsUnapproved() {
     return {kSettingsUnapprovedRowKind, std::string(kSettingsUnapprovedRowText)};
 }
