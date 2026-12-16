@@ -106,6 +106,14 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export to a folder refuses the app's own records and settings folders (#456)", WpdExportNamingTests.ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync),
     ("WPD export to a folder refuses names that are not plain names (#443)", WpdExportNamingTests.ExportToFolderRefusesNamesThatAreNotPlainNamesAsync),
     ("WPD export to a folder keeps the earlier rules for pending records and cancellation (#443)", WpdExportNamingTests.ExportToFolderKeepsTheEarlierRulesForRecordsAndCancellationAsync),
+    ("WPD originals are output byte for byte, each under its own name (#458)", WpdOriginalsExportTests.BothOriginalsAreCopiedByteForByteAsync),
+    ("WPD originals output never replaces a file, and one taken name stops the whole output (#458)", WpdOriginalsExportTests.ATakenNameStopsTheWholeOutputAndReplacesNothingAsync),
+    ("WPD originals that do not check out are not output and a .partial is no source (#458)", WpdOriginalsExportTests.AnOriginalThatDoesNotCheckOutIsNotOutputAsync),
+    ("WPD originals output keeps the first file when the second fails (#458)", WpdOriginalsExportTests.AFailureAfterTheFirstFileKeepsTheFirstFileAsync),
+    ("WPD originals output refuses the app's own folders (#458)", WpdOriginalsExportTests.TheAppsOwnFoldersAreRefusedAsync),
+    ("WPD originals output does not follow a linked camera folder (#458)", WpdOriginalsExportTests.ALinkedCameraFolderIsNotASourceAsync),
+    ("WPD originals output refuses outputs that are not valid before anything is read (#458)", WpdOriginalsExportTests.OutputsThatAreNotValidAreRefusedBeforeAnythingIsReadAsync),
+    ("WPD originals output failures name no path, run or digest (#458)", WpdOriginalsExportTests.NoFailureNamesAPathARunOrADigestAsync),
     ("WPD export preferences round trip and are replaced in one step (#443)", WpdExportNamingTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
     ("WPD export preferences that are not exactly right read as the default (#443)", WpdExportNamingTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
     ("WPD export preferences that cannot be written leave the old file (#443)", WpdExportNamingTests.PreferencesThatCannotBeWrittenLeaveTheOldFileAsync),
@@ -290,6 +298,11 @@ if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 if (args.SequenceEqual(new[] { "--wpd-export-naming" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests)).ToArray();
+}
+// The output of the saved originals of a result without a composite (#458): only the tests of WpdOriginalsExportTests.
+if (args.SequenceEqual(new[] { "--wpd-originals-export" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdOriginalsExportTests)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

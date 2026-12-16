@@ -4,7 +4,7 @@ using A0CameraStitcher.M3.Foundation.Storage;
 namespace A0CameraStitcher.M3.Foundation;
 
 // WPD pair confirmation metadata lives beside, and separately from, Agent evidence.
-internal sealed class WpdPairReviewService
+internal sealed partial class WpdPairReviewService
 {
     private readonly FileOperatorReviewStore _store;
     private readonly WpdPairReviewFiles _files;
