@@ -706,13 +706,16 @@ internal static partial class WpdCaptureStageContracts
         Check.True(!band!.IsHitTestVisible && edges.All(edge => !edge.IsHitTestVisible), "The band and its edges take no click.");
         Check.True(band.Visibility == Visibility.Collapsed && edges.All(edge => edge.Visibility == Visibility.Collapsed), "Nothing is drawn while it is off.");
 
-        // The order of the layers: the picture, the band, its edges, the seam line, the frames.
+        // The order of the layers: the picture, the band, its edges, the live grid (#459), the seam line, the frames.
         var order = picture.Children.Cast<UIElement>().ToList();
         var canvas = picture.Children.OfType<Canvas>().Single();
+        var liveGrid = (GridLinesOverlay)window.FindName("WpdCaptureStage_LiveGrid");
+        Check.True(liveGrid is not null, "The live grid is in the window.");
+        Check.Equal(7, order.Count);
         Check.True(order.IndexOf(image!) < order.IndexOf(band) && order.IndexOf(band!) < order.IndexOf(edges[0]) &&
-                   order.IndexOf(edges[0]) < order.IndexOf(edges[1]) && order.IndexOf(edges[1]) < order.IndexOf(seamLine!) &&
-                   order.IndexOf(seamLine!) < order.IndexOf(canvas),
-            "The layers are the picture, the band, its edges, the seam line and the AF frames, in that order.");
+                   order.IndexOf(edges[0]) < order.IndexOf(edges[1]) && order.IndexOf(edges[1]) < order.IndexOf(liveGrid!) &&
+                   order.IndexOf(liveGrid!) < order.IndexOf(seamLine!) && order.IndexOf(seamLine!) < order.IndexOf(canvas),
+            "The layers are the picture, the band, its edges, the live grid, the seam line and the AF frames, in that order.");
 
         // Choosing the item paints the band at the next read, and changes nothing of the picture's size, place or transform.
         var imageSize = image!.RenderSize;

@@ -83,6 +83,7 @@ internal static partial class WpdCaptureStageContracts
         await RunCloseWhenSendsEndedAsync();
         await MagnifierAllAsync();
         await OverlapBandWindowAsync();
+        await LiveGridWindowAsync();
         await ReadGuardAllAsync();
         await ResultVerifyAllAsync();
         await ReviewWindowAllAsync();

@@ -126,6 +126,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export destination failures name no path (#458)", WpdExportNamingTests.DestinationFailuresNameNoPathAsync),
     ("WPD export destination warns about removable and network folders and still writes (#458)", WpdExportNamingTests.DestinationWarnsAboutRemovableAndNetworkFoldersAndStillWritesAsync),
     ("WPD export destination shared entry checks its arguments (#458)", WpdExportNamingTests.DestinationSharedEntryChecksItsArgumentsAsync),
+    ("WPD display preferences have the fixed defaults and bring every number into range (#459)", WpdDisplayPreferencesStoreTests.DefaultsAndClampingAreFixedAsync),
+    ("WPD display preferences round trip and are replaced in one step (#459)", WpdDisplayPreferencesStoreTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
+    ("WPD display preferences that are not exactly right read as the default (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
+    ("WPD display preferences that cannot be written are reported and nothing throws (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatCannotBeWrittenAreReportedAndNothingThrowsAsync),
+    ("WPD display preferences live in the settings folder of the export preferences (#459)", WpdDisplayPreferencesStoreTests.PreferencesKnownFolderIsTheSettingsFolderOfTheExportPreferencesAsync),
     ("WPD dual v3 codec reads and writes every accepted sample and the client writes the requests byte for byte (#351)", WpdCameraAgentProtocolV3Tests.AcceptedSamplesAsync),
     ("WPD dual v3 codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolV3Tests.RefusalSamplesAsync),
     ("WPD dual v3 codec reads an envelope of another version and a hello of another stage as a version mismatch (#351)", WpdCameraAgentProtocolV3Tests.AVersionThatDoesNotMatchIsReadAsOneAsync),
@@ -326,6 +331,11 @@ if (args.SequenceEqual(new[] { "--wpd-export-destination" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests) &&
         test.Run.Method.Name.StartsWith("Destination", StringComparison.Ordinal)).ToArray();
+}
+// The remembered display preferences of the live grid (#459): only the tests of WpdDisplayPreferencesStoreTests.
+if (args.SequenceEqual(new[] { "--wpd-display-preferences" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdDisplayPreferencesStoreTests)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

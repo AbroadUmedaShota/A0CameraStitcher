@@ -310,7 +310,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
         : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
             : throw new ArgumentException("The product capture stage requires the real Agent lifecycle.", nameof(host)),
-            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder(), WpdExportPreferencesStore.ForKnownFolder())
+            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder(), WpdExportPreferencesStore.ForKnownFolder(),
+            WpdDisplayPreferencesStore.ForKnownFolder())
     {
     }
 
@@ -319,13 +320,15 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         Func<byte[], ImageSource?>? decoder = null, WpdLiveStageOptions? options = null)
         : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
             (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder },
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData),
+            SyntheticDisplayPreferences(syntheticLocalApplicationData))
     {
     }
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host, string syntheticLocalApplicationData, WpdLiveStageOptions options)
         : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options,
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData),
+            SyntheticDisplayPreferences(syntheticLocalApplicationData))
     {
     }
 
@@ -333,15 +336,21 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private static WpdExportPreferencesStore SyntheticPreferences(string syntheticLocalApplicationData) =>
         new(Path.Combine(syntheticLocalApplicationData, "A0CameraStitcher", "operator-wpd-preferences", "export-preferences.json"));
 
+    // The same for the live grid's settings (#459): beside the export preferences, under the synthetic folder.
+    internal static WpdDisplayPreferencesStore SyntheticDisplayPreferences(string syntheticLocalApplicationData) =>
+        new(Path.Combine(syntheticLocalApplicationData, "A0CameraStitcher", WpdExportPreferencesStore.FolderName,
+            WpdDisplayPreferencesStore.FileName));
+
     private WpdCaptureStageViewModel(IWpdCameraAgentClientV3? client, WpdCameraAgentLifecycleV3? host,
         WpdPairReviewService reviews, WpdLiveStageOptions options, WpdCalibrationImageFiles calibrationImages,
-        WpdExportPreferencesStore preferences)
+        WpdExportPreferencesStore preferences, WpdDisplayPreferencesStore displayPreferences)
     {
         _client = client;
         _host = host;
         _reviews = reviews;
         ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder),
             folderCheck: reviews.CheckFolder, formProblem: reviews.FormProblem);
+        LiveGrid = new LiveGridViewModel(displayPreferences);
         _options = options;
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
@@ -402,6 +411,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     /// <summary>The naming rule card: the name and the folder the output button writes to.</summary>
     public WpdExportNamingViewModel ExportNaming { get; }
+
+    /// <summary>
+    /// The grid over the live pictures (#459): whether it is shown, its lines, thickness, diagonals and colour. A display aid kept apart
+    /// from the Agent: it sends nothing, and no capture, output or judgement reads it. The joined picture and each camera's own picture
+    /// use this one setting.
+    /// </summary>
+    public LiveGridViewModel LiveGrid { get; }
 
     /// <summary>Told the full path of a file the output button wrote. Set by the shell, which keeps the list of saved files.</summary>
     internal Action<string>? FileSaved { get; set; }

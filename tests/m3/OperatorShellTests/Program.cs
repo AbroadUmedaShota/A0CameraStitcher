@@ -332,6 +332,20 @@ if (args is ["--wpd-overlap-band"])
         return 1;
     }
 }
+if (args is ["--wpd-live-grid"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunLiveGridAsync);
+        Console.WriteLine("PASS the grid over the live pictures puts N lines in N + 1 equal parts, draws a line exactly as thick on the screen as it was asked to be, is off at first, is kept in the preferences file and read back, is never read by a capture, an output or a judgement, and sends nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the grid over the live pictures: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-af-buttons"])
 {
     try

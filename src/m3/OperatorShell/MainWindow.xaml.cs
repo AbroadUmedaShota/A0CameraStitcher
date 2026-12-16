@@ -934,6 +934,20 @@ public partial class MainWindow : Window
                 }
 
                 break;
+            case Key.G:
+                // The live grid of the two-camera capture screen (#459): the same switch as the button and the menu item. It is taken only
+                // while that screen is shown, and a held key switches it once.
+                if (_viewModel is { IsWpdCaptureStageVisible: true, WpdCaptureStage: { } gridStage })
+                {
+                    if (!eventArgs.IsRepeat)
+                    {
+                        gridStage.LiveGrid.IsShown = !gridStage.LiveGrid.IsShown;
+                    }
+
+                    break;
+                }
+
+                return;
             default:
                 return;
         }
@@ -946,6 +960,18 @@ public partial class MainWindow : Window
         var showing = TechnicalDetailRow.Visibility != Visibility.Visible;
         TechnicalDetailRow.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
         TechnicalDetailToggle.Content = showing ? "▾ 詳細情報" : "▸ 詳細情報";
+    }
+
+    // The menu item that opens the settings window of the live grid (#459). A window that stays open only while it has the focus is closed
+    // again at once when it is opened while the menu is still closing, so it is opened after the menu has closed.
+    private void LiveGridSettingsMenu_Click(object sender, RoutedEventArgs eventArgs)
+    {
+        if (_viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => stage.LiveGrid.OpenSettingsCommand.Execute(null)));
     }
 
     private void StageDragHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs) =>
