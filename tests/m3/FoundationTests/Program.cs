@@ -340,6 +340,11 @@ if (args.SequenceEqual(new[] { "--wpd-display-preferences" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdDisplayPreferencesStoreTests)).ToArray();
 }
+// The reader of the WPD dual v3 answers (#460 added the samples of one body of the two): only the tests of WpdCameraAgentProtocolV3Tests.
+if (args.SequenceEqual(new[] { "--wpd-protocol-v3" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests)).ToArray();
+}
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {
     tests = tests.Where(test => test.Run == StitchSeamNavigationManifestReaderAsync).ToArray();
