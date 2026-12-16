@@ -2783,8 +2783,13 @@ void OneCameraWithAnAbsentBodyStillStopsWhereItStops() {
                 EntryCount(rig.root.Path() / "holds" / "cleared") == 1 &&
                 !fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")),
                 "a settings write hold sends nothing, and the absent body is not marked");
-            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::RegistrationOrWriteHold)),
-                "the rows say the registration or the settings write stopped it");
+            // The rows are the ones of the same stop with both bodies present (the hold is read before any body is opened).
+            OneCameraRig both;
+            both.Approve(defaults);
+            both.settings_hold = true;
+            const auto with_both = both.RunOne(target);
+            Check(!done.result.rows.empty() && RowsOfResult(done.result) == RowsOfResult(with_both.result),
+                "the rows of a settings write hold are those of the same stop with both bodies present");
         }
     }
 }

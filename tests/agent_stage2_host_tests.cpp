@@ -1511,8 +1511,9 @@ void OneCameraSessionKeepsThePosition(const fs::path& live_folder) {
     std::string code;
     CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
     CHECK(Step(agent, WpdAgentV2Direction::Right, 0) != "PressAccepted");
-    // No estimate: not asked for by the button, not run by the lane, and the position is not the estimate's.
-    CHECK(!agent.session.EstimateAvailable() && !agent.session.AskEstimate(0));
+    // No estimate: not asked for by the button, not run by the lane, and the position is not the estimate's. The entrance itself is the
+    // one of this Agent and of the condition, as in a session of two (the row of the button says why it cannot be pressed).
+    CHECK(agent.session.EstimateAvailable() && !agent.session.AskEstimate(0));
     CHECK(StaysAt(agent, *script, 0));
     {
         const auto view = agent.session.PlacementView();
