@@ -84,6 +84,10 @@ struct World {
     std::atomic<Mode> mode{Mode::Live};
     std::atomic<bool> release_stall{false};
     std::atomic<bool> discover_throws{false};
+    // A plain exception whose text looks like an identity, a path and a system code: none of it may reach the log (#462).
+    std::atomic<bool> discover_throws_text{false};
+    // A look refused with the fixed word of this cause (a LiveLookRefusal), or -1 for none.
+    std::atomic<int> discover_refusal{-1};
     std::atomic<bool> hold_discover{false};
     std::atomic<int> discover_entered{0}, discover_returned{0};
     std::atomic<bool> hold_cancel{false}, cancel_entered{false}, cancel_returned{false};
@@ -111,6 +115,8 @@ void ResetWorld() {
     world.mode = Mode::Live;
     world.release_stall = false;
     world.discover_throws = false;
+    world.discover_throws_text = false;
+    world.discover_refusal = -1;
     world.hold_discover = false;
     world.discover_entered = 0;
     world.discover_returned = 0;
@@ -151,6 +157,8 @@ struct FakeBackend {
         ++world.discover_entered;
         while (world.hold_discover) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (world.discover_throws) throw std::runtime_error("no bodies");
+        if (world.discover_throws_text) throw std::runtime_error("serial 0123456789 C:\\Users\\someone\\map.json hr=0x80070005");
+        if (world.discover_refusal >= 0) throw LiveLookRefused(static_cast<LiveLookRefusal>(world.discover_refusal.load()));
         std::vector<RegisteredCamera> result;
         {
             std::lock_guard lock(world.mutex);
@@ -453,10 +461,20 @@ void FailureStaysUntilAcknowledged() {
 
 // The bodies cannot be found: the press is accepted, nothing runs, the failure shows, and nothing is tried again by itself. What was found
 // must be a part of the registered aliases in their order, with an id each, and at least one body; one body alone is no failure (see
-// OneBodyFound).
+// OneBodyFound). The screen's sentence is the same for every cause; the log line carries the cause as one fixed word and no text of an
+// exception (#462).
 void DiscoverFailures() {
-    for (int variant = 0; variant < 7; ++variant) {
+    // The cause that the log line says, per variant (#462): the look's own fixed word when it refused with one, "placement" when what it
+    // found does not fit the aliases, and "other" for any other exception, whatever its text.
+    const char* const words[] = {"other", "placement", "placement", "placement", "placement", "placement", "placement",
+                                 "none-found", "duplicate", "registration", "bus", "other"};
+    for (int variant = 0; variant < 12; ++variant) {
         ResetWorld();
+        if (variant == 7) world.discover_refusal = static_cast<int>(LiveLookRefusal::NoneFound);
+        if (variant == 8) world.discover_refusal = static_cast<int>(LiveLookRefusal::Duplicate);
+        if (variant == 9) world.discover_refusal = static_cast<int>(LiveLookRefusal::Registration);
+        if (variant == 10) world.discover_refusal = static_cast<int>(LiveLookRefusal::Bus);
+        if (variant == 11) world.discover_throws_text = true;
         if (variant == 0) world.discover_throws = true;
         if (variant == 1) world.found = {};
         if (variant == 2) world.found = {{"CAM-B", L"body-b"}, {"CAM-A", L"body-a"}};
@@ -470,6 +488,9 @@ void DiscoverFailures() {
             "both cameras show the failure");
         check(world.discover_calls == 1 && world.cameras_made == 0 && world.run_threads.empty(), "the bodies were looked for; nothing was made");
         check(LogCount("live_start_failed=bodies") == 1 && LogCount("live_session_started") == 0, "the failure is logged once and no session started");
+        check(LogLineCount(std::string("live_start_failed=bodies reason=") + words[variant]) == 1, "the line says the cause as one fixed word");
+        check(LogCount("0123456789") == 0 && LogCount("someone") == 0 && LogCount("map.json") == 0 && LogCount("0x8007") == 0 && LogCount("no bodies") == 0,
+            "no text of an exception, identity, path or code is in the log");
         check(session.AbsentAliases().empty(), "no session, so no absent alias is said");
         const auto state = StateOf(session);
         check(state.cameras[0].failure_text == kAgentFailureDiscover && IsValidWpdAgentText(state.cameras[0].failure_text), "with a fixed sentence");

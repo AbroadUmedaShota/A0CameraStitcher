@@ -60,6 +60,31 @@ Pixels Decode(IWICImagingFactory* factory,std::span<const unsigned char> jpeg){
 struct RegisteredCamera {std::string alias;std::wstring id;};
 // A D810 found on the bus: its WPD id and the identity read from the opened body.
 struct FoundCamera {std::wstring id;std::string identity;};
+// Why the look for the bodies of a Live ended with no body to start with. The cause is one of these fixed words and nothing else: the
+// camera agent writes the word into its log, so no text of an exception, no code of the system, no identity and no path ever reaches it.
+//   NoneFound     the bus was read and no registered body is on it
+//   Duplicate     two bodies answer under one registered identity
+//   Registration  the registered identities cannot be used: none registered, an empty one, two aliases with one identity, or the map cannot be read
+//   Bus           the list of devices of the system could not be read, or it is too long
+//   Placement     what was found does not fit the registered aliases (the session's own check, after the look)
+//   Other         anything else
+enum class LiveLookRefusal {NoneFound,Duplicate,Registration,Bus,Placement,Other};
+constexpr const char* LiveLookRefusalWord(LiveLookRefusal refusal){
+    switch(refusal){
+    case LiveLookRefusal::NoneFound:return "none-found";
+    case LiveLookRefusal::Duplicate:return "duplicate";
+    case LiveLookRefusal::Registration:return "registration";
+    case LiveLookRefusal::Bus:return "bus";
+    case LiveLookRefusal::Placement:return "placement";
+    case LiveLookRefusal::Other:return "other";
+    }
+    return "other";
+}
+// The refusal of a look for the Live. Its text is the fixed word of its cause, so even a caller that prints it prints nothing else.
+struct LiveLookRefused:std::runtime_error {
+    LiveLookRefusal reason;
+    explicit LiveLookRefused(LiveLookRefusal cause):std::runtime_error(LiveLookRefusalWord(cause)),reason(cause){}
+};
 // Pairs every registered alias (alias and identity from the map, in map order) with the one body found for it, and refuses anything else:
 // no registered alias, two aliases with one identity, an alias without a body, two bodies with one identity, or a body that no alias
 // names. Opens nothing.
@@ -114,62 +139,87 @@ std::vector<RegisteredCamera> DiscoverRegistered(const std::filesystem::path& ma
     Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0");
     return result;
 }
-// The same pairing for a Live in which a registered body that is not on the bus is left out: every body that is found is paired with its
-// alias, and the registered aliases that have no body are not an error. The result holds the aliases that have a body, in map order (a
-// part of the registered aliases, in their order), and at least one. Every other refusal is the one of MatchRegisteredCameras: no
-// registered alias, an empty identity, two aliases with one identity, two bodies with one identity, a body that no alias names, and,
-// here, no body at all. Opens nothing.
+// The same pairing for a Live in which a registered body that is not on the bus is left out, and so is a D810 that no registered alias
+// names (one that another program uses, for instance): only a body whose identity is a registered one is paired, and a body with any other
+// identity, an empty one included, is not in the result and is never opened, sent to or named again. The result holds the aliases that
+// have a body, in map order (a part of the registered aliases, in their order), and at least one. These stay refusals, each with its
+// fixed word (LiveLookRefused): no registered alias, an empty registered identity, two aliases with one identity (Registration), two
+// bodies with one registered identity (Duplicate) and no registered body at all (NoneFound). Opens nothing. MatchRegisteredCameras is
+// not changed: it still refuses a body that no alias names.
 std::vector<RegisteredCamera> MatchRegisteredCamerasPresent(const std::vector<std::pair<std::string,std::string>>& registered,const std::vector<FoundCamera>& found){
-    if(registered.empty())throw std::runtime_error("no registered camera");
+    if(registered.empty())throw LiveLookRefused(LiveLookRefusal::Registration);
     for(size_t i=0;i<registered.size();++i){
-        if(registered[i].second.empty())throw std::runtime_error("registered identity is empty");
-        for(size_t j=i+1;j<registered.size();++j)if(registered[i].second==registered[j].second)throw std::runtime_error("registered identities are not distinct");
+        if(registered[i].second.empty())throw LiveLookRefused(LiveLookRefusal::Registration);
+        for(size_t j=i+1;j<registered.size();++j)if(registered[i].second==registered[j].second)throw LiveLookRefused(LiveLookRefusal::Registration);
     }
     std::vector<RegisteredCamera> result;
     for(const auto& [alias,identity]:registered){
         const FoundCamera* match=nullptr;
         for(const auto& body:found)if(body.identity==identity){
-            if(match)throw std::runtime_error("duplicate binding");
+            if(match)throw LiveLookRefused(LiveLookRefusal::Duplicate);
             match=&body;
         }
         if(match)result.push_back({alias,match->id});
     }
-    for(const auto& body:found){
-        bool named=false;
-        for(const auto& entry:registered)if(entry.second==body.identity)named=true;
-        if(!named)throw std::runtime_error("unbound D810");
-    }
-    if(result.empty())throw std::runtime_error("no registered camera found");
+    if(result.empty())throw LiveLookRefused(LiveLookRefusal::NoneFound);
     return result;
+}
+// The identity of one D810 for the look of a Live, or nothing when this body cannot be read. A body that cannot be opened, whose identity
+// cannot be read or comes back empty, or whose handle does not close cleanly is left out of the look (it is "not found") and does not stop
+// the look for the others, for instance because another program holds it. The handle that was opened is closed on every path, the one of a
+// failed read included. `open` returns the handle, `identity_of` the identity read from it, `close` closes it; each may throw.
+template<class Device,class OpenFn,class IdentityFn,class CloseFn>
+std::optional<std::string> ReadLiveBodyIdentity(OpenFn&& open,IdentityFn&& identity_of,CloseFn&& close){
+    Device device{};
+    try{device=open();}catch(...){return std::nullopt;}
+    std::optional<std::string> identity;
+    try{auto value=identity_of(device);if(!value.empty())identity=std::move(value);}catch(...){}
+    try{close(device);}catch(...){return std::nullopt;}
+    return identity;
 }
 // The registered bodies on the bus, for a Live that goes on with the bodies that are found (MatchRegisteredCamerasPresent). It reads the
 // bus the way DiscoverRegistered does, and the same rules hold for when it may run: it opens every D810 once, for reading, so the caller
-// runs it only inside the press that starts the Live View. The strict DiscoverRegistered stays for the callers that need every
+// runs it only inside the press that starts the Live View. A D810 that cannot be read is left out and counted (unreadable); one that no
+// alias names is left out of the result and counted (ignored). The list of devices of the system failing is still a failure of the whole
+// look. Every refusal is a LiveLookRefused with its fixed word. The strict DiscoverRegistered stays for the callers that need every
 // registered body.
 std::vector<RegisteredCamera> DiscoverRegisteredPresent(const std::filesystem::path& map_path){
-    IdentityMap map(map_path);
     std::vector<std::pair<std::string,std::string>> registered;
-    for(const char* alias:{"CAM-A","CAM-B"})if(const auto identity=map.FindIdentity(alias))registered.emplace_back(alias,*identity);
-    if(registered.empty())throw std::runtime_error("no registered camera");
-    ComPtr<IPortableDeviceManager> manager;Check(CoCreateInstance(CLSID_PortableDeviceManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"manager");
-    Check(manager->RefreshDeviceList(),"refresh");DWORD count{};Check(manager->GetDevices(nullptr,&count),"device count");
-    if(count>32)throw std::runtime_error("device count limit");
-    std::vector<PWSTR> ids(count,nullptr);
-    struct Free {std::vector<PWSTR>& ids;~Free(){for(auto id:ids)CoTaskMemFree(id);}} free{ids};
-    Check(manager->GetDevices(ids.data(),&count),"devices");
+    try{
+        IdentityMap map(map_path);
+        for(const char* alias:{"CAM-A","CAM-B"})if(const auto identity=map.FindIdentity(alias))registered.emplace_back(alias,*identity);
+    }catch(...){throw LiveLookRefused(LiveLookRefusal::Registration);}
+    if(registered.empty())throw LiveLookRefused(LiveLookRefusal::Registration);
     std::vector<FoundCamera> found;
-    for(DWORD i=0;i<count;++i){
-        DWORD n{};if(manager->GetDeviceFriendlyName(ids[i],nullptr,&n)!=S_OK || n==0 || n>4096)continue;
-        std::wstring name(n,L'\0');Check(manager->GetDeviceFriendlyName(ids[i],name.data(),&n),"friendly name");
-        if(name.find(L"D810")==std::wstring::npos)continue;
-        auto device=Open(ids[i],GENERIC_READ);std::string identity;
-        try{identity=Identity(device.Get());}catch(...){device->Close();throw;}
-        Check(device->Close(),"discovery close");
-        found.push_back({ids[i],std::move(identity)});
+    std::size_t unreadable=0;
+    try{
+        ComPtr<IPortableDeviceManager> manager;Check(CoCreateInstance(CLSID_PortableDeviceManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"manager");
+        Check(manager->RefreshDeviceList(),"refresh");DWORD count{};Check(manager->GetDevices(nullptr,&count),"device count");
+        if(count>32)throw std::runtime_error("device count limit");
+        std::vector<PWSTR> ids(count,nullptr);
+        struct Free {std::vector<PWSTR>& ids;~Free(){for(auto id:ids)CoTaskMemFree(id);}} free{ids};
+        Check(manager->GetDevices(ids.data(),&count),"devices");
+        for(DWORD i=0;i<count;++i){
+            DWORD n{};if(manager->GetDeviceFriendlyName(ids[i],nullptr,&n)!=S_OK || n==0 || n>4096)continue;
+            std::wstring name(n,L'\0');Check(manager->GetDeviceFriendlyName(ids[i],name.data(),&n),"friendly name");
+            if(name.find(L"D810")==std::wstring::npos)continue;
+            const auto identity=ReadLiveBodyIdentity<ComPtr<IPortableDevice>>(
+                [&]{return Open(ids[i],GENERIC_READ);},
+                [](ComPtr<IPortableDevice>& device){return Identity(device.Get());},
+                [](ComPtr<IPortableDevice>& device){Check(device->Close(),"discovery close");});
+            if(!identity){++unreadable;continue;}
+            found.push_back({ids[i],*identity});
+        }
+    }catch(...){throw LiveLookRefused(LiveLookRefusal::Bus);}
+    try{
+        auto result=MatchRegisteredCamerasPresent(registered,found);
+        Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0 ignored="+
+            std::to_string(found.size()-result.size())+" unreadable="+std::to_string(unreadable));
+        return result;
+    }catch(const LiveLookRefused&){
+        Log("inventory_refused registered="+std::to_string(registered.size())+" d810="+std::to_string(found.size())+" unreadable="+std::to_string(unreadable)+" SDK=0");
+        throw;
     }
-    auto result=MatchRegisteredCamerasPresent(registered,found);
-    Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0");
-    return result;
 }
 // What the bodies of one pair share. The host builds it from its own variables, so every camera of the pair reads the same stop flags.
 struct LivePairShared {

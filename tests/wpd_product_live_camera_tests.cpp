@@ -546,8 +546,9 @@ void MatchBodies() {
     check(refuses(map, {}), "no body at all");
 }
 
-// The pairing of a Live that goes on with the bodies that are found (#460): a registered body that is not on the bus is left out, and every
-// other refusal of the strict pairing stays. The strict pairing is not changed (MatchBodies above).
+// The pairing of a Live that goes on with the bodies that are found (#460, #462): a registered body that is not on the bus is left out, and
+// so is a D810 that no alias names; the other refusals of the strict pairing stay, each with its fixed word. The strict pairing is not
+// changed (MatchBodies above).
 void MatchBodiesPresent() {
     const std::vector<std::pair<std::string, std::string>> map{{"CAM-A", "id-a"}, {"CAM-B", "id-b"}};
     const auto both = MatchRegisteredCamerasPresent(map, {{L"dev-1", "id-b"}, {L"dev-2", "id-a"}});
@@ -566,21 +567,125 @@ void MatchBodiesPresent() {
         try { MatchRegisteredCamerasPresent(registered, found); } catch (const std::runtime_error&) { return true; }
         return false;
     };
-    check(refuses(map, {}), "no body at all is refused");
-    check(refuses({}, {{L"dev-2", "id-a"}}), "no registered alias is refused");
-    check(refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-c"}}), "a registered body and a D810 that no alias names is refused");
-    check(refuses(map, {{L"dev-3", "id-c"}}), "only a D810 that no alias names is refused");
-    check(refuses(map, {{L"dev-1", "id-b"}, {L"dev-2", "id-a"}, {L"dev-3", "id-c"}}), "both bodies and a third D810 is refused");
-    check(refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-a"}}), "two bodies with one identity is refused even when the other alias has none");
-    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", "id-a"}}, {{L"dev-2", "id-a"}}), "two aliases with one identity is refused");
-    check(refuses({{"CAM-A", ""}}, {{L"dev-2", ""}}), "an empty identity is refused");
-    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", ""}}, {{L"dev-2", "id-a"}}), "an empty registered identity is refused even when the body of the other alias is there");
+    // The refusal of a look, as its fixed word. A refusal that is not a LiveLookRefused says "other".
+    const auto reason_of = [](const std::vector<std::pair<std::string, std::string>>& registered, const std::vector<FoundCamera>& found) {
+        try { MatchRegisteredCamerasPresent(registered, found); }
+        catch (const LiveLookRefused& refused) { return std::string(LiveLookRefusalWord(refused.reason)); }
+        catch (const std::exception&) { return std::string("other"); }
+        return std::string("accepted");
+    };
+    check(refuses(map, {}) && reason_of(map, {}) == "none-found", "no body at all is refused: none-found");
+    check(refuses({}, {{L"dev-2", "id-a"}}) && reason_of({}, {{L"dev-2", "id-a"}}) == "registration", "no registered alias is refused: registration");
+    check(refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-a"}}) && reason_of(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-a"}}) == "duplicate",
+        "two bodies with one registered identity is refused even when the other alias has none: duplicate");
+    check(reason_of(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-a"}, {L"dev-1", "id-b"}}) == "duplicate", "two bodies with one registered identity and the other body there: duplicate");
+    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", "id-a"}}, {{L"dev-2", "id-a"}}) &&
+              reason_of({{"CAM-A", "id-a"}, {"CAM-B", "id-a"}}, {{L"dev-2", "id-a"}}) == "registration", "two aliases with one identity is refused: registration");
+    check(refuses({{"CAM-A", ""}}, {{L"dev-2", ""}}) && reason_of({{"CAM-A", ""}}, {{L"dev-2", ""}}) == "registration", "an empty identity is refused: registration");
+    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", ""}}, {{L"dev-2", "id-a"}}) &&
+              reason_of({{"CAM-A", "id-a"}, {"CAM-B", ""}}, {{L"dev-2", "id-a"}}) == "registration",
+        "an empty registered identity is refused even when the body of the other alias is there: registration");
+    // A D810 that no alias names is left out (#462): it is not in the result, it is not an error, and it never hides a registered body.
+    const auto with_other_a = MatchRegisteredCamerasPresent(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-c"}});
+    check(with_other_a.size() == 1 && with_other_a[0].alias == "CAM-A" && with_other_a[0].id == L"dev-2", "A and a D810 that no alias names: A only");
+    const auto with_other_b = MatchRegisteredCamerasPresent(map, {{L"dev-3", "id-c"}, {L"dev-1", "id-b"}});
+    check(with_other_b.size() == 1 && with_other_b[0].alias == "CAM-B" && with_other_b[0].id == L"dev-1", "B and a D810 that no alias names: B only");
+    const auto with_other_both = MatchRegisteredCamerasPresent(map, {{L"dev-3", "id-c"}, {L"dev-1", "id-b"}, {L"dev-4", "id-d"}, {L"dev-2", "id-a"}});
+    check(with_other_both.size() == 2 && with_other_both[0].alias == "CAM-A" && with_other_both[0].id == L"dev-2" && with_other_both[1].alias == "CAM-B" &&
+              with_other_both[1].id == L"dev-1", "A, B and two D810 that no alias names: A and B, in map order, and nothing of the others");
+    check(refuses(map, {{L"dev-3", "id-c"}}) && reason_of(map, {{L"dev-3", "id-c"}}) == "none-found", "only a D810 that no alias names: none-found");
+    check(reason_of(map, {{L"dev-3", "id-c"}, {L"dev-4", "id-d"}}) == "none-found", "two D810 that no alias names: none-found");
+    // A body whose identity is empty matches no alias, whatever the registered identities are.
+    const auto with_empty = MatchRegisteredCamerasPresent(map, {{L"dev-5", ""}, {L"dev-2", "id-a"}});
+    check(with_empty.size() == 1 && with_empty[0].alias == "CAM-A" && with_empty[0].id == L"dev-2", "a body with an empty identity is skipped; A is found");
+    check(reason_of(map, {{L"dev-5", ""}}) == "none-found", "only a body with an empty identity: none-found");
+    check(reason_of(map, {{L"dev-5", ""}, {L"dev-6", ""}}) == "none-found", "two bodies with an empty identity are not a duplicate: none-found");
+    // Only a body whose identity is a registered one is ever in the result.
+    for (const auto& answer : {with_other_a, with_other_b, with_other_both, with_empty}) {
+        for (const auto& camera : answer) check(camera.id != L"dev-3" && camera.id != L"dev-4" && camera.id != L"dev-5", "a skipped body is never in the result");
+    }
+    // The fixed words are one set, and the text of a refusal is its word.
+    check(std::string(LiveLookRefusalWord(LiveLookRefusal::NoneFound)) == "none-found" && std::string(LiveLookRefusalWord(LiveLookRefusal::Duplicate)) == "duplicate" &&
+              std::string(LiveLookRefusalWord(LiveLookRefusal::Registration)) == "registration" && std::string(LiveLookRefusalWord(LiveLookRefusal::Bus)) == "bus" &&
+              std::string(LiveLookRefusalWord(LiveLookRefusal::Placement)) == "placement" && std::string(LiveLookRefusalWord(LiveLookRefusal::Other)) == "other",
+        "the words of the refusals");
+    check(std::string(LiveLookRefused(LiveLookRefusal::Duplicate).what()) == "duplicate", "the text of a refusal is its word and nothing else");
     // The strict pairing still refuses what the new one lets through.
     const auto strict_refuses = [](const std::vector<std::pair<std::string, std::string>>& registered, const std::vector<FoundCamera>& found) {
         try { MatchRegisteredCameras(registered, found); } catch (const std::runtime_error&) { return true; }
         return false;
     };
     check(strict_refuses(map, {{L"dev-2", "id-a"}}) && strict_refuses(map, {{L"dev-1", "id-b"}}), "the strict pairing still refuses a missing body");
+    check(strict_refuses(map, {{L"dev-2", "id-a"}, {L"dev-1", "id-b"}, {L"dev-3", "id-c"}}) &&
+              strict_refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-c"}}), "the strict pairing still refuses a D810 that no alias names");
+    bool strict_text_is_not_a_word = false;
+    try { MatchRegisteredCameras(map, {{L"dev-2", "id-a"}, {L"dev-1", "id-b"}, {L"dev-3", "id-c"}}); }
+    catch (const LiveLookRefused&) { strict_text_is_not_a_word = false; }
+    catch (const std::runtime_error&) { strict_text_is_not_a_word = true; }
+    check(strict_text_is_not_a_word, "the strict pairing is not given the refusal of the Live look: it keeps its own error");
+}
+
+// The look of a Live leaves out a D810 that cannot be read (#462) and closes every handle that it opened. The handle is a counter here: the
+// WPD is not called, so the look over the system's device list itself is not run by this test.
+struct FakeBodyHandle { int token = 0; };
+struct BodyReadCounts { int opens = 0, reads = 0, closes = 0; };
+enum class FakeIdentity { Value, Throws, Empty };
+std::optional<std::string> ReadFakeBody(bool open_throws, FakeIdentity identity, bool close_throws, BodyReadCounts& counts) {
+    return ReadLiveBodyIdentity<FakeBodyHandle>(
+        [&] {
+            ++counts.opens;
+            if (open_throws) throw std::runtime_error("open failed");
+            return FakeBodyHandle{1};
+        },
+        [&](FakeBodyHandle&) {
+            ++counts.reads;
+            if (identity == FakeIdentity::Throws) throw std::runtime_error("identity failed");
+            return std::string(identity == FakeIdentity::Empty ? "" : "id-a");
+        },
+        [&](FakeBodyHandle&) {
+            ++counts.closes;
+            if (close_throws) throw std::runtime_error("close failed");
+        });
+}
+
+void UnreadableBodies() {
+    BodyReadCounts ok;
+    const auto good = ReadFakeBody(false, FakeIdentity::Value, false, ok);
+    check(good && *good == "id-a" && ok.opens == 1 && ok.reads == 1 && ok.closes == 1, "a body that is read gives its identity, opened and closed once");
+    BodyReadCounts not_opened;
+    const auto no_open = ReadFakeBody(true, FakeIdentity::Value, false, not_opened);
+    check(!no_open && not_opened.opens == 1 && not_opened.reads == 0 && not_opened.closes == 0,
+        "a body that cannot be opened is left out: no read, and nothing to close");
+    BodyReadCounts no_identity;
+    const auto unreadable = ReadFakeBody(false, FakeIdentity::Throws, false, no_identity);
+    check(!unreadable && no_identity.reads == 1 && no_identity.closes == 1, "a body whose identity cannot be read is left out, and its handle is closed");
+    BodyReadCounts empty_identity;
+    const auto empty = ReadFakeBody(false, FakeIdentity::Empty, false, empty_identity);
+    check(!empty && empty_identity.reads == 1 && empty_identity.closes == 1, "a body whose identity is empty is left out, and its handle is closed");
+    BodyReadCounts close_fails;
+    const auto closed_badly = ReadFakeBody(false, FakeIdentity::Value, true, close_fails);
+    check(!closed_badly && close_fails.closes == 1, "a body whose handle does not close cleanly is left out");
+    BodyReadCounts both_fail;
+    const auto both = ReadFakeBody(false, FakeIdentity::Throws, true, both_fail);
+    check(!both && both_fail.reads == 1 && both_fail.closes == 1, "a failed read and a failed close together are left out too, and nothing is thrown");
+    // One body that cannot be read does not stop the look for the others: three D810, the middle one is held by another program.
+    std::vector<FoundCamera> found;
+    std::size_t skipped = 0;
+    const std::vector<std::pair<std::wstring, bool>> bus{{L"dev-2", false}, {L"dev-9", true}, {L"dev-1", false}};
+    for (const auto& [id, open_throws] : bus) {
+        BodyReadCounts counts;
+        const auto identity = ReadFakeBody(open_throws, FakeIdentity::Value, false, counts);
+        if (!identity) { ++skipped; continue; }
+        found.push_back({id, id == L"dev-1" ? "id-b" : *identity});
+    }
+    const auto matched = MatchRegisteredCamerasPresent({{"CAM-A", "id-a"}, {"CAM-B", "id-b"}}, found);
+    check(skipped == 1 && matched.size() == 2 && matched[0].alias == "CAM-A" && matched[1].alias == "CAM-B", "an unreadable D810 in the middle does not hide the registered bodies");
+    // When the only D810 that could be read is not registered and the registered one is unreadable, the look has no body: none-found.
+    std::vector<FoundCamera> only_other{{L"dev-3", "id-c"}};
+    bool none_found = false;
+    try { MatchRegisteredCamerasPresent({{"CAM-A", "id-a"}}, only_other); }
+    catch (const LiveLookRefused& refused) { none_found = refused.reason == LiveLookRefusal::NoneFound; }
+    check(none_found, "the registered body unreadable and another D810 there: none-found");
 }
 } // namespace
 
@@ -598,6 +703,7 @@ int main() {
     KeepsDecodedJpeg();
     MatchBodies();
     MatchBodiesPresent();
+    UnreadableBodies();
     std::cout << "wpd_product_live_camera_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();
     return failures == 0 ? 0 : 1;

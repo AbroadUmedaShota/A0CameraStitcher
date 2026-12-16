@@ -33,13 +33,20 @@
 //                by a failure) or failed. StopLive is allowed until a stop has been asked; StartLive is not.
 //   finished     every worker ended and was joined. When no camera failed the session is dropped at once and the pair is closed again. When a
 //                camera failed it stays: that camera says failed with its sentence, and only a StopLive press (an acknowledgement) drops it.
-//   start failed no session could be made (none of the registered bodies was found, or what was found did not fit the registered
-//                aliases). Both cameras say failed with a fixed sentence. Only a StopLive press (an acknowledgement) clears it.
+//   start failed no session could be made (none of the registered bodies was found, two bodies answered under one registered identity,
+//                the registered identities or the list of devices could not be used, or what was found did not fit the registered
+//                aliases). Both cameras say failed with a fixed sentence, and the log line says the cause as one fixed word
+//                (live_start_failed=bodies reason=<word>, the words of LiveLookRefusalWord). Only a StopLive press (an acknowledgement)
+//                clears it. A D810 that no registered alias names, or that cannot be opened or read, is no cause: the look leaves it out.
 //   blocked      a session ended without a confirmed Stop and Close, or its workers could not be started. Nothing starts any more in this
 //                process; both cameras say failed. The operator closes the application and starts again.
 //
 // One body that was not found. Two aliases are registered (StartRefusal), and when the bodies are looked for, a registered body that is not
-// on the bus is left out and the Live goes on with the others (at least one). Only that look decides which body is absent, and it decides
+// on the bus is left out and the Live goes on with the others (at least one). A D810 on the bus that is not registered (another program's
+// camera, for instance) is left out of the look too, and so is one that cannot be opened or whose identity cannot be read: neither is
+// opened again, sent to or given a camera, and neither stops the Live of the registered bodies. The look is still refused when no
+// registered body is found, when two bodies answer under one registered identity, or when the registered identities or the list of
+// devices cannot be used; the refusal is logged with its fixed word, never with the text of an exception. Only that look decides which body is absent, and it decides
 // once, for the whole session; a body that comes later is not taken up, and no session looks again by itself. The absent body has no
 // camera and no worker: its slot in the run is empty, nothing is opened for it and nothing is sent to it, and its camera says stopped,
 // with no frame and no failure sentence, whatever the other camera does. AbsentAliases says which aliases those are while the session
@@ -92,7 +99,9 @@ concept WpdAgentLiveCamera=std::constructible_from<Camera,LivePairShared&,std::s
 // What the session needs of the place where the registered bodies come from. A backend is copied into the starter thread.
 //   ReadRegisteredAliases  the aliases that the identity map names, in map order. Reads the map file; opens nothing.
 //   Discover               the registered bodies that are on the bus, each with the id it answers under, in the order of the registered
-//                          aliases, at least one (a registered body that is not on the bus is left out). Opens every D810 once, for reading.
+//                          aliases, at least one (a registered body that is not on the bus is left out, and so is a D810 that no alias names
+//                          or that cannot be read). Opens every D810 once, for reading. A look that finds no body throws LiveLookRefused with
+//                          the fixed word of its cause; any other exception is logged as the word "other".
 template<class Backend>
 concept WpdAgentBackend=std::copy_constructible<Backend> && requires(Backend& backend){
     {backend.ReadRegisteredAliases()}->std::same_as<std::vector<std::string>>;
@@ -496,12 +505,16 @@ private:
     static void StartBodies(std::shared_ptr<Shared> shared,Backend backend,std::vector<std::string> aliases){
         std::vector<RegisteredCamera> found;
         bool discovered=false;
+        // The cause of a failed look, as one of the fixed words of LiveLookRefusalWord. Only this word is kept of a refusal: the text of an
+        // exception is never read.
+        LiveLookRefusal refusal=LiveLookRefusal::Other;
         {
             // Looking for the bodies goes through COM, and this thread is new: it takes the multithreaded apartment here and gives it
             // back before the mutex is taken, whichever way this block ends.
             const LiveThreadApartment apartment;
             if(apartment.Ready()){
                 try{found=backend.Discover();discovered=true;}
+                catch(const LiveLookRefused& refused){refusal=refused.reason;}
                 catch(...){}
             }
         }
@@ -524,7 +537,8 @@ private:
             const bool matches=discovered&&PlaceFoundBodies(aliases,found,slots);
             if(!matches){
                 s.start_failure=true;
-                Log("live_start_failed=bodies");
+                // A look that found bodies which do not fit the aliases is a placement failure; otherwise the cause is the look's own.
+                Log(std::string("live_start_failed=bodies reason=")+LiveLookRefusalWord(discovered?LiveLookRefusal::Placement:refusal));
                 end();
                 return;
             }
