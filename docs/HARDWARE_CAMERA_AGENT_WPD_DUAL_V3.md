@@ -635,6 +635,20 @@ Agent にまだ絵が無い時は、`frameNumber`・`placementSerial`・`frameWi
 - 断りの `code` は `CapturePair` と同じ 7 つ（`liveNotRunning`・`captureRunning`・`seenSerialChanged`・`compositeNotReady`・`cameraHold`・`holdRecordUnreadable`・`settingsWriteHold`）だけで、新しい符号は作らない。文は `hello` の `pressRefusals` を `code` で引く。固定の 11 の押下の表・17 の符号・80 の見本の事例は変わらない
 - 押下は、人が撮影用アプリの片台のボタンを押した時だけ送る。担当は、UI の自動操作・合成した窓メッセージ・スクリプトで押さない。カメラ無しの試験だけが合成した入力を送る
 
+#### 撮らない側のカメラ（#458）
+
+片台の撮影でも、撮らない側のカメラは撮影の前の確かめで 1 回だけ開き、知らせを読み、閉じる（この手順は飛ばさない）。撮らない側にはシャッター・撮影の直前の再確認・取り込みを送らず、撮影の設定も読まない。撮影を止めるかどうかは、撮らない側について次のとおりに分ける。
+
+| 撮らない側の答え | 撮影 |
+| --- | --- |
+| 準備中のまま・ピントが合っていない・ライブビューが止まり切っていない・画質・画像サイズ・記録先 | 止めない。ただし、閉じた事を確かめられ、知らせを最後まで読め、点検の時に本体に画像が無く（`object_at_preflight`・`card_image` が偽）、の 3 つがそろう時だけ。そろわなければ止める |
+| 知らせ（0xC101 ほか）・状態が落ち着かない・本体の確認・通信・接続の終了・期限・停止 | 止める（シャッター 0）。今までと同じ |
+
+- 片台の撮影は、左右の設定の決まり（2 台で違ってよい 5 項目以外の違い）を当てず、撮影の設定の承認の記録を読まない。結果に `settingsUnapproved`・`settingsWarning` の行は付かず、`state.settings` も変えない
+- 撮る側のカメラは今までどおり: 撮る側の点検・再確認で断られた時、点検と再確認の間で設定が変わった時（`settingsMismatch`）、登録が変わった時か設定の書き込みの確かめが済んでいない時は、シャッターを送らずに止める
+- 撮らない側の答えで止めなかった時、その台の `refusalLeft`・`refusalRight` の行は付けない（撮影は止まっていないため）。止めなかった事は Agent のログに `one_camera_other_tolerated` の 1 行で残す
+- 止めの記録（保留）は両台とも今までどおり作り、撮らない側の止めは、点検で閉じて知らせを読めた時に解く
+
 #### 結果の欄 `oneCamera`（`state.capture.result`）
 
 片台の撮影の結果は、`result` の最後に欄 `oneCamera`（登録のカメラ名の文字列）を 1 つ足す。欄が無い結果は今までと同じ（9 項目のまま・同じ規則・同じ読み書き）。欄がある結果は、9 項目に加えて 10 項目目として持ち、次の規則をすべて守る。
@@ -1533,7 +1547,7 @@ C++ の `wpd_camera_agent_protocol_v3.hpp`（操作の名前・任意の部品�
 
 - `Recalibration` の断りは `CapturePair` と同じ 7 つ。細かい理由は符号でなく `calibration.rows` の `refusal` 行で言う（上の「校正」）。`MoveAfArea`・`MoveAfAreaJoined` は `AutoFocus` と同じ 4 つ、`CaptureOne` は `CapturePair` と同じ 7 つ。`AdjustResult` は 3 つで、`captureRunning` は撮影・準備の操作・校正・設定の書き込み・作り直し・矢印の確かめの途中、`seenSerialChanged` は `seenAdjustSerial` が今の `adjustSerial` と違う時、`compositeNotReady` は結果が無い・別の結果・対象外・条件が撮影の時と違う・版の番号が 999 を超える・版のフォルダがもう在る時（上の「結果の画面の手直し」）。符号は 17 のまま増やさない
 - `DismissResult`（任意・表の外。#449。実機は※未検証）は `PressNotAllowed` を返さないので、上の表に行を持たない。届いた答えが `PressNotAllowed` なら、読み手は不正な答えにする
-- 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。撮影の前の確かめ（`capture` の節）で止める
+- 撮影の設定が承認されていない・2 台で違う事は、`CapturePair` の押下では断らない。2 台で違う事は撮影の前の確かめ（`capture` の節）で止める。承認されていない事では止めず、撮って結果に `settingsUnapproved` の行を足す（#458）
 - `CapturePair` が複数の理由に当たる時の順（※仮）: `captureRunning`、`holdRecordUnreadable`、`cameraHold`、`liveNotRunning`、`compositeNotReady`、`settingsWriteHold`、`seenSerialChanged`
 - 押下の理由を `state` から引く形では、解く押下のように直前に変わる理由が言えない。そのため `PressNotAllowed` だけは、v1・v2 の「拒否は `detail` だけ」の例外として、符号を持つ
 
@@ -1669,7 +1683,19 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 - 既知の食い違い（※要確認・直していない）: カメラが M モードでない、または ISO が自動の時、撮影の設定を読む所の例外が「通信」と分類され、行は「本体と通信できませんでした。」になる。開発用の画面も同じ文を出す。直すには分類か文の追加が要る
 
 - `CapturePair` の撮影の結果: 校正の印の行（`calibrationMark`）が付くと 15 行。設定の警告の行（`settingsWarning`）は、撮影を終える時（`FinishCapture`）に、行が 16 行に満たない時だけ最後に 1 行足す（満ちていれば足さず、ほかの行は落とさない）ので、最も多い時は 16 行で、上限を超えない。
-- 校正の流れの合成（決めた後の合成と、期限か止めだけが立った図面の組の合成）の結果: `settingsWarning` は付かない（校正の撮影の結果は `FinishCapture` で捨て、失敗した撮影の行からも `settingsWarning` を除く）。校正の 2 行（`calibrationMark`・`calibration`）が付くと 16 行。流れの見込んだ改訂と別の改訂で作られた時は、`calibrationRevision` が 1 行付く（`calibration` の直後）ので、最も多い時は 17 行。上限で落ちるのは後ろに付く行（`registration` 以降）で、先頭の 5 行（`result`・`unconfirmed`・`calibrationMark`・`calibration`・`calibrationRevision`。後ろの 3 つは無い事がある）は落とさない。17 行の時は、後ろの行を 1 行落とす。
+- 校正の流れの合成（決めた後の合成と、期限か止めだけが立った図面の組の合成）の結果: `settingsWarning`・`settingsUnapproved` は付かない（校正の撮影の結果は `FinishCapture` で捨て、失敗した撮影の行からも `settingsWarning`・`settingsUnapproved` を除く）。校正の 2 行（`calibrationMark`・`calibration`）が付くと 16 行。流れの見込んだ改訂と別の改訂で作られた時は、`calibrationRevision` が 1 行付く（`calibration` の直後）ので、最も多い時は 17 行。上限で落ちるのは後ろに付く行（`registration` 以降）で、先頭の 5 行（`result`・`unconfirmed`・`calibrationMark`・`calibration`・`calibrationRevision`。後ろの 3 つは無い事がある）は落とさない。17 行の時は、後ろの行を 1 行落とす。
+
+#### 結果の行 `settingsUnapproved`（#458）
+
+両台の撮影で、シャッターを送った（送った疑いを含む）時に、撮影の前の確かめで読んだ設定が承認の記録と合っていなかった時だけ、1 行足す。承認は撮影を止める理由ではない。承認が合う時と合わない時で、カメラへ送る命令の並びは同じで、承認の記録は撮影の中で読むだけ（書かない・動かさない）。
+
+- 文: 「警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください」
+- 足すのは撮影を終える時（`FinishCapture`）。置き場は、上限で落とさない先頭の行（`result`・`unconfirmed`・`revision`・`calibrationMark`・`calibration`・`calibrationRevision`）の直後。この行も上限で落とさない種類に入る
+- 行が 16 行に満ちている時は、落としてよい行（上の先頭の行と `holdNotice` 以外）の最後の 1 行を落として入れる。落としてよい行が無い時は足さない
+- 合成・自動調整・出力・選び（`choices`）・`warnings`・`kind` は、承認が合う時と同じ。警告の符号は足さない（行だけ）
+- 結果の画面で作り直した版にも、`calibrationMark` と同じく持ち越す（先頭の行の直後）
+- 片台の撮影と校正の撮影には付けない。初めての撮影（承認の記録がまだ無い）も、合っていない側に数える
+- `settingsWarning`（左右で違う設定の警告）は、承認の有無によらず、左右の設定が違い、シャッターを送った時に、行に空きがあれば最後に 1 行足す
 
 ※要確認: `unconfirmed`（「校正が正式ではありません」）と `calibrationMark`（「確かめていない校正で作った」）は、どちらも「未確認」の語を使う。言い方が重なって見えないかは、実機の前に文の表で見直す
 
@@ -1738,7 +1764,9 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 - `status`: `unread`（まだ読んでいない。`settingsSerial` は 0）・`notApproved`・`approved`・`mismatch`（2 台で違う）
 - `settingsSerial`: 読むたびに Agent が付ける 1〜2 の 31 乗 − 1 の乱数の札（意味を持たない。数え上げにしない）。Agent を起動し直した後の読みと重ならないようにするためで、画面で見ていない値を承認しないための札になる。`unread` の時だけ 0
 - `action`・`confirm`: 承認のボタンの文（「この設定で承認」）と確かめの小窓 `{text, accept, cancel}`。`status` に関わらず固定の文
-- 設定は、人が撮影を押した時の、撮らない前の確かめの中で、Agent が自分で読む。ここだけで読み、`CapturePair` の押下では断らない。承認が無い時・2 台で違う時は、その撮影を前の確かめで止め（シャッター 0）、結果は `cameraSide` が `notSent`・`choices` が `retake`、読んだ値は `settings.rows` に出す（見本 `state-capture-stopped-settings`・`-stopped-settings-mismatch`）。止めた後、ライブは止まっている
+- 設定は、人が撮影を押した時の、撮らない前の確かめの中で、Agent が自分で読む。ここだけで読み、`CapturePair` の押下では断らない。2 台で違う時（左右の決まりに合わない時）は、その撮影を前の確かめで止め（シャッター 0）、結果は `cameraSide` が `notSent`・`choices` が `retake`、読んだ値は `settings.rows` に出す（見本 `state-capture-stopped-settings-mismatch`）。止めた後、ライブは止まっている
+- 承認が無い時・承認と違う時は、撮影を止めない（#458）。撮って、結果に `settingsUnapproved` の行を足す（上の「結果の行 `settingsUnapproved`」）。登録が変わった時と、設定の書き込みの確かめが済んでいない時だけは、今までどおり止める（理由 `RegistrationOrWriteHold`。行は `result` と `settings`「設定の書き込みの確かめが済んでいません。済むまで撮影できません」）。※要確認: 見本 `state-capture-stopped-settings` は、承認が無くて止まった古い形のまま（見本の担当が直す）
+- カメラの設定の書き込み（`CameraSettings` の `confirmWrite`）を受けた時は、読んだ設定を忘れる（`status` は `unread` に戻る）。次の撮影で読み直す
 - `ApproveCaptureSettings` を受けるのは、撮影の途中でなく、`status` が `notApproved` の時（ライブが動いているかは問わない）。承認は登録の印に結ぶ。登録し直すと、承認は使えなくなる
 - 承認の期限は決めていない。欄も足さない。期限が切れたら `notApproved` に戻し、文で言う（版を改めずに済む）
 

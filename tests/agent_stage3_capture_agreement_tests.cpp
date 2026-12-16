@@ -377,10 +377,14 @@ private:
         }
         WpdAgentStillCaptureBoundaries io;
         io.current_registration_digest = [this] { return digest_; };
-        io.settings_write_hold = [] { return false; };
+        // #458: the approval no longer stops a capture. A run without one is the run that only reads the settings: a settings write hold
+        // rises when its first preflight opens, so both bodies are read and no exposure session is opened.
+        bool write_hold = false;
+        io.settings_write_hold = [&write_hold] { return write_hold; };
         if (verified) io.verified_review = [verified](const m2::SavedFixedCompositeRegistration& report) { verified->emplace(report); };
         io.open = [&](std::string_view alias, ProductCaptureSession phase) {
-            Must(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+            Must(approved || phase == ProductCaptureSession::Preflight, "a run that only reads the settings never opens an exposure session");
+            if (!approved) write_hold = true;
             Must(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
             const std::size_t index = alias == "CAM-A" ? 0 : 1;
             Must(!opened[index], "each camera has only one active session");

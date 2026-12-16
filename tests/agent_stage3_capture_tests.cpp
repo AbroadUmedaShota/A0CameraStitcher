@@ -572,7 +572,11 @@ void PreflightApprovalAndVerifiedCapture() {
     std::array<ProductCaptureSession, 2> sessions{};
     std::optional<std::pair<std::size_t, ProductCaptureSession>> media_refusal;
     std::vector<std::string> diagnostic_lines;
-    bool approved = false;
+    // Whether this run may open an exposure session. The approval of the settings no longer decides it (#458): the first run is stopped by a
+    // settings write hold that rises while its preflight runs, so that it reads the settings of both bodies and sends no shutter.
+    bool may_expose = false;
+    bool hold_rises_at_preflight = true;
+    bool write_hold = false;
     const auto logged = [&](std::string_view expected) {
         return std::ranges::count_if(diagnostic_lines, [&](const std::string& line) { return line == expected; }) == 1;
     };
@@ -592,10 +596,11 @@ void PreflightApprovalAndVerifiedCapture() {
     }
     WpdAgentStillCaptureBoundaries io;
     io.current_registration_digest = [&] { return digest; };
-    io.settings_write_hold = [] { return false; };
+    io.settings_write_hold = [&] { return write_hold; };
     io.log = [&](std::string_view line) { diagnostic_lines.emplace_back(line); };
     io.open = [&](std::string_view alias, ProductCaptureSession phase) {
-        Check(approved || phase == ProductCaptureSession::Preflight, "unapproved settings never open an exposure session");
+        Check(may_expose || phase == ProductCaptureSession::Preflight, "a capture stopped before its exposure never opens an exposure session");
+        if (hold_rises_at_preflight && phase == ProductCaptureSession::Preflight) write_hold = true;
         Check(alias == "CAM-A" || alias == "CAM-B", "camera opening uses a registered alias");
         const std::size_t index = alias == "CAM-A" ? 0 : 1;
         Check(!opened[index], "each camera has only one active session");
@@ -622,15 +627,19 @@ void PreflightApprovalAndVerifiedCapture() {
     Check(result.settings && result.settings->bodies[0] == result.settings->bodies[1] &&
         result.settings->bodies[0][3] == std::vector<unsigned char>{1}, "both WPD preflights returned genuine setting bytes");
     Check(closed == std::array<unsigned, 2>{1, 1} && body[0].shutters == 0 && body[1].shutters == 0 &&
-        result.result.camera_side == WpdAgentV3CameraSide::NotSent && result.may_restart,
-        "unapproved settings close both cameras, send no shutter and keep the one start of Live View (#456)");
+        result.result.camera_side == WpdAgentV3CameraSide::NotSent && result.may_restart && !result.shot_without_approval,
+        "a settings write hold closes both cameras, sends no shutter and keeps the one start of Live View (#456)");
     Check(ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "fully observed nonshooting preflight clears its marks");
     Check(result.mat_tilt_sources.empty(), "a capture that sent no shutter hands no originals to the tilt against the mat");
     Check(logged("capture_pair stage=worker outcome=started") &&
-        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved") &&
+        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=registration_or_settings_hold") &&
         logged("capture_pair stage=shutter outcome=not_sent camera=CAM-A") &&
         logged("capture_pair stage=shutter outcome=not_sent camera=CAM-B"),
-        "unapproved settings name the stopping stage and show that neither shutter was sent");
+        "a settings write hold names the stopping stage and shows that neither shutter was sent");
+    Check(std::ranges::none_of(diagnostic_lines, [](const std::string& line) { return line.find("settings_not_approved") != std::string::npos; }),
+        "no line says that the approval stopped the capture (#458)");
+    hold_rises_at_preflight = false;
+    write_hold = false;
 
     const auto approval = WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0]);
     Check(approval == WpdAgentCaptureApprovalRecord(digest, result.settings->bodies[0], result.settings->bodies[1]) &&
@@ -638,7 +647,7 @@ void PreflightApprovalAndVerifiedCapture() {
         "matching pairs retain the existing approval format");
     records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approval.begin(), approval.end()),
         WpdAgentStillClock::now() + std::chrono::seconds{5});
-    approved = true;
+    may_expose = true;
 
     const auto check_media_refusal = [&](std::string_view run_name, std::size_t lane, ProductCaptureSession phase,
         const char* expected_line) {
@@ -724,6 +733,7 @@ void PreflightApprovalAndVerifiedCapture() {
     }), "successful capture diagnostics carry neither identifiers nor measurements nor a media refusal");
     Check(completed.result.camera_side == WpdAgentV3CameraSide::Complete && completed.may_restart &&
         ReadCameraHolds(holds, location, aliases, digest).holds.empty(), "verified capture cleared both prospective holds");
+    Check(!completed.shot_without_approval, "a capture whose settings match the approval record does not say they were not approved (#458)");
     Check(completed.result.kind == WpdAgentV3ResultKind::Composite && completed.result.images.size() == 3 &&
         verified_reviews == 1 && completed.result.choices == std::vector{WpdAgentV3Choice::Retake, WpdAgentV3Choice::Output},
         "capture produced a verified composite and offered it for output");
@@ -883,55 +893,87 @@ void PreflightApprovalAndVerifiedCapture() {
         return attempt.result.camera_side == WpdAgentV3CameraSide::NotSent && shutter_order.empty() &&
             !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty();
     };
-    approved = false;
+    const auto shot_pair = [&](const WpdAgentStillCaptureCompletion& attempt) {
+        return shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1 &&
+            attempt.result.camera_side == WpdAgentV3CameraSide::Complete && attempt.result.images.size() == 2 &&
+            !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty();
+    };
+    const auto refused_lines = [&] {
+        return std::ranges::count_if(diagnostic_lines, [](const std::string& line) { return line.find("outcome=refused") != std::string::npos; });
+    };
+    const auto reset_bodies = [&] {
+        shutter_order.clear();
+        for (auto& camera : body) {
+            camera.shutters = 0;
+            camera.event_sent = false;
+        }
+    };
+    // The stage lines of the transaction, in order (the lines of the worker that name the run's outcome are left out).
+    const auto stage_lines = [&] {
+        std::vector<std::string> lines;
+        for (const auto& line : diagnostic_lines)
+            if (line.starts_with("capture_pair stage=") && !line.starts_with("capture_pair stage=worker ")) lines.push_back(line);
+        return lines;
+    };
+    // #458 UnapprovedSettingsShootWithAWarning: the approval is not a reason to stop. A v1 approval of the left body alone does not
+    // approve a differing pair, and the pair is shot; the completion says the settings were not approved, so the session adds the row.
     const auto needs_pair_approval = run_readback("run-100-5");
-    Check(did_not_shoot(needs_pair_approval) && needs_pair_approval.settings &&
-        needs_pair_approval.settings->bodies == readback &&
-        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
-        "a matching v1 approval for the left body alone cannot approve an observed differing pair");
+    Check(shot_pair(needs_pair_approval) && needs_pair_approval.shot_without_approval && needs_pair_approval.settings &&
+        needs_pair_approval.settings->bodies == readback && refused_lines() == 0,
+        "a v1 approval of the left body alone does not approve a differing pair; the pair is shot and says it was not approved");
     const auto pair_approval = WpdAgentCaptureApprovalRecord(digest, left, right);
     Check(pair_approval.starts_with("{\"schemaVersion\":\"a0.camera-agent.wpd-capture-approved-settings.v2\",\"mapSha256\":\"") &&
         pair_approval != WpdAgentCaptureApprovalRecord(digest, right, left), "the new record binds both sides in order");
     records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(pair_approval.begin(), pair_approval.end()),
         WpdAgentStillClock::now() + std::chrono::seconds{5});
+    reset_bodies();
     std::swap(readback[0], readback[1]);
-    Check(did_not_shoot(run_readback("run-100-6")) &&
-        logged("capture_pair stage=preflight outcome=refused camera=CAM-B reason=settings_not_approved"),
-        "an approval is invalid if the bodies swap their values");
+    const auto swapped = run_readback("run-100-6");
+    Check(shot_pair(swapped) && swapped.shot_without_approval && refused_lines() == 0,
+        "an approval does not match bodies that swapped their values; the pair is shot and says it was not approved");
     std::swap(readback[0], readback[1]);
 
-    approved = true;
+    // #458 SettingsChangedBeforeTheShutterStillStops: a change between the preflight and a body's recheck still stops before any shutter,
+    // whatever the approval says.
+    reset_bodies();
     settings_changed_at_recheck = true;
-    Check(did_not_shoot(run_readback("run-100-7")) &&
+    const auto changed = run_readback("run-100-7");
+    Check(did_not_shoot(changed) && !changed.shot_without_approval &&
         logged("capture_pair stage=recheck outcome=refused camera=CAM-B reason=settings_mismatch"),
         "even a permitted property cannot change between preflight and a body's pre-shutter recheck");
     settings_changed_at_recheck = false;
+    reset_bodies();
+    std::vector<std::string> approved_trace;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        body[i].tag = i == 0 ? 'A' : 'B';
+        body[i].trace = &approved_trace;
+    }
     const auto approved_pair = run_readback("run-100-8");
-    Check(shutter_order == std::vector<std::size_t>{0, 1} && body[0].shutters == 1 && body[1].shutters == 1 &&
-        approved_pair.result.camera_side == WpdAgentV3CameraSide::Complete && approved_pair.result.images.size() == 2 &&
-        !opened[0] && !opened[1] && ReadCameraHolds(holds, location, aliases, digest).holds.empty(),
-        "the ordered approved pair with differing settings captures both originals and closes both bodies");
+    const auto approved_stages = stage_lines();
+    Check(shot_pair(approved_pair) && !approved_pair.shot_without_approval && refused_lines() == 0,
+        "the ordered approved pair with differing settings captures both originals, closes both bodies and needs no warning");
 
     // A write of the camera settings after the approval (#416, design chapter 5(b)): the record on disk still binds the pair as it was
-    // approved, a body now reads another ISO, and the check before the shutters stops the capture on its own. The settings screen's own
-    // hold on capture is held by the session and the screen's tests; this is the second line, which does not depend on it.
-    shutter_order.clear();
-    for (auto& camera : body) {
-        camera.shutters = 0;
-        camera.event_sent = false;
-    }
-    approved = false;
+    // approved and a body now reads another ISO. Since #458 the approval does not stop the capture: the pair is shot, the completion says the
+    // settings were not approved, and the commands sent to the cameras are the same as for the approved pair. The settings screen's own hold
+    // on capture (the settings write hold) still stops a capture; it is held by the session and the screen's tests.
+    reset_bodies();
+    std::vector<std::string> unapproved_trace;
+    for (auto& camera : body) camera.trace = &unapproved_trace;
     const auto readback_before_write = readback[1];
     readback[1][property_index(0x500fu)] = {0x90, 0x01};
     Check(WpdAgentCaptureApprovalRecord(digest, left, readback[1]) != pair_approval,
         "the pair as the cameras read it after the write is not the pair that the record on disk binds");
     const auto after_write = run_readback("run-100-9");
-    const auto not_approved_lines = std::ranges::count_if(diagnostic_lines, [](const std::string& line) {
-        return line.starts_with("capture_pair stage=preflight outcome=refused ") && line.find("reason=settings_not_approved") != std::string::npos;
-    });
-    Check(did_not_shoot(after_write) && body[0].shutters == 0 && body[1].shutters == 0 && not_approved_lines == 1 &&
+    const auto unapproved_stages = stage_lines();
+    for (auto& camera : body) camera.trace = nullptr;
+    Check(shot_pair(after_write) && after_write.shot_without_approval && refused_lines() == 0 &&
         after_write.settings && after_write.settings->bodies == readback,
-        "an approval record from before a settings write stops the capture with settings_not_approved and no shutter");
+        "an approval record from before a settings write does not stop the capture; the pair is shot and says it was not approved");
+    Check(!approved_trace.empty() && unapproved_trace == approved_trace && unapproved_stages == approved_stages,
+        "the commands sent to the cameras and the stages of the transaction are the same whether the approval matches or not");
+    const auto record_after = records::ReadApprovedSettings(root);
+    Check(record_after && std::ranges::equal(*record_after, pair_approval), "the capture only reads the approval record: it is neither written nor moved");
     readback[1] = readback_before_write;
 }
 
@@ -1488,7 +1530,7 @@ void CompositeResultsSayUnconfirmed() {
     // A result without a composite image: every reason of the result sentences, and none of them has the row (the row is added by
     // AddComposite and by nothing else).
     for (const auto reason : {Reason::NoPhotograph, Reason::SaveUnavailable, Reason::CoverageShort, Reason::NoCondition, Reason::StoppedBeforeCapture,
-            Reason::SettingsMismatch, Reason::SettingsNotApproved, Reason::RecordingDestination, Reason::CaptureUncertain, Reason::Composite,
+            Reason::SettingsMismatch, Reason::RegistrationOrWriteHold, Reason::RecordingDestination, Reason::CaptureUncertain, Reason::Composite,
             Reason::CorrectedComposite, Reason::HoldNotice, Reason::Deadline}) {
         for (const auto& row : capture_stage_text::DescribeResult(reason)) Check(row.kind != "unconfirmed", "no sentence of the result table is the unconfirmed row");
         auto result = NewResult();
@@ -1877,10 +1919,14 @@ private:
 };
 
 // The settings that both bodies read by default, as a capture reports them: read once from a refused run, and used by every case after it.
+// The approval no longer stops a capture (#458): the run is stopped by a settings write hold that rises when the first preflight opens, after
+// which the preflight of both bodies still reads their settings and no shutter is sent.
 const BodySettings& DefaultBodySettings() {
     static const BodySettings settings = [] {
         OneCameraRig rig;
+        rig.on_open = [&rig](std::size_t, ProductCaptureSession) { rig.settings_hold = true; };
         const auto refused = rig.RunPair();
+        Check(rig.Shutters() == 0, "the run that reads the default settings sends no shutter");
         Check(refused.settings && refused.settings->bodies[0] == refused.settings->bodies[1], "both bodies gave their settings");
         return refused.settings->bodies;
     }();
@@ -1995,7 +2041,14 @@ void OneCameraSavesOnlyTheTarget() {
             !done.seam_view && done.mat_tilt_sources.empty() && !done.calibration && rig.verified_reviews == 0,
             "no composite, seam answer, tilt source, calibration end, verified review or choice but the retake");
         Check(done.one_camera && done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::saved &&
-            done.run && done.settings, "the completion says which body was shot and that its original was saved");
+            done.run, "the completion says which body was shot and that its original was saved");
+        Check(!done.settings && !done.shot_without_approval,
+            "a one-camera capture keeps no settings and never says that its settings were not approved (#458)");
+        const auto setting_reads = [&](const std::string& tag) {
+            return TraceCount(rig.trace, tag + ":1015(0000500f)") + TraceCount(rig.trace, tag + ":1015(0000500d)");
+        };
+        Check(setting_reads(tag_other) == 0 && setting_reads(tag_target) >= 2,
+            "the capture settings are read from the target only; the other body's preflight does not read them (#458)");
         std::vector<WpdAgentCameraStatus> cameras(2);
         cameras[0].alias = "CAM-A";
         cameras[1].alias = "CAM-B";
@@ -2012,50 +2065,49 @@ void OneCameraSavesOnlyTheTarget() {
     }
 }
 
-// T5: where a pair capture refuses, a one-camera capture of either body refuses with the same rows, and no shutter goes out anywhere.
+// T5: where a pair capture refuses, a one-camera capture refuses with the same rows, and no shutter goes out anywhere. Since #458 that holds
+// for a refusal of the target (or of no body: the registration, a settings write); a state of the other body alone does not stop a
+// one-camera capture (OneCameraIgnoresTheOtherBodysState), and the approval stops neither.
 void OneCameraRefusesWhereThePairRefuses() {
     const auto& defaults = DefaultBodySettings();
     struct Case {
         const char* what;
         std::function<void(OneCameraRig&)> arrange;
+        int body;   // the body whose state refuses; -1 when the refusal is not a body's
     };
-    auto other_iso = defaults[0];
-    other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
     const std::vector<Case> cases{
-        {"settings that no approval covers", [](OneCameraRig&) {}},
-        {"an approval of other settings", [&](OneCameraRig& rig) { rig.WriteApproval(other_iso, defaults[1]); }},
         {"a fixed setting that the left body reads wrong", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.changed[0].push_back({0xd054, {1}});
-        }},
+        }, 0},
         {"a fixed setting that the right body reads wrong", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.changed[1].push_back({0xd054, {1}});
-        }},
+        }, 1},
         {"a recording place that is not the SDRAM of the left body", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.media_refusal = std::pair{std::size_t{0}, ProductCaptureSession::Preflight};
-        }},
+        }, 0},
         {"a recording place that is not the SDRAM of the right body", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.media_refusal = std::pair{std::size_t{1}, ProductCaptureSession::Preflight};
-        }},
+        }, 1},
         {"Live View on in the left body", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.body[0].live_on = true;
-        }},
+        }, 0},
         {"Live View on in the right body", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.body[1].live_on = true;
-        }},
+        }, 1},
         {"a write of the camera settings in progress", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.settings_hold = true;
-        }},
+        }, -1},
         {"a map that is not the one the capture was asked for", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.current_digest = std::string(64, 'b');
-        }},
+        }, -1},
     };
     for (const auto& item : cases) {
         RowList pair_rows;
@@ -2075,6 +2127,7 @@ void OneCameraRefusesWhereThePairRefuses() {
             Check(pair_may_restart == pair_holds_empty, item.what);
         }
         for (const int target : {0, 1}) {
+            if (item.body >= 0 && item.body != target) continue;   // the other body's state: OneCameraIgnoresTheOtherBodysState
             OneCameraRig rig;
             item.arrange(rig);
             const auto one = rig.RunOne(target);
@@ -2119,6 +2172,8 @@ void CaptureRefusedByTheStateOfABodyLeavesNoHold() {
     for (const auto& item : cases) {
         for (const int refused : {0, 1}) {
             for (const int target : {-1, 0, 1}) {
+                // The state of the other body of a one-camera capture does not stop it (#458): OneCameraIgnoresTheOtherBodysState.
+                if (target >= 0 && target != refused) continue;
                 OneCameraRig rig;
                 rig.Approve(defaults);
                 item.arrange(rig.body[refused]);
@@ -2241,11 +2296,23 @@ void CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused() {
             Check(pair.result.choices == std::vector{WpdAgentV3Choice::Retake}, item.what);
             CheckRefusalRowRules(pair.result, item.what);
         }
+        // #458 OneCameraRefusalRowsNameOnlyTheTarget: a one-camera capture stops only for the target's state, and its rows name the target
+        // alone; the other body's state of the table is set aside, gets no row, and does not stop a capture of the other body.
         for (const int target : {0, 1}) {
+            std::vector<std::pair<std::size_t, std::string>> of_target;
+            for (const auto& refusal : item.refused)
+                if (refusal.first == static_cast<std::size_t>(target)) of_target.push_back(refusal);
             OneCameraRig rig;
             item.arrange(rig);
             const auto one = rig.RunOne(target);
-            Check(rig.Shutters() == 0 && RowsOfResult(one.result) == pair_rows, item.what);
+            if (of_target.empty()) {
+                Check(rig.Shutters() == 1 && rig.body[target].shutters == 1 &&
+                    std::ranges::none_of(one.result.rows, [](const WpdAgentV3Row& row) { return row.kind.starts_with("refusal"); }), item.what);
+                continue;
+            }
+            const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows(of_target));
+            Check(rig.Shutters() == 0 && RowsOfResult(one.result) == expected, item.what);
+            Check(of_target.size() != item.refused.size() || RowsOfResult(one.result) == pair_rows, item.what);
             CheckRefusalRowRules(one.result, item.what);
         }
     }
@@ -2268,20 +2335,22 @@ void CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused() {
     }
 }
 
-// No row is added where the check did not refuse a body for a reason of its own: a check that passed and stopped for the approval, a stop
-// before any body was opened, and a recording destination that the other body's row does not cover. A body refused by the recording
-// destination keeps the row that the result has always had for it, and the other body's own refusal is said beside it.
+// No row is added where the check did not refuse a body for a reason of its own: a check that passed and stopped for a settings write that
+// rose meanwhile, a stop before any body was opened, and a recording destination that the other body's row does not cover. A body refused by
+// the recording destination keeps the row that the result has always had for it, and the other body's own refusal is said beside it.
 void CaptureThatStoppedForAnotherReasonAddsNoRefusalRow() {
     const auto& defaults = DefaultBodySettings();
     const auto no_refusal_rows = [](const WpdAgentV3Result& result) {
         return std::ranges::none_of(result.rows, [](const WpdAgentV3Row& row) { return row.kind.starts_with("refusal"); });
     };
     {
-        OneCameraRig rig;   // both bodies pass the check; no approval covers their settings
+        OneCameraRig rig;   // both bodies pass the check; a settings write hold rises while the check runs
+        rig.Approve(defaults);
+        rig.on_open = [&rig](std::size_t, ProductCaptureSession) { rig.settings_hold = true; };
         const auto pair = rig.RunPair();
         Check(rig.Shutters() == 0 && no_refusal_rows(pair.result), "no refusal row when the check passed");
-        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::SettingsNotApproved, {}),
-            "a stop for the approval says only what it always said");
+        Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::RegistrationOrWriteHold, {}),
+            "a stop for the settings write says only what it says");
     }
     {
         OneCameraRig rig;   // a write of the camera settings in progress: no body is opened
@@ -2375,7 +2444,7 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
         }
         const auto refused = refused_pair(Kind::Quality, Kind::Size);
         for (const auto reason : {capture_stage_text::ResultReason::NoPhotograph, capture_stage_text::ResultReason::SaveUnavailable,
-                 capture_stage_text::ResultReason::SettingsMismatch, capture_stage_text::ResultReason::SettingsNotApproved,
+                 capture_stage_text::ResultReason::SettingsMismatch, capture_stage_text::ResultReason::RegistrationOrWriteHold,
                  capture_stage_text::ResultReason::CaptureUncertain, capture_stage_text::ResultReason::Composite,
                  capture_stage_text::ResultReason::HoldNotice, capture_stage_text::ResultReason::Deadline}) {
             auto result = capture_detail::EmptyResult(id, reason);
@@ -2387,6 +2456,16 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
         const auto recording_before = recording.rows.size();
         capture_detail::AddCheckRefusalRows(recording, refused, capture_stage_text::ResultReason::RecordingDestination);
         Check(recording.rows.size() == recording_before + 2U, "the recording destination's stop says what each body answered too");
+        // #458: the other body of a one-camera capture whose own state was set aside did not stop the capture and gets no row.
+        for (std::size_t other = 0; other < 2; ++other) {
+            auto tolerated = refused_pair(Kind::Quality, Kind::Size);
+            tolerated.preflight_tolerated[other] = true;
+            auto result = capture_detail::EmptyResult(id, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            const auto before = result.rows.size();
+            capture_detail::AddCheckRefusalRows(result, tolerated, capture_stage_text::ResultReason::StoppedBeforeCapture);
+            Check(result.rows.size() == before + 1U && result.rows.back().kind == (other == 0 ? "refusalRight" : "refusalLeft"),
+                "a body whose state was set aside gets no refusal row; the target's row is still said");
+        }
     }
     {
         // The recheck: a body that passed the check and refused at the recheck. A body that passed both says nothing.
@@ -2422,10 +2501,58 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
     }
 }
 
-// T4: the approval is read again right before the first shutter of the transaction, whichever body that shutter is for. The line that the
-// capture logs when it has rechecked the last body to be exposed is the last thing before the shutter; at that line another approval is
-// written, as another tool could. No shutter goes out. The pair is checked the same way (once, before A: its behaviour is as it was).
-void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
+// T4 (#458 RegistrationOrWriteHoldStillStops): the registration and the settings write hold are read again right before the first shutter of
+// the transaction, whichever body that shutter is for. The line that the capture logs when it has rechecked the last body to be exposed is
+// the last thing before the shutter; at that line a settings write hold rises, or the registration changes, as another part could make them.
+// No shutter goes out. The pair is checked the same way (once, before A: its behaviour is as it was). The approval record is not read there:
+// another approval written at that line does not stop the capture (UnapprovedSettingsShootWithAWarningRow).
+void RegistrationOrWriteHoldStillStops() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        int target;   // -1: a pair
+        const char* line;
+    };
+    const std::vector<Case> cases{
+        {"pair", -1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+        {"target A", 0, "capture_pair stage=recheck outcome=confirmed camera=CAM-A"},
+        {"target B", 1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
+    };
+    for (const auto& item : cases) {
+        for (const bool registration : {false, true}) {
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            bool changed = false;
+            rig.on_line = [&](std::string_view line) {
+                if (line == item.line && !changed) {
+                    changed = true;
+                    if (registration) rig.current_digest = std::string(64, 'b');
+                    else rig.settings_hold = true;
+                }
+            };
+            const auto refused = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
+            Check(changed, item.what);
+            Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0 &&
+                refused.result.camera_side == WpdAgentV3CameraSide::NotSent && refused.may_restart && !rig.opened[0] && !rig.opened[1] &&
+                !refused.shot_without_approval, item.what);
+            Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::RegistrationOrWriteHold)), item.what);
+            Check(item.target < 0 || (refused.one_camera && refused.one_camera->end == WpdAgentOneCameraEnd::not_captured), item.what);
+            Check(rig.HoldsEmpty(), item.what);
+        }
+    }
+    // With the approval left as it was written, the same arrangements shoot: a pair twice, a one-camera capture once.
+    for (const auto& item : cases) {
+        OneCameraRig again;
+        again.Approve(defaults);
+        const auto shot = item.target < 0 ? again.RunPair() : again.RunOne(item.target);
+        Check(shot.result.camera_side == WpdAgentV3CameraSide::Complete && again.Shutters() == (item.target < 0 ? 2U : 1U), item.what);
+    }
+}
+
+// #458: the approval is not a reason to stop. Another approval written at the last line before the shutter is not read there: the capture is
+// taken, and a pair whose approval matched at its check does not say otherwise. With no approval at all the pair is shot and its completion
+// says the settings were not approved (the session adds the row); a one-camera capture never reads the approval and never says it.
+void UnapprovedSettingsShootWithAWarningRow() {
     const auto& defaults = DefaultBodySettings();
     auto other_iso = defaults[0];
     other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
@@ -2449,21 +2576,136 @@ void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
                 rig.WriteApproval(other_iso, defaults[1]);
             }
         };
-        const auto refused = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
-        Check(changed, item.what);
-        Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0 &&
-            refused.result.camera_side == WpdAgentV3CameraSide::NotSent && refused.may_restart && !rig.opened[0] && !rig.opened[1],
-            item.what);
-        Check(HasAllRows(RowsOfResult(refused.result), RowsOfReason(capture_stage_text::ResultReason::SettingsNotApproved)), item.what);
-        Check(item.target < 0 || (refused.one_camera && refused.one_camera->end == WpdAgentOneCameraEnd::not_captured), item.what);
-        Check(rig.HoldsEmpty(), item.what);
+        const auto shot = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
+        Check(changed && shot.result.camera_side == WpdAgentV3CameraSide::Complete && rig.Shutters() == (item.target < 0 ? 2U : 1U) &&
+            !shot.shot_without_approval, item.what);
     }
-    // With the approval left as it was written, the same arrangements shoot: a pair twice, a one-camera capture once.
+    // No approval at all: the pair is shot and says its settings were not approved; the one-camera capture is shot and says nothing of it.
     for (const auto& item : cases) {
-        OneCameraRig again;
-        again.Approve(defaults);
-        const auto shot = item.target < 0 ? again.RunPair() : again.RunOne(item.target);
-        Check(shot.result.camera_side == WpdAgentV3CameraSide::Complete && again.Shutters() == (item.target < 0 ? 2U : 1U), item.what);
+        OneCameraRig rig;
+        const auto shot = item.target < 0 ? rig.RunPair() : rig.RunOne(item.target);
+        Check(shot.result.camera_side == WpdAgentV3CameraSide::Complete && rig.Shutters() == (item.target < 0 ? 2U : 1U) &&
+            shot.shot_without_approval == (item.target < 0) &&
+            std::ranges::none_of(rig.lines, [](const std::string& line) { return line.find("outcome=refused") != std::string::npos; }), item.what);
+    }
+    // The commands sent to both bodies are the same whether the approval matches or not.
+    {
+        OneCameraRig approved;
+        approved.Approve(defaults);
+        (void)approved.RunPair();
+        OneCameraRig unapproved;
+        unapproved.WriteApproval(other_iso, defaults[1]);
+        const auto shot = unapproved.RunPair();
+        Check(shot.shot_without_approval && !approved.trace.empty() && unapproved.trace == approved.trace,
+            "the commands sent to the cameras are the same whether the approval matches or not");
+    }
+}
+
+// #458: the rules of a pair's settings still stop the pair before any shutter, whatever the approval says: a body that is not in manual
+// exposure or whose auto ISO is on, and two bodies that differ outside the five settings that may differ. The synthetic body answers the
+// quality and the size itself, so a difference between the bodies in a fixed field is checked on the rule that the transaction calls.
+void PairRuleStillStops() {
+    const auto& defaults = DefaultBodySettings();
+    for (const bool approved : {false, true}) {
+        for (const std::size_t body : {std::size_t{0}, std::size_t{1}}) {
+            for (const auto& [code, value] : std::vector<std::pair<DWORD, std::vector<unsigned char>>>{{0xd054, {1}}, {0x500e, {2, 0}}}) {
+                OneCameraRig rig;
+                if (approved) rig.Approve(defaults);
+                rig.changed[body].push_back({code, value});
+                const auto done = rig.RunPair();
+                Check(rig.Shutters() == 0 && TraceCount(rig.trace, "A:90c0") == 0 && TraceCount(rig.trace, "B:90c0") == 0 &&
+                    done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.shot_without_approval && rig.opens[0][1] == 0 &&
+                    rig.opens[1][1] == 0, "a body outside the fixed settings stops the pair before any exposure, approved or not");
+            }
+        }
+    }
+    auto fixed_difference = defaults[1];
+    fixed_difference[PropertyIndexOf(0x5004u)] = {2, 0};
+    Check(ProductCapturePropertyDataAllowed(0x5004u, fixed_difference[PropertyIndexOf(0x5004u)]) &&
+        !WpdAgentCaptureSettingsPairAllowed(defaults[0], fixed_difference),
+        "two bodies that differ in a fixed field, each allowed alone, break the pair rule that stops the pair");
+}
+
+// #458 OneCameraIgnoresTheOtherBodysState: a one-camera capture is not stopped by the other body's own state (Live View on, another quality
+// or size, no focus, the recording destination, a fixed setting that only the other body reads wrong), with or without an approval. The other
+// body is still opened, read to the end of its notices and closed once, and is sent no shutter and nothing of the exposure.
+void OneCameraIgnoresTheOtherBodysState() {
+    const auto& defaults = DefaultBodySettings();
+    struct Case {
+        const char* what;
+        std::function<void(OneCameraRig&, std::size_t)> arrange;
+    };
+    const std::vector<Case> cases{
+        {"Live View on", [](OneCameraRig& rig, std::size_t other) { rig.body[other].live_on = true; }},
+        {"another quality", [](OneCameraRig& rig, std::size_t other) { rig.body[other].bad_quality = true; }},
+        {"another size", [](OneCameraRig& rig, std::size_t other) { rig.body[other].wrong_size = true; }},
+        {"no focus", [](OneCameraRig& rig, std::size_t other) { rig.body[other].out_of_focus_before_shutter = true; }},
+        {"the recording destination", [](OneCameraRig& rig, std::size_t other) {
+            rig.media_refusal = std::pair{other, ProductCaptureSession::Preflight};
+        }},
+        {"auto ISO on", [](OneCameraRig& rig, std::size_t other) { rig.changed[other].push_back({0xd054, {1}}); }},
+    };
+    for (const auto& item : cases) {
+        for (const int target : {0, 1}) {
+            for (const bool approved : {false, true}) {
+                const auto other = static_cast<std::size_t>(1 - target);
+                const std::string tag_other(1, other == 0 ? 'A' : 'B');
+                OneCameraRig rig;
+                if (approved) rig.Approve(defaults);
+                item.arrange(rig, other);
+                const auto done = rig.RunOne(target);
+                Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 && TraceCount(rig.trace, tag_other + ":90c0") == 0 &&
+                    done.result.camera_side == WpdAgentV3CameraSide::Complete && done.one_camera &&
+                    done.one_camera->end == WpdAgentOneCameraEnd::saved, item.what);
+                Check(rig.opens[other] == std::array<unsigned, 2>{1, 0} && rig.closed[other] == 1 && !rig.opened[0] && !rig.opened[1] &&
+                    TraceCount(rig.trace, tag_other + ":1008") == 0 && TraceCount(rig.trace, tag_other + ":1009") == 0, item.what);
+                Check(std::ranges::none_of(done.result.rows, [](const WpdAgentV3Row& row) {
+                    return row.kind.starts_with("refusal") || row.kind == capture_stage_text::kSettingsUnapprovedRowKind ||
+                        row.kind == "settingsWarning";
+                }) && !done.settings && !done.shot_without_approval, item.what);
+                Check(LineCount(rig.lines, "one_camera_other_tolerated") <= 1 && rig.HoldsEmpty() && done.may_restart, item.what);
+            }
+        }
+    }
+}
+
+// #458 OneCameraStillStopsOnTheOtherBodysNotices: the other body's notices (an image or a card, a notice left from the last shot, a pending
+// image) still stop a one-camera capture with no shutter, and the hold of the other body stays where a notice of an image or a card was
+// read. The other body's preflight is called once.
+void OneCameraStillStopsOnTheOtherBodysNotices() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        const auto other = static_cast<std::size_t>(1 - target);
+        const std::string tag_other(1, other == 0 ? 'A' : 'B');
+        {   // A pending image (0xC101) at the preflight.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[other].pending = true;
+            const auto done = rig.RunOne(target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.HoldsEmpty() && !done.may_restart &&
+                rig.opens[other][0] == 1 && rig.opens[other][1] == 0, "a pending image of the other body stops the capture");
+        }
+        {   // A notice left from the last shot (0xC102).
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[other].preflight_event = 0xc102;
+            rig.body[other].repeat_preflight_event = true;
+            const auto done = rig.RunOne(target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && rig.opens[other][0] == 1,
+                "a notice of the other body stops the capture");
+        }
+        // The other body's state with a notice of an image or a card read after it: the state is no longer set aside.
+        for (const std::uint16_t code : {std::uint16_t{0xc101}, std::uint16_t{0x4002}}) {
+            std::vector<WpdStillEvent> queue;
+            queue.push_back({code, 123});
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[other].live_on = true;
+            rig.body[other].camera_queue = &queue;
+            const auto done = rig.RunOne(target);
+            Check(rig.Shutters() == 0 && TraceCount(rig.trace, tag_other + ":90c0") == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent &&
+                !rig.HoldsEmpty() && !done.may_restart, "a notice of an image or a card of the other body stops the capture");
+        }
     }
 }
 
@@ -2472,8 +2714,6 @@ void OneCameraApprovalIsCheckedBeforeItsFirstShutter() {
 // requested and every session it opened was closed. A capture that sent, or may have sent, a shutter keeps the old rule (T7, M1).
 void CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView() {
     const auto& defaults = DefaultBodySettings();
-    auto other_iso = defaults[0];
-    other_iso[PropertyIndexOf(0x500fu)] = {0x90, 0x01};
     struct Case {
         const char* what;
         int target;   // -1: a pair
@@ -2485,12 +2725,13 @@ void CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView() {
         {"target B", 1, "capture_pair stage=recheck outcome=confirmed camera=CAM-B"},
     };
     const auto run = [](OneCameraRig& rig, int target) { return target < 0 ? rig.RunPair() : rig.RunOne(target); };
-    // How the stop at the checks is made: the approval is written again at the last line before the shutter, as another tool could.
+    // How the stop at the checks is made: a settings write hold rises at the last line before the shutter, as the settings screen could
+    // (#458: the approval no longer stops a capture).
     const auto stop_at_the_checks = [&](OneCameraRig& rig, const Case& item) {
-        rig.on_line = [&rig, &item, &other_iso, &defaults, changed = false](std::string_view line) mutable {
+        rig.on_line = [&rig, &item, changed = false](std::string_view line) mutable {
             if (line == item.line && !changed) {
                 changed = true;
-                rig.WriteApproval(other_iso, defaults[1]);
+                rig.settings_hold = true;
             }
         };
     };
@@ -5275,7 +5516,11 @@ int main() {
         CaptureThatStoppedForAnotherReasonAddsNoRefusalRow();
         CheckRefusalRowsCoverEveryKindAndRespectTheLimits();
         CaptureRefusedByTheStateOfABodyLeavesNoHold();
-        OneCameraApprovalIsCheckedBeforeItsFirstShutter();
+        RegistrationOrWriteHoldStillStops();
+        UnapprovedSettingsShootWithAWarningRow();
+        PairRuleStillStops();
+        OneCameraIgnoresTheOtherBodysState();
+        OneCameraStillStopsOnTheOtherBodysNotices();
         CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView();
         OneCameraHoldsStayWhereTheCaptureFailed();
         OneCameraShotWithAnOriginalThatIsNotCountedIsUncertain();

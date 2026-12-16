@@ -341,8 +341,12 @@ int main(){
             check(!StillOneShutterTargetCaptured(r,target) && !r.complete && r.error=="preflight refused" && !r.preflight_checked[thrower] && r.preflight[thrower].kind==StillPreflightKind::Transport && !r.holds[thrower].notification_read_complete);
             check(s.calls==(thrower==0?Calls{"preflight0"}:Calls{"preflight0","preflight1"}) && !Called(s,"prepare0") && !Called(s,"prepare1") && count_shutters(s)==0);
         }
-        // The preflight of the one-camera transaction reads, stops, logs and reports exactly as the pair's does.
-        {const std::vector<std::function<void(Scripted&)>> scenarios{
+        // The preflight of the one-camera transaction reads, stops, logs and reports exactly as the pair's does, except where the other
+        // body's refusal is one that the one-camera capture sets aside (#458): those cases are checked below and skipped here.
+        {const auto set_aside=[](const Scripted& s,int other){
+                VerifiedStillPreflight status{s.preflight_ready[other],!s.preflight_unclosed[other],{},false,s.preflight_kind[other],s.preflight_code[other]};
+                return !s.preflight_throws[other] && StillOneCameraOtherMayStay(status);};
+            const std::vector<std::function<void(Scripted&)>> scenarios{
             [](Scripted& s){s.preflight_ready[0]=false;s.preflight_kind[0]=StillPreflightKind::Event;s.preflight_code[0]=0xc102;},
             [](Scripted& s){s.preflight_ready[1]=false;s.preflight_kind[1]=StillPreflightKind::Event;s.preflight_code[1]=0x4005;},
             [](Scripted& s){s.preflight_ready={false,false};s.preflight_kind={StillPreflightKind::Event,StillPreflightKind::Quality};s.preflight_code[0]=0xc102;},
@@ -352,7 +356,9 @@ int main(){
             [](Scripted& s){s.preflight_throws[0]=true;},
             [](Scripted& s){s.preflight_ready[0]=false;s.preflight_kind[0]=StillPreflightKind::OutOfFocus;s.preflight_out_of_focus[0]=true;}};
             for(const auto& scenario:scenarios)for(int target:{0,1}){
-                Scripted base;scenario(base);auto pair_script=base;auto one_script=base;
+                Scripted base;scenario(base);
+                if(set_aside(base,1-target))continue;
+                auto pair_script=base;auto one_script=base;
                 const auto p=Run(pair_script);const auto o=RunOne(one_script,target);
                 check(!p.complete && !o.complete && !StillOneShutterTargetCaptured(o,target) && !o.published && pair_script.calls==one_script.calls && pair_script.log==one_script.log);
                 check(p.error==o.error && p.out_of_focus==o.out_of_focus && p.preflight_complete==o.preflight_complete && p.preflight_checked==o.preflight_checked);
@@ -360,6 +366,62 @@ int main(){
                     check(p.preflight[i].kind==o.preflight[i].kind && p.preflight[i].event_code==o.preflight[i].event_code &&
                         p.holds[i].shutter_not_sent==o.holds[i].shutter_not_sent && p.holds[i].notification_read_complete==o.holds[i].notification_read_complete);
             }
+        }
+        // #458 OneCameraOtherBodyStateDoesNotStop: a state of the other body alone (not ready, out of focus, live view on, quality, size,
+        // recording media), read with its Close confirmed, its notices read to the end and no image at the preflight, does not stop the
+        // one-camera capture. The other body's preflight is still called once; it gets no prepare, shutter, collect, rescue or close.
+        const auto preflight_calls=[](const Scripted& s,int i){int n=0;for(const auto& c:s.calls)n+=c==StepTag("preflight",i);return n;};
+        for(int target:{0,1})for(auto kind:{StillPreflightKind::NotReady,StillPreflightKind::OutOfFocus,StillPreflightKind::LiveViewOn,
+                StillPreflightKind::Quality,StillPreflightKind::Size,StillPreflightKind::RecordingMedia}){
+            const int other=1-target;const auto t=std::to_string(target);Scripted s;
+            s.preflight_ready[other]=false;s.preflight_kind[other]=kind;s.preflight_out_of_focus[other]=kind==StillPreflightKind::OutOfFocus;
+            const auto r=RunOne(s,target);
+            check(StillOneShutterTargetCaptured(r,target) && r.error.empty() && r.preflight_complete && !r.complete && !r.published && !r.out_of_focus);
+            check(s.calls==Calls{"preflight0","preflight1","prepare"+t,"shutter"+t,"collect"+t,"close"+t} && count_shutters(s)==1 && other_untouched(s,other));
+            check(preflight_calls(s,0)==1 && preflight_calls(s,1)==1 && r.preflight_checked[0] && r.preflight_checked[1]);
+            check(r.preflight_tolerated[other] && !r.preflight_tolerated[target] && r.preflight[other].kind==kind && !r.preflight[other].ready);
+            check(r.shutter_dispatched[target] && !r.shutter_dispatched[other] && r.holds[other].shutter_not_sent && r.holds[other].notification_read_complete);
+            check(s.log==std::vector<std::string>{std::string("one_camera_other_tolerated body=")+alias(other)+" kind="+StillPreflightKindText(kind),
+                std::string("one_shutter target=")+alias(target)+" dispatched=1"});
+            // The pair never sets a refusal aside: the same body state stops it with no shutter.
+            Scripted pair_script;pair_script.preflight_ready[other]=false;pair_script.preflight_kind[other]=kind;
+            const auto p=Run(pair_script);
+            check(!p.complete && !p.preflight_complete && !p.shutter_dispatched[0] && !p.shutter_dispatched[1] && !p.preflight_tolerated[0] && !p.preflight_tolerated[1]);
+        }
+        // #458 OneCameraOtherBodyNoticeStillStops: the other body's notices, an unsettled body, identity, transport, Close, the deadline or a
+        // stop, a preflight that throws, and a set-aside kind whose Close was not confirmed, whose notices were not read to the end or that
+        // reported an image at the preflight or on the card, still stop the one-camera capture with no shutter.
+        for(int target:{0,1}){
+            const int other=1-target;
+            const auto run_with=[&](Scripted& s,const std::function<void(VerifiedStillPreflight&)>& change){
+                auto steps=MakeSteps(s);const auto preflight=steps.preflight;
+                steps.preflight=[=](int i,Clock::time_point end){auto status=preflight(i,end);if(i==other)change(status);return status;};
+                return CaptureStillOneShutterOnce(steps,target,[]{return true;},Clock::now()+std::chrono::seconds(10));};
+            const auto stopped=[&](const Scripted& s,const VerifiedStillPair& r){
+                return !StillOneShutterTargetCaptured(r,target) && !r.preflight_complete && !r.error.empty() && count_shutters(s)==0 &&
+                    !Called(s,"prepare0") && !Called(s,"prepare1") && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] &&
+                    !r.preflight_tolerated[0] && !r.preflight_tolerated[1] && preflight_calls(s,other)==1;};
+            for(auto kind:{StillPreflightKind::Event,StillPreflightKind::NotSettled,StillPreflightKind::Identity,StillPreflightKind::Transport,
+                    StillPreflightKind::Close,StillPreflightKind::DeadlineStop}){
+                Scripted s;s.preflight_ready[other]=false;s.preflight_kind[other]=kind;
+                if(kind==StillPreflightKind::Event)s.preflight_code[other]=0xc101;
+                const auto r=RunOne(s,target);
+                check(stopped(s,r));
+            }
+            {Scripted s;s.preflight_throws[other]=true;const auto r=RunOne(s,target);check(stopped(s,r));}
+            {Scripted s;s.preflight_ready[other]=false;s.preflight_kind[other]=StillPreflightKind::OutOfFocus;s.preflight_unclosed[other]=true;
+                const auto r=RunOne(s,target);check(stopped(s,r));}
+            for(int hold:{0,1,2}){
+                Scripted s;s.preflight_ready[other]=false;s.preflight_kind[other]=StillPreflightKind::Quality;
+                const auto r=run_with(s,[hold](VerifiedStillPreflight& status){
+                    if(hold==0)status.holds.notification_read_complete=false;
+                    if(hold==1)status.holds.object_at_preflight=true;
+                    if(hold==2)status.holds.card_image=true;});
+                check(stopped(s,r));
+            }
+            // The target's own state still stops the capture.
+            {Scripted s;s.preflight_ready[target]=false;s.preflight_kind[target]=StillPreflightKind::OutOfFocus;s.preflight_out_of_focus[target]=true;
+                const auto r=RunOne(s,target);check(!StillOneShutterTargetCaptured(r,target) && count_shutters(s)==0 && r.out_of_focus && !r.preflight_tolerated[target]);}
         }
         // The exposure recheck of the target refuses: no shutter, the target closes, the other body is untouched.
         for(int target:{0,1})for(int failure:{0,1,2}){
