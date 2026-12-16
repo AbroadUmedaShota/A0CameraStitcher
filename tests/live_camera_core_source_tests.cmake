@@ -6,8 +6,11 @@
 #  2. Dispatch is declared once, is final, and does nothing but hand the request to Derived::Send; Send is called in that one place only.
 #  3. Every hook is only called on the derived type (Self().Hook(...)); the core does not define one, so no hook has a default.
 #  4. The development camera derives from the core, writes every hook, and does not declare Dispatch again.
-#  5. The check is not blind: the same check fails on a copy of the core with one forbidden word added, one default hook added, or the
-#     Dispatch body changed.
+#  5. The core holds the strict pairing and look for the registered bodies beside the pairing and look that leave out a registered body
+#     that is not on the bus (#460), each defined once; each look calls its own pairing, and the strict pairing still refuses an alias
+#     without a body.
+#  6. The check is not blind: the same check fails on a copy of the core with one forbidden word added, one default hook added, or the
+#     Dispatch body changed, and on a copy in which the strict pairing leaves a body out.
 if(NOT DEFINED CORE OR NOT EXISTS "${CORE}" OR NOT DEFINED CAMERA OR NOT EXISTS "${CAMERA}")
     message(FATAL_ERROR "live camera core source check: missing CORE or CAMERA")
 endif()
@@ -96,7 +99,55 @@ if(camera_class MATCHES "Dispatch[(]IPortableDeviceValues")
     message(FATAL_ERROR "live camera core source check: the development camera declares Dispatch")
 endif()
 
-# 5. The check is not blind.
+# 5. The look for the bodies (#460). The core holds two pairings and two looks. The strict ones need every registered body and are the
+# ones that the development tools keep; the others leave out a registered body that is not on the bus and are the ones that the camera
+# agent's backend calls. Each is defined once, each look calls its own pairing, and the strict pairing still refuses a registered alias
+# without a body.
+function(check_discovery text out)
+    set(violations "")
+    foreach(name MatchRegisteredCameras MatchRegisteredCamerasPresent DiscoverRegistered DiscoverRegisteredPresent)
+        string(REGEX MATCHALL "std::vector<RegisteredCamera>[ \t]+${name}[(]" definitions "${text}")
+        list(LENGTH definitions definition_count)
+        if(NOT definition_count EQUAL 1)
+            list(APPEND violations "${name} is defined ${definition_count} times, not once")
+        endif()
+    endforeach()
+    string(REGEX MATCHALL "auto result=MatchRegisteredCameras[(]registered,found[)]" strict_calls "${text}")
+    string(REGEX MATCHALL "auto result=MatchRegisteredCamerasPresent[(]registered,found[)]" present_calls "${text}")
+    list(LENGTH strict_calls strict_call_count)
+    list(LENGTH present_calls present_call_count)
+    if(NOT strict_call_count EQUAL 1 OR NOT present_call_count EQUAL 1)
+        list(APPEND violations "each look does not call its own pairing exactly once (strict ${strict_call_count}, present ${present_call_count})")
+    endif()
+    string(REGEX MATCHALL "if[(]!match[)]throw std::runtime_error[(]\"registered camera not found\"[)];" strict_refusals "${text}")
+    list(LENGTH strict_refusals strict_refusal_count)
+    if(NOT strict_refusal_count EQUAL 1)
+        list(APPEND violations "the strict pairing does not refuse an alias without a body exactly once")
+    endif()
+    string(REGEX MATCHALL "if[(]match[)]result[.]push_back" present_pushes "${text}")
+    list(LENGTH present_pushes present_push_count)
+    if(NOT present_push_count EQUAL 1)
+        list(APPEND violations "the pairing that leaves out a body is not found exactly once")
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
+check_discovery("${core_text}" discovery_violations)
+if(discovery_violations)
+    string(REPLACE ";" "\n  " shown "${discovery_violations}")
+    message(FATAL_ERROR "live camera core source check: the look for the bodies in ${CORE}:\n  ${shown}")
+endif()
+string(REPLACE "if(!match)throw std::runtime_error(\"registered camera not found\");" "if(!match)continue;" changed_strict "${core_text}")
+check_discovery("${changed_strict}" changed_strict_violations)
+if(NOT changed_strict_violations)
+    message(FATAL_ERROR "live camera core source check: the check did not see the strict pairing changed to leave a body out")
+endif()
+string(REPLACE "auto result=MatchRegisteredCamerasPresent(registered,found)" "auto result=MatchRegisteredCameras(registered,found)" changed_look "${core_text}")
+check_discovery("${changed_look}" changed_look_violations)
+if(NOT changed_look_violations)
+    message(FATAL_ERROR "live camera core source check: the check did not see the look that leaves a body out call the strict pairing")
+endif()
+
+# 6. The check is not blind.
 # Lines without a semicolon, because a semicolon would split a CMake list element.
 set(mutations
     "SendCommand(0,request,&results)"

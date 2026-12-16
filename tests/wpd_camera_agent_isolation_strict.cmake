@@ -22,6 +22,10 @@
 #          or "one_camera" by hand (OC-9)
 #        - the answer writer of the one-camera screen reads the protocol header and standard headers only and holds no word of a camera or a
 #          capture (OC-10)
+#        - a body that Live View did not find (#460): the engine skips only a body that is not present and is not the target, and calls no step
+#          at all when the target is not present, reading `present` in those two places only (OC-11); the one-camera function refuses an absent
+#          target before the run folder, marks and returns the facts of the present bodies only, the pair function holds no `present`, and the
+#          product still takes `present` from the frozen view alone and never opens an absent body (OC-12)
 #   AF frame  In a build without the AF frame (the standard build and the build with the focus press only) the Agent has the shared declarations of
 #        the AF frame and nothing else: the gate's AdmitAfArea stands once, as a declaration, in every translation unit that reads the gate, the
 #        turn's two functions stand once, as declarations, only where the focus turn is read, and the names of the AF frame's own headers stand
@@ -119,6 +123,17 @@ set(strict_purpose_body_IsOneCameraCapture [==[
     }
     return false;
 ]==])
+
+# The two places where the engine of one body reads `present` (#460): the skip of a body that is not present and not the target (its block ends in
+# `continue`), and the refusal of a target that is not present (its block ends in `return finished()`). Neither block calls a step.
+set(strict_skip_regex "if[ \t\n]*[(][ \t\n]*![ \t\n]*present[[]static_cast<std::size_t>[(]i[)][]][ \t\n]*&&[ \t\n]*i[ \t\n]*![=][ \t\n]*target[ \t\n]*[)][ \t\n]*[{][^}]*continue[^}]*[}]")
+set(strict_target_absent_regex "if[ \t\n]*[(][ \t\n]*![ \t\n]*present[[]static_cast<std::size_t>[(]target[)][]][ \t\n]*[)][ \t\n]*[{][^}]*return[ \t\n]+finished[(][)][^}]*[}]")
+set(strict_step_call_regex "steps[.](preflight|prepare|shutter|collect|close|rescue)[ \t\n]*[(]")
+# The same two places in the one-camera function (its admission of a target that is not present) and the three that carry the present bodies.
+set(strict_one_absent_regex "![ \t\n]*request[.]present[[]static_cast<std::size_t>[(]target[)][]][ \t\n]*[)][ \t\n]*[{][^;]*[;][ \t\n]*return[ \t\n]+completion[ \t\n]*[;]")
+set(strict_one_marked_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*marked[.]push_back[(]aliases[[]i[]][)]")
+set(strict_one_facts_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*facts[.]push_back[(]pair[.]holds[[]i[]][)]")
+set(strict_one_runner_tail_regex "[}][ \t\n]*,[ \t\n]*[{][}][ \t\n]*,[ \t\n]*marked[ \t\n]*[)]")
 
 # The words that the one-camera function must not hold: the compose, the seam view, the tilt, the review, the pair's runner and engine.
 set(strict_one_forbidden Compose AddComposite MakeSeamView MatTiltSourcesOf verified_review ApplyVerifiedReview ShouldComposeAtCapture
@@ -304,6 +319,64 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
             list(APPEND violations "OC-10: the answer writer of the one-camera screen holds ${word}")
         endif()
     endforeach()
+
+    # OC-11: the engine of one body reads `present` in two places only. It skips a body that is not present and is not the target (the block ends
+    # in `continue` and calls no step), and it ends before any step when the target is not present. The skip stands before the preflight call,
+    # the refusal before every step, and the word `present` is indexed exactly twice in the body: "not present" is never worked out from what a
+    # step answered.
+    a0_count("${engine_body}" "${strict_skip_regex}" skip_blocks)
+    a0_count("${engine_body}" "${strict_target_absent_regex}" target_absent_blocks)
+    a0_count("${engine_body}" "(^|[^A-Za-z0-9_])present[ \t\n]*[[]" present_reads)
+    a0_position("${engine_body}" "${strict_skip_regex}" at_skip)
+    a0_position("${engine_body}" "${strict_target_absent_regex}" at_target_absent)
+    a0_position("${engine_body}" "steps[.]preflight[ \t\n]*[(]" at_preflight)
+    a0_position("${engine_body}" "${strict_step_call_regex}" at_first_step)
+    string(REGEX MATCH "${strict_skip_regex}" skip_block "${engine_body}")
+    string(REGEX MATCH "${strict_target_absent_regex}" target_absent_block "${engine_body}")
+    if(NOT skip_blocks EQUAL 1 OR NOT target_absent_blocks EQUAL 1 OR NOT present_reads EQUAL 2 OR at_skip LESS 0 OR at_target_absent LESS 0
+            OR at_preflight LESS 0 OR at_first_step LESS 0 OR NOT at_skip LESS at_preflight OR NOT at_target_absent LESS at_first_step
+            OR "${skip_block}" MATCHES "steps" OR "${target_absent_block}" MATCHES "steps")
+        list(APPEND violations "OC-11: the one-body engine does not read present in exactly the skip of an absent other body and the refusal of an absent target (${skip_blocks} skips, ${target_absent_blocks} refusals, ${present_reads} reads)")
+    endif()
+
+    # OC-12: the one-camera function refuses a target that is not present before the run folder and the mark of the run, marks the present bodies
+    # only (the same filter makes the facts it returns), and hands the marked bodies to the hold runner as its last argument. The pair function
+    # holds no `present` and no list of marked bodies. The transaction hands `present` to the one-body engine alone and the pair engine gets none.
+    # The product still copies `present` from the frozen view only (one place), refuses a pair that lacks a body, and refuses to open a body that
+    # was not present before the port is opened.
+    a0_count("${one_body}" "${strict_one_absent_regex}" one_absent_admissions)
+    a0_position("${one_body}" "${strict_one_absent_regex}" at_one_absent)
+    a0_position("${one_body}" "RecordRun::CreateExclusive[ \t\n]*[(]" at_one_run)
+    a0_position("${one_body}" "WriteOneCameraRecord[ \t\n]*[(]" at_one_mark)
+    a0_count("${one_body}" "${strict_one_marked_regex}" one_marked)
+    a0_count("${one_body}" "${strict_one_facts_regex}" one_facts)
+    a0_count("${one_body}" "${strict_one_runner_tail_regex}" one_runner_tails)
+    a0_count("${one_body}" "request[.]present" one_present_words)
+    if(NOT one_absent_admissions EQUAL 1 OR at_one_absent LESS 0 OR at_one_run LESS 0 OR at_one_mark LESS 0 OR NOT at_one_absent LESS at_one_run
+            OR NOT at_one_absent LESS at_one_mark OR NOT one_marked EQUAL 1 OR NOT one_facts EQUAL 1 OR NOT one_runner_tails EQUAL 1
+            OR NOT one_present_words EQUAL 4)
+        list(APPEND violations "OC-12: the one-camera function does not refuse an absent target first, or does not mark and report the present bodies only (${one_absent_admissions} refusals, ${one_marked} marks, ${one_facts} fact filters, ${one_runner_tails} runner tails, ${one_present_words} reads)")
+    endif()
+    a0_count("${pair_body}" "(^|[^A-Za-z0-9_])present([^A-Za-z0-9_]|$)" pair_present_words)
+    a0_count("${pair_body}" "(^|[^A-Za-z0-9_])marked([^A-Za-z0-9_]|$)" pair_marked_words)
+    if(pair_present_words GREATER 0 OR pair_marked_words GREATER 0)
+        list(APPEND violations "OC-12: the pair function holds present or a list of marked bodies")
+    endif()
+    a0_count("${cap}" "CaptureStillOneShutterOnce[ \t\n]*[(]steps,[ \t\n]*one_target,[ \t\n]*admission,[ \t\n]*request[.]deadline,[ \t\n]*request[.]present[)]" one_engine_calls)
+    a0_count("${cap}" "CaptureStillPairShutterFirstOnce[ \t\n]*[(]steps,[ \t\n]*admission,[ \t\n]*request[.]deadline[)]" pair_engine_calls)
+    a0_count("${cap}" "[.]present[ \t\n]*=[^=]" cap_present_assignments)
+    if(NOT one_engine_calls EQUAL 1 OR NOT pair_engine_calls EQUAL 1 OR cap_present_assignments GREATER 0)
+        list(APPEND violations "OC-12: the transaction does not hand present to the one-body engine alone, or the capture header assigns present (${one_engine_calls} one-body calls, ${pair_engine_calls} pair calls, ${cap_present_assignments} assignments)")
+    endif()
+    a0_count("${product_still}" "request[.]present[ \t\n]*=[ \t\n]*view->present[ \t\n]*[;]" still_present_copies)
+    a0_count("${product_still}" "[.]present[ \t\n]*=[^=]" still_present_assignments)
+    a0_count("${product_still}" "![ \t\n]*IsOneCameraCapture[ \t\n]*[(]purpose[)][ \t\n]*&&[ \t\n]*![ \t\n]*[(]view->present[[]0[]][ \t\n]*&&[ \t\n]*view->present[[]1[]][)]" still_pair_guards)
+    a0_position("${product_still}" "if[ \t\n]*[(][ \t\n]*![ \t\n]*request[.]present[[]index[]][ \t\n]*[)][ \t\n]*throw" at_open_guard)
+    a0_position("${product_still}" "port->Open[ \t\n]*[(]" at_port_open)
+    if(NOT still_present_copies EQUAL 1 OR NOT still_present_assignments EQUAL 1 OR NOT still_pair_guards EQUAL 1 OR at_open_guard LESS 0
+            OR at_port_open LESS 0 OR NOT at_open_guard LESS at_port_open)
+        list(APPEND violations "OC-12: the product still does not take present from the frozen view alone, does not refuse a pair that lacks a body, or can open a body that was not present (${still_present_copies} copies, ${still_present_assignments} assignments, ${still_pair_guards} pair guards)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
@@ -604,6 +677,48 @@ a0_expect("B10: the answer writer reads the gate" strict_copy "OC-10: the answer
 a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}"
     "${strict_one}\ninline void injected(){RunHeldPairCapture();}\n" strict_copy)
 a0_expect("B10b: the answer writer holds a capture word" strict_copy "OC-10: the answer writer of the one-camera screen holds RunHeldPairCapture")
+
+# A body that Live View did not find (#460): each change below is made to the real text and must be refused.
+a0_strict_replaced("B13" "${strict_pair}" "if(!present[static_cast<std::size_t>(i)] && i!=target){" "if(!present[static_cast<std::size_t>(i)]){" strict_b13)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13: the engine skips the target too" strict_copy "OC-11")
+a0_strict_replaced("B13b" "${strict_pair}" "log(std::string(\"one_camera_other_absent body=\")+name(i));" "(void)steps.prepare(i,deadline);" strict_b13b)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13b}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13b: the skip of an absent body calls a step" strict_copy "OC-11")
+a0_strict_replaced("B13c" "${strict_pair}" "if(!present[static_cast<std::size_t>(target)]){result.error=\"one-camera target is not present\";return finished();}" "" strict_b13c)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13c}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13c: the engine no longer refuses an absent target" strict_copy "OC-11")
+a0_strict_replaced("B13d" "${strict_pair}" "result.preflight[i]=status;result.preflight_checked[i]=true;" "result.preflight[i]=status;result.preflight_checked[i]=true;if(present[0]){}" strict_b13d)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13d}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13d: the engine reads present in a third place" strict_copy "OC-11")
+a0_strict_replaced("B14" "${strict_cap}" "if (request.present[i]) marked.push_back(aliases[i]);" "marked.push_back(aliases[i]);" strict_b14)
+a0_strict_one_camera_files("${strict_b14}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14: every body is marked" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14b" "${strict_cap}" "}, {}, marked);" "});" strict_b14b)
+a0_strict_one_camera_files("${strict_b14b}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14b: the marked bodies are not handed to the hold runner" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14c" "${strict_cap}" "if (request.present[i]) facts.push_back(pair.holds[i]);" "facts.push_back(pair.holds[i]);" strict_b14c)
+a0_strict_one_camera_files("${strict_b14c}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14c: the facts of every body are returned" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14d" "${strict_cap}" "if (!request.present[static_cast<std::size_t>(target)]) {" "if (false) {" strict_b14d)
+a0_strict_one_camera_files("${strict_b14d}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14d: an absent target is not refused first" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14e" "${strict_cap}" "pair = CapturePair(request, run, root, io, control, completion.settings, failure, approval_matched);"
+    "pair = CapturePair(request, run, root, io, control, completion.settings, failure, approval_matched); (void)request.present;" strict_b14e)
+a0_strict_one_camera_files("${strict_b14e}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14e: the pair function reads present" strict_copy "OC-12: the pair function holds present")
+a0_strict_replaced("B14f" "${strict_cap}" "admission, request.deadline, request.present);" "admission, request.deadline);" strict_b14f)
+a0_strict_one_camera_files("${strict_b14f}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14f: the transaction does not hand present to the engine" strict_copy "OC-12: the transaction")
+a0_strict_replaced("B15" "${strict_product_still}" "if (!request.present[index]) throw std::runtime_error(\"camera was not present\");" "" strict_b15)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15: a body that was not present can be opened" strict_copy "OC-12: the product still")
+a0_strict_replaced("B15b" "${strict_product_still}" "request.present = view->present;" "request.present = {true, true};" strict_b15b)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15b}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15b: present is not taken from the frozen view" strict_copy "OC-12: the product still")
+a0_strict_replaced("B15c" "${strict_product_still}" "if (!IsOneCameraCapture(purpose) && !(view->present[0] && view->present[1])) {" "if (false) {" strict_b15c)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15c}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15c: a pair that lacks a body is not refused" strict_copy "OC-12: the product still")
 
 # One shot, in the preprocessed main unit.
 a0_strict_one_camera_agent("${agent_all}\nvoid injected(){auto held = RunHeldPairCapture(h, l, a, d, f);}\n" strict_copy)

@@ -158,6 +158,8 @@ struct FakeLive {
     bool stage1_working{};
     // Stage 2 still ends the session before (its hand check or its lanes, #457): it refuses StartLive although stage 1 allows it.
     bool session_ending{};
+    // The cameras that the search of the running session did not find (#460). Only FakeStage2Absent says them; FakeStage2 never does.
+    std::vector<std::string> absent;
 };
 
 class FakeStage2 {
@@ -249,6 +251,36 @@ public:
     using FakeStage2::FakeStage2;
     bool LiveSessionsClosed() { return live_.start_allowed; }
     bool LiveStartWaitsForSessionEnd() const { return live_.session_ending; }
+};
+
+// A stage 2 that says which cameras the search did not find (#460), as the product's stage 2 session does: those cameras are stopped with no
+// frame, their level row says that they were not found, the position steps are refused with the sentence of one camera and the composite
+// says why it is not made. With no camera in `live.absent` it is FakeStage2 exactly.
+class FakeStage2Absent : public FakeStage2 {
+public:
+    using FakeStage2::FakeStage2;
+    std::vector<std::string> AbsentAliases() { return live_.absent; }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        auto base = FakeStage2::State();
+        auto* payload = std::get_if<WpdAgentV2StatePayload>(&base);
+        if (payload == nullptr || live_.absent.empty()) return base;
+        for (auto& camera : payload->cameras) {
+            if (std::ranges::find(live_.absent, camera.alias) == live_.absent.end()) continue;
+            camera.state = WpdAgentCameraState::Stopped;
+            camera.frame_count = 0;
+            camera.frame_age_ms.reset();
+        }
+        for (auto& level : payload->level) {
+            if (std::ranges::find(live_.absent, level.alias) != live_.absent.end()) level.text = std::string(capture_stage_text::kCameraNotFoundText);
+        }
+        for (auto& press : payload->presses) {
+            if (press.press != WpdAgentV2Press::StepPosition) continue;
+            press.allowed = false;
+            press.reason = std::string(capture_stage_text::kOneCameraPressReasonText);
+        }
+        payload->composite.rows.push_back({"status", std::string(capture_stage_text::kOneCameraCompositeStatusText)});
+        return base;
+    }
 };
 
 using Session = WpdCameraAgentV3Session<FakeStage2>;
@@ -4384,6 +4416,273 @@ void TestV3DispatcherToleratesLostReadAnswers() {
 
 } // namespace
 
+namespace {
+// ---- A session that runs on one camera (#460) ----
+// The registered camera that the search did not find is stopped; the one that was found runs. What needs both cameras (the capture of the
+// pair, the way back to automatic, the button 自動調整, the steps of the position) is refused with the sentence of one camera; what is for one
+// camera (the focus of the camera that runs, the capture of that camera) is judged by that camera. With both cameras found the state is the
+// one of a stage 2 that cannot say which cameras are missing, byte for byte.
+const WpdAgentV3PressStatus& PressRowOf(const WpdAgentV3StatePayload& state, Press press) {
+    const auto row = std::ranges::find(state.presses, press, &WpdAgentV3PressStatus::press);
+    Check(row != state.presses.end(), "the table of presses has the press");
+    return *row;
+}
+
+const WpdAgentV3FocusRow& FocusRowOf(const WpdAgentV3StatePayload& state, const std::string& alias) {
+    const auto row = std::ranges::find(state.focus, alias, &WpdAgentV3FocusRow::alias);
+    Check(row != state.focus.end(), "the state has the focus row of the camera");
+    return *row;
+}
+
+template<class AnyDispatcher>
+std::string StateWire(AnyDispatcher& dispatcher) {
+    WpdAgentV3Request request;
+    request.request_id = "wire-state";
+    request.operation = WpdAgentV3Operation::State;
+    return dispatcher.Handle(BuildWpdAgentV3Request(request));
+}
+
+// A session with the capture of the pair and of one camera and the focus entrance connected, over `Stage` (FakeStage2, or FakeStage2Absent with
+// the cameras that were not found). Live runs; the first hold of the synthetic root is acknowledged.
+template<class Stage>
+class OneCameraSessionRig {
+    Sandbox sandbox_;
+    records::TrustedRecordRoot root_;
+
+public:
+    using StageSession = WpdCameraAgentV3Session<Stage>;
+    using StageDispatcher = WpdCameraAgentV3Dispatcher<StageSession>;
+
+    explicit OneCameraSessionRig(std::vector<std::string> absent = {})
+        : root_(records::TrustedRecordRoot::ForKnownFolder()) {
+        live.capture_transitions = true;
+        live.absent = std::move(absent);
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+        live.frame_age_ms = 5U;
+        WpdAgentStage3Boundaries<Stage> boundaries{root_, [] { return kRegistration; }};
+        boundaries.capture_log = [this](std::string_view line) { diagnostics.emplace_back(line); };
+        boundaries.capture_ready = [](Stage&) { return true; };
+        boundaries.capture_ready_one_camera = [](Stage&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [this](Stage&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) {
+            ++pair_freezes;
+            return std::optional{Job(id)};
+        };
+        boundaries.freeze_one_camera = [this](Stage&, const records::RunId& id, const std::vector<std::string>& aliases,
+            std::string_view, WpdAgentStillClock::time_point, std::uint32_t, int target) {
+            Check(aliases == kAliases, "the one-camera capture freezes the registered pair");
+            ++one_camera_freezes;
+            frozen_target = target;
+            return std::optional{Job(id)};
+        };
+        boundaries.focus_busy = [](Stage&) { return false; };
+        boundaries.focus_view = [](Stage&, const std::string& alias) {
+            WpdAgentV3FocusRow row;
+            row.alias = alias;
+            row.auto_focus = {Press::AutoFocus, true, {}};
+            row.focus_near = {Press::FocusNear, true, {}};
+            row.focus_far = {Press::FocusFar, true, {}};
+            row.status = WpdAgentV3FocusStatus::Idle;
+            return row;
+        };
+        boundaries.reserve_focus = [this](Stage&, const std::string& alias, Press press) {
+            reserved.push_back({alias, press});
+            return true;
+        };
+        session.emplace(boundaries, live);
+        dispatcher.emplace(*session, 1, [] { return true; });
+        const auto initial = State(*dispatcher);
+        Check(SendPress(*dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, ++sequence).success,
+            "the synthetic root is acknowledged before capture");
+    }
+    OneCameraSessionRig(const OneCameraSessionRig&) = delete;
+    OneCameraSessionRig& operator=(const OneCameraSessionRig&) = delete;
+
+    std::optional<Code> Send(Press press, std::string alias = {}) {
+        const auto response = SendPress(*dispatcher, press, 0, ++sequence, std::move(alias));
+        const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&response.payload);
+        if (response.success) return std::nullopt;
+        Check(refusal != nullptr, "a refused press has a code");
+        return refusal->code;
+    }
+
+    WpdAgentV3OneCameraCapture Answer() {
+        WpdAgentV3Request ask;
+        ask.request_id = "one-camera-answer";
+        ask.operation = WpdAgentV3Operation::OneCameraCapture;
+        const auto received = ParseWpdAgentV3Response(dispatcher->Handle(BuildWpdAgentV3Request(ask)),
+            Expect::ForOneCameraCapture(ask.request_id, kAliases));
+        const auto* answer = received.ok && received.response.success ? std::get_if<WpdAgentV3OneCameraCapture>(&received.response.payload) : nullptr;
+        Check(answer != nullptr, "the answer of the operation oneCameraCapture is readable");
+        return *answer;
+    }
+
+    WpdAgentV3Capture Settle() {
+        live.finish_live_close = true;
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{3}; WpdAgentStillClock::now() < end;) {
+            dispatcher->Tick();
+            const auto state = State(*dispatcher);
+            if (state.capture.status == WpdAgentV3CaptureStatus::Ended) return state.capture;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error("the capture did not end");
+    }
+
+    bool Logged(std::string_view part) const {
+        return std::ranges::any_of(diagnostics, [part](const std::string& line) { return line.find(part) != std::string::npos; });
+    }
+
+    FakeLive live;
+    std::optional<StageSession> session;
+    std::optional<StageDispatcher> dispatcher;
+    int frozen_target{-2};
+    unsigned pair_freezes{}, one_camera_freezes{};
+    std::vector<std::pair<std::string, Press>> reserved;
+    std::vector<std::string> diagnostics;
+    std::function<WpdAgentStillCaptureCompletion(const std::string&)> script;
+    unsigned sequence{100};
+
+private:
+    WpdAgentStillCaptureJob Job(const records::RunId& id) {
+        WpdAgentStillCaptureJob job;
+        job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) { return script(run); };
+        job.finish = [](const WpdAgentStillCaptureCompletion&) {};
+        return job;
+    }
+};
+
+void TestOneCameraSessionState() {
+    namespace text = capture_stage_text;
+    const std::string one_camera_reason(text::kOneCameraPressReasonText);
+    const auto pair_row = [](const WpdAgentV3StatePayload& state) -> const WpdAgentV3PressStatus& { return PressRowOf(state, Press::CapturePair); };
+    const auto has_row = [](const WpdAgentV3StatePayload& state, std::string_view kind, std::string_view row_text) {
+        return std::ranges::any_of(state.capture.rows, [&](const WpdAgentV3Row& row) { return row.kind == kind && row.text == row_text; });
+    };
+
+    // Both cameras found: the state is the one of a stage 2 that cannot say which cameras are missing, byte for byte, and no sentence of one
+    // camera is said anywhere.
+    std::string plain_wire, absent_wire;
+    {
+        OneCameraSessionRig<FakeStage2> rig;
+        plain_wire = StateWire(*rig.dispatcher);
+    }
+    {
+        OneCameraSessionRig<FakeStage2Absent> rig;
+        absent_wire = std::string(StateWire(*rig.dispatcher));
+        const auto state = State(*rig.dispatcher);
+        Check(absent_wire == plain_wire, "with both cameras found the state is byte for byte the state without the word of the missing cameras");
+        Check(RowsOfKind(state.capture.rows, "cameraMissing") == 0U, "no row says that a camera is missing while both are found");
+        Check(pair_row(state).allowed && state.capture.allowed.allowed && state.capture.allowed.reason.empty(),
+            "the capture of the pair is allowed with both cameras found");
+        Check(FocusRowOf(state, "CAM-A").auto_focus.allowed && FocusRowOf(state, "CAM-B").auto_focus.allowed, "both cameras can be focused");
+        for (const auto& press : state.presses)
+            Check(press.reason != one_camera_reason, "no press says the sentence of one camera while both cameras are found");
+        const auto answer = rig.Answer();
+        Check(answer.cameras.size() == 2 && answer.cameras[0].alias == "CAM-A" && answer.cameras[1].alias == "CAM-B" &&
+            answer.cameras[0].capture_allowed && answer.cameras[1].capture_allowed, "the capture of one camera lists both cameras");
+    }
+    // The press table of a stage 2 that says nothing and of one that says that no camera is missing: every press, in a session of two
+    // cameras that is stopped, runs or stops, is the same (all presses of the fixed table). A start under way is left out: its row counts
+    // seconds from the clock.
+    for (const auto camera : {WpdAgentCameraState::Stopped, WpdAgentCameraState::Live, WpdAgentCameraState::Stopping}) {
+        std::string plain, with_word;
+        {
+            OneCameraSessionRig<FakeStage2> rig;
+            rig.live.camera = camera;
+            plain = StateWire(*rig.dispatcher);
+        }
+        {
+            OneCameraSessionRig<FakeStage2Absent> rig;
+            rig.live.camera = camera;
+            with_word = StateWire(*rig.dispatcher);
+        }
+        Check(plain == with_word, "every press of the table is the same whether or not the stage 2 can say which cameras are missing");
+    }
+
+    // One camera found (each of the two in turn).
+    for (const std::string present : {"CAM-A", "CAM-B"}) {
+        const std::string missing = present == "CAM-A" ? "CAM-B" : "CAM-A";
+        const std::string label = " (" + std::string(present == "CAM-A" ? "the first" : "the second") + " camera found)";
+        const int target = present == "CAM-A" ? 0 : 1;
+        OneCameraSessionRig<FakeStage2Absent> rig(std::vector<std::string>{missing});
+        const auto state = State(*rig.dispatcher);
+
+        // What needs both cameras is refused, with the sentence of one camera where Live is the reason; the table is the fixed one.
+        Check(state.presses.size() == kWpdAgentV3Presses.size(), "the table of presses is the fixed table" + label);
+        for (const auto press : {Press::ReturnToAutomatic, Press::AutoAdjust}) {
+            const auto& row = PressRowOf(state, press);
+            Check(!row.allowed && row.reason == one_camera_reason, "a press that needs both cameras says the sentence of one camera" + label);
+        }
+        Check(!PressRowOf(state, Press::StepPosition).allowed && PressRowOf(state, Press::StepPosition).reason == one_camera_reason,
+            "the steps of the position are refused with the sentence of one camera" + label);
+        // The capture of the pair: one value and one sentence on `capture.allowed` and on the row.
+        Check(!pair_row(state).allowed && pair_row(state).reason == one_camera_reason && !state.capture.allowed.allowed &&
+            state.capture.allowed.code == Code::CompositeNotReady && state.capture.allowed.reason == pair_row(state).reason,
+            "the capture of the pair is refused with compositeNotReady and the sentence of one camera, on the row and on capture.allowed" + label);
+        // The focus: the camera that was found can be focused, the other says that it was not found.
+        Check(FocusRowOf(state, present).auto_focus.allowed && FocusRowOf(state, present).focus_near.allowed && FocusRowOf(state, present).focus_far.allowed,
+            "the camera that was found can be focused" + label);
+        Check(!FocusRowOf(state, missing).auto_focus.allowed && FocusRowOf(state, missing).auto_focus.reason == text::kCameraNotFoundText &&
+            FocusRowOf(state, missing).focus_near.reason == text::kCameraNotFoundText && FocusRowOf(state, missing).focus_far.reason == text::kCameraNotFoundText,
+            "the camera that was not found says so on its focus row" + label);
+        Check(PressRowOf(state, Press::AutoFocus).allowed && PressRowOf(state, Press::FocusNear).allowed && PressRowOf(state, Press::FocusFar).allowed,
+            "the focus presses are allowed by the camera that runs" + label);
+        // The cameras, the level rows and the rows of the capture.
+        Check(std::ranges::find(state.cameras, present, &WpdAgentCameraStatus::alias)->state == WpdAgentCameraState::Live &&
+            std::ranges::find(state.cameras, missing, &WpdAgentCameraStatus::alias)->state == WpdAgentCameraState::Stopped &&
+            std::ranges::find(state.cameras, missing, &WpdAgentCameraStatus::alias)->failure_text.empty(),
+            "the camera that was not found is stopped with no failure sentence" + label);
+        Check(std::ranges::find(state.level, missing, &WpdAgentV3LevelEntry::alias)->text == text::kCameraNotFoundText,
+            "the level row of the camera that was not found says so" + label);
+        Check(has_row(state, text::kCameraMissingRowKind, text::kCameraMissingRowText) && RowsOfKind(state.capture.rows, "cameraMissing") == 1U,
+            "the capture rows say once that a camera was not found" + label);
+        // No sentence names a camera, a path or a time.
+        for (const auto& row : state.capture.rows) {
+            Check(!WpdAgentV2TextMentionsCameraAlias(row.text) && IsWpdAgentV3DisplayText(row.text), "a row says no camera name, path or time" + label);
+        }
+        for (const auto& press : state.presses)
+            Check(!WpdAgentV2TextMentionsCameraAlias(press.reason) && IsWpdAgentV3DisplayText(press.reason, true), "a press reason says no camera name" + label);
+
+        // The capture of one camera lists the camera that was found only, and a press for the other one is refused.
+        const auto answer = rig.Answer();
+        Check(answer.cameras.size() == 1 && answer.cameras[0].alias == present && answer.cameras[0].capture_allowed &&
+            answer.cameras[0].capture_reason.empty(), "the capture of one camera lists the camera that was found only" + label);
+        // The presses that need both are refused with their codes, and the pair freezes nothing.
+        Check(rig.Send(Press::CapturePair) == Code::CompositeNotReady, "a press of the capture of the pair is refused with compositeNotReady" + label);
+        Check(rig.Send(Press::ReturnToAutomatic) == Code::LiveNotRunning && rig.Send(Press::AutoAdjust) == Code::LiveNotRunning,
+            "the way back to automatic and the button 自動調整 are refused" + label);
+        Check(rig.pair_freezes == 0U, "nothing is frozen for the pair" + label);
+        // The focus press is taken for the camera that runs and refused for the other.
+        Check(!rig.Send(Press::AutoFocus, present) && rig.reserved.size() == 1U && rig.reserved[0].first == present,
+            "the focus press of the camera that was found is taken" + label);
+        Check(rig.Send(Press::AutoFocus, missing) == Code::LiveNotRunning && rig.reserved.size() == 1U,
+            "the focus press of the camera that was not found is refused and reserves nothing" + label);
+        // The capture of the camera that was not found is refused and logged as such; the one of the camera that was found is taken.
+        Check(rig.Send(Press::CaptureOne, missing) == Code::CompositeNotReady && rig.Logged("one_camera_target_absent") && rig.one_camera_freezes == 0U,
+            "the capture of the camera that was not found is refused, logged, and freezes nothing" + label);
+        rig.script = OneCameraCompletionOf(OneCameraEnd{target});
+        Check(!rig.Send(Press::CaptureOne, present) && rig.one_camera_freezes == 1U && rig.frozen_target == target,
+            "the capture of the camera that was found is taken for that camera" + label);
+        const auto capture = rig.Settle();
+        Check(capture.result && capture.result->images.size() == 1U && capture.result->images[0].camera_alias == present,
+            "the result of the capture of one camera has the picture of that camera only" + label);
+    }
+
+    // Only the camera that was found counts for a start that is still on its way: the one that was found must run.
+    {
+        OneCameraSessionRig<FakeStage2Absent> rig(std::vector<std::string>{"CAM-B"});
+        rig.live.camera = WpdAgentCameraState::Starting;
+        const auto state = State(*rig.dispatcher);
+        Check(!pair_row(state).allowed && state.capture.allowed.code == Code::LiveNotRunning,
+            "while the camera that was found is still starting, the capture says that Live does not run");
+        Check(!FocusRowOf(state, "CAM-A").auto_focus.allowed && rig.Send(Press::AutoFocus, "CAM-A") == Code::LiveNotRunning,
+            "no focus press is taken while the camera that was found is starting");
+    }
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
@@ -4412,6 +4711,7 @@ int main(int argc, char** argv) {
         TestCameraSettingsClose();
         TestCameraSettingsWire();
         TestOneCameraCapture();
+        TestOneCameraSessionState();
         TestRecalibrationOff();
         TestRecalibrationSession();
         TestCaptureBeginThatThrowsEndsTheFreeze();

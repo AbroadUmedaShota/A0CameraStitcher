@@ -500,6 +500,24 @@ inline constexpr std::string_view kLiveIdleRowText = "ライブは止まって�
 inline constexpr std::string_view kDrawingSwapRowKind = "drawingSwap";
 inline constexpr std::string_view kDrawingSwapRowText = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
 
+// The sentences of a Live session that runs on one camera (#460): the registered pair was looked for when Live started and only one body was
+// found. The camera that was not found is said as it is, and every press that needs both cameras says one sentence. None names a camera alias
+// (the pipe refuses an alias in a displayed sentence); the screen shows each as it is and draws no sentence of its own for them.
+//  - kCameraNotFoundText: the level row, the focus rows and the row of the move of the AF frame of the camera that was not found;
+//  - kOneCameraPressReasonText: the reason of a press that needs both cameras (the capture of the pair, the estimate button, the way back to
+//    automatic, the steps of the position, the move of both AF frames), also the sentence of `capture.allowed` and of the CapturePair row;
+//  - kOneCameraCompositeStatusText: the "status" row of the composite band (no joined picture is made from one camera);
+//  - kCameraMissingRowKind and kCameraMissingRowText: the row of capture.rows that says why only one camera shows and how to get both back.
+inline constexpr std::string_view kCameraNotFoundText = "このカメラは、ライブを始めた時に見つかりませんでした";
+inline constexpr std::string_view kOneCameraPressReasonText =
+    "カメラが 1 台だけなので押せません。1 台で撮る時は、カメラごとの表示のボタンを使ってください";
+inline constexpr std::string_view kOneCameraCompositeStatusText =
+    "カメラが 1 台だけなので、つないだ映像は作れません。カメラごとの表示で確かめてください";
+inline constexpr std::string_view kCameraMissingRowKind = "cameraMissing";
+inline constexpr std::string_view kCameraMissingRowText =
+    "登録した 2 台のうち 1 台が見つからなかったので、見つかったカメラだけでライブを映しています。"
+    "2 台で撮る時は、もう 1 台をつないでから、ライブを止めて、もう一度始めてください";
+
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
 // that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed

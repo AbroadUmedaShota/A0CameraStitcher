@@ -359,18 +359,33 @@ inline void WriteRegistration(CameraHoldSession& session, const records::HoldsLo
 
 // Call after reserving the run and before any camera command. Both callers use the same record layout. A failure after
 // the core runs leaves the capture result with the caller. Read the persistent holds again before deciding what may run next.
+// `marked_aliases` names the bodies that get a mark and a fact set: a subset of `registered_aliases` (#460). Without it every registered
+// body does. What is read is always every registered body: a hold on any of them stops the capture, and a body that was not marked gets no
+// mark written, moved or cleared here, so a record that is already there stays as it was. The core returns one set of facts for each
+// marked body.
 [[nodiscard]] inline HeldPairCaptureResult RunHeldPairCapture(CameraHoldSession& session,
     const record_store::HoldsLocation& location, const std::vector<std::string>& registered_aliases,
-    std::string_view map_sha256, const HeldPairCaptureCore& core, const HoldClearedCallback& on_cleared = {}) {
+    std::string_view map_sha256, const HeldPairCaptureCore& core, const HoldClearedCallback& on_cleared = {},
+    const std::optional<std::vector<std::string>>& marked_aliases = std::nullopt) {
     using namespace camera_hold_detail;
     auto snapshot = SessionAccess::Refresh(session, location, registered_aliases, map_sha256);
     if (!snapshot.readable) return HeldPairCaptureResult::hold_record_unreadable;
     if (!snapshot.rows.empty()) return HeldPairCaptureResult::camera_hold;
 
+    const std::vector<std::string>& to_mark = marked_aliases ? *marked_aliases : registered_aliases;
+    if (marked_aliases) {
+        // Nothing has been written yet. A list that is empty, repeats a body or names one that is not registered is refused whole.
+        const std::set<std::string> distinct(to_mark.begin(), to_mark.end());
+        if (to_mark.empty() || distinct.size() != to_mark.size() || !std::ranges::all_of(to_mark, [&](const std::string& alias) {
+                return std::ranges::find(registered_aliases, alias) != registered_aliases.end();
+            }))
+            return HeldPairCaptureResult::record_unwritable;
+    }
+
     std::map<std::string, std::int32_t> marks;
     try {
         if (!snapshot.registration_matches) WriteRegistration(session, location, snapshot.registration, map_sha256);
-        for (const auto& alias : registered_aliases) {
+        for (const auto& alias : to_mark) {
             const auto serial = SessionAccess::NewSerial(session);
             records::CreateHoldExclusive(location, records::HoldFileKind::power_cycle, Name(alias),
                 HoldBytes(alias, CameraHoldKind::power_cycle, serial));

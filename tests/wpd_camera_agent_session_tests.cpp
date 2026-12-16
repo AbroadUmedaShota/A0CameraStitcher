@@ -87,10 +87,16 @@ struct World {
     std::atomic<bool> hold_discover{false};
     std::atomic<int> discover_entered{0}, discover_returned{0};
     std::atomic<bool> hold_cancel{false}, cancel_entered{false}, cancel_returned{false};
+    // The fake workers pass both barriers of the shutdown stages, as the core's worker does (#460). The second camera comes late, so a
+    // camera that passes before the other one arrived shows that the barrier was told a worker was missing.
+    std::atomic<bool> use_stages{false};
+    std::atomic<int> drain_arrivals{0}, min_arrivals_at_pass{99};
+    std::atomic<std::size_t> camera_count_seen{0};  // LivePairShared::camera_count that the last camera was made with
     std::mutex mutex;
     std::vector<std::string> aliases{"CAM-A", "CAM-B"};
     std::vector<RegisteredCamera> found{{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
     std::vector<std::thread::id> discover_threads, run_threads, cancel_threads;
+    std::vector<std::string> run_aliases, made_aliases;
     std::vector<unsigned char> jpeg{0xff, 0xd8, 0x01, 0x02, 0x03, 0x04, 0xff, 0xd9};
     UINT width{16}, height{12};
 };
@@ -111,12 +117,18 @@ void ResetWorld() {
     world.hold_cancel = false;
     world.cancel_entered = false;
     world.cancel_returned = false;
+    world.use_stages = false;
+    world.drain_arrivals = 0;
+    world.min_arrivals_at_pass = 99;
+    world.camera_count_seen = 0;
     std::lock_guard lock(world.mutex);
     world.aliases = {"CAM-A", "CAM-B"};
     world.found = {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
     world.discover_threads.clear();
     world.run_threads.clear();
     world.cancel_threads.clear();
+    world.run_aliases.clear();
+    world.made_aliases.clear();
     world.jpeg = {0xff, 0xd8, 0x01, 0x02, 0x03, 0x04, 0xff, 0xd9};
     world.width = 16;
     world.height = 12;
@@ -156,11 +168,15 @@ struct FakeCamera {
         UINT width{}, height{};
     };
     FakeCamera(LivePairShared& shared, std::string camera_alias, std::wstring camera_id)
-        : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
+        : stopping(shared.stopping), shutdown(shared.shutdown), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
+        world.camera_count_seen = shared.camera_count;
+        std::lock_guard lock(world.mutex);
+        world.made_aliases.push_back(alias);
     }
     ~FakeCamera() { ++world.cameras_gone; }
     std::atomic<bool>& stopping;
+    PreviewShutdownStages& shutdown;
     std::string alias;
     std::wstring id;
     std::wstring failure_status{L"映像取得・制御に失敗しました"};
@@ -192,6 +208,7 @@ struct FakeCamera {
         {
             std::lock_guard lock(world.mutex);
             world.run_threads.push_back(std::this_thread::get_id());
+            world.run_aliases.push_back(alias);
         }
         opened = true;
         start_attempted = true;
@@ -219,6 +236,17 @@ struct FakeCamera {
         }
         if (world.mode == Mode::Stall) {
             while (!world.release_stall) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (world.use_stages) {
+            // The core's order: the transfers are drained, then the stops are attempted, each when every worker of the run arrived.
+            if (alias == "CAM-B") std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            ++world.drain_arrivals;
+            shutdown.TransfersDrained();
+            const int seen = world.drain_arrivals.load();
+            int current = world.min_arrivals_at_pass.load();
+            while (seen < current && !world.min_arrivals_at_pass.compare_exchange_weak(current, seen)) {
+            }
+            shutdown.StopsAttempted();
         }
         stopped = true;
         closed = world.mode != Mode::CloseFails;
@@ -277,6 +305,11 @@ int LogCount(const char* needle) {
     int count = 0;
     for (const auto& line : log_lines) if (line.find(needle) != std::string::npos) ++count;
     return count;
+}
+// The lines that are exactly `line`.
+int LogLineCount(const std::string& line) {
+    std::lock_guard lock(log_mutex);
+    return static_cast<int>(std::count(log_lines.begin(), log_lines.end(), line));
 }
 void WaitForEnded(int workers) {
     const auto limit = Clock::now() + std::chrono::seconds(5);
@@ -418,19 +451,26 @@ void FailureStaysUntilAcknowledged() {
     session.StopAndClose();
 }
 
-// The bodies cannot be found: the press is accepted, nothing runs, the failure shows, and nothing is tried again by itself.
+// The bodies cannot be found: the press is accepted, nothing runs, the failure shows, and nothing is tried again by itself. What was found
+// must be a part of the registered aliases in their order, with an id each, and at least one body; one body alone is no failure (see
+// OneBodyFound).
 void DiscoverFailures() {
-    for (int variant = 0; variant < 4; ++variant) {
+    for (int variant = 0; variant < 7; ++variant) {
         ResetWorld();
         if (variant == 0) world.discover_throws = true;
-        if (variant == 1) world.found = {{"CAM-A", L"body-a"}};
+        if (variant == 1) world.found = {};
         if (variant == 2) world.found = {{"CAM-B", L"body-b"}, {"CAM-A", L"body-a"}};
         if (variant == 3) world.found = {{"CAM-A", L"body-a"}, {"CAM-B", L""}};
+        if (variant == 4) world.found = {{"CAM-Z", L"body-z"}};
+        if (variant == 5) world.found = {{"CAM-A", L"body-a"}, {"CAM-A", L"body-a"}};
+        if (variant == 6) world.found = {{"CAM-A", L""}};
         Session session;
         check(!session.Press(WpdAgentPress::StartLive).has_value(), "the press is accepted");
         check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Failed, WpdAgentCameraState::Failed); }),
             "both cameras show the failure");
         check(world.discover_calls == 1 && world.cameras_made == 0 && world.run_threads.empty(), "the bodies were looked for; nothing was made");
+        check(LogCount("live_start_failed=bodies") == 1 && LogCount("live_session_started") == 0, "the failure is logged once and no session started");
+        check(session.AbsentAliases().empty(), "no session, so no absent alias is said");
         const auto state = StateOf(session);
         check(state.cameras[0].failure_text == kAgentFailureDiscover && IsValidWpdAgentText(state.cameras[0].failure_text), "with a fixed sentence");
         check(!StartAllowed(session) && StopAllowed(session), "start refused until acknowledged");
@@ -461,6 +501,125 @@ void NotTwoRegistered() {
         "no registered camera: state is a refusal");
     check(none.RegisteredAliases().empty(), "and no alias is offered");
     check(Refused(none.Press(WpdAgentPress::StartLive)) && world.discover_calls == 0, "no press starts anything");
+}
+
+// A copy of one of the fake world's lists, taken under the world's lock.
+std::vector<std::string> Copy(const std::vector<std::string>& values) {
+    std::lock_guard lock(world.mutex);
+    return values;
+}
+
+// One registered body is not on the bus (#460): the Live goes on with the other one. The body that was not found has no camera and no worker,
+// nothing is opened or sent for it, its camera says stopped with no frame and no failure sentence, and the shutdown of the one worker is not
+// held up for a second one (the fake workers pass both barriers of the shutdown stages: a run that was not told of the missing worker would
+// never end). The look for the bodies decides once for the session, and the next press looks again.
+void OneBodyFound() {
+    for (int variant = 0; variant < 2; ++variant) {
+        const bool first_present = variant == 0;
+        const std::string present = first_present ? "CAM-A" : "CAM-B";
+        const std::string absent = first_present ? "CAM-B" : "CAM-A";
+        ResetWorld();
+        world.use_stages = true;
+        world.found = {first_present ? RegisteredCamera{"CAM-A", L"body-a"} : RegisteredCamera{"CAM-B", L"body-b"}};
+        world.hold_discover = true;
+        Session session;
+        check(session.AbsentAliases().empty(), "before any start nothing is absent");
+        check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+        check(WaitFor([&] { return world.discover_entered == 1; }), "the bodies are being looked for");
+        check(session.AbsentAliases().empty(), "while the bodies are being looked for nothing is said to be absent");
+        world.hold_discover = false;
+        check(PumpUntil(session, [&] { return Copy(world.run_aliases).size() == 1; }), "one worker runs");
+        // The mutex of the session is free only when the starter has come back: what follows reads the finished start.
+        check(session.AbsentAliases() == (std::vector<std::string>{absent}), "the alias that was not found is said, and only that");
+        check(world.discover_calls == 1 && world.cameras_made == 1, "the bodies were looked for once and one camera was made");
+        check(world.camera_count_seen == 1, "the workers wait for the bodies that are there: the count is one");
+        check(Copy(world.made_aliases) == (std::vector<std::string>{present}) && Copy(world.run_aliases) == (std::vector<std::string>{present}),
+            "no camera is made and no worker runs for the body that was not found");
+        check(LogLineCount("live_session_started cameras=1 absent=" + absent) == 1 && LogCount("live_start_failed") == 0,
+            "the start line says how many cameras and which alias is absent, by alias only");
+        check(PumpUntil(session, [&] { return StateOf(session).cameras.size() == 2 && StateOf(session).cameras[first_present ? 0 : 1].state == WpdAgentCameraState::Live; }),
+            "the camera that is there goes live");
+        const auto state = StateOf(session);
+        const auto& present_status = state.cameras[first_present ? 0 : 1];
+        const auto& absent_status = state.cameras[first_present ? 1 : 0];
+        check(state.cameras.size() == 2 && state.cameras[0].alias == "CAM-A" && state.cameras[1].alias == "CAM-B", "both registered cameras are listed, in order");
+        check(present_status.alias == present && present_status.frame_count >= 1 && present_status.failure_text.empty(), "the camera that is there has frames");
+        check(absent_status.alias == absent && absent_status.state == WpdAgentCameraState::Stopped && absent_status.frame_count == 0 &&
+                  !absent_status.frame_age_ms && absent_status.failure_text.empty(),
+            "the camera that was not found says stopped, with no frame, no age and no failure sentence");
+        check(!StartAllowed(session) && StopAllowed(session) && state.presses[0].reason == kAgentReasonRunning, "while running: StopLive allowed, StartLive not, as for a pair");
+        const auto absent_frame = session.Frame(absent);
+        check(std::holds_alternative<WpdAgentRejection>(absent_frame) &&
+                  std::get<WpdAgentRejection>(absent_frame) == WpdAgentRejection::LiveViewFrameUnavailable,
+            "no frame for the body that was not found");
+        const auto present_frame = session.Frame(present);
+        const auto* payload = std::get_if<WpdAgentFramePayload>(&present_frame);
+        check(payload && payload->camera_alias == present && payload->jpeg == world.jpeg, "the frame of the camera that is there is answered");
+        check(PumpUntil(session, [&] { return world.cancel_calls > 0; }), "the watchdog goes on past the empty slot");
+        // The ending of the session: StopLive, and the one worker passes both barriers by itself.
+        check(!session.Press(WpdAgentPress::StopLive).has_value(), "StopLive is accepted");
+        check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Stopped, WpdAgentCameraState::Stopped) && StartAllowed(session); }),
+            "the Live stops by the ordinary stop, and the pair is settled");
+        check(world.ended_workers == 1 && world.min_arrivals_at_pass == 1, "the one worker ended, and did not wait for a second one at the barrier");
+        check(session.AbsentAliases().empty(), "after the end nothing is absent");
+        check(LogLineCount("live_session_finished closed=1 failed=0") == 1, "the session was settled once, closed");
+        check(LogCount("simultaneous_overlap_seconds") == 0, "one camera has no overlap line");
+        // The next press looks again. This time both bodies are there: the session is the one of a pair.
+        world.found = {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
+        world.drain_arrivals = 0;
+        world.min_arrivals_at_pass = 99;
+        check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted again");
+        check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Live, WpdAgentCameraState::Live); }), "both cameras live now");
+        check(session.AbsentAliases().empty() && world.camera_count_seen == 2 && world.discover_calls == 2, "a new look found both bodies, and nothing is absent");
+        check(LogLineCount("live_session_started cameras=2") == 1, "the line of a pair has no absent alias");
+        session.RequestStop();
+        session.StopAndClose();
+        check(world.ended_workers == 3 && world.min_arrivals_at_pass == 2, "the ending closed all workers, and the pair's workers waited for each other");
+    }
+}
+
+// The pair as before (#460): with both bodies found there is no empty slot, the workers wait for each other at the shutdown stages (no
+// missing worker was told), the count is two, and the lines are the ones of a pair.
+void BothBodiesAsBefore() {
+    ResetWorld();
+    world.use_stages = true;
+    Session session;
+    check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+    check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Live, WpdAgentCameraState::Live); }), "both cameras live");
+    check(session.AbsentAliases().empty(), "nothing is absent");
+    check(world.camera_count_seen == 2 && world.cameras_made == 2 && world.run_threads.size() == 2, "two cameras, two workers, a count of two");
+    check(Copy(world.made_aliases) == (std::vector<std::string>{"CAM-A", "CAM-B"}), "in the registered order");
+    check(LogLineCount("live_session_started cameras=2") == 1 && LogCount("absent") == 0, "the start line is the line of a pair, with no absent alias");
+    check(!session.Press(WpdAgentPress::StopLive).has_value(), "StopLive is accepted");
+    check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Stopped, WpdAgentCameraState::Stopped) && StartAllowed(session); }),
+        "stopped");
+    check(world.ended_workers == 2 && world.min_arrivals_at_pass == 2, "the first worker waited for the second at the barrier: no worker was told missing");
+    check(LogCount("simultaneous_overlap_seconds=") == 1 && LogLineCount("live_session_finished closed=1 failed=0") == 1, "the summary and the end are the ones of a pair");
+    session.RequestStop();
+    session.StopAndClose();
+}
+
+// The only camera that is there fails: the failure shows on that camera, the camera that was not found stays stopped and has no sentence, and
+// the acknowledgement clears it.
+void OnlyBodyFails() {
+    ResetWorld();
+    world.mode = Mode::FailSecond;
+    world.found = {{"CAM-B", L"body-b"}};
+    Session session;
+    check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+    check(PumpUntil(session, [&] { return CamerasAre(session, WpdAgentCameraState::Stopped, WpdAgentCameraState::Failed); }),
+        "the camera that is there failed, the other one is stopped");
+    check(PumpUntil(session, [&] { return StopAllowed(session); }), "when the worker ended, StopLive is allowed (it acknowledges)");
+    const auto state = StateOf(session);
+    check(!state.cameras[1].failure_text.empty() && IsValidWpdAgentText(state.cameras[1].failure_text), "the failure has an allowed sentence");
+    check(state.cameras[0].failure_text.empty() && state.cameras[0].frame_count == 0, "the camera that was not found has none, and no frame");
+    check(Refused(session.Press(WpdAgentPress::StartLive)) && StateOf(session).presses[0].reason == kAgentReasonAcknowledge, "StartLive is refused while the failure shows");
+    check(session.AbsentAliases().empty(), "a session that ended is not said to have an absent alias");
+    check(world.ended_workers == 1, "the one worker ended");
+    check(!session.Press(WpdAgentPress::StopLive).has_value(), "the acknowledgement is accepted");
+    check(CamerasAre(session, WpdAgentCameraState::Stopped, WpdAgentCameraState::Stopped) && StartAllowed(session), "cleared: both stopped, start allowed");
+    session.RequestStop();
+    session.StopAndClose();
 }
 
 // A session whose close was not confirmed ends the use of the agent in this process.
@@ -735,6 +894,9 @@ int main() {
     FailureStaysUntilAcknowledged();
     DiscoverFailures();
     NotTwoRegistered();
+    OneBodyFound();
+    BothBodiesAsBefore();
+    OnlyBodyFails();
     CloseNotConfirmed();
     EndingWaitsForTheWorkers();
     EndingGivesUp();

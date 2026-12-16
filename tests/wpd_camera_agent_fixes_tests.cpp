@@ -74,6 +74,8 @@ void check(bool value, const char* what = "") {
 struct World {
     std::atomic<int> cameras_made{0}, cameras_alive{0}, run_calls{0}, cancel_calls{0};
     std::atomic<bool> second_camera_throws{false};
+    std::atomic<bool> only_second_body{false};  // the bodies that are found: CAM-B alone
+    std::atomic<std::size_t> camera_count_seen{0};  // LivePairShared::camera_count that the last camera was made with
     std::mutex mutex;
     HRESULT apartment_status{E_FAIL};
     APTTYPE apartment_type{};
@@ -86,6 +88,12 @@ void ResetWorld() {
     world.run_calls = 0;
     world.cancel_calls = 0;
     world.second_camera_throws = false;
+    world.only_second_body = false;
+    world.camera_count_seen = 0;
+    {
+        std::lock_guard log_lock(log_mutex);
+        log_lines.clear();
+    }
     std::lock_guard lock(world.mutex);
     world.apartment_status = E_FAIL;
     world.apartment_type = APTTYPE_CURRENT;
@@ -104,6 +112,7 @@ struct FakeBackend {
             world.apartment_type = type;
             world.apartment_qualifier = qualifier;
         }
+        if (world.only_second_body) return {{"CAM-B", L"body-b"}};
         return {{"CAM-A", L"body-a"}, {"CAM-B", L"body-b"}};
     }
 };
@@ -117,6 +126,7 @@ struct FakeCamera {
     FakeCamera(LivePairShared& shared, std::string camera_alias, std::wstring camera_id)
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         if (world.second_camera_throws && world.cameras_made == 1) throw std::runtime_error("cannot make the second camera");
+        world.camera_count_seen = shared.camera_count;
         ++world.cameras_made;
         ++world.cameras_alive;
     }
@@ -155,6 +165,14 @@ bool WaitFor(Predicate&& predicate, int timeout_ms = 5000) {
     }
     return false;
 }
+bool LoggedLine(const std::string& line) {
+    std::lock_guard lock(log_mutex);
+    return std::find(log_lines.begin(), log_lines.end(), line) != log_lines.end();
+}
+bool LogHolds(const std::string& part) {
+    std::lock_guard lock(log_mutex);
+    return std::any_of(log_lines.begin(), log_lines.end(), [&](const std::string& line) { return line.find(part) != std::string::npos; });
+}
 WpdAgentStatePayload StateOf(Session& session) {
     auto answer = session.State();
     if (const auto* state = std::get_if<WpdAgentStatePayload>(&answer)) return *state;
@@ -182,8 +200,36 @@ void StarterThreadTakesItsOwnApartment() {
             check(world.apartment_type == APTTYPE_MTA, "the apartment is multithreaded");
             check(world.apartment_qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA, "the apartment was taken by the starter itself, not implied");
         }
+        // With both bodies found the line is the line of a pair, the count of the workers is two, and nothing is said to be absent (#460).
+        check(WaitFor([&] { return LoggedLine("live_session_started cameras=2"); }), "the start line is the line of a pair");
+        check(!LogHolds("absent") && world.camera_count_seen == 2, "no alias is said to be absent, and the workers wait for two");
+        check(session.AbsentAliases().empty(), "the session says nothing is absent");
         session.RequestStop();
         session.StopAndClose();
+    }
+    check(world.cameras_alive == 0, "no camera is left after the session ended");
+}
+
+// Only one body is found (#460): one camera is made and one worker runs, the line says which alias is absent (by alias only), and the end
+// leaves no camera behind.
+void OneBodyIsFound() {
+    ResetWorld();
+    world.only_second_body = true;
+    {
+        Session session;
+        check(!session.Press(WpdAgentPress::StartLive).has_value(), "StartLive is accepted");
+        check(WaitFor([&] { return world.run_calls == 1; }), "one worker runs");
+        check(WaitFor([&] { return LoggedLine("live_session_started cameras=1 absent=CAM-A"); }), "the start line says the first alias is absent");
+        check(session.AbsentAliases() == (std::vector<std::string>{"CAM-A"}), "and so does the session");
+        check(world.cameras_made == 1 && world.camera_count_seen == 1, "one camera was made, and the workers wait for one");
+        const auto state = StateOf(session);
+        check(state.cameras.size() == 2 && state.cameras[0].alias == "CAM-A" && state.cameras[0].state == WpdAgentCameraState::Stopped &&
+                  state.cameras[0].failure_text.empty() && state.cameras[1].state == WpdAgentCameraState::Starting,
+            "the absent camera says stopped, the other one is starting");
+        check(!LogHolds("live_start_failed"), "no failure was logged");
+        session.RequestStop();
+        session.StopAndClose();
+        check(world.run_calls == 1, "no second worker was started by the end");
     }
     check(world.cameras_alive == 0, "no camera is left after the session ended");
 }
@@ -229,6 +275,7 @@ bool Contains(const std::string& text, const std::string& part) { return text.fi
 
 void LogFixedLinesPassUnchanged() {
     for (const char* line : {"lease=acquired", "refused=arguments", "agent_shutdown=closed", "live_session_started cameras=2",
+             "live_session_started cameras=1 absent=CAM-B", "live_session_started cameras=1 absent=CAM-A", "inventory registered=2 bound=1 SDK=0",
              "CAM-A control=1 error=0 dispatch=0x0 command=0x0 mtp=0x2001", "inventory registered=2 bound=2 SDK=0",
              "CAM-B transfer_error=3 received=0 end_attempted=0 end_confirmed=0", "simultaneous_overlap_seconds=2.500000 result=PASS",
              "CAM-A shutdown_transfers_drained=1", "failed=lease category=camera_control_busy"})
@@ -326,6 +373,7 @@ void LogCoversWhatTheCoreWrites(const std::string& core_path) {
 
 int main(int argc, char** argv) {
     StarterThreadTakesItsOwnApartment();
+    OneBodyIsFound();
     StartThatFailsWhileMakingCameras();
     LogFixedLinesPassUnchanged();
     LogNeverCarriesTheTextOfAnException();

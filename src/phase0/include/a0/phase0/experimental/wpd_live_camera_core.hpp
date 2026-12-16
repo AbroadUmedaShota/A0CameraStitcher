@@ -114,6 +114,63 @@ std::vector<RegisteredCamera> DiscoverRegistered(const std::filesystem::path& ma
     Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0");
     return result;
 }
+// The same pairing for a Live in which a registered body that is not on the bus is left out: every body that is found is paired with its
+// alias, and the registered aliases that have no body are not an error. The result holds the aliases that have a body, in map order (a
+// part of the registered aliases, in their order), and at least one. Every other refusal is the one of MatchRegisteredCameras: no
+// registered alias, an empty identity, two aliases with one identity, two bodies with one identity, a body that no alias names, and,
+// here, no body at all. Opens nothing.
+std::vector<RegisteredCamera> MatchRegisteredCamerasPresent(const std::vector<std::pair<std::string,std::string>>& registered,const std::vector<FoundCamera>& found){
+    if(registered.empty())throw std::runtime_error("no registered camera");
+    for(size_t i=0;i<registered.size();++i){
+        if(registered[i].second.empty())throw std::runtime_error("registered identity is empty");
+        for(size_t j=i+1;j<registered.size();++j)if(registered[i].second==registered[j].second)throw std::runtime_error("registered identities are not distinct");
+    }
+    std::vector<RegisteredCamera> result;
+    for(const auto& [alias,identity]:registered){
+        const FoundCamera* match=nullptr;
+        for(const auto& body:found)if(body.identity==identity){
+            if(match)throw std::runtime_error("duplicate binding");
+            match=&body;
+        }
+        if(match)result.push_back({alias,match->id});
+    }
+    for(const auto& body:found){
+        bool named=false;
+        for(const auto& entry:registered)if(entry.second==body.identity)named=true;
+        if(!named)throw std::runtime_error("unbound D810");
+    }
+    if(result.empty())throw std::runtime_error("no registered camera found");
+    return result;
+}
+// The registered bodies on the bus, for a Live that goes on with the bodies that are found (MatchRegisteredCamerasPresent). It reads the
+// bus the way DiscoverRegistered does, and the same rules hold for when it may run: it opens every D810 once, for reading, so the caller
+// runs it only inside the press that starts the Live View. The strict DiscoverRegistered stays for the callers that need every
+// registered body.
+std::vector<RegisteredCamera> DiscoverRegisteredPresent(const std::filesystem::path& map_path){
+    IdentityMap map(map_path);
+    std::vector<std::pair<std::string,std::string>> registered;
+    for(const char* alias:{"CAM-A","CAM-B"})if(const auto identity=map.FindIdentity(alias))registered.emplace_back(alias,*identity);
+    if(registered.empty())throw std::runtime_error("no registered camera");
+    ComPtr<IPortableDeviceManager> manager;Check(CoCreateInstance(CLSID_PortableDeviceManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"manager");
+    Check(manager->RefreshDeviceList(),"refresh");DWORD count{};Check(manager->GetDevices(nullptr,&count),"device count");
+    if(count>32)throw std::runtime_error("device count limit");
+    std::vector<PWSTR> ids(count,nullptr);
+    struct Free {std::vector<PWSTR>& ids;~Free(){for(auto id:ids)CoTaskMemFree(id);}} free{ids};
+    Check(manager->GetDevices(ids.data(),&count),"devices");
+    std::vector<FoundCamera> found;
+    for(DWORD i=0;i<count;++i){
+        DWORD n{};if(manager->GetDeviceFriendlyName(ids[i],nullptr,&n)!=S_OK || n==0 || n>4096)continue;
+        std::wstring name(n,L'\0');Check(manager->GetDeviceFriendlyName(ids[i],name.data(),&n),"friendly name");
+        if(name.find(L"D810")==std::wstring::npos)continue;
+        auto device=Open(ids[i],GENERIC_READ);std::string identity;
+        try{identity=Identity(device.Get());}catch(...){device->Close();throw;}
+        Check(device->Close(),"discovery close");
+        found.push_back({ids[i],std::move(identity)});
+    }
+    auto result=MatchRegisteredCamerasPresent(registered,found);
+    Log("inventory registered="+std::to_string(registered.size())+" bound="+std::to_string(result.size())+" SDK=0");
+    return result;
+}
 // What the bodies of one pair share. The host builds it from its own variables, so every camera of the pair reads the same stop flags.
 struct LivePairShared {
     std::atomic<bool>& stopping;

@@ -69,6 +69,11 @@ struct WpdAgentStillCaptureRequest {
     WpdAgentCapturePurpose purpose{WpdAgentCapturePurpose::pair};
     // The one body that a one-camera capture shoots with: 0 is CAM-A and 1 is CAM-B (the order of `aliases`). -1 for every other purpose.
     int one_camera_target{-1};
+    // Which registered bodies the Live View session found when it started (#460), in the order of `aliases`. It comes only from the frozen
+    // view of the session (FreezeProductCaptureWith copies it from the view) and is read only by a one-camera capture: a body that is not
+    // present is not opened, gets no hold mark and is sent nothing. The default says both are present; a pair capture and a calibration shot
+    // never carry a body that is not.
+    std::array<bool, 2> present{true, true};
 };
 
 struct WpdAgentStillCaptureBoundaries {
@@ -368,7 +373,7 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
     };
     // No caller callback runs between the two shutter attempts of a pair.
     auto pair = one_target < 0 ? CaptureStillPairShutterFirstOnce(steps, admission, request.deadline)
-                               : CaptureStillOneShutterOnce(steps, one_target, admission, request.deadline);
+                               : CaptureStillOneShutterOnce(steps, one_target, admission, request.deadline, request.present);
     pair.session_close_unconfirmed = session_close_unconfirmed;
     pair.recheck = recheck_status;
     pair.recheck_refused = recheck_refused;
@@ -1165,6 +1170,10 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
 //   - The mark of the run (state/one-camera.json) is written before the first command. When it cannot be written no command is sent.
 //   - Both aliases are held as for a pair (RunHeldPairCapture): the other body's hold is cleared when its preflight closed and its
 //     notifications were read; the target's is cleared after its original was imported, verified and its notifications were read.
+//     A body that is not present (`request.present`, #460: not found when Live View started) is the exception: it is not opened, nothing is
+//     sent to it and no mark is written for it, so there is none to clear and a record that is already there is not touched. What is read
+//     is still every registered body: a hold on the absent one stops the capture as it does for a pair. A target that is not present ends
+//     the function before the run folder is made and before any command.
 //   - `completion.one_camera` is always set: the target and how the capture ended (saved, not captured, or uncertain). A saved capture
 //     has one Original image, the kind OriginalsOnly and the one choice Retake; the sentences of a one-camera result are not made here.
 //   - No shutter is sent twice, none to the other body, and no image of another run or another body is taken in place of the target's.
@@ -1183,8 +1192,15 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "initial_admission"}});
         return completion;
     }
+    if (!request.present[static_cast<std::size_t>(target)]) {
+        LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "one_camera_target_absent"}});
+        return completion;
+    }
     LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "started"}});
     LogWpdCapture(io.log, {{"stage", "one_camera"}, {"outcome", "target"}, {"camera", CaptureCameraAlias(target)}});
+    const bool other_present = request.present[target == 0 ? 1U : 0U];
+    if (!other_present)
+        LogWpdCapture(io.log, {{"stage", "one_camera"}, {"outcome", "other_absent"}, {"camera", CaptureCameraAlias(target == 0 ? 1 : 0)}});
     auto failure = ResultReason::StoppedBeforeCapture;
     try {
         CaptureApartment apartment;
@@ -1198,6 +1214,10 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         }
         const auto location = records::HoldsLocation::From(root);
         const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
+        // The bodies that get a mark: the present ones only (#460). The facts the core returns are the same bodies' facts, in the same order.
+        std::vector<std::string> marked;
+        for (std::size_t i = 0; i < aliases.size(); ++i)
+            if (request.present[i]) marked.push_back(aliases[i]);
         VerifiedStillPair pair;
         auto held = HeldPairCaptureResult::hold_finalization_failed;
         try {
@@ -1211,8 +1231,11 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
                         pair.holds[i].notification_read_complete = true;
                     }
                 }
-                return std::vector<CaptureHoldSignals>(pair.holds.begin(), pair.holds.end());
-            });
+                std::vector<CaptureHoldSignals> facts;
+                for (std::size_t i = 0; i < aliases.size(); ++i)
+                    if (request.present[i]) facts.push_back(pair.holds[i]);
+                return facts;
+            }, {}, marked);
         } catch (...) {
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
         }

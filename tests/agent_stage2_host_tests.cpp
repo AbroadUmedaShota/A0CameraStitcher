@@ -86,16 +86,22 @@ void StartWhileTheBodiesAreLookedFor(const fs::path& folder) {
     world.discover_ms = 0;
 }
 
-// The other way: the lanes stop when the start ends without a session (one body found), and when StopLive comes while the bodies are looked
-// for.
+// The other way: the lanes stop when the start ends in a session of one camera (one body found, #460), and when StopLive comes while the
+// bodies are looked for.
 void LanesStopWhenTheStartEnds(const fs::path& folder) {
     Agent agent(Boundaries(folder));
     world.discover_one = true;
     CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
-    CHECK(PumpUntil(agent, [&] { return State(agent).cameras[0].state == WpdAgentCameraState::Failed; }, 10000));
+    // The body that was found runs; the one that was not found is stopped, with no frame and no failure sentence.
+    CHECK(PumpUntil(agent, [&] { return State(agent).cameras[0].state == WpdAgentCameraState::Live; }, 10000));
     CHECK(PumpUntil(agent, [&] { return !agent.session.LanesRunning(); }, 5000));
+    {
+        const auto state = State(agent);
+        CHECK(state.cameras.size() == 2 && state.cameras[1].state == WpdAgentCameraState::Stopped &&
+            state.cameras[1].frame_count == 0 && !state.cameras[1].frame_age_ms && state.cameras[1].failure_text.empty());
+    }
     world.discover_one = false;
-    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");   // the acknowledgement of the failure
+    CHECK(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted");   // the end of the session of one camera
     CHECK(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }, 5000));
     world.discover_ms = 600;
     CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
@@ -1471,6 +1477,71 @@ void EstimateContinuesAfterAStop(const fs::path& live_folder) {
     CHECK(!script->hold_expired);
 }
 
+// A session of one camera (#460): the search finds one body of the two registered. The body that was found shows its picture; the other says
+// that it was not found; nothing that needs both is taken (the hand steps, the estimate, the joined picture, the freeze of the pair); P, its
+// source and its serial do not move; and the estimate that was asked for before is kept and runs exactly once in the next session of two cameras.
+void OneCameraSessionKeepsThePosition(const fs::path& live_folder) {
+    namespace text = capture_stage_text;
+    ClearLog();
+    auto script = std::make_shared<ScriptedEstimate>();
+    Agent agent(EstimateBoundaries(live_folder, script));
+    // The first session of this condition asks for one estimate at its start. It is a session of one camera, so nothing is estimated.
+    world.discover_one = true;
+    CHECK(StartLive(agent));
+    CHECK(PumpUntil(agent, [&] { return State(agent).cameras[0].state == WpdAgentCameraState::Live; }, 10000));
+    CHECK(PumpUntil(agent, [&] { return !agent.session.LanesRunning(); }, 5000));
+    world.discover_one = false;
+    {
+        const auto state = State(agent);
+        CHECK(state.cameras[1].state == WpdAgentCameraState::Stopped && state.cameras[1].frame_count == 0 && state.cameras[1].failure_text.empty());
+        // The band says why there is no joined picture; its rows are the two of a stopped composite and nothing of an estimate.
+        CHECK(state.composite.status == WpdAgentV2CompositeStatus::Unavailable && state.composite.frame_number == 0);
+        CHECK(state.composite.rows.size() == 2 && state.composite.rows[0].kind == "unconfirmed" &&
+            RowText(state, "status") == std::string(text::kOneCameraCompositeStatusText));
+        // The level row of the camera that was not found says so; the one that was found says what it says in a session of two.
+        CHECK(state.level.size() == 2 && state.level[1].mark == WpdAgentV2LevelMark::None && state.level[1].text == std::string(text::kCameraNotFoundText));
+        CHECK(state.level[0].text != std::string(text::kCameraNotFoundText));
+        // The hand steps are refused, with the sentence of one camera, and nothing is sent to a body.
+        CHECK(!StepAllowed(state) && StepReason(state) == std::string(text::kOneCameraPressReasonText));
+        CHECK(!WpdAgentV2TextMentionsCameraAlias(std::string(text::kOneCameraPressReasonText)) &&
+            !WpdAgentV2TextMentionsCameraAlias(std::string(text::kOneCameraCompositeStatusText)) &&
+            !WpdAgentV2TextMentionsCameraAlias(std::string(text::kCameraNotFoundText)) &&
+            !WpdAgentV2TextMentionsCameraAlias(std::string(text::kCameraMissingRowText)));
+    }
+    std::string code;
+    CHECK(!CompositeFrame(agent, &code) && code == "CompositeFrameUnavailable");
+    CHECK(Step(agent, WpdAgentV2Direction::Right, 0) != "PressAccepted");
+    // No estimate: not asked for by the button, not run by the lane, and the position is not the estimate's.
+    CHECK(!agent.session.EstimateAvailable() && !agent.session.AskEstimate(0));
+    CHECK(StaysAt(agent, *script, 0));
+    {
+        const auto view = agent.session.PlacementView();
+        CHECK(!view || (view->source != LivePlacementSource::auto_start && view->source != LivePlacementSource::auto_button &&
+            view->source != LivePlacementSource::manual));
+    }
+    // The freeze of one camera gives the camera that was found, and the pair cannot be frozen.
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillViewOneCamera(); }, 10000));
+    CHECK(!agent.session.CanFreezeStillView() && !agent.session.FreezeStillView(0));
+    {
+        const auto frozen = agent.session.FreezeStillViewOneCamera();
+        CHECK(frozen && frozen->present[0] && !frozen->present[1] && !frozen->ids[0].empty() && frozen->ids[1].empty());
+        CHECK(!frozen || (!frozen->grant && !frozen->runtime));
+    }
+    // The end of the session of one camera leaves the estimate that was asked for.
+    StopAndWait(agent);
+    CHECK(StaysAt(agent, *script, 0));
+    // The next session of two cameras runs it once, and the one after that none.
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    CHECK(script->calls == 1 && script->Reason(1) == LiveFullReason::session_start);
+    StopAndWait(agent);
+    CHECK(StartLive(agent));
+    CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_start, 2));
+    CHECK(StaysAt(agent, *script, 1));
+    CHECK(!script->hold_expired);
+    StopAndWait(agent);
+}
+
 // The button's entrance of the hand header, on a runtime of its own with no worker: the seen serial first (ahead, then stale after a change that no
 // hand step made), then the development preview's button as it is (asked for at the start: busy; a capture holds P: capturing; a position corrected
 // from the photos waits to be drawn: refused with its sentence; then accepted, and busy again); a runtime without an estimate: disabled; none: no
@@ -2343,6 +2414,8 @@ int main(int argc, char* argv[]) {
         EstimateDuringAPairCapture(live);
         step("estimate continues after a stop");
         EstimateContinuesAfterAStop(live);
+        step("a session of one camera keeps the position and the estimate");
+        OneCameraSessionKeepsThePosition(live);
         step("the estimate button of the hand header");
         EstimateButtonOfTheHandHeader(live);
         RemoveAll(live);

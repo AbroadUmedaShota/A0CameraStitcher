@@ -545,6 +545,43 @@ void MatchBodies() {
     check(refuses({{"CAM-A", ""}}, {{L"dev-2", ""}}), "an empty identity");
     check(refuses(map, {}), "no body at all");
 }
+
+// The pairing of a Live that goes on with the bodies that are found (#460): a registered body that is not on the bus is left out, and every
+// other refusal of the strict pairing stays. The strict pairing is not changed (MatchBodies above).
+void MatchBodiesPresent() {
+    const std::vector<std::pair<std::string, std::string>> map{{"CAM-A", "id-a"}, {"CAM-B", "id-b"}};
+    const auto both = MatchRegisteredCamerasPresent(map, {{L"dev-1", "id-b"}, {L"dev-2", "id-a"}});
+    check(both.size() == 2 && both[0].alias == "CAM-A" && both[0].id == L"dev-2" && both[1].alias == "CAM-B" && both[1].id == L"dev-1",
+        "both bodies: the same answer as the strict pairing, in map order");
+    const auto strict = MatchRegisteredCameras(map, {{L"dev-1", "id-b"}, {L"dev-2", "id-a"}});
+    check(strict.size() == both.size() && strict[0].alias == both[0].alias && strict[0].id == both[0].id && strict[1].alias == both[1].alias &&
+              strict[1].id == both[1].id, "with both bodies there the two functions agree");
+    const auto only_a = MatchRegisteredCamerasPresent(map, {{L"dev-2", "id-a"}});
+    check(only_a.size() == 1 && only_a[0].alias == "CAM-A" && only_a[0].id == L"dev-2", "only the first body: its alias and id");
+    const auto only_b = MatchRegisteredCamerasPresent(map, {{L"dev-1", "id-b"}});
+    check(only_b.size() == 1 && only_b[0].alias == "CAM-B" && only_b[0].id == L"dev-1", "only the second body: its alias and id");
+    const auto one_registered = MatchRegisteredCamerasPresent({{"CAM-A", "id-a"}}, {{L"dev-2", "id-a"}});
+    check(one_registered.size() == 1 && one_registered[0].alias == "CAM-A", "one registered body with its body");
+    const auto refuses = [](const std::vector<std::pair<std::string, std::string>>& registered, const std::vector<FoundCamera>& found) {
+        try { MatchRegisteredCamerasPresent(registered, found); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    check(refuses(map, {}), "no body at all is refused");
+    check(refuses({}, {{L"dev-2", "id-a"}}), "no registered alias is refused");
+    check(refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-c"}}), "a registered body and a D810 that no alias names is refused");
+    check(refuses(map, {{L"dev-3", "id-c"}}), "only a D810 that no alias names is refused");
+    check(refuses(map, {{L"dev-1", "id-b"}, {L"dev-2", "id-a"}, {L"dev-3", "id-c"}}), "both bodies and a third D810 is refused");
+    check(refuses(map, {{L"dev-2", "id-a"}, {L"dev-3", "id-a"}}), "two bodies with one identity is refused even when the other alias has none");
+    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", "id-a"}}, {{L"dev-2", "id-a"}}), "two aliases with one identity is refused");
+    check(refuses({{"CAM-A", ""}}, {{L"dev-2", ""}}), "an empty identity is refused");
+    check(refuses({{"CAM-A", "id-a"}, {"CAM-B", ""}}, {{L"dev-2", "id-a"}}), "an empty registered identity is refused even when the body of the other alias is there");
+    // The strict pairing still refuses what the new one lets through.
+    const auto strict_refuses = [](const std::vector<std::pair<std::string, std::string>>& registered, const std::vector<FoundCamera>& found) {
+        try { MatchRegisteredCameras(registered, found); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    check(strict_refuses(map, {{L"dev-2", "id-a"}}) && strict_refuses(map, {{L"dev-1", "id-b"}}), "the strict pairing still refuses a missing body");
+}
 } // namespace
 
 int main() {
@@ -560,6 +597,7 @@ int main() {
     IdentityMapLocation();
     KeepsDecodedJpeg();
     MatchBodies();
+    MatchBodiesPresent();
     std::cout << "wpd_product_live_camera_tests: " << (checks - failures) << "/" << checks << " checks passed\n";
     CoUninitialize();
     return failures == 0 ? 0 : 1;

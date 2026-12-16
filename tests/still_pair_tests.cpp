@@ -55,6 +55,9 @@ VerifiedStillPair Run(Scripted& s,std::function<bool()> admission=[]{return true
 VerifiedStillPair RunOne(Scripted& s,int target,std::function<bool()> admission=[]{return true;},Clock::time_point deadline=Clock::now()+std::chrono::seconds(10)){
     return CaptureStillOneShutterOnce(MakeSteps(s),target,admission,deadline);
 }
+VerifiedStillPair RunOnePresent(Scripted& s,int target,std::array<bool,2> present,std::function<bool()> admission=[]{return true;},Clock::time_point deadline=Clock::now()+std::chrono::seconds(10)){
+    return CaptureStillOneShutterOnce(MakeSteps(s),target,admission,deadline,present);
+}
 using Calls=std::vector<std::string>;
 bool Called(const Scripted& s,const std::string& call){for(const auto& c:s.calls)if(c==call)return true;return false;}
 }
@@ -484,6 +487,63 @@ int main(){
             if(revoked_at==1)check(Called(s,"preflight1") && !Called(s,"prepare"+t) && r.error=="one-camera shutter deadline/admission");
             if(revoked_at==2)check(Called(s,"prepare"+t) && r.error=="one-camera shutter deadline/admission");
             if(revoked_at==3)check(count_shutters(s)==1 && Called(s,"collect"+t) && r.originals[target].success && r.error=="one-camera completed after deadline/admission");
+        }
+        // #460 OneCameraAbsentBody: a body that Live View did not find (`present` false) and that is not the target is not opened at all. Its
+        // preflight is not called, it is marked unchecked, and its facts are those of a body that was never opened. Whatever the script says
+        // for that body is never consulted, so an absence is never read from a refusal: it comes only from `present`.
+        for(int target:{0,1}){
+            const int other=1-target;const auto t=std::to_string(target);const auto o=std::to_string(other);
+            std::array<bool,2> present{true,true};present[other]=false;
+            Scripted s;const auto r=RunOnePresent(s,target,present);
+            check(StillOneShutterTargetCaptured(r,target) && r.error.empty() && r.preflight_complete && !r.complete && !r.published);
+            check(s.calls==Calls{"preflight"+t,"prepare"+t,"shutter"+t,"collect"+t,"close"+t} && count_shutters(s)==1 && other_untouched(s,other) && !Called(s,"preflight"+o));
+            check(r.preflight_checked[target] && !r.preflight_checked[other] && !r.preflight_tolerated[other] && !r.recheck_refused[other]);
+            check(r.originals[other].path.empty() && !r.originals[other].success && !r.originals[other].closed && r.originals[other].error.empty());
+            check(r.holds[other].alias==alias(other) && r.holds[other].shutter_not_sent && r.holds[other].notification_read_complete && !r.holds[other].original_published_and_verified &&
+                !r.holds[other].shutter_uncertain && !r.holds[other].authorized_import_incomplete && !r.holds[other].object_after_failure &&
+                !r.holds[other].additional_unattributed_object && !r.holds[other].object_at_preflight && !r.holds[other].card_image);
+            check(!r.shutter_dispatched[other] && r.shutter_dispatched[target] && !r.shutter_gap_ms);
+            check(s.log==std::vector<std::string>{std::string("one_camera_other_absent body=")+alias(other),std::string("one_shutter target=")+alias(target)+" dispatched=1"});
+            // What the absent body's script says is never read: a refusal, a throw, a notice, an image on its card.
+            Scripted loud;loud.preflight_ready[other]=false;loud.preflight_kind[other]=StillPreflightKind::Event;loud.preflight_code[other]=0xc102;loud.preflight_throws[other]=true;
+            loud.prepare_throws[other]=true;loud.close_throws[other]=true;
+            const auto l=RunOnePresent(loud,target,present);
+            check(StillOneShutterTargetCaptured(l,target) && l.error.empty() && loud.calls==s.calls && loud.log==s.log && !l.holds[other].card_image && l.holds[other].shutter_not_sent);
+            // The target's own refusal still stops the capture, with no shutter and without opening the absent body.
+            Scripted refused;refused.preflight_ready[target]=false;refused.preflight_kind[target]=StillPreflightKind::Event;refused.preflight_code[target]=0xc102;
+            const auto f=RunOnePresent(refused,target,present);
+            check(!StillOneShutterTargetCaptured(f,target) && !f.preflight_complete && refused.calls==Calls{"preflight"+t} && count_shutters(refused)==0 && !f.preflight_checked[other]);
+            check(f.error==std::string(alias(target))+" preflight: preflight not ready" && !f.shutter_dispatched[0] && !f.shutter_dispatched[1] && f.holds[other].shutter_not_sent);
+            check(refused.log.size()==2 && refused.log.back().find("shutter_commands=0")!=std::string::npos && refused.log.back().find(std::string(target==0?"a=refused b=not_checked":"a=not_checked b=refused"))!=std::string::npos);
+            // A preflight that throws for the target ends the transaction in the same way: the absent body is still not opened.
+            Scripted thrown;thrown.preflight_throws[target]=true;const auto x=RunOnePresent(thrown,target,present);
+            check(!StillOneShutterTargetCaptured(x,target) && x.error=="preflight refused" && thrown.calls==Calls{"preflight"+t} && count_shutters(thrown)==0);
+            // The recheck of the target refuses: the target closes, the absent body is untouched, nothing is sent.
+            Scripted recheck;recheck.prepare_ready[target]=false;const auto k=RunOnePresent(recheck,target,present);
+            check(!StillOneShutterTargetCaptured(k,target) && Called(recheck,"close"+t) && other_untouched(recheck,other) && !Called(recheck,"preflight"+o) && count_shutters(recheck)==0);
+            // A stop request before the first preflight calls no step at all.
+            Scripted stopped;const auto z=RunOnePresent(stopped,target,present,[]{return false;});
+            check(!StillOneShutterTargetCaptured(z,target) && stopped.calls.empty() && z.error=="one-camera preflight deadline/admission");
+            // Both present, spelled out: the calls, the log and the result are the ones of a call that does not pass `present` (#460).
+            Scripted implicit,spelled;const auto a=RunOne(implicit,target);const auto b=RunOnePresent(spelled,target,{true,true});
+            check(implicit.calls==spelled.calls && implicit.log==spelled.log && a.error==b.error && a.preflight_checked==b.preflight_checked && a.preflight_tolerated==b.preflight_tolerated &&
+                a.shutter_dispatched==b.shutter_dispatched && a.holds[other].shutter_not_sent==b.holds[other].shutter_not_sent &&
+                a.holds[other].notification_read_complete==b.holds[other].notification_read_complete);
+            check(spelled.calls==(target==0?Calls{"preflight0","preflight1","prepare0","shutter0","collect0","close0"}:Calls{"preflight0","preflight1","prepare1","shutter1","collect1","close1"}));
+        }
+        // A target that is not present ends the transaction before any step: nothing is opened, read, exposed or closed, and both bodies' facts
+        // say no shutter was sent. The other body being present or not does not change that.
+        for(int target:{0,1})for(int other_present:{0,1}){
+            std::array<bool,2> present{true,true};present[target]=false;present[1-target]=other_present!=0;
+            Scripted s;const auto r=RunOnePresent(s,target,present);
+            check(!StillOneShutterTargetCaptured(r,target) && s.calls.empty() && s.log.empty() && r.error=="one-camera target is not present" && !r.preflight_complete);
+            check(!r.complete && !r.published && !r.shutter_dispatched[0] && !r.shutter_dispatched[1] && r.holds[0].shutter_not_sent && r.holds[1].shutter_not_sent &&
+                r.originals[0].path.empty() && r.originals[1].path.empty() && !r.preflight_checked[0] && !r.preflight_checked[1]);
+        }
+        // An invalid target is refused as before, whatever `present` says.
+        for(int bad:{-1,2,7}){
+            Scripted s;const auto r=RunOnePresent(s,bad,{true,false});
+            check(!StillOneShutterTargetCaptured(r,bad) && s.calls.empty() && !r.error.empty() && !r.shutter_dispatched[0] && !r.shutter_dispatched[1]);
         }
     }
     PairCycleProbe probe;

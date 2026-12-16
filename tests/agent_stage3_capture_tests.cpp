@@ -18,6 +18,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1754,6 +1755,11 @@ std::size_t LineCount(const std::vector<std::string>& lines, std::string_view pa
     return static_cast<std::size_t>(std::ranges::count_if(lines, [&](const std::string& line) { return line.find(part) != std::string::npos; }));
 }
 
+// The number of entries of a folder (the archived hold records of the holds folder, #460).
+std::size_t EntryCount(const fs::path& folder) {
+    return static_cast<std::size_t>(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}));
+}
+
 std::size_t PropertyIndexOf(std::uint32_t code) {
     return static_cast<std::size_t>(FindProductCaptureProperty(code) - kProductCaptureProperties.data());
 }
@@ -1856,6 +1862,18 @@ public:
         running_control = &control;
         const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
             WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, purpose, target};
+        auto completion = RunWpdAgentStillCaptureOne(request, io, root, holds, control);
+        running_control = nullptr;
+        return completion;
+    }
+
+    // A one-camera capture of a registration of which only the bodies in `present` were found when Live View started (#460).
+    WpdAgentStillCaptureCompletion RunOnePresent(int target, std::array<bool, 2> present) {
+        last_run = NextRun();
+        WpdAgentStillCaptureControl control;
+        running_control = &control;
+        const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
+            WpdAgentStillClock::now() + std::chrono::seconds{30}, {}, WpdAgentCapturePurpose::one_camera, target, present};
         auto completion = RunWpdAgentStillCaptureOne(request, io, root, holds, control);
         running_control = nullptr;
         return completion;
@@ -2666,6 +2684,197 @@ void OneCameraIgnoresTheOtherBodysState() {
                 Check(LineCount(rig.lines, "one_camera_other_tolerated") <= 1 && rig.HoldsEmpty() && done.may_restart, item.what);
             }
         }
+    }
+}
+
+// #460 OneCameraAbsentBodyIsNeverOpenedNorMarked: a body that Live View did not find is not opened, is sent nothing, gets no hold mark and has
+// no record written, moved or cleared; the body that was found is shot and saved as in any one-camera capture. The mark of the found body is
+// written before the first command, and a saved capture clears it.
+void OneCameraAbsentBodyIsNeverOpenedNorMarked() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        const int other = 1 - target;
+        std::array<bool, 2> present{true, true};
+        present[static_cast<std::size_t>(other)] = false;
+        const std::string tag_target(1, target == 0 ? 'A' : 'B'), tag_other(1, other == 0 ? 'A' : 'B');
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.ResetCounts();
+        std::optional<std::size_t> marks_at_first_open;
+        std::optional<std::string> mark_alias;
+        std::optional<bool> other_mark_at_first_open;
+        std::size_t commands_at_first_open{};
+        rig.on_open = [&](std::size_t, ProductCaptureSession) {
+            if (marks_at_first_open) return;
+            const auto now = ReadCameraHolds(rig.holds, rig.Location(), rig.aliases, rig.digest);
+            marks_at_first_open = now.holds_readable ? now.holds.size() : std::size_t{999};
+            if (now.holds_readable && !now.holds.empty()) mark_alias = now.holds.front().alias;
+            other_mark_at_first_open = fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle"));
+            commands_at_first_open = rig.trace.size();
+        };
+        const auto done = rig.RunOnePresent(target, present);
+        Check(rig.body[target].shutters == 1 && rig.body[other].shutters == 0 && TraceCount(rig.trace, tag_target + ":90c0") == 1 &&
+            TraceCount(rig.trace, tag_other + ":") == 0 && OnlyAllowedCommands(rig.trace),
+            "the found body is shot once and the body that was not found is sent no command at all");
+        Check(rig.opens[other] == std::array<unsigned, 2>{0, 0} && rig.closed[other] == 0 && rig.opens[target] == std::array<unsigned, 2>{1, 1} &&
+            rig.closed[target] == 2 && !rig.opened[0] && !rig.opened[1],
+            "the body that was not found is never opened; the found body is opened twice and every session is closed");
+        Check(marks_at_first_open && *marks_at_first_open == 1 && mark_alias && *mark_alias == rig.aliases[target] && other_mark_at_first_open &&
+            !*other_mark_at_first_open && commands_at_first_open == 0, "only the found body is marked, before the first command");
+        Check(rig.HoldsEmpty() && EntryCount(rig.root.Path() / "holds" / "cleared") == 1 && EntryCount(rig.root.Path() / "holds" / "released") == 0 &&
+            !fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")) &&
+            !fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".card-check")),
+            "a saved capture clears the one mark, and nothing was written, moved or released for the other body");
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart && done.one_camera && done.one_camera->target == target &&
+            done.one_camera->end == WpdAgentOneCameraEnd::saved && done.result.kind == WpdAgentV3ResultKind::OriginalsOnly &&
+            done.result.images.size() == 1 && done.result.images.front().camera_alias == rig.aliases[target] && !done.settings && !done.shot_without_approval,
+            "the result is the saved original of the found body");
+        Check(std::ranges::none_of(done.result.rows, [](const WpdAgentV3Row& row) { return row.kind.starts_with("refusal"); }),
+            "no body is named as refused");
+        Check(LineCount(rig.lines, "stage=one_camera outcome=other_absent camera=" + rig.aliases[other]) == 1 &&
+            LineCount(rig.lines, "stage=preflight outcome=confirmed camera=" + rig.aliases[other]) == 0 &&
+            LineCount(rig.lines, "stage=preflight_open") == 1, "the log says the other body is absent and shows no preflight of it");
+        const auto folder = rig.root.Path() / "pairs" / rig.last_run;
+        Check(!fs::exists(folder / "capture" / rig.aliases[other]) && fs::exists(folder / "capture" / rig.aliases[target] / "original.jpg"),
+            "the original is saved for the found body only");
+    }
+}
+
+// What a body that Live View found still does to a capture when the other body is absent: its own refusal stops it with no shutter, a settings
+// write hold or a changed registration stops it before any command, and in each case the hold of the absent body is not written.
+void OneCameraWithAnAbsentBodyStillStopsWhereItStops() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        const int other = 1 - target;
+        std::array<bool, 2> present{true, true};
+        present[static_cast<std::size_t>(other)] = false;
+        const std::string tag_other(1, other == 0 ? 'A' : 'B');
+        {   // The target's own state stops it before the shutter, as with both bodies present.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[target].live_on = true;
+            const auto done = rig.RunOnePresent(target, present);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && TraceCount(rig.trace, tag_other + ":") == 0 &&
+                rig.opens[other] == std::array<unsigned, 2>{0, 0} && done.one_camera && done.one_camera->end == WpdAgentOneCameraEnd::not_captured,
+                "the state of the found body stops the capture and the other body is never opened");
+            Check(rig.HoldsEmpty() && !fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")) &&
+                EntryCount(rig.root.Path() / "holds" / "cleared") == 1, "the one mark was cleared and none was written for the other body");
+        }
+        {   // A pending image of the found body keeps its hold, and only its hold.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.body[target].pending = true;
+            const auto done = rig.RunOnePresent(target, present);
+            const auto left = ReadCameraHolds(rig.holds, rig.Location(), rig.aliases, rig.digest);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart && left.holds_readable &&
+                !left.holds.empty() && std::ranges::all_of(left.holds, [&](const auto& hold) { return hold.alias == rig.aliases[target]; }) &&
+                TraceCount(rig.trace, tag_other + ":") == 0,
+                "a pending image of the found body keeps its hold; the absent body has none");
+            Check(!fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")), "no mark exists for the absent body");
+        }
+        {   // A settings write hold: no body is opened, the mark of the found body is cleared.
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.settings_hold = true;
+            const auto done = rig.RunOnePresent(target, present);
+            Check(rig.trace.empty() && rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && rig.HoldsEmpty() &&
+                EntryCount(rig.root.Path() / "holds" / "cleared") == 1 &&
+                !fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")),
+                "a settings write hold sends nothing, and the absent body is not marked");
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::RegistrationOrWriteHold)),
+                "the rows say the registration or the settings write stopped it");
+        }
+    }
+}
+
+// A hold that already exists stays exactly as it is, and stops a one-camera capture of the found body whichever body it belongs to: what is
+// read is every registered body, not the found ones. Nothing is sent, nothing is written and the record is byte for byte the same.
+void OneCameraWithAnAbsentBodyRespectsAnExistingHold() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int held : {0, 1}) {
+        for (const int target : {0, 1}) {
+            const int other = 1 - target;
+            std::array<bool, 2> present{true, true};
+            present[static_cast<std::size_t>(other)] = false;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            // A first capture of both bodies stops on a pending image of the body `held`, and that body's mark stays.
+            rig.body[held].pending = true;
+            (void)rig.RunOne(0);
+            const auto record = rig.root.Path() / "holds" / (rig.aliases[held] + ".power-cycle");
+            const auto left = ReadCameraHolds(rig.holds, rig.Location(), rig.aliases, rig.digest);
+            Check(left.holds_readable && !left.holds.empty() && left.holds.front().alias == rig.aliases[held] && fs::is_regular_file(record),
+                "the first capture left the hold of the body that showed the pending image");
+            const auto before = synthetic::ReadText(record);
+            const auto registration_before = synthetic::ReadText(rig.root.Path() / "holds" / "registration.json");
+            const auto cleared_before = EntryCount(rig.root.Path() / "holds" / "cleared");
+            const auto released_before = EntryCount(rig.root.Path() / "holds" / "released");
+            rig.body[held].pending = false;
+            rig.ResetCounts();
+            const auto done = rig.RunOnePresent(target, present);
+            Check(rig.trace.empty() && rig.Shutters() == 0 && rig.opens == std::array<std::array<unsigned, 2>, 2>{} &&
+                done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart &&
+                done.one_camera && done.one_camera->end == WpdAgentOneCameraEnd::not_captured,
+                "an existing hold of either body stops the capture before any command");
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::HoldNotice)), "the rows say a hold stops it");
+            Check(synthetic::ReadText(record) == before && synthetic::ReadText(rig.root.Path() / "holds" / "registration.json") == registration_before &&
+                EntryCount(rig.root.Path() / "holds" / "cleared") == cleared_before && EntryCount(rig.root.Path() / "holds" / "released") == released_before,
+                "the existing record, the registration and the archives are byte for byte as they were");
+            Check(!fs::exists(rig.root.Path() / "holds" / (rig.aliases[other] + ".power-cycle")) || other == held,
+                "no mark was written for the body that was not found");
+            Check(!rig.HoldsEmpty(), "the hold is still there");
+        }
+    }
+}
+
+// A target that Live View did not find ends the capture before the run folder, any hold or any command: the entrance refuses it (the session
+// does not ask for it, and this is the last stop).
+void OneCameraWithAnAbsentTargetSendsNothing() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        for (const bool other_present : {false, true}) {
+            std::array<bool, 2> present{true, true};
+            present[static_cast<std::size_t>(target)] = false;
+            present[static_cast<std::size_t>(1 - target)] = other_present;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            rig.ResetCounts();
+            const auto done = rig.RunOnePresent(target, present);
+            Check(rig.trace.empty() && rig.Shutters() == 0 && rig.opens == std::array<std::array<unsigned, 2>, 2>{} && rig.HoldsEmpty() &&
+                !fs::exists(rig.root.Path() / "pairs" / rig.last_run) && !fs::exists(rig.root.Path() / "holds" / "CAM-A.power-cycle") &&
+                !fs::exists(rig.root.Path() / "holds" / "CAM-B.power-cycle") && EntryCount(rig.root.Path() / "holds" / "cleared") == 0,
+                "nothing is opened, sent, marked or made for a target that was not found");
+            Check(done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart && done.one_camera &&
+                done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::not_captured && done.result.images.empty(),
+                "the completion says the target was not captured");
+            Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::StoppedBeforeCapture)),
+                "the rows are the ones of a capture that stopped before it began");
+            Check(LineCount(rig.lines, "reason=one_camera_target_absent") == 1, "the log says why");
+        }
+    }
+}
+
+// With both bodies present, naming `present` changes nothing: the commands, the log lines, the records and the answer are those of a call
+// that does not name it, and the other body is still opened once, read and closed (OneCameraIgnoresTheOtherBodysState).
+void OneCameraWithBothBodiesPresentIsUnchanged() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {0, 1}) {
+        OneCameraRig implicit;
+        implicit.Approve(defaults);
+        implicit.ResetCounts();
+        const auto a = implicit.RunOne(target);
+        OneCameraRig spelled;
+        spelled.Approve(defaults);
+        spelled.ResetCounts();
+        const auto b = spelled.RunOnePresent(target, {true, true});
+        Check(implicit.trace == spelled.trace && !implicit.trace.empty() && implicit.lines == spelled.lines && implicit.opens == spelled.opens &&
+            implicit.closed == spelled.closed && RowsOfResult(a.result) == RowsOfResult(b.result) &&
+            a.result.camera_side == b.result.camera_side && a.may_restart == b.may_restart && a.one_camera && b.one_camera &&
+            a.one_camera->end == b.one_camera->end && implicit.HoldsEmpty() && spelled.HoldsEmpty(),
+            "naming both bodies present gives the commands, the log, the sessions and the answer of an unnamed call");
+        Check(spelled.opens[static_cast<std::size_t>(1 - target)] == std::array<unsigned, 2>{1, 0} &&
+            LineCount(spelled.lines, "other_absent") == 0 && EntryCount(spelled.root.Path() / "holds" / "cleared") == 2,
+            "the other body is still opened once for the preflight, and both marks are cleared");
     }
 }
 
@@ -5520,6 +5729,11 @@ int main() {
         UnapprovedSettingsShootWithAWarningRow();
         PairRuleStillStops();
         OneCameraIgnoresTheOtherBodysState();
+        OneCameraAbsentBodyIsNeverOpenedNorMarked();
+        OneCameraWithAnAbsentBodyStillStopsWhereItStops();
+        OneCameraWithAnAbsentBodyRespectsAnExistingHold();
+        OneCameraWithAnAbsentTargetSendsNothing();
+        OneCameraWithBothBodiesPresentIsUnchanged();
         OneCameraStillStopsOnTheOtherBodysNotices();
         CaptureThatStoppedAtItsChecksKeepsTheStartOfLiveView();
         OneCameraHoldsStayWhereTheCaptureFailed();

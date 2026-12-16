@@ -276,6 +276,8 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
     default:return false;
     }
 }
+// Both registered bodies present: what CaptureStillOneShutterOnce assumes when it is not told which bodies were found (#460).
+inline constexpr std::array<bool,2> kStillBothPresent={true,true};
 // One transaction for one body (the one-camera capture, #351): `target` is 0 for CAM-A or 1 for CAM-B. It runs the same steps in the
 // same order as CaptureStillPairShutterFirstOnce, with one difference: only the target is exposed.
 //   preflight+Close A, preflight+Close B          (both bodies are read whichever is the target; a refusal of the target, or of the
@@ -295,8 +297,13 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
 // whether its preflight closed is `preflight[other].closed`. `shutter_dispatched` holds the target only; `shutter_gap_ms` stays empty.
 // `steps.shutter` is called at most once, with the target, and that call is always the first and only shutter of the transaction.
 // `error` is empty exactly when the target was captured. An invalid target calls no step.
+// `present` says which registered bodies were found when Live View started (#460); a caller that does not pass it means both. A body that is
+// not present and is not the target is not opened at all: its preflight is not called, its `preflight_checked` stays false, and its hold facts
+// say what a body that was never opened says (`shutter_not_sent`, notices read to the end, no object and no card image). A target that is not
+// present ends the transaction before any step is called. When both are present the calls are the ones of a transaction without `present`, in
+// the same order. "Not present" is never inferred here from a body that could not be opened: that stays a failure of the preflight.
 inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,int target,const std::function<bool()>& admission,
-    std::chrono::steady_clock::time_point deadline){
+    std::chrono::steady_clock::time_point deadline,const std::array<bool,2>& present=kStillBothPresent){
     using Clock=std::chrono::steady_clock;
     VerifiedStillPair result;
     const auto name=[](int i){return i==0?"CAM-A":"CAM-B";};
@@ -323,10 +330,16 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
         return std::move(result);
     };
     if(target!=0 && target!=1){result.error="one-camera target is not a registered body";return finished();}
+    if(!present[static_cast<std::size_t>(target)]){result.error="one-camera target is not present";return finished();}
     // The preflight of both bodies: the same reading and the same log line as the pair's (#430). The other body's preflight is
-    // always called; only a refusal that StillOneCameraOtherMayStay accepts is set aside (#458).
+    // called whenever that body is present; only a refusal that StillOneCameraOtherMayStay accepts is set aside (#458). A body that
+    // is not present and is not the target is skipped whole (#460).
     std::string refusals;
     for(int i=0;i<2;++i){
+        if(!present[static_cast<std::size_t>(i)] && i!=target){
+            log(std::string("one_camera_other_absent body=")+name(i));
+            continue;
+        }
         if(!may_start()){
             if(refusals.empty()){result.error="one-camera preflight deadline/admission";return finished();}
             break;
