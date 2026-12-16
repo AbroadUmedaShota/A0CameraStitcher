@@ -3011,6 +3011,21 @@
                                                                 <Button Content="書き出す" Command="{Binding ExportCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdExport"
                                                                         Visibility="{Binding HasAcceptedReview, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 元の画像の出力（Issue #458）。合成が無い結果で、カメラ用プログラムの答えが画面の結果に結び付いた時だけ出す。
+                                                                     ボタンの名前と下の一言はカメラ用プログラムの文のまま。持たないカメラ用プログラムでは何も出ない（FallbackValue）。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_ResultOriginals" Margin="0,8,0,0"
+                                                                            Visibility="{Binding IsResultOriginalsVisible, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                                                                    <Button x:Name="WpdCaptureStage_OutputOriginals" Content="{Binding ResultOriginalsLabel}"
+                                                                            Command="{Binding ResultOriginalsCommand}"
+                                                                            AutomationProperties.AutomationId="WpdOutputOriginals"
+                                                                            AutomationProperties.Name="{Binding ResultOriginalsLabel}"
+                                                                            AutomationProperties.HelpText="{Binding ResultOriginalsNote}" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_OutputOriginalsNote" Text="{Binding ResultOriginalsNote}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Style="{StaticResource MutedTextStyle}" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_OutputOriginalsDone" Text="{Binding ResultOriginalsDoneReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding HasResultOriginalsDoneReason, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                                </StackPanel>
                                                                 <Button Content="校正" Command="{Binding CalibrationCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdCalibration"
                                                                         Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />

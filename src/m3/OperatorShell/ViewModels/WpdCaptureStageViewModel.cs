@@ -9,7 +9,7 @@ using A0CameraStitcher.M3.OperatorShell.Hardware;
 namespace A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>The capture and review surface of an accepted stage-three session.</summary>
-public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSettingsPanelHost
+public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSettingsPanelHost
 {
     internal const string CalibrationText = "校正は開発用の画面で行ってください";
     private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
@@ -473,6 +473,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 detail += $"\napp: State last confirmed capture={DescribeCapture(previous)}";
             if (_lastStateCommunicationIssue is { } issue)
                 detail += $"\napp: State last communication issue={issue}";
+            detail += ResultOriginalsDiagnosticLine;
             return _host?.DiagnosticText is { Length: > 0 } agent ? detail + "\n\n" + agent : detail;
         }
     }
@@ -2009,6 +2010,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _supportsAfAreaJoined = null;
         _supportsOneCamera = null;
         _supportsResultAdjust = null;
+        _supportsResultOriginals = null;
         _supportsResultPreview = null;
         _supportsResultDismiss = null;
         _supportsSeamView = null;
@@ -2182,6 +2184,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             {
                 checkpoint = "read result adjust";
                 await ReadResultAdjustAsync(client, requests).ConfigureAwait(true);
+            }
+            if (state is not null && !_trustLost && WantsResultOriginalsRead(state))
+            {
+                checkpoint = "read result originals";
+                await ReadResultOriginalsAsync(client, state.Capture.Result!, requests).ConfigureAwait(true);
             }
             // The preview is read once a state pass while the adjustment is open; its crops only when a new one is shown (#446).
             if (state is not null && !_trustLost && WantsResultPreviewRead(state))
@@ -3159,6 +3166,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _oneCameraImage = null;
         ClearSeamReview();
         ClearResultAdjust();
+        ClearResultOriginals();
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
@@ -3511,6 +3519,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _restartAgent.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
+        NotifyResultOriginalsControls();
         _export.NotifyCanExecuteChanged();
         _release.NotifyCanExecuteChanged();
         _approve.NotifyCanExecuteChanged();

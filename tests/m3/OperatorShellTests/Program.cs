@@ -192,6 +192,20 @@ if (args is ["--wpd-result-put-away"])
         return 1;
     }
 }
+if (args is ["--wpd-result-originals"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultOriginalsAsync);
+        Console.WriteLine("PASS the saved originals of a result without a composite are output only on a press, under their own names (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the output of the saved originals: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-right-column"])
 {
     try
