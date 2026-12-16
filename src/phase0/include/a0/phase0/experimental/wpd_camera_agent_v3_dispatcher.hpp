@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
@@ -72,6 +73,7 @@ public:
             parts.result_dismiss = !stopping && ResultDismissEnabled();
             parts.sends_ended = !stopping && SendsEndedEnabled();
             parts.composite_overlap = !stopping && CompositeOverlapEnabled();
+            parts.result_originals = !stopping && ResultOriginalsEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -332,6 +334,21 @@ private:
         return false;
     }
 
+    // The saved originals of the result on the screen (optional, #458): offered only by a session that has it and says so; otherwise
+    // resultOriginals is refused with UnsupportedOperation, as by an Agent built without it. Reading it sends nothing to a camera and
+    // changes nothing in the session.
+    static constexpr bool kSessionSupportsResultOriginals = requires(const Session& session) {
+        { session.SupportsResultOriginals() } -> std::same_as<bool>;
+        { session.ResultOriginals() } -> std::same_as<WpdAgentV3ResultOriginals>;
+    };
+
+    bool ResultOriginalsEnabled() {
+        if constexpr (kSessionSupportsResultOriginals) {
+            return session_.SupportsResultOriginals();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -468,6 +485,13 @@ private:
                     }
                     if (CheckWpdAgentV3CompositeOverlap(payload) != nullptr) return reject(WpdAgentV3Rejection::CompositeFrameUnavailable);
                     return BuildWpdAgentV3CompositeOverlapResponse(request.request_id, payload);
+                }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::ResultOriginals:
+            if constexpr (kSessionSupportsResultOriginals) {
+                if (ResultOriginalsEnabled()) {
+                    return BuildWpdAgentV3ResultOriginalsResponse(request.request_id, session_.ResultOriginals(), aliases);
                 }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);

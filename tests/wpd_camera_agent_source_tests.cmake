@@ -1860,6 +1860,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_text.hpp

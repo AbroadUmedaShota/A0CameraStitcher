@@ -14,6 +14,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 
 #include <algorithm>
@@ -997,6 +998,16 @@ public:
     // The optional press DismissResult (#449): on when the session can capture (the still capture boundary is connected) and keeps Live View
     // stopped while a result is on the screen. It has no operation of its own and no answer but PressAccepted.
     bool SupportsResultDismiss() const noexcept { return CaptureConnected() && boundaries_.hold_live_for_result; }
+
+    // The optional resultOriginals (#458): on when the session can capture (the still capture boundary is connected), as for resultAdjust. It
+    // has no press. The answer is the one of ResultOriginalsOf for the result that State shows; it reads no file, no hold and no camera, and
+    // changes nothing in the session. While a capture runs no result is shown, so nothing is offered.
+    bool SupportsResultOriginals() const noexcept { return CaptureConnected(); }
+
+    WpdAgentV3ResultOriginals ResultOriginals() const {
+        if (!SupportsResultOriginals()) throw std::runtime_error("the saved originals of the result are unavailable");
+        return capture_ ? ResultOriginalsOf(std::nullopt) : ResultOriginalsOf(capture_result_);
+    }
 
     // The optional operation readSendsEnded (#451): on when the stage 2 session can say whether the Live session was not confirmed closed and
     // whether a Live start, worker or close is under way (LiveBlocked and LiveWorkersIdle). A stage 2 session without them does not offer it,
