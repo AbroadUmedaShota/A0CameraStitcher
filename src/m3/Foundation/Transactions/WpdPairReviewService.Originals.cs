@@ -25,7 +25,10 @@ internal sealed partial class WpdPairReviewService
         ValidateOutputs(outputs);
 
         // Every name is looked at before anything is written: one that is taken, or that cannot be used, stops the whole output.
-        if (outputs.Any(output => NameIsTaken(folder, output.FileName)))
+        // The look runs on a thread of its own, within the limit of a look: a folder that does not answer is not waited for, and the write
+        // itself still refuses to replace a file.
+        if (await WpdExportLooks.AnswerWithinAsync(() => outputs.Any(output => NameIsTaken(folder, output.FileName)),
+            WpdExportTimeouts.Preview, false).ConfigureAwait(false))
             return new WpdOriginalsOutcome([], WpdExportFailure.NameTaken, WpdOriginalsStage.Names);
 
         var leases = new List<(WpdPairReviewFiles.OriginalLease Lease, WpdOriginalOutput Output)>();
