@@ -371,7 +371,7 @@ void CheckCapture(const JsonValue& state) {
     else if (camera_side == "failed") reason = Reason::NoPhotograph;
     else if (camera_side == "notSent") {
         reason = StringField(Field(state, "settings"), "status") == "mismatch" ?
-            Reason::SettingsMismatch : Reason::SettingsNotApproved;
+            Reason::SettingsMismatch : Reason::RegistrationOrWriteHold;
     } else throw std::runtime_error("unknown capture result in fixture");
 
     auto actual = text::DescribeResult(reason);
@@ -384,8 +384,14 @@ void CheckCapture(const JsonValue& state) {
     std::size_t revision_rows = 0;
     std::size_t live_held_rows = 0;
     std::size_t live_stopped_rows = 0;
+    std::size_t unapproved_rows = 0;
     for (const auto& row : Field(result, "rows").array) {
         const auto row_kind = StringField(row, "kind");
+        if (row_kind == text::kSettingsUnapprovedRowKind) {
+            ++unapproved_rows;
+            CheckText(text::kSettingsUnapprovedRowText, StringField(row, "text"));
+            continue;
+        }
         if (row_kind == text::kLiveHeldRowKind) {
             ++live_held_rows;
             continue;
@@ -405,6 +411,11 @@ void CheckCapture(const JsonValue& state) {
         if (row_kind != "seam" && row_kind != "correction") expected.push_back(row);
     }
     CheckRows(actual, expected);
+
+    // The warning of a pair capture whose settings were not approved (#458) stands at most once, and only in a result whose shutters were
+    // sent: a capture that stopped before its shutters says why it stopped instead.
+    Require(unapproved_rows <= 1U, "the settingsUnapproved row stands at most once in a result");
+    Require(unapproved_rows == 0U || camera_side != "notSent", "a capture that sent no shutter has the settingsUnapproved row");
 
     // The row that says Live View is held (#449) is not a row of the result itself: the session adds it to the state that it writes, once,
     // as the last row, with the one sentence of capture_stage_text.
@@ -665,7 +676,9 @@ void CheckOneCameraText() {
             Require(saved.has_value() && saved->size() == 2U, "a saved one-camera result has two rows");
             CheckDisplayRow((*saved)[0], "result", camera + "だけを撮影して、原画像を保存しました");
             CheckDisplayRow((*saved)[1], text::kNoCompositeRowKind,
-                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません");
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません");
+            Require((*saved)[1].text.find("出力できません") == std::string::npos,
+                "the no-composite row of a one-camera result says that the photograph cannot be output");
             const auto failed = text::DescribeOneCameraResult(Reason::NoPhotograph, camera);
             Require(failed.has_value() && failed->size() == 1U, "a failed one-camera result has one row");
             CheckDisplayRow((*failed)[0], "result", camera + "の撮影ができませんでした。もう一度撮影してください");
@@ -731,7 +744,7 @@ void CheckOneCameraText() {
     // The reasons that both captures say go through DescribeResult. None of them says that the two photographs or the composite are
     // missing or made, so one-camera captures use them as they are.
     using Pair = text::ResultReason;
-    for (const auto reason : {Pair::Deadline, Pair::SettingsMismatch, Pair::SettingsNotApproved, Pair::RecordingDestination,
+    for (const auto reason : {Pair::Deadline, Pair::SettingsMismatch, Pair::RegistrationOrWriteHold, Pair::RecordingDestination,
              Pair::StoppedBeforeCapture, Pair::HoldNotice}) {
         const auto rows = text::DescribeResult(reason);
         Require(!rows.empty(), "a shared reason has no sentence");
@@ -850,6 +863,54 @@ void CheckPreflightRefusalText() {
     }
 }
 
+// #458: the approval of the settings is a warning, not a stop. The sentences that say so are pinned here: the row of a pair capture taken
+// with settings that were not approved, the notice of settings not yet approved, and the question of the approval. The sentence of a
+// capture that stopped for a settings write is the sentence of the press refused for the same reason, byte for byte.
+void CheckSettingsApprovalText() {
+    const auto plain_display = [](std::string_view sentence) {
+        Require(IsWpdAgentV3DisplayText(std::string(sentence)), "a sentence of the approval is not a displayed sentence of the pipe");
+        Require(sentence.size() <= kWpdAgentMaxTextBytes, "a sentence of the approval passes 512 bytes");
+        Require(!WpdAgentV2TextMentionsCameraAlias(sentence) && sentence.find("CAM-") == std::string_view::npos,
+            "a sentence of the approval names a camera");
+        Require(sentence.find('\\') == std::string_view::npos && sentence.find("//") == std::string_view::npos,
+            "a sentence of the approval holds a path");
+    };
+
+    Require(text::kSettingsUnapprovedRowKind == "settingsUnapproved", "the kind of the row of unapproved settings changed");
+    const auto unapproved = text::DescribeSettingsUnapproved();
+    CheckDisplayRow(unapproved, "settingsUnapproved",
+        "警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください");
+    plain_display(unapproved.text);
+    for (const auto kind : {text::kNoCompositeRowKind, text::kLiveHeldRowKind, text::kLiveStoppedRowKind}) {
+        Require(text::kSettingsUnapprovedRowKind != kind, "the row of unapproved settings has the kind of another row");
+    }
+
+    const auto not_approved = text::DescribeSettings(text::SettingsStatus::NotApproved, text::SettingsSummary{100, 1, 125, 800});
+    Require(not_approved.has_value() && !not_approved->rows.empty(), "settings not approved gave no text");
+    Require(not_approved->rows.back().kind == "settingsNotice", "the last row of settings not approved is not its notice");
+    CheckText(not_approved->rows.back().text,
+        "この設定はまだ承認されていません。撮影はできますが、結果に警告が出ます。よければ『この設定で承認』を押してください。");
+    plain_display(not_approved->rows.back().text);
+    CheckText(not_approved->confirm.text, "読んだ撮影の設定を承認しますか。承認した後に設定が変わった時は、撮影の結果に警告が出ます。");
+    plain_display(not_approved->confirm.text);
+    // The question of the approval is the same for every status that has the press.
+    const auto approved = text::DescribeSettings(text::SettingsStatus::Approved, text::SettingsSummary{100, 1, 125, 800});
+    Require(approved.has_value() && approved->confirm.text == not_approved->confirm.text, "the question of the approval differs by status");
+    // Neither sentence says that the capture is stopped or needs the approval.
+    for (const auto& sentence : {not_approved->rows.back().text, not_approved->confirm.text, unapproved.text}) {
+        Require(sentence.find("撮影できません") == std::string::npos && sentence.find("承認が要ります") == std::string::npos,
+            "a sentence of the approval says that the capture needs it");
+    }
+
+    const auto write_hold = text::DescribeResult(text::ResultReason::RegistrationOrWriteHold);
+    Require(write_hold.size() == 2U && write_hold[1].kind == "settings", "the result of a settings write hold has two rows");
+    CheckText(write_hold[1].text, PressRefusalText("settingsWriteHold"));
+    CheckText(write_hold[0].text, text::DescribeResult(text::ResultReason::SettingsMismatch).at(0).text);
+    for (const auto& row : write_hold) {
+        Require(row.text.find("承認") == std::string::npos, "the result of a settings write hold speaks of the approval");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -864,6 +925,7 @@ int main(int argc, char** argv) {
         CheckLiveStoppedRow();
         CheckLiveStateRows();
         CheckPreflightRefusalText();
+        CheckSettingsApprovalText();
         std::size_t state_fixtures = 0;
         for (const auto& file : fs::directory_iterator(root)) {
             const auto name = file.path().filename().string();

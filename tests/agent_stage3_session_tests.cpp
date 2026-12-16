@@ -954,6 +954,176 @@ void TestCaptureDispatch() {
         !dispatcher.Shutdown(), "an unconfirmed still close refuses automatic and explicit reopen and reports unsafe shutdown");
 }
 
+// ---- #458: the approval of the settings is a warning, not a stop (the session's half) ----
+
+using MakeCompletion = std::function<WpdAgentStillCaptureCompletion(const std::string& run)>;
+
+// A complete pair capture with two saved originals, as the worker of TestCaptureDispatch ends it, and the rows given.
+WpdAgentStillCaptureCompletion SavedPairCompletion(const std::string& run, std::vector<WpdAgentV3Row> rows) {
+    WpdAgentStillCaptureCompletion result;
+    result.result.run_id = run;
+    result.result.kind = WpdAgentV3ResultKind::OriginalsOnly;
+    result.result.camera_side = WpdAgentV3CameraSide::Complete;
+    result.result.choices = {WpdAgentV3Choice::Retake, WpdAgentV3Choice::Calibrate};
+    result.result.rows = std::move(rows);
+    result.result.images = {{WpdAgentV3ImageRole::Original, "CAM-A", std::string(64, 'c'), 30},
+        {WpdAgentV3ImageRole::Original, "CAM-B", std::string(64, 'd'), 40}};
+    return result;
+}
+
+// One pair capture of a session whose worker ends with what `make` builds for the run (no camera is used: the worker is the test's). The
+// approval record is written first when `approved` holds one. Live is not started again after it. The state after the result is returned.
+WpdAgentV3StatePayload StateAfterOneCapture(const MakeCompletion& make, const std::optional<std::string>& approved = std::nullopt) {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    bool finished{};
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.capture_ready = [](FakeStage2&) { return true; };
+    boundaries.capture_lifetime_permits = [] { return true; };
+    boundaries.freeze_capture = [&](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+        WpdAgentStillClock::time_point, std::uint32_t) {
+        WpdAgentStillCaptureJob job;
+        job.run = [&make, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) { return make(run); };
+        job.finish = [&finished](const WpdAgentStillCaptureCompletion&) { finished = true; };
+        return std::optional{std::move(job)};
+    };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    if (approved) {
+        records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved->begin(), approved->end()),
+            WpdAgentStillClock::now() + std::chrono::seconds{5});
+    }
+    const auto initial = State(dispatcher);
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, 1).success,
+        "the synthetic root is acknowledged before the capture");
+    live.camera = WpdAgentCameraState::Live;
+    live.start_allowed = false;
+    Check(SendPress(dispatcher, Press::CapturePair, 0, 2).success, "the capture is taken");
+    live.finish_live_close = true;
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
+        dispatcher.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    Check(finished, "the capture ended");
+    const auto state = State(dispatcher);
+    Check(state.capture.status == WpdAgentV3CaptureStatus::Ended && state.capture.result.has_value(), "the capture shows its result");
+    return state;
+}
+
+std::size_t RowsOfKind(const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
+    return static_cast<std::size_t>(std::ranges::count_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; }));
+}
+
+std::ptrdiff_t PlaceOfKind(const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
+    const auto found = std::ranges::find_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
+    return found == rows.end() ? -1 : std::distance(rows.begin(), found);
+}
+
+// A pair capture whose shutters were sent while the approval record did not match keeps its warning row: once, right after the result row,
+// with the one sentence of capture_stage_text. A full list gives up its last row that may be dropped, never the notice of the hold. A capture
+// that matched the approval has no such row and keeps its rows as they were.
+void TestUnapprovedRowSurvivesTheRowLimit() {
+    const auto unapproved = capture_stage_text::kSettingsUnapprovedRowKind;
+    const auto fillers = [](std::size_t count) {
+        std::vector<WpdAgentV3Row> rows{{"result", "原画像を保存しました"}};
+        for (std::size_t index = 0; index < count; ++index)
+            rows.push_back({"reason", "補足の行です（" + std::to_string(index + 1) + "）"});
+        rows.push_back({"holdNotice", "撮影の後、カメラの知らせを最後まで読めませんでした。"});
+        return rows;
+    };
+
+    // A full list: the result, 14 rows that may be dropped and the notice of the hold.
+    const auto full = fillers(kWpdAgentV3MaxRows - 2);
+    Check(full.size() == kWpdAgentV3MaxRows, "the list of rows of the case is full");
+    const auto full_state = StateAfterOneCapture([&](const std::string& run) {
+        auto completion = SavedPairCompletion(run, full);
+        completion.shot_without_approval = true;
+        return completion;
+    });
+    const auto& kept = full_state.capture.result->rows;
+    Check(kept.size() == kWpdAgentV3MaxRows, "a full list stays at the limit of the rows");
+    Check(kept[0].kind == "result" && kept[1].kind == unapproved && kept[1].text == capture_stage_text::kSettingsUnapprovedRowText,
+        "the warning of unapproved settings is the row right after the result row, with its one sentence");
+    Check(RowsOfKind(kept, unapproved) == 1U, "the warning of unapproved settings stands once");
+    Check(RowsOfKind(kept, "holdNotice") == 1U && kept.back().kind == "holdNotice", "the notice of the hold is never dropped for the warning");
+    Check(RowsOfKind(kept, "reason") == kWpdAgentV3MaxRows - 3 &&
+        std::ranges::none_of(kept, [](const WpdAgentV3Row& row) { return row.text == "補足の行です（14）"; }),
+        "the last row that may be dropped gives way, and only it");
+
+    // A short list: the warning goes after the result row and before every other row.
+    const auto short_state = StateAfterOneCapture([&](const std::string& run) {
+        auto completion = SavedPairCompletion(run, fillers(1));
+        completion.shot_without_approval = true;
+        return completion;
+    });
+    const auto& short_rows = short_state.capture.result->rows;
+    Check(short_rows.size() >= 4U && short_rows[0].kind == "result" && short_rows[1].kind == unapproved &&
+        short_rows[2].kind == "reason" && short_rows[3].kind == "holdNotice" && RowsOfKind(short_rows, unapproved) == 1U,
+        "with room the warning is added after the result row and nothing is dropped");
+
+    // The approval matched: no warning, and the full list is as the worker gave it.
+    const auto matched_state = StateAfterOneCapture([&](const std::string& run) { return SavedPairCompletion(run, full); });
+    const auto& matched = matched_state.capture.result->rows;
+    Check(RowsOfKind(matched, unapproved) == 0U && matched.size() == kWpdAgentV3MaxRows &&
+        std::ranges::equal(matched, full, [](const WpdAgentV3Row& a, const WpdAgentV3Row& b) { return a.kind == b.kind && a.text == b.text; }),
+        "a capture that matched the approval has no warning and keeps its rows");
+
+    // The helper of the session alone: a list whose every row may not be dropped gets no warning (nothing gives way), and a second call
+    // adds nothing.
+    WpdAgentV3Result kept_only;
+    kept_only.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+    kept_only.rows[0] = {"result", "原画像を保存しました"};
+    kept_only.rows.back() = {"holdNotice", "知らせ"};
+    auto before = kept_only.rows;
+    wpd_agent_v3_session_detail::AddSettingsUnapprovedRow(kept_only);
+    Check(kept_only.rows.size() == before.size() && RowsOfKind(kept_only.rows, unapproved) == 0U,
+        "a list with nothing that may be dropped gets no warning and loses nothing");
+    WpdAgentV3Result twice;
+    twice.rows = {{"result", "原画像を保存しました"}};
+    wpd_agent_v3_session_detail::AddSettingsUnapprovedRow(twice);
+    wpd_agent_v3_session_detail::AddSettingsUnapprovedRow(twice);
+    Check(twice.rows.size() == 2U && RowsOfKind(twice.rows, unapproved) == 1U, "the warning is added once");
+}
+
+// A pair whose settings differ within the five allowed items, with no approval: the capture is taken and its result says both the warning
+// of unapproved settings and the left/right warning. The same pair approved says the left/right warning only.
+void TestDifferingPairWarnsWithoutApproval() {
+    const auto left = KnownSettings();
+    auto right = left;
+    right[9] = {4, 0};
+    const auto unapproved = capture_stage_text::kSettingsUnapprovedRowKind;
+    const auto make = [&](bool without_approval) {
+        return [&left, &right, without_approval](const std::string& run) {
+            auto completion = SavedPairCompletion(run, {{"result", "原画像を保存しました"}});
+            completion.settings = WpdAgentStillSettingsObservation{kRegistration, {left, right}};
+            completion.shot_without_approval = without_approval;
+            return completion;
+        };
+    };
+
+    const auto not_approved = StateAfterOneCapture(make(true));
+    const auto& rows = not_approved.capture.result->rows;
+    Check(not_approved.capture.result->camera_side == WpdAgentV3CameraSide::Complete && not_approved.capture.result->images.size() == 2U,
+        "the capture with unapproved differing settings is complete with both originals");
+    Check(rows.size() >= 3U && rows[0].kind == "result" && rows[1].kind == unapproved && RowsOfKind(rows, unapproved) == 1U,
+        "the warning of unapproved settings follows the result row");
+    const auto warning = PlaceOfKind(rows, "settingsWarning");
+    Check(warning > 1 && rows[static_cast<std::size_t>(warning)].text.find("ホワイトバランス") != std::string::npos,
+        "the left/right warning names the item that differs, after the warning of unapproved settings");
+    Check(not_approved.settings.status == WpdAgentV3SettingsStatus::NotApproved, "the settings read by the capture are not approved");
+    Check(RowsOfKind(not_approved.capture.rows, "settingsWarning") == 1U, "the capture panel says the left/right warning");
+
+    const auto record = WpdAgentCaptureApprovalRecord(kRegistration, left, right);
+    const auto approved = StateAfterOneCapture(make(false), std::string(record.begin(), record.end()));
+    const auto& approved_rows = approved.capture.result->rows;
+    Check(RowsOfKind(approved_rows, unapproved) == 0U && RowsOfKind(approved_rows, "settingsWarning") == 1U,
+        "the approved pair says the left/right warning only");
+    Check(approved.settings.status == WpdAgentV3SettingsStatus::Approved, "the settings read by the capture are approved");
+}
+
 void TestSourceBoundaries(const fs::path& source) {
     const fs::path headers = source / "src/phase0/include/a0/phase0/experimental";
     for (const char* name : {"wpd_camera_agent_v3_session.hpp", "wpd_camera_agent_v3_dispatcher.hpp"}) {
@@ -2144,6 +2314,52 @@ void TestCameraSettingsWire() {
     // The same pick as it should be reaches the screen, with nothing but the place of an entry.
     Check(SendSettingsPress(dispatcher, Action::Pick, 3, "CAM-B").success && probe.pressed.size() == 1 && probe.pressed.back() == Action::Pick,
         "the pick that is well formed reaches the screen");
+}
+
+// A write of the cameras' settings that the screen took makes the session forget the settings it read: the next capture reads them again.
+// A write that was refused, and a press of the screen that is not a write, keep them. The approval record is never touched.
+void TestSettingsWriteClearsTheReadSettings() {
+    using Action = WpdAgentV3CameraSettingsAction;
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    SettingsProbe probe;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.settings_write = probe.Boundary();
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    const auto left = KnownSettings();
+    const auto approved = WpdAgentCaptureApprovalRecord(kRegistration, left);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(approved.begin(), approved.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    const auto record_before = records::ReadApprovedSettings(root);
+    unsigned sequence = 0;
+
+    session.ObservePreflightSettings(kRegistration, left, left);
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::Approved, "the read settings match the approval");
+
+    // A press of the screen that writes nothing keeps the settings that were read.
+    Check(SendSettingsPress(dispatcher, Action::Pick, ++sequence, "CAM-B").success, "a pick is taken");
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::Approved, "a pick keeps the settings that were read");
+
+    // A write that the screen refuses keeps them as well.
+    probe.refusal = Code::LiveRunning;
+    Refused(SendSettingsPress(dispatcher, Action::ConfirmWrite, ++sequence), Code::LiveRunning);
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::Approved, "a refused write keeps the settings that were read");
+    probe.refusal.reset();
+
+    // A write that the screen takes: the settings are unread until the next capture reads them.
+    Check(SendSettingsPress(dispatcher, Action::ConfirmWrite, ++sequence).success, "the write is taken");
+    const auto after = State(dispatcher);
+    Check(after.settings.status == WpdAgentV3SettingsStatus::Unread, "the settings read before the write are forgotten");
+    Check(std::ranges::none_of(after.capture.rows, [](const WpdAgentV3Row& row) { return row.kind == "settingsWarning"; }),
+        "no warning of the forgotten settings is left on the capture panel");
+    Check(records::ReadApprovedSettings(root) == record_before, "the approval record is not changed by the write");
+
+    // The next read is judged against the same record again.
+    session.ObservePreflightSettings(kRegistration, left, left);
+    Check(State(dispatcher).settings.status == WpdAgentV3SettingsStatus::Approved, "the next read matches the approval again");
 }
 
 // ---- The one-button recalibration as the session sees it (#351, #439) ----
@@ -4179,6 +4395,9 @@ int main(int argc, char** argv) {
         TestRecordingDestinationPreparation();
         TestRecordingDestinationShutdown();
         TestCaptureDispatch();
+        TestUnapprovedRowSurvivesTheRowLimit();
+        TestSettingsWriteClearsTheReadSettings();
+        TestDifferingPairWarnsWithoutApproval();
         TestImmutableRecords();
         TestSourceBoundaries(argv[1]);
         TestAfterCapturePlacement();

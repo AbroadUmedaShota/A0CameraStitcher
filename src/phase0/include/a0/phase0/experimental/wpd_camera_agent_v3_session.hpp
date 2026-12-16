@@ -363,20 +363,39 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 // them): a version remade from the saved photos carries them over from the version shown, so that a notice of the capture does not read as
 // solved when the version changes.
 [[nodiscard]] inline bool IsCarriedCaptureRowKind(std::string_view kind) noexcept {
-    return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning";
+    return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning" ||
+        kind == capture_stage_text::kSettingsUnapprovedRowKind;
 }
 
-// The rows that the limit of the rows never drops (the same kinds as ResultRowRank keeps, with the row of the version).
+// The rows that the limit of the rows never drops (the same kinds as ResultRowRank keeps, with the row of the version and the warning of a
+// capture whose settings were not approved: #458).
 [[nodiscard]] inline bool IsKeptResultRowKind(std::string_view kind) noexcept {
     return kind == "result" || kind == "unconfirmed" || kind == "revision" || kind == "calibrationMark" || kind == "calibration" ||
-        kind == "calibrationRevision";
+        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+}
+
+// #458: adds the row of the kind "settingsUnapproved" to the result of a pair capture whose shutters were sent while the approval record did
+// not match. It goes right after the leading rows that the limit never drops (result, unconfirmed, revision, the calibration's rows), once.
+// A full list gives up its last row that may be dropped, other than the notice of the hold; when there is none, the row is not added.
+inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
+    const auto kind = capture_stage_text::kSettingsUnapprovedRowKind;
+    if (std::ranges::any_of(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; })) return;
+    if (result.rows.size() >= kWpdAgentV3MaxRows) {
+        const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
+            [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind) && row.kind != "holdNotice"; });
+        if (droppable == result.rows.rend()) return;
+        result.rows.erase(std::next(droppable).base());
+    }
+    auto row = capture_stage_text::DescribeSettingsUnapproved();
+    const auto place = std::ranges::find_if(result.rows, [](const WpdAgentV3Row& other) { return !IsKeptResultRowKind(other.kind); });
+    result.rows.insert(place, WpdAgentV3Row{std::string(row.kind), std::move(row.text)});
 }
 
 // Carries the rows of the kinds above from the version shown to the version remade, in their order. calibrationMark goes right after the row
-// of the version (the row of the version stays right after the unconfirmed row); the others go at the end while there is room. A row of the
-// same kind and text that the remade result already has is not added again. A full list gives up its last row that may be dropped for
-// calibrationMark. The rows of the remade result are changed only when all of them could be carried (a throw leaves them as they were). The
-// text of a row is not changed.
+// of the version (the row of the version stays right after the unconfirmed row) and settingsUnapproved right after the leading rows that are
+// never dropped; the others go at the end while there is room. A row of the same kind and text that the remade result already has is not
+// added again. A full list gives up its last row that may be dropped for calibrationMark and settingsUnapproved. The rows of the remade
+// result are changed only when all of them could be carried (a throw leaves them as they were). The text of a row is not changed.
 inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& remade) {
     auto rows = remade.rows;
     const auto has = [&rows](const WpdAgentV3Row& row) {
@@ -386,7 +405,7 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
     std::vector<WpdAgentV3Row> others;
     for (const auto& row : shown.rows) {
         if (!IsCarriedCaptureRowKind(row.kind)) continue;
-        (row.kind == "calibrationMark" ? marks : others).push_back(row);
+        (row.kind == "calibrationMark" || row.kind == capture_stage_text::kSettingsUnapprovedRowKind ? marks : others).push_back(row);
     }
     for (auto& mark : marks) {
         if (has(mark)) continue;
@@ -395,6 +414,11 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
                 [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
             if (droppable == rows.rend()) continue;
             rows.erase(std::next(droppable).base());
+        }
+        if (mark.kind == capture_stage_text::kSettingsUnapprovedRowKind) {
+            const auto place = std::ranges::find_if(rows, [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
+            rows.insert(place, std::move(mark));
+            continue;
         }
         const auto after = [&rows](std::string_view kind) {
             return std::ranges::find_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
@@ -1834,6 +1858,9 @@ private:
         const auto now = WpdAgentStillClock::now();
         const auto result = boundaries_.settings_write.press(request, SettingsConditions(), now);
         if (result.refusal) return result.refusal;
+        // #458: a write of the cameras' settings was taken. The settings read before it no longer say what the cameras hold, so they are
+        // forgotten; the next capture reads them again and its result says whether they match the approval.
+        if (request.settings_action == WpdAgentV3CameraSettingsAction::ConfirmWrite) settings_ = {};
         if (result.live == WpdAgentSettingsWriteLive::StopLive) {
             if (SendLive(WpdAgentV2Press::StopLive)) boundaries_.settings_write.live_stop_taken(now);
         } else if (result.live == WpdAgentSettingsWriteLive::StartLive) {
@@ -2339,11 +2366,19 @@ private:
         if (completion.result.run_id != id.Str()) completion = StopCompletion(id);
         try { capture_->job.finish(completion); }
         catch (...) { permit_restart = false; }
-        if (completion.settings) {
+        // #458: the approval of the settings never stopped this capture. A pair capture whose shutters were sent while the approval record did
+        // not match says so in its result; a one-camera capture reads no approval and keeps no settings.
+        const bool pair_settings = !IsOneCameraCapture(capture_->purpose);
+        if (pair_settings && completion.shot_without_approval) {
+            try { wpd_agent_v3_session_detail::AddSettingsUnapprovedRow(completion.result); }
+            catch (...) {}
+        }
+        if (pair_settings && completion.settings) {
             const auto& settings = *completion.settings;
             try {
                 ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]);
-                if (settings_.status == WpdAgentV3SettingsStatus::Approved && settings_.pair &&
+                // The left/right warning goes with every pair whose settings differ and whose shutter was handed over, approved or not.
+                if (settings_.pair && completion.result.camera_side != WpdAgentV3CameraSide::NotSent &&
                     completion.result.rows.size() < kWpdAgentV3MaxRows) {
                     if (auto warning = capture_stage_text::DescribeSettingsWarning(*settings_.pair))
                         completion.result.rows.push_back({std::string(warning->kind), std::move(warning->text)});
@@ -2371,7 +2406,8 @@ private:
             calibration_shot_rows_.clear();
             if (shot->end == WpdAgentCalibrationShotEnd::failed) {
                 for (auto& row : completion.result.rows)
-                    if (row.kind != "settingsWarning") calibration_shot_rows_.push_back(std::move(row));
+                    if (row.kind != "settingsWarning" && row.kind != capture_stage_text::kSettingsUnapprovedRowKind)
+                        calibration_shot_rows_.push_back(std::move(row));
             }
             ClearCaptureResult();
             seam_view_.reset();
@@ -2507,7 +2543,7 @@ private:
         std::vector<WpdAgentV3Row> kept, own;
         for (const auto& row : completion.result.rows) {
             if (row.kind == "holdNotice" || row.kind == "handNotice") kept.push_back(row);
-            else if (row.kind != "settingsWarning") own.push_back(row);
+            else if (row.kind != "settingsWarning" && row.kind != stage_text::kSettingsUnapprovedRowKind) own.push_back(row);
         }
         const bool shutter_sent = completion.result.camera_side != WpdAgentV3CameraSide::NotSent || end != WpdAgentOneCameraEnd::not_captured;
         // Past the deadline with no photograph saved (M3, M4): whether the camera made one cannot be told, and a folder may hold the original
