@@ -434,6 +434,9 @@ struct CaptureEnd {
     std::vector<CaptureHoldSignals> signals;
     WpdAgentV3Result result;
     std::optional<std::array<WpdAgentCaptureSettingsValues, 2>> settings;
+    // A settings write that is not confirmed rose while the capture ran (#458) and is still in force when the state is read. It is what
+    // stops a capture whose registration is unchanged; the approval of the settings never does.
+    bool write_hold{};
 };
 
 class Rig final {
@@ -445,7 +448,12 @@ public:
         if (options.fixed_clock) {
             boundaries.clock = [] { return WpdAgentStillClock::time_point{} + std::chrono::hours{1}; };
         }
-        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        // No write is unconfirmed until a capture says one rose (CaptureEnd::write_hold). A record that does not end with a newline is the
+        // journal of a write that was not confirmed.
+        boundaries.settings_write_hold = [this] {
+            if (write_hold_.load()) return SettingsWriteHoldsCapture(std::optional<std::string_view>{"unconfirmed"}, true);
+            return SettingsWriteHoldsCapture(std::nullopt, true);
+        };
         boundaries.return_to_automatic = [](FixtureStage2&, std::uint32_t) { return true; };
         // The fixtures' rule of "自動調整": an estimate can be asked for exactly when the condition was read (the stage 2 view has a position
         // machine; state-capture-no-condition is the one fixture without it). The press is taken.
@@ -655,6 +663,7 @@ private:
                     [signals] { return signals; }) == HeldPairCaptureResult::completed;
             }
             holds_recorded_.store(recorded);
+            write_hold_.store(end_.write_hold);
             WpdAgentStillCaptureCompletion completion;
             completion.result = end_.result;
             completion.result.run_id = run;
@@ -676,6 +685,7 @@ private:
     StepGate gate_;
     CaptureEnd end_;
     std::atomic<bool> holds_recorded_{false};
+    std::atomic<bool> write_hold_{false};
     unsigned sequence_{};
     std::optional<Session> session_;
     std::optional<Dispatcher> dispatcher_;
@@ -796,6 +806,9 @@ struct CaptureCase {
     // machine and adds the drawingSwap row to capture.rows. The Agent is one built with the focus entrance, so that the focus rows of the
     // live cameras are decided.
     bool put_away{};
+    // The capture was stopped before its shutters by a settings write that is not confirmed (#458), and the write is still unconfirmed when
+    // the state is read: the result says so in its settings row and no row of it speaks of the approval.
+    bool write_hold{};
 };
 
 bool HasRowOfKind(const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
@@ -829,7 +842,12 @@ void AgreeCaptures() {
         {"state-capture-originals-only.response.json", cleared},
         {"state-capture-deadline.response.json", cleared},
         {"state-capture-failed.response.json", cleared},
-        {"state-capture-stopped-settings.response.json", cleared, false},
+        // A capture stopped by a settings write that is not confirmed (#458). The approval is not what stops it: the settings it read are
+        // not approved and the state says so (the notice of the settings, ApproveCaptureSettings allowed), and the result says the write.
+        // The stage 2 part is the fixture's: the cameras are stopped (no start of Live View was sent after the stop), so the capture row of
+        // the state says liveNotRunning although the write is still unconfirmed (settingsWriteHold is said only for a pair that is live).
+        {"state-capture-stopped-settings.response.json", cleared, false, std::array{SameSettings(), SameSettings()}, {}, false, false, false,
+            true},
         {"state-capture-stopped-settings-mismatch.response.json", cleared, false, std::array{SameSettings(), MismatchedSettings()}},
         {"state-capture-composite-held.response.json", {ConfirmedBody("CAM-A"), unread}},
         {"state-hold-power-cycle.response.json", {ConfirmedBody("CAM-A"), uncertain}},
@@ -873,7 +891,18 @@ void AgreeCaptures() {
                     ended.capture.rows.front().text == text::kDrawingSwapRowText,
                 std::string(item.fixture) + ": the one row of capture.rows is the drawingSwap row");
         }
-        rig.Capture({item.signals, std::move(result), item.settings}, first);
+        if (item.write_hold) {
+            // The sentence of a capture stopped for a settings write is the table's: the row of the result and the row of the settings, and
+            // neither the row of unapproved settings nor a sentence about the approval.
+            const auto expected = text::DescribeResult(text::ResultReason::RegistrationOrWriteHold);
+            bool same = result.rows.size() == expected.size();
+            for (std::size_t index = 0; same && index < expected.size(); ++index)
+                same = result.rows[index].kind == expected[index].kind && result.rows[index].text == expected[index].text;
+            Check(same, std::string(item.fixture) + ": the rows of the result are the rows of a stop for a settings write");
+            Check(!HasRowOfKind(result.rows, text::kSettingsUnapprovedRowKind) && ended.settings.status == WpdAgentV3SettingsStatus::NotApproved,
+                std::string(item.fixture) + ": the capture was not stopped for the approval, which the state still says is missing");
+        }
+        rig.Capture({item.signals, std::move(result), item.settings, item.write_hold}, first);
         if (!item.released.empty()) {
             rig.Show(item.fixture);
             for (const auto& alias : item.released) rig.ReleasePowerCycle(alias);

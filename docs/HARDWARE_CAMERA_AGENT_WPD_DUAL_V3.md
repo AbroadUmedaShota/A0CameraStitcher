@@ -1863,7 +1863,7 @@ Agent が受けた `pressId` を覚える表は、v2 の 2 つにピント合わ
 - `settingsSerial`: 読むたびに Agent が付ける 1〜2 の 31 乗 − 1 の乱数の札（意味を持たない。数え上げにしない）。Agent を起動し直した後の読みと重ならないようにするためで、画面で見ていない値を承認しないための札になる。`unread` の時だけ 0
 - `action`・`confirm`: 承認のボタンの文（「この設定で承認」）と確かめの小窓 `{text, accept, cancel}`。`status` に関わらず固定の文
 - 設定は、人が撮影を押した時の、撮らない前の確かめの中で、Agent が自分で読む。ここだけで読み、`CapturePair` の押下では断らない。2 台で違う時（左右の決まりに合わない時）は、その撮影を前の確かめで止め（シャッター 0）、結果は `cameraSide` が `notSent`・`choices` が `retake`、読んだ値は `settings.rows` に出す（見本 `state-capture-stopped-settings-mismatch`）。止めた後、ライブは止まっている
-- 承認が無い時・承認と違う時は、撮影を止めない（#458）。撮って、結果に `settingsUnapproved` の行を足す（上の「結果の行 `settingsUnapproved`」）。登録が変わった時と、設定の書き込みの確かめが済んでいない時だけは、今までどおり止める（理由 `RegistrationOrWriteHold`。行は `result` と `settings`「設定の書き込みの確かめが済んでいません。済むまで撮影できません」）。※要確認: 見本 `state-capture-stopped-settings` は、承認が無くて止まった古い形のまま（見本の担当が直す）
+- 承認が無い時・承認と違う時は、撮影を止めない（#458）。撮って、結果に `settingsUnapproved` の行を足す（上の「結果の行 `settingsUnapproved`」）。登録が変わった時と、設定の書き込みの確かめが済んでいない時だけは、今までどおり止める（理由 `RegistrationOrWriteHold`。行は `result` と `settings`「設定の書き込みの確かめが済んでいません。済むまで撮影できません」。見本 `state-capture-stopped-settings` は、書き込みの確かめが済んでいなくて止まった場面）
 - カメラの設定の書き込み（`CameraSettings` の `confirmWrite`）を受けた時は、読んだ設定を忘れる（`status` は `unread` に戻る）。次の撮影で読み直す
 - `ApproveCaptureSettings` を受けるのは、撮影の途中でなく、`status` が `notApproved` の時（ライブが動いているかは問わない）。承認は登録の印に結ぶ。登録し直すと、承認は使えなくなる
 - 承認の期限は決めていない。欄も足さない。期限が切れたら `notApproved` に戻し、文で言う（版を改めずに済む）

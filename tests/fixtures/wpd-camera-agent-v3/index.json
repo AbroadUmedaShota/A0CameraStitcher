@@ -514,7 +514,7 @@
       "request": "state.request.json",
       "response": "state-capture-stopped-settings.response.json",
       "resultCode": "AgentState",
-      "note": "the preflight stopped on settings that are not approved: no shutter sent (cameraSide notSent), the live is stopped; ApproveCaptureSettings allowed"
+      "note": "the capture was stopped before any shutter by a settings write that is not confirmed (#458): no shutter sent (cameraSide notSent), the result has the row of the stop and the row of the settings write, the live is stopped; the settings it read are not approved, which stops no capture, so the settings notice says a capture is possible with a warning and ApproveCaptureSettings is allowed"
     },
     {
       "id": "state-capture-stopped-settings-mismatch",

@@ -1903,6 +1903,33 @@ static partial class WpdCameraAgentProtocolV3Tests
             Check.True(ReadState(again).Succeeded, $"{name}: the live view started again after the end of the capture is read.");
         }
 
+        // A capture that was stopped before its shutters by a settings write that is not confirmed (#458): the rows of the result are the stop and
+        // the write, and the settings it read are still not approved. The approval is not what stopped it.
+        var stopped = ReadState(Read("state-capture-stopped-settings.response.json")).Value!;
+        Check.Equal(WpdV3CameraSide.NotSent, stopped.Capture.Result!.CameraSide);
+        Check.SequenceEqual(new[] { "result", "settings" }, stopped.Capture.Result.Rows.Select(row => row.Kind));
+        Check.Equal(WpdV3SettingsStatus.NotApproved, stopped.Settings.Status);
+        Check.False(stopped.Capture.Result.Rows.Any(row => row.Text.Contains("承認", StringComparison.Ordinal)), "A stop for a settings write does not speak of the approval.");
+
+        // A pair capture that was shot with settings that were not approved carries one more row in its result, of the kind settingsUnapproved
+        // (#458). The reader takes the kind as it takes any other, keeps the row where the Agent put it (after the leading rows that are never
+        // dropped) and does not count it among the warnings or the choices. The sample has no such row, so it is made from the composite sample.
+        var shotWithoutApproval = Mutate("state-capture-composite.response.json", root =>
+        {
+            var rows = Get(root, "capture.result.rows")!.AsArray();
+            rows.Insert(2, new JsonObject
+            {
+                ["kind"] = "settingsUnapproved",
+                ["text"] = "警告　承認した撮影の設定と違う設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください",
+            });
+        });
+        var warned = ReadState(shotWithoutApproval);
+        Check.True(warned.Succeeded, "A result with the row of unapproved settings is read.");
+        var warnedResult = warned.Value!.Capture.Result!;
+        Check.SequenceEqual(new[] { "result", "unconfirmed", "settingsUnapproved", "seam", "correction" }, warnedResult.Rows.Select(row => row.Kind));
+        Check.Equal(0, warnedResult.Warnings.Count);
+        Check.True(warnedResult.Choices.Contains(WpdV3Choice.Output) && warnedResult.Choices.Contains(WpdV3Choice.Retake), "The warning row takes no choice away.");
+
         // A composite whose gate could not measure: no largest value, a warning, both choices, the output stays.
         var unmeasured = ReadState(Read("state-capture-composite-unmeasured.response.json")).Value!.Capture.Result!;
         Check.True(unmeasured.Record.Gate!.MaxPx is null, "The largest value is not given.");
