@@ -97,7 +97,9 @@ int main(){
         {Fake f;f.preflight_event=0x4004;f.late_pending=true;
             Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.profile_reads==2 && f.shutters==0 && f.object_reads==0);}
         {Fake f;f.preflight_event=0x4004;f.repeat_preflight_event=true;
-            Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.profile_reads==2 && f.preflight_reads<=4 && f.shutters==0 && f.object_reads==0);}
+            Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});
+            // Four reads of the preflight that did not settle, and the two of the refusal (#458); never a loop.
+            Check(f.profile_reads==2 && f.preflight_reads==6 && f.shutters==0 && f.object_reads==0);}
         for(DWORD companion:{0xc101u,0x4002u,0x4005u,0x400bu,0x4fffu}){Fake f;f.preflight_event=0x4004;f.preflight_companion=companion;
             Reject([&]{AcquireWpdStillPayload(f,[]{return true;},[](auto){});});Check(f.shutters==0 && f.object_reads==0);}
         for(DWORD event:{0x4004u,0x4005u,0x400bu,0x4fffu}){Fake f;f.postflight_event=event;WpdStillCaptureObservation observed;
@@ -222,11 +224,13 @@ int main(){
         {Fake f;f.preflight_event=0x4004;f.repeat_preflight_event=true;WpdStillPreflightRecord record;bool typed=false;
             try{ReadWpdStillPreflight(f,[]{return true;},&record);}
             catch(const WpdStillStateRefused& e){typed=e.Reason()==WpdStillStateRefusal::NotSettled;Check(std::string(e.what())=="camera state did not settle after capture profile refresh");}
-            Check(typed && record.refresh && record.polls==4 && record.codes.Describe()=="0x4004:4");}
+            // The two reads of the refusal (#458) are counted too, and the stream is marked as read.
+            Check(typed && record.refresh && record.polls==6 && record.codes.Describe()=="0x4004:6" && record.holds.notification_read_complete);}
         // The camera-state refusals are typed, with the text they always had.
         {Fake f;f.live_on=true;WpdStillPreflightRecord record;bool typed=false;
             try{ReadWpdStillPreflight(f,[]{return true;},&record);}catch(const WpdStillStateRefused& e){typed=e.Reason()==WpdStillStateRefusal::LiveViewOn && std::string(e.what())=="capture requires Live View off";}
-            Check(typed && record.polls==0);}
+            // The refusal reads the notices once before it is thrown (#458): two reads, and the stream is marked as read.
+            Check(typed && record.polls==2 && record.holds.notification_read_complete);}
         {Fake f;f.bad_quality=true;bool typed=false;
             try{ReadWpdStillPreflight(f,[]{return true;});}catch(const WpdStillStateRefused& e){typed=e.Reason()==WpdStillStateRefusal::Quality && std::string(e.what())=="capture requires JPEG Fine only; camera settings unchanged";}
             Check(typed);}

@@ -104,6 +104,8 @@ struct FakeLive {
     // The position the made-up live view says it is drawn with (none: no condition is drawn).
     WpdAgentV2PlacementSource placement{WpdAgentV2PlacementSource::None};
     std::uint32_t placement_serial{};
+    // The cameras that the search at the start of the running session did not find (#460). Empty: both were found.
+    std::vector<std::string> absent;
 };
 
 // A made-up condition as the reader gives it. Through ConditionInForce the session reads only the code, the digest of the file and the revision
@@ -160,7 +162,29 @@ public:
             state.composite.status = WpdAgentV2CompositeStatus::Drawn;
             state.composite.frame_number = 1;
         }
+        // A session that runs on one camera (#460), as the stage 2 session of the product says it: the cameras that were not found are
+        // stopped and say so on their level row, the steps of the position say the sentence of one camera, and the composite says why it is
+        // not made. Nothing changes while `live.absent` is empty.
+        if (const auto absent = AbsentAliases(); !absent.empty()) {
+            for (auto& camera : state.cameras) {
+                if (std::ranges::find(absent, camera.alias) != absent.end()) camera.state = WpdAgentCameraState::Stopped;
+            }
+            for (auto& level : state.level) {
+                if (std::ranges::find(absent, level.alias) != absent.end()) level.text = std::string(capture_stage_text::kCameraNotFoundText);
+            }
+            for (auto& press : state.presses) {
+                if (press.press != WpdAgentV2Press::StepPosition) continue;
+                press.allowed = false;
+                press.reason = std::string(capture_stage_text::kOneCameraPressReasonText);
+            }
+            state.composite.rows.push_back({"status", std::string(capture_stage_text::kOneCameraCompositeStatusText)});
+        }
         return state;
+    }
+    // The cameras that the search did not find, only while the session is not stopped (as the stage 1 session says them: starting, running
+    // or stopping). Once the cameras are stopped no camera is said to be missing.
+    std::vector<std::string> AbsentAliases() {
+        return live_.camera == WpdAgentCameraState::Stopped ? std::vector<std::string>{} : live_.absent;
     }
     bool Press(const WpdAgentV2Request& request) {
         if (request.press == WpdAgentV2Press::StopLive && live_.camera == WpdAgentCameraState::Live) {
@@ -371,7 +395,6 @@ WpdAgentV3Request PressOf(Press press, std::uint32_t seen_serial = 0) {
     case Press::MoveAfArea: request.camera_alias = "CAM-A"; break;
     // The presses on the merged picture name no camera: they act on both.
     case Press::MoveAfAreaJoined:
-    case Press::FocusAfterJoinedMove: break;
     case Press::CapturePair:
     case Press::ReturnToAutomatic:
     case Press::AutoAdjust: request.seen_serial = seen_serial; break;
@@ -1964,6 +1987,87 @@ void TestKeptStartForOneCameraAndNoneForTheMatShot() {
     }
 }
 
+// The result of a capture of the camera that was found, in a session that runs on one camera (#460): the cameras are stopped for the capture,
+// so the session no longer says that a camera is missing when the capture ends, and the one start of Live View is kept for the result as for
+// any other. Gives the run of the result.
+std::string ResultOfACaptureOnOneCamera(FlowRig& rig) {
+    rig.live.absent = {"CAM-B"};
+    Check(!Direct(rig.session, PressOf(Press::CaptureOne)), "the capture of the camera that was found is taken");
+    TickSessionUntil(rig.session, [&] { return CaptureEndedAndLiveClosed(rig); }, "the capture of one camera ends with Live View closed");
+    const auto state = StateOf(rig.session);
+    Check(state && state->capture.result && state->capture.result->one_camera.has_value() && LiveHeldRowsOf(*state) == 1U,
+        "the result of the capture on one camera keeps the start of Live View");
+    Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held"}, "the log says that the start is kept, as for any result");
+    return state->capture.result->run_id;
+}
+
+// A pair capture of two cameras after a start that was kept for a capture on one camera has gone: it keeps its own start, and the calibration
+// opens from it and uses that start, once. The kept start of one camera must not leave its mark behind.
+void ExpectTheCalibrationOpensFromTheNextPairResult(FlowRig& rig, const char* where) {
+    const std::string label = std::string(where) + ": ";
+    rig.live.absent.clear();
+    Check(rig.live.camera == WpdAgentCameraState::Live, (label + "Live View runs again").c_str());
+    Check(!Direct(rig.session, PressOf(Press::CapturePair)), (label + "the pair capture is taken").c_str());
+    TickSessionUntil(rig.session, [&] { return CaptureEndedAndLiveClosed(rig); }, "the pair capture ends with Live View closed");
+    const auto starts = rig.live.start_count;
+    Check(!Direct(rig.session, RecalibrationOf(Action::Open)), (label + "the calibration opens from the result of the pair").c_str());
+    Check(rig.live.start_count == starts + 1 && rig.live.camera == WpdAgentCameraState::Live && rig.Calibration().phase == Phase::Guide,
+        (label + "the open used the kept start, once, and the guide is open").c_str());
+}
+
+// The calibration is not opened from the result of a capture on one camera (#460, #449). The kept start can be sent, but Live View may come
+// back on one camera only, so the open is not offered as if Live View of both ran: the facts of the flow are the real ones (RecalibrationFacts),
+// the open is refused with liveNotRunning, and no start is sent by it. The start stays kept for the press that puts the result away, which
+// sends it once as for any result. With both cameras found the open uses the kept start as before.
+void TestCalibrationIsNotOpenedFromTheResultOfACaptureOnOneCamera() {
+    {
+        FlowRig rig(false, true, true);
+        const auto run = ResultOfACaptureOnOneCamera(rig);
+        const auto starts = rig.live.start_count;
+        const auto calibration = rig.Calibration();
+        Check(calibration.phase == Phase::Idle && ActionsOf(calibration) == std::vector<Action>{Action::Open} &&
+            !calibration.choices.front().enabled && !calibration.choices.front().reason.empty(),
+            "the calibration says why it cannot be opened from the result of a capture on one camera");
+        Check(Direct(rig.session, RecalibrationOf(Action::Open)) == Code::LiveNotRunning,
+            "the open from the result of a capture on one camera is refused with liveNotRunning");
+        Check(rig.live.start_count == starts && rig.live.camera == WpdAgentCameraState::Stopped && rig.Calibration().phase == Phase::Idle,
+            "the refused open sent no start and opened nothing");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held"},
+            "the refused open neither used nor dropped the kept start");
+        const auto state = StateOf(rig.session);
+        Check(state && LiveHeldRowsOf(*state) == 1U, "the result still says that the start is kept");
+        // The retake brings Live View back, once, as for any result; with the start gone the calibration is offered as it is.
+        Check(!DismissDirect(rig, run) && rig.live.start_count == starts + 1 && rig.live.camera == WpdAgentCameraState::Live,
+            "the press that puts the result away sends the kept start once");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held", "capture_pair live_restart=dismissed"},
+            "the log names how the start was used");
+        ExpectTheCalibrationOpensFromTheNextPairResult(rig, "after the retake");
+    }
+    {
+        // A person starts Live View while the start is kept: the start is dropped and the mark goes with it.
+        FlowRig rig(false, true, true);
+        (void)ResultOfACaptureOnOneCamera(rig);
+        const auto starts = rig.live.start_count;
+        Check(!Direct(rig.session, PressOf(Press::StartLive)) && rig.live.start_count == starts + 1,
+            "a person starts Live View while the start is kept");
+        ExpectTheCalibrationOpensFromTheNextPairResult(rig, "after a person started Live View");
+    }
+    {
+        // Both cameras found: the result of a capture of one camera offers the calibration as before, and the open uses the kept start.
+        FlowRig rig(false, true, true);
+        Check(!Direct(rig.session, PressOf(Press::CaptureOne)), "the capture of one camera is taken with both cameras found");
+        TickSessionUntil(rig.session, [&] { return CaptureEndedAndLiveClosed(rig); }, "the capture of one camera ends with Live View closed");
+        const auto state = StateOf(rig.session);
+        Check(state && state->capture.result && LiveHeldRowsOf(*state) == 1U, "the result keeps the start with both cameras found");
+        const auto starts = rig.live.start_count;
+        Check(rig.Calibration().choices.front().enabled, "the calibration is offered from the result of a capture of one camera with both cameras found");
+        Check(!Direct(rig.session, RecalibrationOf(Action::Open)) && rig.live.start_count == starts + 1 && rig.Calibration().phase == Phase::Guide,
+            "the open used the kept start, once, and the guide is open");
+        Check(rig.LiveRestartLog() == std::vector<std::string>{"capture_pair live_restart=held", "capture_pair live_restart=calibration_open"},
+            "the log says that the open used the start");
+    }
+}
+
 // The calibration opened from a result whose start of Live View is kept is offered as it is when Live View runs only while that start can
 // be sent (RecalibrationFacts, PressRecalibration). With nothing in the way the open is taken and uses the start, once. With a thing in the
 // way `open` is refused with the code that the real facts give: no start is sent, and the start is neither used nor dropped by the refused
@@ -2140,6 +2244,7 @@ int main() {
         TestCalibrationResultKeepsLive();
         TestKeptStartIsNotSentWhileSomethingIsInItsWay();
         TestKeptStartForOneCameraAndNoneForTheMatShot();
+        TestCalibrationIsNotOpenedFromTheResultOfACaptureOnOneCamera();
         TestCalibrationIsNotOpenedFromAResultWhoseStartCannotBeSent();
         TestFlowRefusesThePressesThatHoldTheCameras();
         TestEntryRowsByPosition();

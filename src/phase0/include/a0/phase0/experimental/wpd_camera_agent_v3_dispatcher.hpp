@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
@@ -66,13 +67,13 @@ public:
             parts.calibration = !stopping && CalibrationEnabled();
             parts.one_camera_capture = !stopping && OneCameraCaptureEnabled();
             parts.af_area_joined = !stopping && AfAreaJoinedEnabled();
-            parts.af_area_joined_focus = parts.af_area_joined && AfAreaJoinedFocusEnabled();
             parts.af_area_marks = !stopping && AfAreaMarksEnabled();
             parts.result_adjust = !stopping && ResultAdjustEnabled();
             parts.result_preview = !stopping && ResultPreviewEnabled();
             parts.result_dismiss = !stopping && ResultDismissEnabled();
             parts.sends_ended = !stopping && SendsEndedEnabled();
             parts.composite_overlap = !stopping && CompositeOverlapEnabled();
+            parts.result_originals = !stopping && ResultOriginalsEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -233,29 +234,16 @@ private:
     }
 
     // The move of the AF frames of both cameras from the joined picture (optional, #442): offered only by a session that has it and says
-    // so. Otherwise the operation afAreaJoined is refused with UnsupportedOperation and the presses MoveAfAreaJoined and
-    // FocusAfterJoinedMove with UnknownPress, as by an Agent built without it. The answer is made by the session's entrance (the bytes of
-    // the whole answer), as the one of afArea is. The second press is offered only together with the first: a session that has the move
-    // and not the focus after it says so with SupportsAfAreaJoinedFocus.
+    // so. Otherwise the operation afAreaJoined is refused with UnsupportedOperation and the press MoveAfAreaJoined with UnknownPress, as by
+    // an Agent built without it. The answer is made by the session's entrance (the bytes of the whole answer), as the one of afArea is.
     static constexpr bool kSessionSupportsAfAreaJoined = requires(Session& session) {
         { session.SupportsAfAreaJoined() } -> std::same_as<bool>;
         { session.AfAreaJoinedResponse(std::string_view{}) } -> std::same_as<std::string>;
     };
 
-    static constexpr bool kSessionSupportsAfAreaJoinedFocus = requires(Session& session) {
-        { session.SupportsAfAreaJoinedFocus() } -> std::same_as<bool>;
-    };
-
     bool AfAreaJoinedEnabled() {
         if constexpr (kSessionSupportsAfAreaJoined) {
             return session_.SupportsAfAreaJoined();
-        }
-        return false;
-    }
-
-    bool AfAreaJoinedFocusEnabled() {
-        if constexpr (kSessionSupportsAfAreaJoined && kSessionSupportsAfAreaJoinedFocus) {
-            return session_.SupportsAfAreaJoinedFocus();
         }
         return false;
     }
@@ -342,6 +330,21 @@ private:
     bool CompositeOverlapEnabled() {
         if constexpr (kSessionSupportsCompositeOverlap) {
             return session_.SupportsCompositeOverlap();
+        }
+        return false;
+    }
+
+    // The saved originals of the result on the screen (optional, #458): offered only by a session that has it and says so; otherwise
+    // resultOriginals is refused with UnsupportedOperation, as by an Agent built without it. Reading it sends nothing to a camera and
+    // changes nothing in the session.
+    static constexpr bool kSessionSupportsResultOriginals = requires(const Session& session) {
+        { session.SupportsResultOriginals() } -> std::same_as<bool>;
+        { session.ResultOriginals() } -> std::same_as<WpdAgentV3ResultOriginals>;
+    };
+
+    bool ResultOriginalsEnabled() {
+        if constexpr (kSessionSupportsResultOriginals) {
+            return session_.SupportsResultOriginals();
         }
         return false;
     }
@@ -482,6 +485,13 @@ private:
                     }
                     if (CheckWpdAgentV3CompositeOverlap(payload) != nullptr) return reject(WpdAgentV3Rejection::CompositeFrameUnavailable);
                     return BuildWpdAgentV3CompositeOverlapResponse(request.request_id, payload);
+                }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::ResultOriginals:
+            if constexpr (kSessionSupportsResultOriginals) {
+                if (ResultOriginalsEnabled()) {
+                    return BuildWpdAgentV3ResultOriginalsResponse(request.request_id, session_.ResultOriginals(), aliases);
                 }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-8901",
+  "success": true,
+  "resultCode": "ResultOriginals",
+  "payload": {
+    "offered": true,
+    "runId": "run-111-1",
+    "originals": [
+      {
+        "cameraAlias": "CAM-A",
+        "sha256": "g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "bytes": 644
+      }
+    ],
+    "label": "元の画像を出力する",
+    "note": "撮ったままの元の画像を出力します。つないだ画像ではありません"
+  }
+}

@@ -514,7 +514,7 @@
       "request": "state.request.json",
       "response": "state-capture-stopped-settings.response.json",
       "resultCode": "AgentState",
-      "note": "the preflight stopped on settings that are not approved: no shutter sent (cameraSide notSent), the live is stopped; ApproveCaptureSettings allowed"
+      "note": "the capture was stopped before any shutter by a settings write that is not confirmed (#458): no shutter sent (cameraSide notSent), the result has the row of the stop and the row of the settings write, the live is stopped; the settings it read are not approved, which stops no capture, so the settings notice says a capture is possible with a warning and ApproveCaptureSettings is allowed"
     },
     {
       "id": "state-capture-stopped-settings-mismatch",
@@ -2640,11 +2640,10 @@
     ]
   },
   "afAreaJoined": {
-    "note": "the optional operation afAreaJoined and the optional presses MoveAfAreaJoined and FocusAfterJoinedMove, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. A case with focusOffered false is read by an Agent that has the operation and the first press and not the second.",
+    "note": "the optional operation afAreaJoined and the optional press MoveAfAreaJoined, the AF frame move of both cameras from one click on the joined picture of the operator app (#442); the samples are not in cases, so that the counts and the fixed tables of v3 do not change. Rectangles are in pixels of the joined picture. focusMark is the mark of the camera's own focus report (true, false, or null when there is none); it is null whenever reported is null. Sentences are placeholders: the Agent makes the real ones. The second click of a double click (FocusAfterJoinedMove) was withdrawn in #444 and its press and samples were removed in #456: its name is an unknown press.",
     "operation": "afAreaJoined",
     "resultCode": "AfAreaJoined",
     "press": "MoveAfAreaJoined",
-    "focusPress": "FocusAfterJoinedMove",
     "pressNotAllowedCodes": [
       "liveNotRunning",
       "captureRunning",
@@ -2738,16 +2737,6 @@
         "response": "af-area-joined-press-move-corner.response.json",
         "resultCode": "PressAccepted",
         "note": "the largest frame number, the largest serial (2^53 - 1), the largest picture and its last pixel"
-      },
-      {
-        "id": "af-area-joined-press-focus",
-        "operation": "press",
-        "kind": "accept",
-        "offered": true,
-        "request": "af-area-joined-press-focus.request.json",
-        "response": "af-area-joined-press-focus.response.json",
-        "resultCode": "PressAccepted",
-        "note": "the second click of a double click: no field but the name and the id; the acceptance repeats them"
       },
       {
         "id": "af-area-joined-refuse-live-not-running",
@@ -2885,81 +2874,6 @@
         "response": "af-area-joined-press-unsupported.response.json",
         "resultCode": "UnknownPress",
         "note": "an Agent built without the joined AF area does not know MoveAfAreaJoined"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-live-not-running",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-live-not-running.request.json",
-        "response": "af-area-joined-focus-refuse-live-not-running.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "liveNotRunning",
-        "note": "FocusAfterJoinedMove refused with the code liveNotRunning"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-capture-running",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-capture-running.request.json",
-        "response": "af-area-joined-focus-refuse-capture-running.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "captureRunning",
-        "note": "FocusAfterJoinedMove refused with the code captureRunning"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-settings-write-hold",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-settings-write-hold.request.json",
-        "response": "af-area-joined-focus-refuse-settings-write-hold.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "settingsWriteHold",
-        "note": "FocusAfterJoinedMove refused with the code settingsWriteHold"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-focus-unavailable",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-focus-unavailable.request.json",
-        "response": "af-area-joined-focus-refuse-focus-unavailable.response.json",
-        "resultCode": "PressNotAllowed",
-        "code": "focusUnavailable",
-        "note": "FocusAfterJoinedMove refused with the code focusUnavailable"
-      },
-      {
-        "id": "af-area-joined-focus-refuse-unexpected-field-extra",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "request": "af-area-joined-focus-refuse-unexpected-field-extra.request.json",
-        "response": "af-area-joined-focus-refuse-unexpected-field-extra.response.json",
-        "resultCode": "UnexpectedField",
-        "note": "the press has no field but its name and its id: a camera alias is refused"
-      },
-      {
-        "id": "af-area-joined-focus-unsupported",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": false,
-        "request": "af-area-joined-focus-unsupported.request.json",
-        "response": "af-area-joined-focus-unsupported.response.json",
-        "resultCode": "UnknownPress",
-        "note": "an Agent built without the joined AF area does not know FocusAfterJoinedMove"
-      },
-      {
-        "id": "af-area-joined-focus-unsupported-with-move",
-        "operation": "press",
-        "kind": "refuse",
-        "offered": true,
-        "focusOffered": false,
-        "request": "af-area-joined-focus-unsupported-with-move.request.json",
-        "response": "af-area-joined-focus-unsupported-with-move.response.json",
-        "resultCode": "UnknownPress",
-        "note": "an Agent that moves the frames but cannot ask for AF after the move does not know FocusAfterJoinedMove"
       }
     ]
   },
@@ -3066,6 +2980,16 @@
         "response": "one-camera-subset.response.json",
         "resultCode": "OneCameraCapture",
         "note": "a camera may be left out: the list is hello's list with cameras missing, never reordered"
+      },
+      {
+        "id": "one-camera-subset-camera-a",
+        "operation": "oneCameraCapture",
+        "kind": "accept",
+        "offered": true,
+        "request": "one-camera.request.json",
+        "response": "one-camera-subset-camera-a.response.json",
+        "resultCode": "OneCameraCapture",
+        "note": "the Live View runs with the first body only (#460): the list holds that camera and not the one that was not found, and its capture is allowed with no reason"
       },
       {
         "id": "one-camera-not-allowed",
@@ -3330,6 +3254,28 @@
         "resultCode": "PressNotAllowed",
         "code": "compositeNotReady",
         "note": "CaptureOne refused with the code compositeNotReady, one of the seven codes of CapturePair"
+      },
+      {
+        "id": "one-camera-refuse-camera-missing-b",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-camera-missing-b.request.json",
+        "response": "one-camera-refuse-camera-missing-b.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "CaptureOne for the second camera while the Live View runs with the first body only (#460): refused with compositeNotReady, the answer of any other compositeNotReady refusal"
+      },
+      {
+        "id": "one-camera-refuse-camera-missing-a",
+        "operation": "press",
+        "kind": "refuse",
+        "offered": true,
+        "request": "one-camera-refuse-camera-missing-a.request.json",
+        "response": "one-camera-refuse-camera-missing-a.response.json",
+        "resultCode": "PressNotAllowed",
+        "code": "compositeNotReady",
+        "note": "CaptureOne for the first camera while the Live View runs with the second body only (#460): refused with compositeNotReady"
       },
       {
         "id": "one-camera-refuse-camera-hold",
@@ -4145,12 +4091,13 @@
     ]
   },
   "liveRows": {
-    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0.",
+    "note": "the rows that say where the Live View stands (#453). In capture.rows: liveStarting while a start of Live View is on its way (the sentence carries the seconds since the Agent sent the start), liveIdle while every camera is stopped, no capture runs or is shown and StartLive can be pressed, and drawingSwap after the result of a pair capture was put away, for as long as nothing has happened to the position since and it is not set by hand. As the last row of a result: liveStopped, for a result that keeps no start of Live View while no camera is live and StartLive can be pressed. The rows are copies in the state only: no press, field, code or table of v3 is theirs, and hello names none of them. The samples are not in cases, so that the counts and the fixed tables of v3 do not change; the liveIdle row has its samples among the cases (liveIdleSampleInCases names one). The liveHeld row is in the section dismissResult. Sentences are the ones of capture_stage_text. The seconds of the liveStarting sample are 0. The cameraMissing row (#460) is in capture.rows while the Live View runs with one body of the registered two: the body that was not found when the Live View started is stopped in the state (frameCount 0, no failure text), and the row, the sentences of the joined picture, of the level line, of the focus rows and of the presses that only two bodies can take say why, none of them naming a camera. The samples state-live-one-camera-a and state-live-one-camera-b are the two shapes of that state.",
     "rowKinds": [
       "liveStarting",
       "liveIdle",
       "drawingSwap",
-      "liveStopped"
+      "liveStopped",
+      "cameraMissing"
     ],
     "limits": {
       "maxRows": 16,
@@ -4187,6 +4134,26 @@
         "response": "state-capture-composite-live-stopped.response.json",
         "resultCode": "AgentState",
         "note": "the result of a capture past its deadline in an Agent that keeps the live for a result: no start was kept, the cameras are stopped, StartLive is allowed, and the last row of the result is the liveStopped row"
+      },
+      {
+        "id": "state-live-one-camera-a",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "cameraMissing",
+        "request": "state.request.json",
+        "response": "state-live-one-camera-a.response.json",
+        "resultCode": "AgentState",
+        "note": "the Live View runs with the first body only (the second body was not found when it started): the second camera is stopped with no frame and no failure text, the first is live and its three focus presses are allowed, the second's rows say it was not found. StopLive is allowed; StepPosition, CapturePair, ReturnToAutomatic and AutoAdjust are refused with the sentence for one body, and capture.allowed is that of CapturePair with the code compositeNotReady. composite is unavailable with the unconfirmed row and the status row that says no joined picture is made, and capture.rows is the one cameraMissing row"
+      },
+      {
+        "id": "state-live-one-camera-b",
+        "operation": "state",
+        "kind": "accept",
+        "rowKind": "cameraMissing",
+        "request": "state.request.json",
+        "response": "state-live-one-camera-b.response.json",
+        "resultCode": "AgentState",
+        "note": "the same with the second body only: the first camera is the one that is stopped, and the second camera is live with its focus presses allowed"
       }
     ]
   },
@@ -4413,6 +4380,216 @@
           "response": "composite-overlap-invalid-end-missing.response.json",
           "readerVerdict": "violation",
           "note": "end is missing"
+        }
+      ]
+    }
+  },
+  "resultOriginals": {
+    "note": "the optional operation resultOriginals (#458): whether the saved originals of the result on the screen may be output as they are, which they are, and the name of the button and the sentence under it. It takes no field, has no press and no refusal code of its own, and it is not a choice of state: the choices stay the three words they were, and a screen that does not read the operation is not told of it. The answer has exactly five items: offered, runId (a run id, or null), originals (the camera, the SHA-256 and the size of each, no role and no path), label and note. When offered is false the run is null, the list is empty and both sentences are empty. When offered is true the run is the run of the result on the screen, the list holds one or two originals in the order and with the values of that result's images, and label and note are sentences that may be shown. The originals are offered for a result that has no composite (kind originalsOnly) and holds one or two images that are all originals, whatever the purpose of the capture; a result with a composite and a result without a photo offer nothing. An Agent built without it, or one that is stopping, does not know the operation (UnsupportedOperation); the Agent sends nothing to a camera to answer it and changes nothing. The samples are not in cases, so that the counts and the fixed tables of v3 do not change. The digests are made up, and the cameras are the aliases CAM-A and CAM-B. A sample whose file name has invalid in it is an answer that the reader must refuse.",
+    "operation": "resultOriginals",
+    "resultCode": "ResultOriginals",
+    "limits": {
+      "minOriginals": 1,
+      "maxOriginals": 2,
+      "minBytes": 1,
+      "maxBytes": 2147483647,
+      "sha256Length": 64
+    },
+    "refusals": [
+      "UnsupportedOperation",
+      "UnexpectedField"
+    ],
+    "texts": {
+      "label": "元の画像を出力する",
+      "note": "撮ったままの元の画像を出力します。つないだ画像ではありません"
+    },
+    "cases": [
+      {
+        "id": "result-originals-two",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-two.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 2,
+        "note": "a pair that could not be composed and saved both originals: both are offered, in the order of the result's images"
+      },
+      {
+        "id": "result-originals-one",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-one.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 1,
+        "note": "a capture of one camera, or a pair of which one original was saved: the one original is offered"
+      },
+      {
+        "id": "result-originals-not-offered",
+        "operation": "resultOriginals",
+        "kind": "accept",
+        "offered": true,
+        "request": "result-originals.request.json",
+        "response": "result-originals-not-offered.response.json",
+        "resultCode": "ResultOriginals",
+        "originals": 0,
+        "note": "no result on the screen, a result with a composite, or a result without a saved original: nothing is offered, and the run, the list and both sentences are empty"
+      },
+      {
+        "id": "result-originals-unsupported",
+        "operation": "resultOriginals",
+        "kind": "refuse",
+        "offered": false,
+        "request": "result-originals.request.json",
+        "response": "result-originals-unsupported.response.json",
+        "resultCode": "UnsupportedOperation",
+        "note": "an Agent built without the read does not know the operation: the app offers no output of the originals"
+      },
+      {
+        "id": "result-originals-extra-field",
+        "operation": "resultOriginals",
+        "kind": "refuse",
+        "offered": true,
+        "request": "result-originals-extra-field.request.json",
+        "response": "result-originals-extra-field.response.json",
+        "resultCode": "UnexpectedField",
+        "note": "the operation has no payload: a run selector is refused"
+      }
+    ],
+    "reader": {
+      "note": "answers that a reader must refuse (a violation), one rule each",
+      "cases": [
+        {
+          "response": "result-originals-invalid-not-offered-with-run.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries a run"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-original.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered lists an original"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-label.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries the name of the button"
+        },
+        {
+          "response": "result-originals-invalid-not-offered-with-note.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is not offered carries the sentence under the button"
+        },
+        {
+          "response": "result-originals-invalid-offered-no-run.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is offered has no run"
+        },
+        {
+          "response": "result-originals-invalid-offered-no-original.response.json",
+          "readerVerdict": "violation",
+          "note": "an answer that is offered lists no original"
+        },
+        {
+          "response": "result-originals-invalid-three-originals.response.json",
+          "readerVerdict": "violation",
+          "note": "three originals, one more than the limit"
+        },
+        {
+          "response": "result-originals-invalid-duplicate-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "two originals name the same camera"
+        },
+        {
+          "response": "result-originals-invalid-unknown-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "an original names a camera that hello does not list"
+        },
+        {
+          "response": "result-originals-invalid-short-digest.response.json",
+          "readerVerdict": "violation",
+          "note": "a digest of 63 characters"
+        },
+        {
+          "response": "result-originals-invalid-digest-not-hex.response.json",
+          "readerVerdict": "violation",
+          "note": "a digest with a character that is not a hex digit"
+        },
+        {
+          "response": "result-originals-invalid-bytes-zero.response.json",
+          "readerVerdict": "violation",
+          "note": "an original of 0 bytes"
+        },
+        {
+          "response": "result-originals-invalid-bytes-past-limit.response.json",
+          "readerVerdict": "violation",
+          "note": "an original size past the largest counter"
+        },
+        {
+          "response": "result-originals-invalid-run-id-form.response.json",
+          "readerVerdict": "violation",
+          "note": "a run that does not have the form run-<digits>-<digits>"
+        },
+        {
+          "response": "result-originals-invalid-label-empty.response.json",
+          "readerVerdict": "violation",
+          "note": "an offered answer with an empty name of the button"
+        },
+        {
+          "response": "result-originals-invalid-note-empty.response.json",
+          "readerVerdict": "violation",
+          "note": "an offered answer with an empty sentence"
+        },
+        {
+          "response": "result-originals-invalid-note-names-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "the sentence names a camera alias"
+        },
+        {
+          "response": "result-originals-invalid-label-with-path.response.json",
+          "readerVerdict": "violation",
+          "note": "the name of the button carries a path"
+        },
+        {
+          "response": "result-originals-invalid-extra-item.response.json",
+          "readerVerdict": "violation",
+          "note": "a sixth item next to the five"
+        },
+        {
+          "response": "result-originals-invalid-missing-item.response.json",
+          "readerVerdict": "violation",
+          "note": "the sentence under the button is missing"
+        },
+        {
+          "response": "result-originals-invalid-original-has-role.response.json",
+          "readerVerdict": "violation",
+          "note": "an original carries a role (the role of an original is not on the wire here)"
+        },
+        {
+          "response": "result-originals-invalid-original-missing-bytes.response.json",
+          "readerVerdict": "violation",
+          "note": "an original without its size"
+        },
+        {
+          "response": "result-originals-invalid-original-extra-field.response.json",
+          "readerVerdict": "violation",
+          "note": "an original with a field that is not part of the answer (a path)"
+        },
+        {
+          "response": "result-originals-invalid-offered-not-boolean.response.json",
+          "readerVerdict": "violation",
+          "note": "offered is a string, not a boolean"
+        },
+        {
+          "response": "result-originals-invalid-originals-not-list.response.json",
+          "readerVerdict": "violation",
+          "note": "originals is null, not a list"
+        },
+        {
+          "response": "result-originals-invalid-original-without-camera.response.json",
+          "readerVerdict": "violation",
+          "note": "an original whose camera is null"
         }
       ]
     }

@@ -68,7 +68,6 @@ internal static partial class WpdCaptureStageContracts
         public WpdV3AfArea? CameraAnswer { get; set; }
         public WpdV3AfAreaJoined? Answer { get; set; }
         public WpdV3Refusal? MoveRefusal { get; set; }
-        public WpdV3Refusal? FocusRefusal { get; set; }
         public Exception? MoveFailure { get; set; }
 
         // When set, the answer to the move waits for it. The press has been taken by the client by then.
@@ -76,7 +75,6 @@ internal static partial class WpdCaptureStageContracts
         public List<WpdV3AfAreaJoinedPress> Moves { get; } = [];
         public List<WpdV3AfAreaPress> AfPresses { get; } = [];
         public List<string> Order { get; } = [];
-        public int Focuses { get; private set; }
         public int JoinedReads { get; private set; }
 
         public Task<WpdV3Reply<WpdV3AfArea>> ReadAfAreaAsync(CancellationToken cancellationToken = default) =>
@@ -113,14 +111,6 @@ internal static partial class WpdCaptureStageContracts
                 : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.MoveAfAreaJoined, PressId = "test-press" });
         }
 
-        public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default)
-        {
-            Focuses++;
-            Order.Add("focus");
-            return Task.FromResult(FocusRefusal is { } refusal
-                ? WpdV3Reply<WpdV3PressResult>.Refused(refusal)
-                : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.FocusAfterJoinedMove, PressId = "test-press" }));
-        }
     }
 
     private static WpdV3Refusal JoinedPressRefusal(string code, string text) => new()
@@ -204,7 +194,7 @@ internal static partial class WpdCaptureStageContracts
             JoinedClick(stage, 100, 50);
             JoinedClick(stage, 100, 50);
             await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(unsupported.Moves.Count == 0 && unsupported.Focuses == 0 && unsupported.AfPresses.Count == 0 && unsupported.Calls.Count == 0,
+            Check.True(unsupported.Moves.Count == 0 && unsupported.AfPresses.Count == 0 && unsupported.Calls.Count == 0,
                 "Nothing is sent.");
         }
         finally
@@ -249,8 +239,6 @@ internal static partial class WpdCaptureStageContracts
             var moved = await joined.MoveJoinedAfAreaAsync(press);
             Check.True(moved.Succeeded && inner.Moves.Count == 1 && inner.Moves[0] == press, "The move reaches the client it wraps once, as it is.");
             Check.True(run.PressAttempted && !run.TryBeginEnding(), "A move counts as a press: an Agent that may have taken one is not ended by force.");
-            var focused = await joined.FocusAfterJoinedMoveAsync();
-            Check.True(focused.Succeeded && inner.Focuses == 1, "The AF request reaches the client it wraps once.");
         }
 
         var without = new FakeClient();
@@ -267,7 +255,6 @@ internal static partial class WpdCaptureStageContracts
                 "A client without the part answers the read as an Agent without it does.");
             Check.False(run.PressAttempted, "The refused read is not a press.");
             await Check.ThrowsAsync<InvalidOperationException>(() => joined.MoveJoinedAfAreaAsync(press));
-            await Check.ThrowsAsync<InvalidOperationException>(() => joined.FocusAfterJoinedMoveAsync());
             Check.True(!run.PressAttempted && without.Calls.Count == 0, "A press on a client without the part sends nothing and counts as nothing.");
         }
 
@@ -288,7 +275,7 @@ internal static partial class WpdCaptureStageContracts
             stage.SelectedViewMode = WpdCompositeViewMode.Joined;
             stage.SetScreenAllowsActions(false);
             stage.SetScreenAllowsActions(true);
-            Check.True(client.Moves.Count == 0 && client.Focuses == 0 && client.Calls.Count == 0, "Polls, a change of view and of consent send nothing.");
+            Check.True(client.Moves.Count == 0 && client.Calls.Count == 0, "Polls, a change of view and of consent send nothing.");
 
             // The view change dropped the picture; the next state and frame bring it back.
             await JoinedPictureAsync(client, stage, ready);
@@ -302,7 +289,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(press.SeenFrame == answer.FrameNumber && press.SeenSerial == ready.Placement.Serial &&
                        press.FrameWidth == JoinedWidth && press.FrameHeight == JoinedHeight && press.X == 320 && press.Y == 106,
                 "The press names the frame of the Agent's answer, the placement and the size of the picture clicked, and the pixel that holds the point.");
-            Check.True(client.Focuses == 0 && client.AfPresses.Count == 0 && client.Calls.Count == 0, "A first click sends the move and nothing else.");
+            Check.True(client.AfPresses.Count == 0 && client.Calls.Count == 0, "A first click sends the move and nothing else.");
 
             Check.False(JoinedCanClick(stage, 100, 100), "No second move before the Agent's next state.");
             JoinedClick(stage, 100, 100);
@@ -312,7 +299,7 @@ internal static partial class WpdCaptureStageContracts
             // Nothing is sent again by itself.
             for (var round = 0; round < 3; round++)
                 await AfPollAsync(client, stage);
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0, "Nothing is sent again by itself.");
+            Check.True(client.Moves.Count == 1, "Nothing is sent again by itself.");
 
             // The next click is the next move; the last pixel and the first pixel are pixels.
             JoinedClick(stage, JoinedWidth - 0.1, JoinedHeight - 0.1);
@@ -375,21 +362,21 @@ internal static partial class WpdCaptureStageContracts
             JoinedClick(stage, 300, 100);
             JoinedClick(stage, 300, 100);
             await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0 && client.FocusAliases.Count == 0, "Nothing is queued behind the move.");
+            Check.True(client.Moves.Count == 1 && client.FocusAliases.Count == 0, "Nothing is queued behind the move.");
 
             gate.SetResult();
             for (var wait = 0; wait < 20; wait++)
                 await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0 && client.FocusAliases.Count == 0 && client.AfPresses.Count == 0 && client.Calls.Count == 0,
+            Check.True(client.Moves.Count == 1 && client.FocusAliases.Count == 0 && client.AfPresses.Count == 0 && client.Calls.Count == 0,
                 "The answer to the move releases nothing that was waiting.");
 
             // Nothing is sent by a poll, and the next click is the next move.
             for (var round = 0; round < 3; round++)
                 await AfPollAsync(client, stage);
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0 && client.Calls.Count == 0, "Nothing is sent again by itself.");
+            Check.True(client.Moves.Count == 1 && client.Calls.Count == 0, "Nothing is sent again by itself.");
             JoinedClick(stage, 220, 100);
             await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(client.Moves.Count == 2 && client.Focuses == 0 && client.Order.SequenceEqual(["move", "move"]), "The next click is the next move, with no AF after it.");
+            Check.True(client.Moves.Count == 2 && client.Order.SequenceEqual(["move", "move"]), "The next click is the next move, with no AF after it.");
         }
         finally
         {
@@ -418,7 +405,7 @@ internal static partial class WpdCaptureStageContracts
                 await System.Windows.Threading.Dispatcher.Yield();
                 for (var round = 0; round < 3; round++)
                     await AfPollAsync(offered, offeredStage);
-                Check.True(offered.Moves.Count == 1 && offered.Focuses == 0 && offered.FocusAliases.Count == 0 && offered.Calls.Count == 0,
+                Check.True(offered.Moves.Count == 1 && offered.FocusAliases.Count == 0 && offered.Calls.Count == 0,
                     "One move was sent and no AF.");
             }
             finally
@@ -437,7 +424,7 @@ internal static partial class WpdCaptureStageContracts
             Check.Equal(1, refused.Moves.Count);
             Check.Equal("sentence of the refusal", refusedStage.Notice);
             await AfPollAsync(refused, refusedStage);
-            Check.True(refused.Moves.Count == 1 && refused.Focuses == 0 && refused.FocusAliases.Count == 0, "Nothing is sent after a refused move.");
+            Check.True(refused.Moves.Count == 1 && refused.FocusAliases.Count == 0, "Nothing is sent after a refused move.");
             Check.True(JoinedCanClick(refusedStage), "The screen goes on after the refusal.");
         }
         finally
@@ -457,7 +444,7 @@ internal static partial class WpdCaptureStageContracts
             failing.MoveFailure = null;
             await AfPollAsync(failing, failingStage);
             await AfPollAsync(failing, failingStage);
-            Check.True(failing.Moves.Count == 1 && failing.Focuses == 0 && failing.FocusAliases.Count == 0, "Nothing is sent again.");
+            Check.True(failing.Moves.Count == 1 && failing.FocusAliases.Count == 0, "Nothing is sent again.");
         }
         finally
         {
@@ -691,7 +678,7 @@ internal static partial class WpdCaptureStageContracts
             await System.Windows.Threading.Dispatcher.Yield();
             Check.True(client.AfPresses.Count == 1 && client.AfPresses[0].CameraAlias == "CAM-A" && client.AfPresses[0].X == 320 && client.AfPresses[0].Y == 212,
                 "One click on a camera's own picture is one per-camera press.");
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0, "It sends no joined press.");
+            Check.True(client.Moves.Count == 1, "It sends no joined press.");
         }
         finally
         {
@@ -799,7 +786,7 @@ internal static partial class WpdCaptureStageContracts
             // move is made through the command, and the counts that follow are raised on the grid.
             JoinedClick(stage, 200, 100);
             await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(client.Moves.Count == 1 && client.Focuses == 0, "The move was sent.");
+            Check.True(client.Moves.Count == 1, "The move was sent.");
 
             // The second and later presses of a double click send nothing: the AF at the frames is Ctrl+F. The picture takes them, so that
             // nothing above it acts on them.
@@ -817,7 +804,7 @@ internal static partial class WpdCaptureStageContracts
             picture.RaiseEvent(other);
             await System.Windows.Threading.Dispatcher.Yield();
             Check.False(other.Handled, "A press of another button is left as it came.");
-            Check.True(client.Focuses == 0 && client.Moves.Count == 1 && client.FocusAliases.Count == 0 && client.Calls.Count == 0,
+            Check.True(client.Moves.Count == 1 && client.FocusAliases.Count == 0 && client.Calls.Count == 0,
                 "The second and later presses send no AF and no move.");
 
             // The flow that used to send an AF for a move that was before it: a single click, and, while its move is with the Agent, a
@@ -833,7 +820,7 @@ internal static partial class WpdCaptureStageContracts
             gate.SetResult();
             for (var wait = 0; wait < 20; wait++)
                 await System.Windows.Threading.Dispatcher.Yield();
-            Check.True(client.Focuses == 0 && client.Moves.Count == 2 && client.FocusAliases.Count == 0 && client.Calls.Count == 0,
+            Check.True(client.Moves.Count == 2 && client.FocusAliases.Count == 0 && client.Calls.Count == 0,
                 "A double click that follows a single click's move sends no AF for it.");
             Check.True(client.Order.SequenceEqual(["move", "move"]), "Only the two moves were sent.");
         }
@@ -862,9 +849,8 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(0, windowSource.Split("MoveJoinedAfAreaAsync(").Length - 1);
         Check.Equal(1, windowSource.Split("JoinedMoveCommand.Execute(").Length - 1);
 
-        // The screen asks for no AF after a move: nothing in the operator app's own source calls FocusAfterJoinedMoveAsync or has a command
-        // for it. The agreement of the pipe (the client, the codec and the lifecycle's press-counting client that implements it) is the one
-        // place the name stays, so that it keeps the shape the camera agent has.
+        // The screen asks for no AF after a move: nothing in the operator app's own source names the press of the removed double-click AF
+        // (#442, #456) or has a command for it, the lifecycle's press-counting client included.
         var shellRoot = Path.GetDirectoryName(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"))!;
         var shellFiles = Directory.EnumerateFiles(shellRoot, "*.*", SearchOption.AllDirectories)
             .Where(path => (path.EndsWith(".cs", StringComparison.Ordinal) || path.EndsWith(".xaml", StringComparison.Ordinal)) &&
@@ -876,12 +862,10 @@ internal static partial class WpdCaptureStageContracts
         {
             var text = File.ReadAllText(path);
             var relative = Path.GetRelativePath(shellRoot, path);
-            var isLifecycle = relative == Path.Combine("Hardware", "WpdCameraAgentLifecycleV3.cs");
             Check.False(text.Contains("JoinedFocusCommand", StringComparison.Ordinal), $"{relative} has no command for an AF after a move.");
             Check.False(text.Contains("JoinedFocusAsync", StringComparison.Ordinal) || text.Contains("JoinedAfChain", StringComparison.Ordinal),
                 $"{relative} holds no chain of a double click.");
-            if (!isLifecycle)
-                Check.False(text.Contains("FocusAfterJoinedMove", StringComparison.Ordinal), $"{relative} does not ask for an AF after a move.");
+            Check.False(text.Contains("FocusAfterJoinedMove", StringComparison.Ordinal), $"{relative} does not ask for an AF after a move.");
         }
 
         // No timer sends or retries a joined press: the stage and the pane hold none, and the window's one timer is the one of the lifetime monitor.

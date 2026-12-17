@@ -83,6 +83,7 @@ internal static partial class WpdCaptureStageContracts
         await RunCloseWhenSendsEndedAsync();
         await MagnifierAllAsync();
         await OverlapBandWindowAsync();
+        await LiveGridWindowAsync();
         await ReadGuardAllAsync();
         await ResultVerifyAllAsync();
         await ReviewWindowAllAsync();
@@ -412,8 +413,11 @@ internal static partial class WpdCaptureStageContracts
             Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Preparation is refused while capture is composing.");
             await PollAsync(stopped with { HoldsReadable = false }, ready);
             Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "Unreadable holds block preparation.");
+            // A hold record that cannot be read cannot be released from the screen, so the reason does not send a person to the release (#456).
+            Check.Equal(WpdCaptureStageViewModel.HoldRecordUnreadableText, stage.RecordingDestinationPreparationReason);
             await PollAsync(stopped with { Holds = State("state-hold-power-cycle").Holds }, ready);
             Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "An unresolved hold blocks preparation.");
+            Check.Equal(WpdCaptureStageViewModel.ReleaseHoldInstruction, stage.RecordingDestinationPreparationReason);
             await PollAsync(stopped, ready with { Allowed = false });
             Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "The Agent must allow the operation.");
 
@@ -445,6 +449,13 @@ internal static partial class WpdCaptureStageContracts
             stage.CloseSettingsCommand.Execute(null);
             Check.False(stage.LiveCommand.CanExecute(null), "An acknowledged preparation blocks Live View until it settles.");
             stage.OpenSettingsCommand.Execute(null);
+
+            // The Agent's state read after the press shows no run and no result: the screen does not say "press again" for a button that is
+            // not offered again, and says how it can be pressed again (#456).
+            await PollAsync(stopped, ready);
+            Check.Equal(WpdCaptureStageViewModel.RecordingDestinationUnconfirmed, stage.Notice);
+            Check.Equal(WpdCaptureStageViewModel.RecordingDestinationUnconfirmed, stage.RecordingDestinationPreparationReason);
+            Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "The preparation is not offered again.");
 
             await PollAsync(stopped, Preparation(WpdV3RecordingDestinationPreparationStatus.Running));
             Check.False(stage.PrepareRecordingDestinationCommand.CanExecute(null), "An active preparation has no second press.");

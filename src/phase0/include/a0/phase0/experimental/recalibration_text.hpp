@@ -256,8 +256,13 @@ struct RecalibrationSentence {std::string reason,remedy;};
     if(r=="coarse-inconsistent" || r=="coarse-ambiguous")return {"大まかな位置が一つに決まりません","模様の多い紙で撮り直してください"};
     if(r=="too-few-points")return {"位置を測れる点が足りません","文字や図形が多い紙で撮り直してください"};
     if(r=="no-overlap")return {"左右の重なりに、位置を測る中身がありません","継ぎ目のあたりに文字や線がある紙を置いて撮り直してください"};
-    if(r=="brown-lowe")return {"位置を測った点の多くが外れていて、確かな値になりません","紙を替えて撮り直してください"};
+    // brown-lowe in this table is the shortage side only (points*(1-beta) <= alpha: even with every point right, the count is too small);
+    // the side where many points were off is told by RecalibrationDoubtfulReasonSentence.
+    if(r=="brown-lowe")return {"位置を測れた点が少なく、確かな値になりません","文字や図形が多い紙で撮り直してください"};
     if(r=="fit-failed")return {"位置の当てはめが成り立ちませんでした","紙を替えて撮り直してください"};
+    // The computation itself did not finish, or stopped half way (the time budget; an estimator that could not be set up).
+    if(r=="time-budget")return {"位置の計算が時間内に終わりませんでした","もう一度撮ってください。続く時は技術担当へ知らせてください"};
+    if(r=="estimate-failed")return {"位置の計算が途中で失敗しました","もう一度撮ってください。続く時は技術担当へ知らせてください"};
     return {"位置を確かに決められませんでした","模様の多い紙で撮り直してください"};
 }
 
@@ -268,6 +273,8 @@ struct RecalibrationSentence {std::string reason,remedy;};
 // found.
 [[nodiscard]] inline RecalibrationSentence RecalibrationDoubtfulReasonSentence(const std::string& r){
     if(r=="unique-blocks" || r=="too-few-points")return {"位置を決める模様どうしが、互いに合いませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
+    // Many of the points were off (the shortage side, "too few points", never reaches a doubtful finding): the sentence stays.
+    if(r=="brown-lowe")return {"位置を測った点の多くが外れていて、確かな値になりません","紙を替えて撮り直してください"};
     return RecalibrationEstimateReasonSentence(r);
 }
 
@@ -447,6 +454,11 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="range-collapsed")return {"A に対する B の位置が大きく変わり、合成の範囲の幅が無くなります","カメラの位置を元に近づけて撮り直してください。続く時は技術担当へ知らせてください"};
     if(c=="estimate-failed")return {"位置の計算が成り立ちませんでした","紙を替えて撮り直してください"};
     if(c=="estimate-not-verified")return RecalibrationEstimateReasonSentence(r);
+    // The estimate of the pair was undetermined for a reason that is not "too few marks" (AssessEvidenceShortage found a disagreement, an
+    // estimate that cannot be trusted, or a computation that did not finish): the sentence of the doubtful table, without a wrapper.
+    // too-few-points is not told as patterns that disagreed here: it keeps the sentence the estimate had before estimate-doubtful (a stop for want of
+    // points). The checks on the new profile and the sample (reestimate-doubtful, sample-estimate-doubtful) keep the sentence they had.
+    if(c=="estimate-doubtful")return r=="too-few-points"?RecalibrationEstimateReasonSentence(r):RecalibrationDoubtfulReasonSentence(r);
     if(c=="tilt-exceeded")return {"カメラの向きが変わったようです（傾きが許容を超えています）","チャートでの校正が要ります。技術担当へ知らせてください"};
     if(c=="height-exceeded")return {"カメラの高さ、ピント、ズームのどれかが変わったようです","チャートでの校正が要ります。高さとピントリングとズームは触らないでください"};
     if(c=="creation-check-failed")return {"カメラの位置の変化が大きく、撮るたびの自動の合わせ込みの範囲では継ぎ目を保てません","カメラの間隔や上下の位置を元に近づけてください（向きと量は「位置の変化」の行にあります）"};
@@ -668,7 +680,7 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
         int camera=-1;
         if(finding.code=="mat-grid-not-measured"){camera=grid_camera();++grid_seen;}
         auto sentence=RecalibrationFindingSentence(finding,gate,facts,camera);
-        if(pose_over_line && finding.code=="estimate-not-verified")
+        if(pose_over_line && (finding.code=="estimate-not-verified" || finding.code=="estimate-doubtful"))
             sentence={"カメラの向きか高さの変化が許容を超えているため、細かい合わせも確かな値になりませんでした","この変化への対処（チャートでの校正）を先にしてください"};
         lines.push_back(sentence.reason+"。"+sentence.remedy);
     }
@@ -702,7 +714,7 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(reason=="not-usable")return "この校正は使えない結果です。前の校正のままです";
     if(reason=="not-acknowledged")return "確かめられていない校正です。警告を見たうえで使うと決めた時だけ更新できます。前の校正のままです";
     if(reason=="readback-failed")return "書いた後の確認で、新しい校正が有効になっていませんでした。技術担当へ知らせてください";
-    return "書けませんでした。前の校正のまま使います";
+    return "書けませんでした。前の校正のまま使います。続く時は技術担当へ知らせてください";
 }
 
 // ---- The mark of the calibration in force, and the words around it ----

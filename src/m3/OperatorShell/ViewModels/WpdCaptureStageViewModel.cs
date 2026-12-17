@@ -9,15 +9,28 @@ using A0CameraStitcher.M3.OperatorShell.Hardware;
 namespace A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 /// <summary>The capture and review surface of an accepted stage-three session.</summary>
-public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSettingsPanelHost
+public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSettingsPanelHost
 {
     internal const string CalibrationText = "校正は開発用の画面で行ってください";
     private const string WaitingForState = "カメラ用のプログラムの状態を読み直しています";
     internal const string UnconfirmedOperation =
         "操作の結果を確かめられませんでした。画面の表示が変わるまで数秒待ち、変わらなければもう一度押してください";
+    // The two cases where UnconfirmedOperation would ask for another press of a button that is not there (#456, the owner's answer of
+    // 2026-12-15). The recording destination preparation cannot be pressed again until the app is opened again (the screen keeps that it was
+    // requested); a one-camera result offers the retake and no other button.
+    internal const string RecordingDestinationUnconfirmed =
+        "［PCへ取り込む準備］の結果を確かめられませんでした。もう一度押すには、アプリを閉じて開き直してください";
+    internal const string OneCameraUnconfirmed =
+        "このカメラの写真を確かめられなかったため、表示していません。要る時は［撮り直す］で撮り直してください";
     internal const string OperationRefused = "この操作は受け付けられませんでした。表示が変わるのを待ってから、もう一度押してください";
     internal const string ReviewUnavailable =
         "合成画像を確かめられませんでした。［もう一度確かめる］を押すか、［撮り直す］で撮り直してください";
+    // The two cases where ReviewUnavailable would name a button that is not shown (#456, the owner's answer of 2026-12-15). After the first one
+    // the adjustment area is gone (the answer of the Agent names a newer version than the one on the screen) and the press that is offered
+    // is the output of the version on the screen; after the second one the record of the adoption was not written, so the press is the output.
+    internal const string ReviewNewVersionUnavailable =
+        "手直しした画像を確かめられませんでした。前の画像のまま［出力する］か、［撮り直す］を押してください";
+    internal const string ReviewNotAdoptedText = "この合成画像を採用できず、出力していません。もう一度［出力する］を押してください";
     internal const string SaveUnavailable = "書き出しを完了できませんでした";
     private const string PreparingRecordingDestination = "左右のカメラの記録先を準備しています";
     private const string UpdatingDisplay = "表示を更新しています";
@@ -30,6 +43,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal const string OutputDoneText = "この結果は出力済みです。もう 1 枚残す時は［書き出す］を使ってください";
     internal const string ExportNameTakenText =
         "同じ名前のファイルがあります。上書きはしません。別の名前を選んで、もう一度［書き出す］を押してください";
+    internal const string HoldRecordUnreadableText = "撮影を止める記録が読めないため、準備できません。技術担当へ知らせてください";
     internal const string ReleaseHoldInstruction = "カメラの状態を確認し、撮影の準備画面で止めを解いてください";
     internal const string LiveActionStopCapture = "撮影を止める";
 
@@ -68,8 +82,33 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         Cancel = "戻る",
     };
 
+    // The questions asked when the window is closed while a capture is under way (#456, the owner's answer of 2026-12-15). The title of the
+    // asking window is the fixed 確認. Going on closes as it always did (nothing more is sent to the Agent); going back leaves everything as
+    // it was. The first is for the part of a capture that sends the shutters and takes in the photos, the second for the part that makes the
+    // composite from the two saved photos.
+    internal static readonly WpdV3Confirm CloseDuringCaptureConfirmation = new()
+    {
+        Text = "撮影の途中です。今閉じると、まだ押していないシャッターは押さず、この撮影の結果は表示できません。終わるまで待つ時は［戻る］を押してください。",
+        Accept = "閉じる",
+        Cancel = "戻る",
+    };
+
+    internal static readonly WpdV3Confirm CloseDuringComposeConfirmation = new()
+    {
+        Text = "つないだ画像を作っている途中です。撮った写真は保存してあります。今閉じると、この撮影の結果は表示できません。終わるまで待つ時は［戻る］を押してください。",
+        Accept = "閉じる",
+        Cancel = "戻る",
+    };
+
     // The short reason that stands where the wait sentence stood when the Agent's process has ended. The band carries the long sentence.
     internal const string AgentEndedReason = "カメラ用のプログラムが終了しています";
+
+    // What the screen says when the window was closed with the x and the Agent was not confirmed stopped (#456, the owner's answer of
+    // 2026-12-15; the screen is not put back, as decided: only these two sentences are new). The first is the body of the message window, the
+    // second the reason that stands where the screen waits for a state it will not read again.
+    internal const string CloseNotConfirmedText =
+        "カメラ用のプログラムが止まったことを確かめられませんでした。アプリはまだ閉じていません。この画面では、もう撮影できません。しばらく待ってから、もう一度 × で閉じてください。続く時は技術担当へ知らせてください";
+    internal const string CloseUnderWayReason = "アプリを閉じる途中です。もう一度 × で閉じてください";
 
     private IWpdCameraAgentClientV3? _client;
     private readonly WpdCameraAgentLifecycleV3? _host;
@@ -117,6 +156,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private int _failedReads;
     private bool _trustLost;
     private bool _closing;
+    private bool _closeNotConfirmed;
     private WpdV3StateResult? _state;
     private WpdV3StateResult? _sentAgainst;
     private WpdV3RecordingDestinationPreparation? _recordingDestinationPreparation;
@@ -172,6 +212,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private bool _adjustReadWanted = true;
     private string[] _adjustRows = [];
     private string[] _adjustDetailRows = [];
+    private string _adjustScopeNote = string.Empty;
     private bool _adjustExpanded;
 
     // The put-away of the result (#449, optional): the retake button tells the Agent once that a person put the result away. An Agent without
@@ -261,6 +302,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private WpdV3Capture? _lastConfirmedCapture;
     private IReadOnlyList<WpdV3Row>? _captureRowsSource;
     private IReadOnlyList<WpdV3Row> _captureRowsShown = [];
+    private bool _captureRowsJoined;
     private string _capturePressDiagnostic = "not-requested";
     private string _capturePressName = "CapturePair";
     private string? _lastStateCommunicationIssue;
@@ -268,7 +310,8 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host)
         : this(null, host, host.StartsRealAgent ? WpdPairReviewService.ForKnownFolder()
             : throw new ArgumentException("The product capture stage requires the real Agent lifecycle.", nameof(host)),
-            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder(), WpdExportPreferencesStore.ForKnownFolder())
+            new WpdLiveStageOptions(), WpdCalibrationImageFiles.ForKnownFolder(), WpdExportPreferencesStore.ForKnownFolder(),
+            WpdDisplayPreferencesStore.ForKnownFolder())
     {
     }
 
@@ -277,13 +320,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         Func<byte[], ImageSource?>? decoder = null, WpdLiveStageOptions? options = null)
         : this(client, null, new WpdPairReviewService(syntheticLocalApplicationData),
             (options ?? new WpdLiveStageOptions()) with { FrameDecoder = decoder ?? options?.FrameDecoder },
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData),
+            SyntheticDisplayPreferences(syntheticLocalApplicationData))
     {
     }
 
     internal WpdCaptureStageViewModel(WpdCameraAgentLifecycleV3 host, string syntheticLocalApplicationData, WpdLiveStageOptions options)
         : this(null, host, new WpdPairReviewService(syntheticLocalApplicationData), options,
-            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData))
+            new WpdCalibrationImageFiles(syntheticLocalApplicationData), SyntheticPreferences(syntheticLocalApplicationData),
+            SyntheticDisplayPreferences(syntheticLocalApplicationData))
     {
     }
 
@@ -291,14 +336,21 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private static WpdExportPreferencesStore SyntheticPreferences(string syntheticLocalApplicationData) =>
         new(Path.Combine(syntheticLocalApplicationData, "A0CameraStitcher", "operator-wpd-preferences", "export-preferences.json"));
 
+    // The same for the live grid's settings (#459): beside the export preferences, under the synthetic folder.
+    internal static WpdDisplayPreferencesStore SyntheticDisplayPreferences(string syntheticLocalApplicationData) =>
+        new(Path.Combine(syntheticLocalApplicationData, "A0CameraStitcher", WpdExportPreferencesStore.FolderName,
+            WpdDisplayPreferencesStore.FileName));
+
     private WpdCaptureStageViewModel(IWpdCameraAgentClientV3? client, WpdCameraAgentLifecycleV3? host,
         WpdPairReviewService reviews, WpdLiveStageOptions options, WpdCalibrationImageFiles calibrationImages,
-        WpdExportPreferencesStore preferences)
+        WpdExportPreferencesStore preferences, WpdDisplayPreferencesStore displayPreferences)
     {
         _client = client;
         _host = host;
         _reviews = reviews;
-        ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder));
+        ExportNaming = new WpdExportNamingViewModel(preferences, folder => reviews.FolderProblem(folder),
+            folderCheck: reviews.CheckFolder, formProblem: reviews.FormProblem);
+        LiveGrid = new LiveGridViewModel(displayPreferences);
         _options = options;
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxConsecutiveFailures, 1);
         _delay = options.Delay ?? Task.Delay;
@@ -359,6 +411,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     /// <summary>The naming rule card: the name and the folder the output button writes to.</summary>
     public WpdExportNamingViewModel ExportNaming { get; }
+
+    /// <summary>
+    /// The grid over the live pictures (#459): whether it is shown, its lines, thickness, diagonals and colour. A display aid kept apart
+    /// from the Agent: it sends nothing, and no capture, output or judgement reads it. The joined picture and each camera's own picture
+    /// use this one setting.
+    /// </summary>
+    public LiveGridViewModel LiveGrid { get; }
 
     /// <summary>Told the full path of a file the output button wrote. Set by the shell, which keeps the list of saved files.</summary>
     internal Action<string>? FileSaved { get; set; }
@@ -431,6 +490,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 detail += $"\napp: State last confirmed capture={DescribeCapture(previous)}";
             if (_lastStateCommunicationIssue is { } issue)
                 detail += $"\napp: State last communication issue={issue}";
+            detail += ResultOriginalsDiagnosticLine;
             return _host?.DiagnosticText is { Length: > 0 } agent ? detail + "\n\n" + agent : detail;
         }
     }
@@ -661,12 +721,40 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     private string AfOneName(string side) => AfOneRow(side) is { } row ? AfOneNameText(side, row.Alias) : string.Empty;
 
-    // The Agent's reason while its row does not allow the press; otherwise the name of the button.
+    // The Agent's reason while its row does not allow the press; while its row allows it and only the screen holds it back for a reason it
+    // knows (AfScreenReason), that sentence; otherwise the name of the button.
     private string AfOneToolTip(string side) => AfOneRow(side) is { } row
-        ? row.AutoFocus.Allowed ? AfOneNameText(side, row.Alias) : row.AutoFocus.Reason
+        ? row.AutoFocus.Allowed ? AfScreenReason(forBoth: false) is { Length: > 0 } screen ? screen : AfOneNameText(side, row.Alias) : row.AutoFocus.Reason
         : string.Empty;
 
-    private string AfOneHelp(string side) => AfOneRow(side) is { AutoFocus.Allowed: false } row ? row.AutoFocus.Reason : string.Empty;
+    private string AfOneHelp(string side) => AfOneRow(side) is { } row
+        ? row.AutoFocus.Allowed ? AfScreenReason(forBoth: false) : row.AutoFocus.Reason
+        : string.Empty;
+
+    // The sentences of the reasons that only the screen knows (#456, the owner's answer of 2026-12-15). Both are the Agent's own sentences
+    // for the same states (the focus reasons of the capture stage text), so the wording does not change when the Agent's row takes over.
+    internal const string AfWaitForPreviousText = "前の操作が終わるまで待ってください";
+    internal const string AfCaptureRunningText = "撮影中です";
+
+    // Why an AF button cannot be pressed although the Agent's row allows it, when that is something only the screen knows and it is a short
+    // wait: a press that was sent and not answered yet (the state it was sent against was not replaced), the Ctrl+F run that waits for its
+    // second camera (for the button of both cameras only: the button of one camera ends that wait), a calibration button that was pressed,
+    // and the press of the capture button that the Agent has not yet reported as a capture under way. Empty otherwise: a screen that is
+    // closing, an Agent that is not trusted, no state, a screen that does not allow actions, the settings screen and the preparation of the
+    // recording destination (the card with the buttons is hidden or the Agent's own row gives the reason then) have no sentence of their own.
+    private string AfScreenReason(bool forBoth)
+    {
+        if (_closing || !TrustedStage || _state is null || !_screenAllowsActions || RecordingDestinationPreparationActive || !IsPreparationVisible)
+            return string.Empty;
+        if (_busy || _sentAgainst is not null || (forBoth && _focusRun is not null))
+            return AfWaitForPreviousText;
+        if (_calibrationPage.IsPressing)
+            return AfWaitForPreviousText;
+        return CaptureUnderWay ? AfCaptureRunningText : string.Empty;
+    }
+
+    // The Agent's own reason of one camera's row, whatever the screen holds back: empty while the row allows the press.
+    private string AfRowReason(string side) => AfOneRow(side) is { AutoFocus.Allowed: false } row ? row.AutoFocus.Reason : string.Empty;
 
     // ---- The AF button of both cameras (#456) ----
     // One press does exactly what one press of Ctrl+F does, through the same command (FocusAtFramesCommand), so the same send, the same
@@ -684,11 +772,21 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
 
     public string AfBothToolTip => AfBothHelp.Length > 0 ? AfBothHelp : AfBothName;
 
-    // The reasons of the left and the right button, only while neither camera's row allows AF (Ctrl+F needs one camera only).
-    public string AfBothHelp =>
-        AfBothVisibility == System.Windows.Visibility.Visible && AfLeftHelp.Length > 0 && AfRightHelp.Length > 0
-            ? string.Join("\n", new[] { AfLeftHelp, AfRightHelp }.Distinct(StringComparer.Ordinal))
-            : string.Empty;
+    // The reasons of the left and the right button, only while neither camera's row allows AF (Ctrl+F needs one camera only). While at
+    // least one row allows it and only the screen holds the press back, the screen's own sentence (AfScreenReason), as for the buttons of
+    // one camera; when it has none, the button has no reason and is pressable.
+    public string AfBothHelp
+    {
+        get
+        {
+            if (AfBothVisibility != System.Windows.Visibility.Visible)
+                return string.Empty;
+            string[] rowReasons = [AfRowReason(AfSideLeft), AfRowReason(AfSideRight)];
+            return rowReasons.All(reason => reason.Length > 0)
+                ? string.Join("\n", rowReasons.Distinct(StringComparer.Ordinal))
+                : AfScreenReason(forBoth: true);
+        }
+    }
 
     // The press is the Ctrl+F press for one camera. The state the last press was sent against must have been replaced, as for every press.
     private bool CanFocusOne(string? side) =>
@@ -967,6 +1065,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// <summary>The Agent's first sentence of an offered adjustment, shown as the title of the folded part.</summary>
     public string AdjustHeading => IsAdjustOffered && _adjustRows.Length > 0 ? _adjustRows[0] : string.Empty;
 
+    /// <summary>
+    /// The Agent's second sentence of an offered adjustment (#456): what the hand adjustment is used for. Shown by its place only, under the
+    /// heading and above the amount entered; the rows carry no kind, and the screen does not compare their text. Empty when the Agent gave
+    /// only the heading (an Agent that does not write this sentence).
+    /// </summary>
+    public string AdjustScopeNote => IsAdjustOffered ? _adjustScopeNote : string.Empty;
+
+    public bool HasAdjustScopeNote => AdjustScopeNote.Length > 0;
+
     /// <summary>The Agent's other sentences (a check, a refusal of a step, the progress, a failure), as they came.</summary>
     public IReadOnlyList<string> AdjustDetailRows => IsAdjustOffered ? _adjustDetailRows : [];
 
@@ -1046,7 +1153,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     {
         if (ParseDirection(direction) is not { } move || !CanAdjustStep || ShownKey is not { } shown)
             return Task.CompletedTask;
-        var click = new PendingStepClick(move, StepSize);
+        // The press names the serial of the answer that was on the screen when the person pressed (Q11): the Agent counts a step pressed on
+        // an answer older than the one that shows a refusal as one of the presses that were not entered.
+        var click = new PendingStepClick(move, StepSize, AdjustOfShown?.AdjustSerial ?? 0);
         if (_stepPump)
         {
             if (_stepClicks.Count < StepClickQueueMax && _stepClicksOf == shown)
@@ -1059,9 +1168,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         return Task.CompletedTask;
     }
 
-    // The steps are sent one after the other, each against the serial of the answer read last (the Agent takes a step against an older
-    // serial of the same result). A step that is refused, not sent, or no longer about the result on the screen ends the run, and what
-    // was kept is put away: nothing is sent again and nothing is sent for another result.
+    // The steps are sent one after the other, each against the serial of the answer that was on the screen when it was pressed (the Agent
+    // takes a step against an older serial of the same result). Each is sent once. A step that is refused, not sent, or no longer about the
+    // result on the screen ends the run, and what was kept is put away: nothing is sent again and nothing is sent for another result.
+    // A step that the Agent takes but drops because it was pressed before the Agent's refusal could be seen is the Agent's to count.
     private async Task SendStepsAsync(PendingStepClick first, (string RunId, int Revision) shown)
     {
         _stepPump = true;
@@ -1088,12 +1198,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     }
 
     private WpdV3AdjustResultPress? MakeStepPress(PendingStepClick click, (string RunId, int Revision) shown) =>
-        ShownKey == shown && AdjustOfShown is { RunId: { } runId } answer
+        ShownKey == shown && AdjustOfShown is { RunId: { } runId }
             ? new WpdV3AdjustResultPress
             {
                 Action = WpdV3ResultAdjustAction.Step,
                 RunId = runId,
-                SeenAdjustSerial = answer.AdjustSerial,
+                SeenAdjustSerial = click.Serial,
                 Direction = click.Direction,
                 Size = click.Size,
             }
@@ -1202,9 +1312,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _adjustAnswer = answer;
         _adjustSerialMoving = false;
         string[] rows = answer is null ? [] : answer.Rows.ToArray();
-        string[] detail = answer is { Available: true } ? rows.Skip(1).ToArray() : [];
+        // The order of an offered answer's rows is the Agent's own (the rows carry no kind): the heading, the sentence of what the adjustment
+        // is used for (#456), then the rest. Taken by position only; no text is compared. An answer with the heading alone has no second
+        // sentence, and its rest is empty.
+        var offered = answer is { Available: true };
+        var scopeNote = offered && rows.Length >= 2 ? rows[1] : string.Empty;
+        string[] detail = offered ? rows.Skip(2).ToArray() : [];
         if (!rows.SequenceEqual(_adjustRows, StringComparer.Ordinal))
             _adjustRows = rows;
+        _adjustScopeNote = scopeNote;
         if (!detail.SequenceEqual(_adjustDetailRows, StringComparer.Ordinal))
             _adjustDetailRows = detail;
         // The folded part is opened when the answer's state changes to one that is not idle, not at every read of the same state: a part that a
@@ -1433,7 +1549,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (++_versionAttempts >= MaxReviewAttempts)
             {
                 _rejectedVersion = key;
-                _notice = ReviewUnavailable;
+                _notice = ReviewNewVersionUnavailable;
             }
 
             return;
@@ -1639,8 +1755,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _state?.Presses.FirstOrDefault(row => row.Press == WpdV3Press.StepPosition)?.Reason ?? string.Empty;
     public IReadOnlyList<WpdV3Row> CompositeRows => _state?.Composite.Rows ?? [];
     // The capture rows of the preparation area. The two rows that the Agent gives while the live view is not on the screen (it is starting, or it
-    // is stopped) are said in the place of the picture (LivePlaceholderText), so they are left out here and the same sentence is not said twice.
-    // The list is made from the rows of the state that is held now, and again whenever the state is replaced.
+    // is stopped) are said in the place of the joined picture (LivePlaceholderText), so in the joined view they are left out here and the same
+    // sentence is not said twice. In the view of each camera that place is not used (#456), so the two rows stay in this list, as they come.
+    // The list is made from the rows of the state that is held now, and again whenever the state or the view is replaced.
     public IReadOnlyList<WpdV3Row> CaptureRows
     {
         get
@@ -1648,10 +1765,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             var source = _state?.Capture.Rows;
             if (source is null)
                 return [];
-            if (!ReferenceEquals(source, _captureRowsSource))
+            var joined = IsJoinedView;
+            if (!ReferenceEquals(source, _captureRowsSource) || joined != _captureRowsJoined)
             {
                 _captureRowsSource = source;
-                _captureRowsShown = source.Any(IsLiveWaitRow) ? [.. source.Where(row => !IsLiveWaitRow(row))] : source;
+                _captureRowsJoined = joined;
+                _captureRowsShown = joined && source.Any(IsLiveWaitRow) ? [.. source.Where(row => !IsLiveWaitRow(row))] : source;
             }
 
             return _captureRowsShown;
@@ -1681,10 +1800,14 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (preparation.Status == WpdV3RecordingDestinationPreparationStatus.Finished)
                 return preparation.Reason;
             if (_recordingDestinationPreparationRequested)
-                return UnconfirmedOperation;
+                return RecordingDestinationUnconfirmed;
             if (_waitingForCapture || state.Capture.Status is not (WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended))
                 return "撮影処理が終わるまでお待ちください";
-            if (!state.HoldsReadable || state.Holds.Count > 0)
+            // A hold record that cannot be read cannot be released from the screen: the release button is not shown for it, so the sentence
+            // that sends a person to it is not said (#456).
+            if (!state.HoldsReadable)
+                return HoldRecordUnreadableText;
+            if (state.Holds.Count > 0)
                 return ReleaseHoldInstruction;
             if (state.Cameras.Any(camera => camera.State is WpdCameraState.Live or WpdCameraState.Starting or WpdCameraState.Stopping))
                 return "撮影の準備に戻り、左右のライブを止めてください";
@@ -1711,7 +1834,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     // shutters that are not sent yet. The label says that; the press and its permission are the Agent's, as before.
     public string LiveAction => LivePress != WpdV3Press.StopLive ? "ライブを始める" :
         (_state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing) ? LiveActionStopCapture : "ライブを止める";
-    public string LiveReason => _state?.Presses.FirstOrDefault(row => row.Press == LivePress)?.Reason ?? string.Empty;
+    // While the stop only acknowledges a failure, the sentence beside the button is the camera program's reason for refusing the start
+    // (it tells the person to press stop); otherwise it is the reason of the press the button sends (#461).
+    public string LiveReason => _state?.Presses.FirstOrDefault(row =>
+        row.Press == (StopAcknowledgesFailure ? WpdV3Press.StartLive : LivePress))?.Reason ?? string.Empty;
     public string Notice => _notice.Length > 0 ? _notice : ReviewProblem;
 
     /// <summary>The notice is shown under the buttons of the result's controls, while the result is on the screen.</summary>
@@ -1840,7 +1966,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     private bool CanRestartAgent => _agentEnded && !_trustLost && !_closing && !_closed && !_busy &&
         _host is { Snapshot.Phase: WpdAgentLifecyclePhase.Exited or WpdAgentLifecyclePhase.StartFailed };
 
-    private string WaitingOrEnded => _agentEnded ? AgentEndedReason : WaitingForState;
+    // After a close that could not be confirmed (#456) the screen is not reading the Agent again, so it does not say it is: it says the app is
+    // being closed and what to do. The mark is set only by a close that failed, so that a close that is still under way (the flag _closing is
+    // already true then) keeps saying what it said.
+    private string WaitingOrEnded => _closeNotConfirmed ? CloseUnderWayReason : _agentEnded ? AgentEndedReason : WaitingForState;
 
     // Remembers that the Agent's process is gone, with the lifecycle's own sentence for it. Not while the window closes, and not after the
     // Agent was distrusted (the screen has its own sentence for that and the lifecycle was told to close).
@@ -1901,6 +2030,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _supportsAfAreaJoined = null;
         _supportsOneCamera = null;
         _supportsResultAdjust = null;
+        _supportsResultOriginals = null;
         _supportsResultPreview = null;
         _supportsResultDismiss = null;
         _supportsSeamView = null;
@@ -2075,6 +2205,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 checkpoint = "read result adjust";
                 await ReadResultAdjustAsync(client, requests).ConfigureAwait(true);
             }
+            if (state is not null && !_trustLost && WantsResultOriginalsRead(state))
+            {
+                checkpoint = "read result originals";
+                await ReadResultOriginalsAsync(client, state.Capture.Result!, requests).ConfigureAwait(true);
+            }
             // The preview is read once a state pass while the adjustment is open; its crops only when a new one is shown (#446).
             if (state is not null && !_trustLost && WantsResultPreviewRead(state))
             {
@@ -2201,7 +2336,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         if (state.Status == WpdV3RecordingDestinationPreparationStatus.Finished)
             _notice = string.Empty;
         else
-            _notice = UnconfirmedOperation;
+            _notice = RecordingDestinationUnconfirmed;
     }
 
     // The settings screen is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again.
@@ -2593,13 +2728,13 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (_closed || !ReferenceEquals(_result, ended))
                 return;
             _oneCameraImage = image;
-            _notice = _oneCameraImage is null ? UnconfirmedOperation : string.Empty;
+            _notice = _oneCameraImage is null ? OneCameraUnconfirmed : string.Empty;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // Not checked (wrong length or digest, no file, a file that cannot be opened) or the window is closing: no picture.
             if (!_closed && ReferenceEquals(_result, ended))
-                _notice = UnconfirmedOperation;
+                _notice = OneCameraUnconfirmed;
         }
     }
 
@@ -2759,10 +2894,17 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         return SendAsync((client, token) => client.CapturePairAsync(displayed, token), capture: true);
     }
 
-    private WpdV3Press LivePress => _state?.Capture.Status is
+    private bool LiveIsRunning => _state?.Capture.Status is
             WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing or WpdV3CaptureStatus.Composing ||
-        _state?.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping) == true
-        ? WpdV3Press.StopLive : WpdV3Press.StartLive;
+        _state?.Cameras.Any(camera => camera.State is WpdCameraState.Starting or WpdCameraState.Live or WpdCameraState.Stopping) == true;
+
+    // After a failure the camera program keeps the failed camera on the screen until a stop is pressed (the stop is the acknowledgement),
+    // and it starts nothing before that. No camera runs then, StartLive is refused and StopLive is allowed: the one button offers the stop,
+    // as the composite screen does. Without this the button stays "start", cannot be pressed, and nothing else clears the failure (#461).
+    private bool StopAcknowledgesFailure =>
+        !LiveIsRunning && !AgentAllows(WpdV3Press.StartLive) && AgentAllows(WpdV3Press.StopLive);
+
+    private WpdV3Press LivePress => LiveIsRunning || StopAcknowledgesFailure ? WpdV3Press.StopLive : WpdV3Press.StartLive;
 
     private Task LiveAsync()
     {
@@ -2940,7 +3082,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             if (capture)
                 _capturePressDiagnostic = DescribeCommunicationFailure(exception);
             await ApplyStateAsync(null).ConfigureAwait(true);
-            _notice = UnconfirmedOperation;
+            // The press that prepares the recording destination is not offered again once it was sent (the screen keeps that it was
+            // requested), so it does not ask for another press.
+            _notice = recordingDestinationPreparation && _recordingDestinationPreparationRequested
+                ? RecordingDestinationUnconfirmed : UnconfirmedOperation;
         }
         finally
         {
@@ -2968,6 +3113,10 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
     /// </summary>
     internal bool ConfirmCloseWithResult()
     {
+        // A capture that is under way is asked about first: the window is not closed over it without a person saying so. A close that was
+        // answered with a yes is under way (the screen is closing), and a close that is tried again is not asked again.
+        if (CloseDuringCapture is { } running && !AskOnce(running))
+            return false;
         if (!HasUnoutputResult)
             return true;
         var asked = ShownKey;
@@ -2978,6 +3127,15 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _closeConfirmedVersion = asked;
         return true;
     }
+
+    // The question for a capture that is under way, or null. The stage that sends the shutters (the live view is being stopped, the shutters
+    // are sent, the photos are taken in) and a press of the capture button that the Agent has not yet reported both ask the first question;
+    // the composite that is being made asks the second. Only a capture the screen knows of asks: a screen that has no state asks nothing.
+    private WpdV3Confirm? CloseDuringCapture =>
+        _closing || _closed ? null :
+        _state?.Capture.Status is WpdV3CaptureStatus.Composing ? CloseDuringComposeConfirmation :
+        _waitingForCapture || _state?.Capture.Status is WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing
+            ? CloseDuringCaptureConfirmation : null;
 
     private async Task RetakeAsync()
     {
@@ -3035,6 +3193,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _oneCameraImage = null;
         ClearSeamReview();
         ClearResultAdjust();
+        ClearResultOriginals();
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
@@ -3157,7 +3316,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
-                    _notice = ReviewUnavailable;
+                    _notice = ReviewNotAdoptedText;
                     return;
                 }
             }
@@ -3199,7 +3358,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             _exportedToFolder = true;
         naming.AfterExport();
         FileSaved?.Invoke(path);
-        return OutputDoneNotice(name.FileName);
+        // The first output into a removable drive or a network share after the start says so once (#458); it never stops the output.
+        var warning = naming.TakeFirstOutputWarning();
+        return warning.Length == 0 ? OutputDoneNotice(name.FileName) : OutputDoneNotice(name.FileName) + "\n" + warning;
     }
 
     private async Task ExportAsync()
@@ -3208,7 +3369,11 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             !CanExport || !ReferenceEquals(_verifiedReview, displayed))
             return;
         // A file that is already there is never replaced, so nothing is written and the sentence says why (the choosing window does not ask).
-        if (ExportTargetTaken(destination))
+        // The look runs off the window's thread and is given up after the preview limit (#458): the write itself never replaces a file.
+        var taken = await ExportTargetTakenAsync(destination).ConfigureAwait(true);
+        if (!CanExport || !ReferenceEquals(_verifiedReview, displayed))
+            return;
+        if (taken)
         {
             _notice = ExportNameTakenText;
             NotifyControls();
@@ -3218,7 +3383,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         var written = await SaveAsync(token => _reviews.ExportAsync(displayed.Record, destination, token),
             "書き出しました", SaveUnavailable).ConfigureAwait(true);
         // The file may have been made between the check and the write: the write refuses to replace it, and the sentence is the same.
-        if (!written && _notice == SaveUnavailable && ExportTargetTaken(destination))
+        if (!written && _notice == SaveUnavailable && await ExportTargetTakenAsync(destination).ConfigureAwait(true))
         {
             _notice = ExportNameTakenText;
             NotifyControls();
@@ -3231,6 +3396,9 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             NotifyControls();
         }
     }
+
+    private static Task<bool> ExportTargetTakenAsync(string destination) =>
+        WpdExportLooks.AnswerWithinAsync(() => ExportTargetTaken(destination), WpdExportTimeouts.Preview, false);
 
     private static bool ExportTargetTaken(string destination)
     {
@@ -3254,6 +3422,12 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
             await save(_lifetime.Token).ConfigureAwait(true);
             _notice = success;
             return true;
+        }
+        catch (WpdExportException exception) when (exception.Failure == WpdExportFailure.OwnFolder)
+        {
+            // The file was chosen in one of the app's own folders: nothing was written, and the sentence says why.
+            _notice = WpdExportNamingViewModel.OwnFolderExportText;
+            return false;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -3317,14 +3491,26 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         {
             await WaitForCameraSettingsAsync().ConfigureAwait(true);
             await ApplyStateAsync(null).ConfigureAwait(true);
-            return _host is null
-                ? new WpdAgentShutdownResult(true, string.Empty)
-                : await _host.ShutdownAsync().ConfigureAwait(true);
+            if (_host is null)
+                return new WpdAgentShutdownResult(true, string.Empty);
+            var result = await _host.ShutdownAsync().ConfigureAwait(true);
+            return result.Completed ? result : CloseNotConfirmed();
         }
         finally
         {
             _agentIo.Release();
         }
+    }
+
+    /// <summary>
+    /// The result of a close that could not be confirmed, with the screen's own sentence for the message window. The lifecycle's sentence
+    /// is not used here: it is also the sentence of a start that is held back, and it says nothing of what the person can do on this screen.
+    /// </summary>
+    internal WpdAgentShutdownResult CloseNotConfirmed()
+    {
+        _closeNotConfirmed = true;
+        NotifyControls();
+        return new WpdAgentShutdownResult(false, CloseNotConfirmedText);
     }
 
     // A read or a write of the camera settings is the Agent's work and is not stopped from here. When the window is closed during one,
@@ -3369,6 +3555,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         _restartAgent.NotifyCanExecuteChanged();
         _openSeamReview.NotifyCanExecuteChanged();
         _output.NotifyCanExecuteChanged();
+        NotifyResultOriginalsControls();
         _export.NotifyCanExecuteChanged();
         _release.NotifyCanExecuteChanged();
         _approve.NotifyCanExecuteChanged();
@@ -3448,6 +3635,7 @@ public sealed class WpdCaptureStageViewModel : ObservableObject, IWpdCameraSetti
         return image;
     }
 
-    // A step pressed while the one before it is still being sent: its direction and size as they were at the press (#446).
-    private readonly record struct PendingStepClick(WpdV3StepDirection Direction, WpdV3StepSize Size);
+    // A step pressed while the one before it is still being sent: its direction and size as they were at the press (#446), and the serial of
+    // the answer that was on the screen at the press.
+    private readonly record struct PendingStepClick(WpdV3StepDirection Direction, WpdV3StepSize Size, int Serial);
 }

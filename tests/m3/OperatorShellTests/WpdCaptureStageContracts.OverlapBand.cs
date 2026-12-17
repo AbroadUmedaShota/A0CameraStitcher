@@ -158,7 +158,7 @@ internal static partial class WpdCaptureStageContracts
                 await AfPollAsync(client, stage);
             Check.Equal(1, client.OverlapReads);
             Check.False(stage.IsOverlapBandVisible, "It stays off.");
-            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.Focuses == 0 && client.AfPresses.Count == 0,
+            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.AfPresses.Count == 0,
                 "Nothing but reads was sent.");
         }
         finally
@@ -371,7 +371,7 @@ internal static partial class WpdCaptureStageContracts
             stage.IsOverlapBandSelected = true;
             await AfPollAsync(client, stage);
             Check.Equal(1, client.OverlapReads);
-            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.Focuses == 0 && client.AfPresses.Count == 0,
+            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.AfPresses.Count == 0,
                 "Nothing but the one read was sent.");
         }
         finally
@@ -487,7 +487,7 @@ internal static partial class WpdCaptureStageContracts
             Check.True(stage.CanShowOverlapBand && stage.IsOverlapBandVisible, "The band of the Agent that answers is painted.");
 
             Check.True(clients[0].OverlapReads == 1 && clients[1].OverlapReads == 1, "An Agent that ended is not asked again.");
-            Check.True(clients.All(client => client.Calls.Count == 0 && client.Moves.Count == 0 && client.Focuses == 0 && client.AfPresses.Count == 0),
+            Check.True(clients.All(client => client.Calls.Count == 0 && client.Moves.Count == 0 && client.AfPresses.Count == 0),
                 "Nothing but reads was sent to any Agent.");
         }
         finally
@@ -543,7 +543,7 @@ internal static partial class WpdCaptureStageContracts
                 Check.True(stage.IsOverlapBandVisible, $"{code}: the band is painted again from the next answer.");
             }
 
-            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.Focuses == 0 && client.AfPresses.Count == 0, "Nothing but reads was sent.");
+            Check.True(client.Calls.Count == 0 && client.Moves.Count == 0 && client.AfPresses.Count == 0, "Nothing but reads was sent.");
         }
         finally
         {
@@ -617,7 +617,7 @@ internal static partial class WpdCaptureStageContracts
         var part = stageSource[from..to];
         foreach (var word in new[]
                  {
-                     "SendAsync", "PressAsync", "MoveJoinedAfAreaAsync", "FocusAfterJoinedMoveAsync", "AfClick", "Calls.Add", "File.", "Directory.",
+                     "SendAsync", "PressAsync", "MoveJoinedAfAreaAsync", "FocusAfterJoinedMove", "AfClick", "Calls.Add", "File.", "Directory.",
                      "Clipboard", "Console", "Debug.", "Trace", "Log(", "_lastStateCommunicationIssue", "_notice", "ExportNaming",
                  })
         {
@@ -706,13 +706,16 @@ internal static partial class WpdCaptureStageContracts
         Check.True(!band!.IsHitTestVisible && edges.All(edge => !edge.IsHitTestVisible), "The band and its edges take no click.");
         Check.True(band.Visibility == Visibility.Collapsed && edges.All(edge => edge.Visibility == Visibility.Collapsed), "Nothing is drawn while it is off.");
 
-        // The order of the layers: the picture, the band, its edges, the seam line, the frames.
+        // The order of the layers: the picture, the band, its edges, the live grid (#459), the seam line, the frames.
         var order = picture.Children.Cast<UIElement>().ToList();
         var canvas = picture.Children.OfType<Canvas>().Single();
+        var liveGrid = (GridLinesOverlay)window.FindName("WpdCaptureStage_LiveGrid");
+        Check.True(liveGrid is not null, "The live grid is in the window.");
+        Check.Equal(7, order.Count);
         Check.True(order.IndexOf(image!) < order.IndexOf(band) && order.IndexOf(band!) < order.IndexOf(edges[0]) &&
-                   order.IndexOf(edges[0]) < order.IndexOf(edges[1]) && order.IndexOf(edges[1]) < order.IndexOf(seamLine!) &&
-                   order.IndexOf(seamLine!) < order.IndexOf(canvas),
-            "The layers are the picture, the band, its edges, the seam line and the AF frames, in that order.");
+                   order.IndexOf(edges[0]) < order.IndexOf(edges[1]) && order.IndexOf(edges[1]) < order.IndexOf(liveGrid!) &&
+                   order.IndexOf(liveGrid!) < order.IndexOf(seamLine!) && order.IndexOf(seamLine!) < order.IndexOf(canvas),
+            "The layers are the picture, the band, its edges, the live grid, the seam line and the AF frames, in that order.");
 
         // Choosing the item paints the band at the next read, and changes nothing of the picture's size, place or transform.
         var imageSize = image!.RenderSize;

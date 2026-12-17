@@ -321,6 +321,11 @@ inline RegistrationTextContext ContextOf(const ex::SavedFixedCompositeRegistrati
     head<<" assessment="<<ex::AssessmentStateText(record.assessment.state)<<" warnings="<<record.warnings.size()<<" exceeded="<<exceeded<<" unverified="<<unverified<<" notices="<<notices
         <<" condition_sequence="<<record.condition_sequence<<" seam_column="<<record.seam_column<<" raster="<<record.raster.width_pixels<<"x"<<record.raster.height_pixels
         <<" geometry_hash="<<capture.geometry_hash<<" quality_accepted=0";
+    // Numbers the report keeps to look back on (v13, #456); they decide nothing.
+    head<<" anchors="<<capture.registration.diagnostics.anchor_blocks;
+    if(capture.band_measure_half_width_px)head<<" band_measure_half_width_px="<<*capture.band_measure_half_width_px;else head<<" band_measure_half_width_px=none";
+    if(capture.gate.placement_by_estimate)head<<" placement_by_estimate="<<capture.gate.placement_by_estimate->unique_blocks<<"/"<<capture.gate.placement_by_estimate->consistent_blocks;
+    else head<<" placement_by_estimate=none";
     lines.log.push_back(head.str());
     lines.log.push_back(ConfirmedPositionLogLine(record));
 

@@ -54,12 +54,28 @@ endif()
 
 # 2. The pieces, and the shape of the starts.
 foreach(piece "void StartLiveCameras(" "void StopLiveStartedWorkers(" "void JoinLiveCameras(" "bool LiveCamerasDone(" "bool LiveCamerasSummary("
-    "bool LiveCamerasStoppedAndClosed(" "std::string LiveCamerasFailureText(" "PreviewRestartAllowed(" "MissingWorker()")
+    "bool LiveCamerasStoppedAndClosed(" "std::string LiveCamerasFailureText(" "PreviewRestartAllowed(" "MissingWorker()"
+    "bool LiveCamerasDonePresent(" "bool LiveCamerasSummaryPresent(" "bool LiveCamerasStoppedAndClosedPresent(")
     string(FIND "${pair_text}" "${piece}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "live pair source check: the header lacks '${piece}'")
     endif()
 endforeach()
+# The versions for a pair in which a body was not found leave an empty slot (a null pointer) out, and the versions for a full pair are
+# still there beside them, unchanged (a camera is read through a pointer that is checked only in the new ones).
+# (The pieces hold no semicolon, which would split a CMake list element.)
+foreach(piece "if(camera && !camera->done)return false" "for(const auto& camera:cameras)if(camera){" "++i)if(cameras[i]){const auto& c=*cameras[i]"
+    "for(const auto& camera:cameras)if(!camera->done)return false" "++i){const auto& c=*cameras[i]")
+    string(FIND "${pair_text}" "${piece}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "live pair source check: the header lacks '${piece}'")
+    endif()
+endforeach()
+string(REGEX MATCHALL "static_assert\\(N==2" pair_asserts "${pair_text}")
+list(LENGTH pair_asserts pair_assert_count)
+if(NOT pair_assert_count EQUAL 2)
+    message(FATAL_ERROR "live pair source check: expected two functions that decide for a pair (static_assert N==2), found ${pair_assert_count}")
+endif()
 string(REGEX MATCHALL "[>.]Run\\(\\)" runs "${pair_text}")
 list(LENGTH runs run_count)
 if(NOT run_count EQUAL 2)

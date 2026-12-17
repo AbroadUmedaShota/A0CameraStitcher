@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace A0CameraStitcher.M3.Foundation.Hardware;
 
 // The AF frame move of both cameras from the joined picture of a0.camera-agent.wpd-dual.v3 (#442): the operation `afAreaJoined` that
-// reads where a click may be sent and the places of the answer, and the optional presses `MoveAfAreaJoined` (the first click) and
-// `FocusAfterJoinedMove` (the second click of a double click). The names of the operation, the presses and the codes of the presses are
+// reads where a click may be sent and the places of the answer, and the optional press `MoveAfAreaJoined` (the first click; the
+// second click of a double click has no press). The names of the operation, the presses and the codes of the presses are
 // with the other names of the agreement in WpdCameraAgentProtocolV3.cs; the writers of the presses and the reader of the answer are here.
 //
 // The reader makes the checks that the answer decides alone: the types, the ranges, the sentences, the reason of a press that is not
@@ -40,10 +40,6 @@ public static partial class WpdCameraAgentProtocolV3Codec
             writer.WriteNumber("y", press.Y);
         });
     }
-
-    /// <summary>The press of the second click of a double click: one AF after the move. It carries no field but its name and its ID.</summary>
-    public static string CreateFocusAfterJoinedMovePressRequest(string requestId, string pressId) =>
-        CreateSimplePressRequest(requestId, WpdCameraAgentProtocolV3.PressNames.FocusAfterJoinedMove, pressId);
 
     /// <summary>
     /// The checks of a joined AF area press before anything is written: the frame number, the serial and the size are in range and the

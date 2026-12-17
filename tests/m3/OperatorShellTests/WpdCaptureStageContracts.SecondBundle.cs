@@ -21,6 +21,7 @@ internal static partial class WpdCaptureStageContracts
         await SecondBundleSecondFocusNotSentIsSaidAsync();
         await SecondBundleOutputDoneAndTheExportOfATakenNameAsync();
         await SecondBundleLiveActionNamesTheCaptureStopAsync();
+        await SecondBundleLiveButtonAcknowledgesAFailureAsync();
         await SecondBundleSettingsOpensTheCalibrationPageAsync();
         SecondBundleSources();
     }
@@ -40,6 +41,21 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal("同じ名前のファイルがあります。上書きはしません。別の名前を選んで、もう一度［書き出す］を押してください",
             WpdCaptureStageViewModel.ExportNameTakenText);
         Check.Equal("カメラの状態を確認し、撮影の準備画面で止めを解いてください", WpdCaptureStageViewModel.ReleaseHoldInstruction);
+        // The sentences the owner approved on 2026-12-15 (#456), character for character.
+        Check.Equal("手直しした画像を確かめられませんでした。前の画像のまま［出力する］か、［撮り直す］を押してください",
+            WpdCaptureStageViewModel.ReviewNewVersionUnavailable);
+        Check.Equal("この合成画像を採用できず、出力していません。もう一度［出力する］を押してください", WpdCaptureStageViewModel.ReviewNotAdoptedText);
+        Check.Equal("［PCへ取り込む準備］の結果を確かめられませんでした。もう一度押すには、アプリを閉じて開き直してください",
+            WpdCaptureStageViewModel.RecordingDestinationUnconfirmed);
+        Check.Equal("このカメラの写真を確かめられなかったため、表示していません。要る時は［撮り直す］で撮り直してください",
+            WpdCaptureStageViewModel.OneCameraUnconfirmed);
+        Check.Equal("撮影を止める記録が読めないため、準備できません。技術担当へ知らせてください", WpdCaptureStageViewModel.HoldRecordUnreadableText);
+        Check.Equal("同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください",
+            WpdExportNamingViewModel.NameTakenByDateTimeText);
+        Check.Equal("このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください",
+            WpdExportNamingViewModel.OwnFolderText);
+        Check.Equal("このフォルダには書き出せません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください",
+            WpdExportNamingViewModel.OwnFolderExportText);
         Check.Equal("撮影を止める", WpdCaptureStageViewModel.LiveActionStopCapture);
         Check.Equal("CAM-B の AF は送りませんでした。ピントを確かめ、要るならもう一度 Ctrl+F を押してください",
             WpdCaptureStageViewModel.FocusNotSentText("CAM-B"));
@@ -322,6 +338,99 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-second-bundle the live button says it stops the capture while a capture is being started");
+    }
+
+    // The camera program's own sentence for a start that it refuses because a failure is still shown (the stop clears it).
+    private const string FailureStopSentence = "前の失敗の表示が残っています。停止を押して消してから、もう一度開始してください";
+
+    // A state made from state-initial, so that the shared fixtures stay as the C++ side checks them. An empty startReason means that
+    // StartLive is allowed; a stop that is not allowed says its reason in the same words as the initial state.
+    private static WpdV3StateResult LiveFailureState(WpdCameraState first, WpdCameraState second, bool stopAllowed, string startReason)
+    {
+        var initial = State("state-initial");
+        static WpdCameraStatus Camera(WpdCameraStatus camera, WpdCameraState state) => camera with
+        {
+            State = state,
+            FailureText = state == WpdCameraState.Failed ? "ライブが止まりました" : string.Empty,
+        };
+
+        return initial with
+        {
+            Cameras = [Camera(initial.Cameras[0], first), Camera(initial.Cameras[1], second)],
+            Presses = initial.Presses.Select(row => row.Press switch
+            {
+                WpdV3Press.StartLive => row with { Allowed = startReason.Length == 0, Reason = startReason },
+                WpdV3Press.StopLive => row with { Allowed = stopAllowed, Reason = stopAllowed ? string.Empty : "ライブは止まっています" },
+                _ => row,
+            }).ToArray(),
+        };
+    }
+
+    // After a failure the camera program keeps the failed camera on the screen and refuses StartLive until a stop is pressed (the stop is the
+    // acknowledgement). The one live button then offers the stop with the program's own sentence, sends one StopLive, and is the start again
+    // once the failure is cleared (#461). When the program allows neither press, the button stays the start and cannot be pressed.
+    private static async Task SecondBundleLiveButtonAcknowledgesAFailureAsync()
+    {
+        var failures = new (string Name, WpdV3StateResult State)[]
+        {
+            ("both failed", LiveFailureState(WpdCameraState.Failed, WpdCameraState.Failed, true, FailureStopSentence)),
+            ("one failed, one stopped", LiveFailureState(WpdCameraState.Failed, WpdCameraState.Stopped, true, FailureStopSentence)),
+            ("one stopped, one failed", LiveFailureState(WpdCameraState.Stopped, WpdCameraState.Failed, true, FailureStopSentence)),
+        };
+        foreach (var (name, failed) in failures)
+        {
+            var client = new FakeClient();
+            client.AcceptHello();
+            var root = Directory.CreateTempSubdirectory("a0-wpd-second-bundle-live-failure-");
+            var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+            stage.SetScreenAllowsActions(true);
+            try
+            {
+                await OnePollAsync(client, stage, failed);
+                Check.Equal("ライブを止める", stage.LiveAction);
+                Check.True(stage.LiveCommand.CanExecute(null), $"{name}: the stop that clears the failure can be pressed.");
+                Check.Equal(FailureStopSentence, stage.LiveReason);
+                await ((AsyncRelayCommand)stage.LiveCommand).ExecuteAsync(null);
+                Check.True(client.Calls.SequenceEqual([(WpdV3Press.StopLive, -1)]), $"{name}: one StopLive was sent and no StartLive.");
+
+                await OnePollAsync(client, stage, State("state-initial"));
+                Check.Equal("ライブを始める", stage.LiveAction);
+                Check.Equal(string.Empty, stage.LiveReason);
+                Check.True(stage.LiveCommand.CanExecute(null), $"{name}: once the failure is cleared the start can be pressed.");
+                await ((AsyncRelayCommand)stage.LiveCommand).ExecuteAsync(null);
+                Check.True(client.Calls.SequenceEqual([(WpdV3Press.StopLive, -1), (WpdV3Press.StartLive, -1)]),
+                    $"{name}: the start sent one StartLive.");
+            }
+            finally
+            {
+                stage.Close();
+                root.Delete(recursive: true);
+            }
+        }
+
+        // Neither press is allowed (the cleanup is not confirmed): the button is the start as before, cannot be pressed and says why.
+        const string notConfirmed = "後片付けが済んだか確認できません。カメラの電源を入れ直してから、もう一度開始してください";
+        var blockedClient = new FakeClient();
+        blockedClient.AcceptHello();
+        var blockedRoot = Directory.CreateTempSubdirectory("a0-wpd-second-bundle-live-block-");
+        var blocked = new WpdCaptureStageViewModel(blockedClient, blockedRoot.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        blocked.SetScreenAllowsActions(true);
+        try
+        {
+            await OnePollAsync(blockedClient, blocked,
+                LiveFailureState(WpdCameraState.Failed, WpdCameraState.Failed, false, notConfirmed));
+            Check.Equal("ライブを始める", blocked.LiveAction);
+            Check.False(blocked.LiveCommand.CanExecute(null), "With neither press allowed nothing can be pressed.");
+            Check.Equal(notConfirmed, blocked.LiveReason);
+            Check.Equal(0, blockedClient.Calls.Count);
+        }
+        finally
+        {
+            blocked.Close();
+            blockedRoot.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-second-bundle the live button offers the stop that clears a failure and is the start again after it");
     }
 
     // The calibration button of the settings screen: offered for an Agent that has the calibration while the settings screen is shown, it

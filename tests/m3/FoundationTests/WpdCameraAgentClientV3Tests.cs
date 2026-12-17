@@ -134,7 +134,6 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.MoveAfArea => ((IWpdAfAreaClient)client).MoveAfAreaAsync(AfAreaPressForCalls, cancellationToken),
             WpdV3Press.CaptureOne => ((IWpdOneCameraClient)client).CaptureOneAsync("CAM-A", 0, cancellationToken),
             WpdV3Press.MoveAfAreaJoined => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(JoinedAfAreaPressForCalls, cancellationToken),
-            WpdV3Press.FocusAfterJoinedMove => ((IWpdAfAreaJoinedClient)client).FocusAfterJoinedMoveAsync(cancellationToken),
             WpdV3Press.AdjustResult => ((IWpdResultAdjustClient)client).AdjustResultAsync(AdjustResultPressForCalls, cancellationToken),
             WpdV3Press.DismissResult => ((IWpdResultDismissClient)client).DismissResultAsync(DismissResultPressForCalls, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),

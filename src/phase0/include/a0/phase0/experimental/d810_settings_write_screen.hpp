@@ -402,7 +402,7 @@ inline D810WriteScreenView BuildD810ChosenConfirmation(const D810WritePlan& plan
         if (!restorable_all) line += L"（元の値は本体でしか戻せません）";
         view.lines.push_back(std::move(line));
     }
-    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。承認済みの撮影の設定と違う値になると、撮影の前の照合で止まります。");
+    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値になると、撮影の前に止まります。");
     if (changed) view.lines.push_back(L"設定の画面を開いた後に、本体の値が変わった項目があります。");
     view.lines.push_back(L"よければ「書き込む（1回だけ）」、やめる時は「やめる」を押してください。");
     return view;

@@ -58,6 +58,33 @@ void WriteText(const fs::path& path,const std::string& text){std::ofstream out(p
 using namespace registered_review_fixture;
 std::vector<unsigned char> ReadBytes(const fs::path& path){return ReadFileBytes(path);}
 
+// The three members report v13 adds (#456: layout.bandMeasureHalfWidthPx, counts.anchorBlocks, placement.byEstimate) taken out of a report text, once
+// each: what the older writers wrote. The schema is left as it is.
+std::string WithoutV13Members(std::string text){
+    for(const char* name:{"bandMeasureHalfWidthPx","anchorBlocks","byEstimate"}){
+        const std::string key=std::string(",\"")+name+"\":";
+        const auto at=text.find(key);
+        Check(at!=std::string::npos && text.find(key,at+1)==std::string::npos,("the v13 member once: "+std::string(name)).c_str(),__LINE__);
+        if(at==std::string::npos)continue;
+        auto end=at+key.size();
+        if(text.compare(end,4,"null")==0)end+=4;
+        else if(end<text.size() && text[end]=='{')end=text.find('}',end)+1;
+        else while(end<text.size() && text[end]>='0' && text[end]<='9')++end;
+        text.erase(at,end-at);
+    }
+    return text;
+}
+// A report text of the same record as an older report (v11 or v12) wrote it: the three members out, the schema renamed. A v11 reader refuses the warning
+// v12 added, so a record that has it has no v11 text.
+std::string AsOlderReport(const std::string& text,const char* version){
+    auto older=WithoutV13Members(text);
+    const std::string from="\"a0.uncalibrated-still-review.v13\"";
+    const auto at=older.find(from);
+    Check(at!=std::string::npos,"the text names v13",__LINE__);
+    if(at!=std::string::npos)older.replace(at,from.size(),std::string("\"a0.uncalibrated-still-review.")+version+"\"");
+    return older;
+}
+
 struct Outcome {StillReviewResult result;SavedStillReview saved;std::string text;double seconds{};};
 Outcome Run(const StillReviewRequest& request){
     Outcome o;const auto started=Clock::now();
@@ -83,7 +110,7 @@ std::string base_profile;
 
 void Written(const Outcome& o,const Settings& s,const char* name){
     std::cout<<name<<": "<<Describe(o)<<'\n';
-    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos);
+    CHECK(o.saved.fixed_composite_registration.has_value() && !o.saved.fixed_composite_lens && o.text.find("\"a0.uncalibrated-still-review.v13\"")!=std::string::npos);
     CHECK(o.text.find("\"translation\"")==std::string::npos && o.text.find("\"geometryBasis\":\"fixed-composite-registration\"")!=std::string::npos);
     CHECK(o.saved.width==s.loaded.condition.raster.width_pixels && o.saved.height==s.loaded.condition.raster.height_pixels);
     const auto& f=*o.saved.fixed_composite_registration;
@@ -91,7 +118,15 @@ void Written(const Outcome& o,const Settings& s,const char* name){
     CHECK(f.registration.gate.state!=registration_gate::GateState::not_run);   // 900 s is time for every stage
     CHECK(o.result.registration_milliseconds.has_value() && o.result.fixed_composite_registration.has_value());
     // What the writer kept is what the reader reads.
-    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration,RegistrationReportFormat::v12)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12));
+    CHECK(FixedCompositeRegistrationJson(*o.result.fixed_composite_registration,RegistrationReportFormat::v13)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v13));
+    // Report v13 (#456): the three numbers the capture kept are the ones the loader read back, and the band's half width is the smaller of the design's and the
+    // estimator's (the band layer 2 was measured on) whenever the band stage ran.
+    CHECK(o.result.fixed_composite_registration->registration.band_measure_half_width_px==f.registration.band_measure_half_width_px &&
+        o.result.fixed_composite_registration->registration.registration.diagnostics.anchor_blocks==f.registration.registration.diagnostics.anchor_blocks &&
+        o.result.fixed_composite_registration->registration.gate.placement_by_estimate.has_value()==f.registration.gate.placement_by_estimate.has_value());
+    if(f.registration.band_measure_half_width_px)CHECK(*f.registration.band_measure_half_width_px>=1 && *f.registration.band_measure_half_width_px<=f.layout.band_half_width_px);
+    if(f.registration.gate.placement_by_estimate)CHECK(f.registration.gate.placement_by_estimate->unique_blocks==f.registration.registration.diagnostics.unique_blocks &&
+        f.registration.gate.placement_by_estimate->consistent_blocks==f.registration.registration.diagnostics.consistent_blocks);
 }
 
 // `flat` is a capture of flat frames (G4), whose report v11 can be told as a v8 one.
@@ -112,7 +147,7 @@ void Tamper(const Outcome& o,const Outcome& flat){
             if(at!=std::string::npos)text.erase(at,member.size());
         };
         const std::string nulls=",\"confirmedPosition\":null,\"confirmedPositionCheck\":null";
-        auto v8=flat.text;
+        auto v8=WithoutV13Members(flat.text);   // the three members of v13 first (the file is the v13 file of the capture)
         remove_once(v8,nulls,"the v11 file has the two null members once",__LINE__);
         {   // The four members of v11 (the photo correction, the fallback, the warning tolerance and the refused position), up to the level.
             const auto begin=v8.find(",\"photoCorrection\":"),end=v8.find(",\"geometryLevel\":");
@@ -124,7 +159,7 @@ void Tamper(const Outcome& o,const Outcome& flat){
         if(written && written->registration.seam_line_lambda)
             remove_once(v8,",\"surfaceRule\":{\"rule\":\"level-through-seam-line\",\"lambda\":"+FormatRecordNumber(*written->registration.seam_line_lambda)+"}",
                 "the v11 file has its surface rule once",__LINE__);
-        const std::string v11_schema="a0.uncalibrated-still-review.v12";
+        const std::string v11_schema="a0.uncalibrated-still-review.v13";
         const auto schema=v8.find(v11_schema);
         Check(schema!=std::string::npos,"the v11 file names its schema",__LINE__);
         if(schema!=std::string::npos)v8.replace(schema,v11_schema.size(),"a0.uncalibrated-still-review.v8");
@@ -157,10 +192,12 @@ void Tamper(const Outcome& o,const Outcome& flat){
     };
 #define REJECTED(a,b) rejected(a,b,__LINE__)
     const auto& f=*o.saved.fixed_composite_registration;
-    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v7");
-    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
-    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v9");
-    REJECTED("a0.uncalibrated-still-review.v12","a0.uncalibrated-still-review.v10");  // v10 has no photoCorrection members
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v7");
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v8");   // v8 has no confirmedPosition members
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v9");
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v10");  // v10 has no photoCorrection members
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v11");  // v11 and v12 have no members of v13
+    REJECTED("a0.uncalibrated-still-review.v13","a0.uncalibrated-still-review.v12");
     REJECTED("\"productQualityAccepted\":false","\"productQualityAccepted\":true");
     REJECTED("\"geometryBasis\":\"fixed-composite-registration\"","\"geometryBasis\":\"fixed-composite-lens\"");
     REJECTED("\"fixedCompositeRegistration\":{","\"fixedCompositeRegistration\":{\"extra\":0,");
@@ -176,23 +213,24 @@ void Tamper(const Outcome& o,const Outcome& flat){
 #undef REJECTED
 }
 
-// The capture writes a v12 report (v10's surface rule of the G1 and G2 mappings, and the photo correction), and the loader opens it. The lambda it wrote is the one of the
-// profile's camera A and the condition's raster and seam column, bit for bit; the G1 or G2 plane is the estimated one turned about the seam line.
+// The capture writes a v13 report (v10's surface rule of the G1 and G2 mappings, the photo correction, and the three numbers of v13), and the loader opens it.
+// The lambda it wrote is the one of the profile's camera A and the condition's raster and seam column, bit for bit; the G1 or G2 plane is the estimated one
+// turned about the seam line.
 void ReadsWritten(const Outcome& o,const Settings& s){
-    std::cout<<"the capture writes v12\n";
+    std::cout<<"the capture writes v13\n";
     const auto folder=root/"v11-written";fs::create_directories(folder);
     fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
     const auto report=folder/"uncalibrated-review.json";
     const auto& f=*o.saved.fixed_composite_registration;
     const double lambda=content_registration::SeamLineLambda(content_registration::PoseModel(s.loaded.profile.parameters.camera_a).Centre({}),
         content_registration::SurfaceOriginMm(s.loaded.condition.raster,s.loaded.condition.seam.column));
-    CHECK(o.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos);
+    CHECK(o.text.find("\"a0.uncalibrated-still-review.v13\"")!=std::string::npos);
     // The writer's lambda bit for bit; the one read back by value (the record writes -0 as 0).
     const auto& written=o.result.fixed_composite_registration;
     CHECK(written && written->registration.seam_line_lambda && std::memcmp(&*written->registration.seam_line_lambda,&lambda,sizeof lambda)==0);
     CHECK(f.registration.seam_line_lambda && *f.registration.seam_line_lambda==lambda);
     // What the writer kept and what the loader read are the same v11 record.
-    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v12)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12));
+    CHECK(written && FixedCompositeRegistrationJson(*written,RegistrationReportFormat::v13)==FixedCompositeRegistrationJson(f,RegistrationReportFormat::v13));
     const auto level=f.registration.level.level;
     if(level==GeometryLevel::g1 || level==GeometryLevel::g2){
         const auto estimated=f.registration.surface.state==SurfaceState::estimated?f.registration.surface.plane:SurfacePlane{};
@@ -210,8 +248,36 @@ void ReadsWritten(const Outcome& o,const Settings& s){
     const auto loads=[&](const std::string& t){WriteText(report,t);try{(void)LoadSavedStillReview(report);}catch(const std::exception&){return false;}return true;};
     CHECK(loads(o.text));
     CHECK(!loads(replaced(o.text,rule,"")));
-    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v9\"")));
-    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v10\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v13\"","\"a0.uncalibrated-still-review.v9\"")));
+    CHECK(!loads(replaced(o.text,"\"a0.uncalibrated-still-review.v13\"","\"a0.uncalibrated-still-review.v10\"")));
+}
+
+// Reports written before v13 still load as a whole file (#456): the same record as an older writer wrote it (the three members of v13 out, the schema
+// named v12 or v11) is read by LoadSavedStillReview, and the record is the capture's without the three numbers (empty, 0, empty). The v13 text of the
+// same record keeps them.
+void ReadsOlderReports(const Outcome& o){
+    std::cout<<"reports v11 and v12 as whole files\n";
+    CHECK(o.saved.fixed_composite_registration.has_value());
+    if(!o.saved.fixed_composite_registration)return;
+    const auto& f=*o.saved.fixed_composite_registration;
+    for(const char* version:{"v12","v11"}){
+        if(std::string(version)=="v11" && o.text.find("seam-unused-rows-beyond")!=std::string::npos){std::cout<<"  no v11 text of this record (it has the warning v12 added)\n";continue;}
+        const auto folder=root/(std::string("older-")+version);fs::create_directories(folder);
+        fs::copy_file(o.saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+        const auto report=folder/"uncalibrated-review.json";
+        WriteText(report,AsOlderReport(o.text,version));
+        bool loaded=false;SavedStillReview older;
+        try{older=LoadSavedStillReview(report);loaded=true;}catch(const std::exception& error){std::cerr<<"  the "<<version<<" file is refused: "<<error.what()<<'\n';}
+        CHECK(loaded);
+        if(!loaded || !older.fixed_composite_registration)continue;
+        const auto& g=*older.fixed_composite_registration;
+        CHECK(!g.registration.band_measure_half_width_px && g.registration.registration.diagnostics.anchor_blocks==0 && !g.registration.gate.placement_by_estimate);
+        // The rest of the record is the capture's: the older writer's text of the one is the older writer's text of the other.
+        const auto format=std::string(version)=="v12"?RegistrationReportFormat::v12:RegistrationReportFormat::v11;
+        CHECK(FixedCompositeRegistrationJson(g,format)==FixedCompositeRegistrationJson(f,format));
+        CHECK(RegistrationWarningsJson(g.warnings)==RegistrationWarningsJson(f.warnings) && RegistrationAssessmentJson(g.assessment)==RegistrationAssessmentJson(f.assessment));
+        CHECK(older.jpeg_sha256==o.saved.jpeg_sha256);
+    }
 }
 
 // The capture's v11 members (#437): a capture that was not given a position records the outcome not-given, the gate on its composite as its
@@ -247,10 +313,10 @@ void ReadsV11(const Outcome& o){
         auto older=f;
         older.registration.photo_correction.reset();older.registration.composite_fallback.reset();older.registration.warning_tolerance.reset();
         older.registration.refused_position.reset();
-        const auto v10=replaced(replaced(o.text,FixedCompositeRegistrationJson(f,RegistrationReportFormat::v12),FixedCompositeRegistrationJson(older,RegistrationReportFormat::v10)),
-            "\"a0.uncalibrated-still-review.v12\"","\"a0.uncalibrated-still-review.v10\"");
+        const auto v10=replaced(replaced(o.text,FixedCompositeRegistrationJson(f,RegistrationReportFormat::v13),FixedCompositeRegistrationJson(older,RegistrationReportFormat::v10)),
+            "\"a0.uncalibrated-still-review.v13\"","\"a0.uncalibrated-still-review.v10\"");
         CHECK(loads(v10));
-        CHECK(!loads(replaced(v10,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v12\"")));
+        CHECK(!loads(replaced(v10,"\"a0.uncalibrated-still-review.v10\"","\"a0.uncalibrated-still-review.v13\"")));
     }
     // A member that does not fit the record, or a code that is not one.
     CHECK(!loads(replaced(o.text,"\"outcome\":\"not-given\"","\"outcome\":\"corrected\"")));
@@ -313,7 +379,7 @@ void SameAsV7(const Settings& s){
 void ConfirmedThroughTheWriter(const Settings& s,const Frames& textured,const Outcome& plain){
     std::cout<<"a confirmed position through the writer\n";
     const auto& base=s.loaded.condition.base_pose;
-    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v12\"")!=std::string::npos &&
+    CHECK(plain.text.find("\"a0.uncalibrated-still-review.v13\"")!=std::string::npos &&
         plain.text.find("\"confirmedPosition\":null,\"confirmedPositionCheck\":null,\"photoCorrection\":{\"outcome\":\"not-given\"")!=std::string::npos &&
         plain.text.find("\"refusedPosition\":null,\"geometryLevel\":{\"level\":\"G1\"")!=std::string::npos);
     CHECK(!plain.saved.fixed_composite_registration->registration.confirmed_position && !plain.saved.fixed_composite_registration->registration.confirmed_check);
@@ -493,7 +559,7 @@ void EntranceRefusesSlopedPosition(const Settings& s){
 //  T2: the first composite's own position gives the first composite again.
 //  T9: the remake's report is read by the strict reader; a first composite of another condition, profile, seam, raster, originals or pair is refused
 //      (std::invalid_argument) before anything is created.
-std::string RecordJson(const Outcome& o){return FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v12);}
+std::string RecordJson(const Outcome& o){return FixedCompositeRegistrationJson(*o.saved.fixed_composite_registration,RegistrationReportFormat::v13);}
 bool ReadStrictly(const Outcome& o){try{(void)ReadFixedCompositeRegistrationReport(o.text,kHash);}catch(const std::exception&){return false;}return true;}
 bool RefusedBeforeOutput(const StillReviewRequest& q){
     bool refused=false;
@@ -567,6 +633,32 @@ void RemakeFromSavedPhotos(const Settings& s,const Frames& textured){
     std::cout<<"  a first composite of another condition, profile, seam, raster, originals or pair is refused\n";
     CHECK(plain_first.has_value());
     if(!plain_first)return;
+    // The first composite's report as an older writer wrote it (v12, v11) is still the parent of a remake (#456): the three numbers of v13 are not in
+    // it, so the remake's record has the band's half width empty and the anchors count 0 (what the parent cannot say), and everything else, the JPEG
+    // included, is what the remake from the v13 report gives, byte for byte. No estimate is run.
+    {
+        const auto from_v13=[&]{auto q=request(s,false,hand,"from-v13");q.prior_stages=prior_of(*plain_first);return Run(q);}();
+        CHECK(registration(from_v13).band_measure_half_width_px==registration(*plain_first).band_measure_half_width_px &&
+            registration(from_v13).registration.diagnostics.anchor_blocks==registration(*plain_first).registration.diagnostics.anchor_blocks);   // copied from its parent
+        for(const char* version:{"v12","v11"}){
+            if(std::string(version)=="v11" && plain_first->text.find("seam-unused-rows-beyond")!=std::string::npos)continue;   // no v11 text of such a record
+            const auto folder=root/(std::string("remake-parent-")+version);fs::create_directories(folder);
+            fs::copy_file(plain_first->saved.jpeg,folder/"uncalibrated-review.jpg",fs::copy_options::overwrite_existing);
+            const auto report=folder/"uncalibrated-review.json";
+            WriteText(report,AsOlderReport(plain_first->text,version));
+            const auto parent=LoadSavedStillReview(report);
+            auto q=request(s,false,hand,"from-older");q.prior_stages=PriorCaptureStages{report,parent.report_sha256};
+            const auto runs=CaptureEstimateRunsForTest();
+            const auto remade=Run(q);
+            CHECK(CaptureEstimateRunsForTest()==runs);
+            CHECK(ReadStrictly(remade));
+            CHECK(remade.saved.jpeg_sha256==from_v13.saved.jpeg_sha256);
+            CHECK(FixedCompositeRegistrationJson(*remade.saved.fixed_composite_registration,RegistrationReportFormat::v12)==
+                FixedCompositeRegistrationJson(*from_v13.saved.fixed_composite_registration,RegistrationReportFormat::v12));
+            CHECK(!registration(remade).band_measure_half_width_px && registration(remade).registration.diagnostics.anchor_blocks==0);
+            CHECK(registration(remade).gate.placement_by_estimate.has_value()==registration(from_v13).gate.placement_by_estimate.has_value());
+        }
+    }
     const auto prior=prior_of(*plain_first);
     const auto remake=[&](const Settings& condition,const ConfirmedPosition& p){auto q=request(condition,false,p,"refused");q.prior_stages=prior;return q;};
     {   // Another condition file (the request and its position name it).
@@ -828,6 +920,7 @@ int main(int argc,char** argv){
         Tamper(four,Run(RequestFor(flat_frames,"review",upright,4)));
         ReadsWritten(four,upright);
         ReadsV11(four);
+        ReadsOlderReports(four);
         Refusals(four,upright,frames);
         SameAsV7(upright);
         ConfirmedThroughTheWriter(upright,frames,four);

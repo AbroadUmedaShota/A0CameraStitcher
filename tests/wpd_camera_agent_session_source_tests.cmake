@@ -137,8 +137,8 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 
 set(session_sources "")
 # The focus entrance of the session reserves and reads a camera's turn only; the camera's own worker sends. The entrance of the merged picture
-# (#442) and the one of the second press of the double click on it reserve through the same turns and send nothing: no call of any function above.
-set(joined_session_names wpd_product_live_af_area_joined_session wpd_product_live_af_area_follow)
+# (#442) reserves through the same turns and sends nothing: no call of any function above.
+set(joined_session_names wpd_product_live_af_area_joined_session)
 foreach(name wpd_camera_agent_session wpd_camera_agent_v2_session wpd_camera_agent_v3_session wpd_product_live_focus_session wpd_product_live_af_area_session
         ${joined_session_names})
     set(file "${SOURCE_ROOT}/src/phase0/include/a0/phase0/experimental/${name}.hpp")

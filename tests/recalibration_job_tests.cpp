@@ -486,6 +486,59 @@ void Decisions() {
         q.verification.evidence = StoppedFirstNothingCounted();
         CHECK(ClassifyProposal(q, kLimits).front().reason == "too-few-points");
     }
+    {   // #456 Q27: the estimate of the pair, when it is undetermined, is told by the same function as the check and the sample: a lack of marks
+        // keeps the code estimate-not-verified; a sign that the placement does not fit (or a computation that did not finish) is estimate-doubtful.
+        struct Case {const char* name; cr::RegistrationState state; std::vector<std::string> reasons; std::uint32_t inliers, points, u, c, a, ca, r, outer;
+            const char* code; const char* reason; const char* sentence;};
+        const Case cases[] = {
+            {"unique-blocks, S1 (the coarse stage stopped on the number of blocks)", cr::RegistrationState::undetermined, {"unique-blocks"}, 0, 0, 2, 0, 1, 0, 0, 1,
+                "estimate-not-verified", "unique-blocks", "模様が足りません"},
+            {"unique-blocks, S2 (V2 failed on the number of anchors alone)", cr::RegistrationState::undetermined, {"unique-blocks"}, 0, 0, 6, 6, 1, 1, 0, 1,
+                "estimate-not-verified", "unique-blocks", "模様が足りません"},
+            {"unique-blocks, more than half of the blocks disagree", cr::RegistrationState::undetermined, {"unique-blocks"}, 0, 0, 8, 3, 8, 3, 0, 1,
+                "estimate-doubtful", "unique-blocks", "互いに合いませんでした"},
+            {"unique-blocks, an anchor pointed to another place", cr::RegistrationState::undetermined, {"unique-blocks"}, 0, 0, 6, 6, 2, 2, 1, 1,
+                "estimate-doubtful", "unique-blocks", "互いに合いませんでした"},
+            {"too-few-points, nothing counted on the first measurement (T0)", cr::RegistrationState::undetermined, {"too-few-points"}, 0, 0, 0, 0, 0, 0, 0, 1,
+                "estimate-not-verified", "too-few-points", "位置を測れる点が足りません"},
+            {"too-few-points, stopped on the second measurement", cr::RegistrationState::undetermined, {"too-few-points"}, 0, 0, 0, 0, 0, 0, 0, 2,
+                "estimate-doubtful", "too-few-points", "位置を測れる点が足りません"},   // the code is the doubt's; the sentence is the lack of points, not "disagreed"
+            {"brown-lowe, few points (the boundary: 11 points of 11 inliers)", cr::RegistrationState::undetermined, {"brown-lowe"}, 11, 11, 0, 0, 0, 0, 0, 1,
+                "estimate-not-verified", "brown-lowe", "位置を測れた点が少なく"},
+            {"brown-lowe, many points off (12 of 30)", cr::RegistrationState::undetermined, {"brown-lowe"}, 12, 30, 0, 0, 0, 0, 0, 1,
+                "estimate-doubtful", "brown-lowe", "位置を測った点の多くが外れていて"},
+            {"the computation did not finish", cr::RegistrationState::undetermined, {"time-budget"}, 0, 0, 0, 0, 0, 0, 0, 1,
+                "estimate-doubtful", "time-budget", "位置の計算が時間内に終わりませんでした"},
+            {"the computation failed half way", cr::RegistrationState::undetermined, {"estimate-failed"}, 0, 0, 0, 0, 0, 0, 0, 1,
+                "estimate-doubtful", "estimate-failed", "位置の計算が途中で失敗しました"},
+            {"a shortage and a doubt", cr::RegistrationState::undetermined, {"unique-blocks", "residual-shape"}, 0, 0, 6, 6, 1, 1, 0, 1,
+                "estimate-doubtful", "residual-shape", "一つの平面として合いませんでした"},
+            {"no reason at all stays as it was", cr::RegistrationState::undetermined, {}, 0, 0, 0, 0, 0, 0, 0, 1,
+                "estimate-not-verified", "", "位置を確かに決められませんでした"},
+            {"a pose out of range stays as it was (its reason is not read again)", cr::RegistrationState::out_of_envelope, {"residual-shape"}, 0, 0, 0, 0, 0, 0, 0, 1,
+                "estimate-not-verified", "residual-shape", "一つの平面として合いませんでした"},
+        };
+        for (const auto& k : cases) {
+            rc::Proposal p;
+            p.refusals = {rc::Refusal::estimate_not_verified};
+            p.estimate.state = k.state; p.estimate.reasons = k.reasons;
+            auto& d = p.estimate.diagnostics;
+            d.inliers = k.inliers; d.points = k.points; d.unique_blocks = k.u; d.consistent_blocks = k.c; d.anchor_blocks = k.a; d.consistent_anchor_blocks = k.ca;
+            d.coarse_vote.rival_anchor_support = k.r; d.outer_iterations = k.outer;
+            const auto f = ClassifyProposal(p, kLimits);
+            if (!(f.size() == 1 && f[0].klass == FindingClass::no_candidate && f[0].code == k.code && f[0].reason == k.reason)) std::cerr << "case: " << k.name << std::endl;
+            CHECK(f.size() == 1 && f[0].klass == FindingClass::no_candidate && f[0].code == k.code && f[0].reason == k.reason);
+            const auto sentence = RecalibrationFindingSentence(f.front());
+            if (sentence.reason.find(k.sentence) == std::string::npos) std::cerr << "sentence of case: " << k.name << std::endl;
+            CHECK(sentence.reason.find(k.sentence) != std::string::npos);
+            // Neither code can be confirmed, with a warning or without, and the cases agree with the one decision in m2.
+            for (const auto policy : {UnverifiedPolicy::confirm_with_warning, UnverifiedPolicy::refuse_to_confirm})
+                for (const bool has_candidate : {false, true}) CHECK(DecideVerdict(f, policy, has_candidate) == RecalibrationVerdict::unusable);
+            CHECK(!OnlyUnverifiedCheck(p, kLimits));
+            if (k.state == cr::RegistrationState::undetermined && !k.reasons.empty())
+                CHECK((std::string(k.code) == "estimate-not-verified") == cr::AssessEvidenceShortage(p.estimate, kLimits).shortage_only);
+        }
+    }
     // The check on the new profile when it is undetermined: told by ALL of its reasons (the table of the ruling, one function in m2).
     {
         // u, c, a, ca, r: the block counts (unique, consistent, anchors, consistent anchors) and the vote's rival anchors that tell the two
@@ -920,6 +973,18 @@ void Decisions() {
     CHECK(!fresh.live_view_stopped && fresh.sample_window == kRecalibrationSampleWindow);
 }
 
+// The three findings that a caller's mistake makes (the live view not stopped, the staging folder taken, the staging folder among the settings)
+// are told to the person with two sentences, whichever screen asks: the development window and the camera program take their lines from
+// RecalibrationDisplayLines. The job's own lines (above, in the callers) stay the sentences that tell a caller what to do.
+void CheckNotStartedDisplay(const RecalibrationJobOutcome& o) {
+    const auto shown = RecalibrationDisplayLines(o);
+    CHECK(shown.lines.size() == 2 && shown.reasons_end == 2);
+    CHECK(shown.lines.size() == 2 && shown.lines[0] == "この校正は使えません" &&
+        shown.lines[1] == "校正を始められませんでした。技術担当へ知らせてください。前の校正のままです。");
+    CHECK(shown.lines.size() == 2 && shown.lines[0] == RecalibrationVerdictLine(RecalibrationVerdict::unusable) && shown.lines[1] == RecalibrationNotStartedText());
+    CHECK(o.screen_lines != shown.lines && AllPlain(shown.lines));
+}
+
 // ---- 2. Refusals that need no sample ----
 void JobRefusals(const Pair& pair) {
     const auto settings = MakeSettings("settings-refusals");
@@ -930,6 +995,7 @@ void JobRefusals(const Pair& pair) {
         const auto o = RunRecalibrationJob(r);
         CHECK(o.verdict == RecalibrationVerdict::unusable && !o.ready && !o.candidate && HasCode(o, "live-not-stopped") && !fs::exists(r.staging_folder));
         CHECK(Has(o.screen_lines.front(), "使えません") && HasLine(o.screen_lines, "ライブを止めて"));
+        CheckNotStartedDisplay(o);
     }
     {   // A staging folder that exists is refused, and nothing in it is touched.
         auto r = Request(settings, pair, "staging-taken", FakeComputation(Fake::ready));
@@ -937,6 +1003,7 @@ void JobRefusals(const Pair& pair) {
         { std::ofstream(r.staging_folder / "keep.txt") << "kept"; }
         const auto o = RunRecalibrationJob(r);
         CHECK(!o.ready && HasCode(o, "staging-exists") && ReadAll(r.staging_folder / "keep.txt") == "kept" && Snapshot(r.staging_folder).size() == 1);
+        CheckNotStartedDisplay(o);
     }
     {   // A staging folder inside the settings folder (a record folder among the revisions would make the reader refuse the whole row of
         // revisions) is refused before anything is made; the bytes and the listing of the settings folder stay as they were.
@@ -955,6 +1022,7 @@ void JobRefusals(const Pair& pair) {
             CHECK(!o.ready && !o.candidate && HasCode(o, "staging-in-settings") && OnlyClass(o, FindingClass::no_candidate));
             CHECK(!fs::exists(settings / "staging-inside") && !fs::exists(revisions / "staging-inside") && HasLine(o.screen_lines, "設定のフォルダの中にあります"));
             CHECK(Snapshot(settings) == before && Listing(settings) == listing && Active(settings).has_value());
+            CheckNotStartedDisplay(o);
         }
         // A sibling whose name only starts the same way is not inside.
         auto sibling = Request(settings, pair, "staging-sibling", FakeComputation(Fake::no_overlap));

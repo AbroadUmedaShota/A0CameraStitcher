@@ -10,9 +10,9 @@
 //     picture are copied with it; their size is taken as 4 bytes a pixel, which is an assumption).
 //  2. StartLive after a stop: the Handle call of the press, whose session work is the joins of the lanes, the hand lane's drain, the condition
 //     read, the runtime and the lanes' threads (BeginLanesOrThrow). The first start of the process and the later ones are printed apart.
-//  3. StartLive while a hand check still runs (the case of PressesDroppedWhenASessionBegins in agent_stage2_host_tests.cpp): the press waits for the
-//     check inside the lock. A second thread asks for the state every 100 ms meanwhile; its slowest call is the time the lock was not available.
-//     The check is released after 0.25, 1 and 5.5 seconds (the client waits 5 seconds for an answer).
+//  3. StartLive while a hand check still runs (StartLiveRefusedWhileACheckIsHeld in agent_stage2_host_tests.cpp): the press is refused at once
+//     (#457; it used to wait for the check inside the lock). A second thread asks for the state every 100 ms meanwhile; its slowest call is the
+//     time the lock was not available. The check is released after 0.25, 1 and 5.5 seconds, and the StartLive that is taken afterwards is timed.
 //
 // Arguments: the repository root and the shared rig profile v2 fixture folder, as agent_stage2_host_tests.cpp takes them. Run it alone. It writes a
 // temporary settings folder and removes it. It never touches the real settings folder, the real records or a camera.
@@ -154,7 +154,7 @@ void SceneStart(const fs::path& folder) {
 
 // 3. StartLive while a hand check still runs.
 void SceneStartBehindACheck(const fs::path& folder) {
-    std::puts("\n== 3. StartLive while a hand check runs (the press waits for it inside the lock) ==");
+    std::puts("\n== 3. StartLive while a hand check runs (the press is refused at once; then the start that is taken after the release) ==");
     for (const int release_after_ms : {250, 1000, 5500}) {
         ClearLog();
         world.check_held = false;
@@ -170,7 +170,11 @@ void SceneStartBehindACheck(const fs::path& folder) {
         const auto limit = BenchClock::now() + std::chrono::seconds(10);
         while (world.checks_entered == entered && BenchClock::now() < limit) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         Expect(Press(agent, WpdAgentV2Press::StopLive) == "PressAccepted", "StopLive is taken");
-        Expect(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }), "Live stops while the check is held");
+        Expect(PumpUntil(agent, [&] {
+            const auto stopped = State(agent);
+            return stopped.cameras.size() == 2 && stopped.cameras[0].state == WpdAgentCameraState::Stopped &&
+                stopped.cameras[1].state == WpdAgentCameraState::Stopped;
+        }), "Live stops while the check is held");
         const auto state_wire = StateWire();
         std::atomic<bool> stop{false};
         std::vector<double> state_calls;
@@ -186,13 +190,15 @@ void SceneStartBehindACheck(const fs::path& folder) {
             std::this_thread::sleep_for(std::chrono::milliseconds(release_after_ms));
             world.check_held = false;
         });
-        const double press_ms = TimedPressMs(agent, WpdAgentV2Press::StartLive);
+        const double press_ms = TimedPressMs(agent, WpdAgentV2Press::StartLive);   // refused at once while the check is held
+        release.join();
         stop = true;
         poller.join();
-        release.join();
+        Expect(PumpUntil(agent, [&] { return State(agent).presses[0].allowed; }), "StartLive is allowed again once the check has ended");
+        const double start_ms = TimedPressMs(agent, WpdAgentV2Press::StartLive);   // the start that is taken after the release
         const double slowest_state = state_calls.empty() ? 0.0 : *std::max_element(state_calls.begin(), state_calls.end());
-        std::printf("check released after %5d ms: StartLive press took %9.3f ms; state calls meanwhile n=%zu, slowest %9.3f ms\n", release_after_ms,
-            press_ms, state_calls.size(), slowest_state);
+        std::printf("check released after %5d ms: refused StartLive took %9.3f ms; state calls meanwhile n=%zu, slowest %9.3f ms; StartLive after the release %9.3f ms\n",
+            release_after_ms, press_ms, state_calls.size(), slowest_state, start_ms);
         (void)PictureShown(agent);
     }
 }

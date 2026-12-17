@@ -63,7 +63,7 @@ namespace a0::phase0::experimental {
 //     control table that a capture and a start need. The optional AdjustResult (#445) is
 //     here too: a step of the result screen is pressed as often as a step of the live.
 //   - the focus presses (AutoFocus, FocusNear, FocusFar) and the optional
-//     MoveAfArea, MoveAfAreaJoined and FocusAfterJoinedMove, which are refused with
+//     MoveAfArea and MoveAfAreaJoined, which are refused with
 //     the codes of the focus presses: at most
 //     kWpdAgentV3FocusLedgerCapacity, in a table of their own, like
 //     StepPosition. A focus press can be refused often (a frame in transfer,
@@ -110,7 +110,7 @@ public:
             return Outcome::Fresh;
         }
         if (wpd_agent_v3_detail::IsFocusPress(press) || press == WpdAgentV3Press::MoveAfArea ||
-            press == WpdAgentV3Press::MoveAfAreaJoined || press == WpdAgentV3Press::FocusAfterJoinedMove) {
+            press == WpdAgentV3Press::MoveAfAreaJoined) {
             if (focus_.size() >= kWpdAgentV3FocusLedgerCapacity) return Outcome::TableFull;
             focus_.insert(std::move(key));
             return Outcome::Fresh;

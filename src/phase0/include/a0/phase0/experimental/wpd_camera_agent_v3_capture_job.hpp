@@ -367,6 +367,9 @@ struct WpdAgentStillCaptureCompletion {
     WpdAgentV3Result result;
     std::optional<WpdAgentStillSettingsObservation> settings;
     bool may_restart{};
+    // #458: a pair capture handed a shutter to the transport while the approval record did not match the settings that its preflight
+    // read. The session then adds the settingsUnapproved row to the result. Always false for a one-camera capture.
+    bool shot_without_approval{};
     // The two verified originals of a pair capture that was complete and published, for the tilt against the mat (display only). Empty for
     // every other end of a capture.
     std::vector<MatTiltSource> mat_tilt_sources;

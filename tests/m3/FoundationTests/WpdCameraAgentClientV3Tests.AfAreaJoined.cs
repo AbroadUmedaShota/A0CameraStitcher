@@ -2,8 +2,8 @@ using System.Text.Json.Nodes;
 using A0CameraStitcher.M3.Foundation.Hardware;
 
 /// <summary>
-/// The client's part of the AF frame move from the joined picture (#442): the read of <c>afAreaJoined</c> and the presses
-/// <c>MoveAfAreaJoined</c> and <c>FocusAfterJoinedMove</c>. The answers are built in code. The waits of the calls and the calls that are
+/// The client's part of the AF frame move from the joined picture (#442): the read of <c>afAreaJoined</c> and the press
+/// <c>MoveAfAreaJoined</c>. The second press of the double-click AF was removed (#456). The answers are built in code. The waits of the calls and the calls that are
 /// not written before an accepted hello are covered with the other calls in the tests of the whole client.
 /// </summary>
 static partial class WpdCameraAgentClientV3Tests
@@ -127,17 +127,6 @@ static partial class WpdCameraAgentClientV3Tests
         Check.Equal(8, written.Count);
         Check.True(written["cameraAlias"] is null, "The press names no camera.");
 
-        // The press of the second click has no field but its name and its ID, and a press ID of its own.
-        var focusBefore = transport.Requests.Count;
-        var focused = await joinedClient.FocusAfterJoinedMoveAsync();
-        Check.True(focused.Succeeded && focused.Value!.Press == WpdV3Press.FocusAfterJoinedMove && focused.Value.AfAreaJoined is null, "The second press is taken and repeated.");
-        Check.Equal(focusBefore + 1, transport.Requests.Count);
-        Check.Equal(2, ids.Count);
-        var focusWritten = JsonNode.Parse(transport.Requests[^1])!["payload"]!.AsObject();
-        Check.Equal("FocusAfterJoinedMove", focusWritten["press"]!.GetValue<string>());
-        Check.Equal(2, focusWritten.Count);
-        Check.True(focusWritten["pressId"]!.GetValue<string>() != written["pressId"]!.GetValue<string>(), "Each press has a press ID of its own.");
-
         // A press that the codec refuses is refused before a press ID is made and before anything is written.
         var sent = transport.Requests.Count;
         foreach (var wrong in new[]
@@ -154,7 +143,7 @@ static partial class WpdCameraAgentClientV3Tests
         }
 
         await Check.ThrowsAsync<ArgumentNullException>(() => joinedClient.MoveJoinedAfAreaAsync(null!));
-        Check.Equal(2, ids.Count);
+        Check.Equal(1, ids.Count);
         Check.Equal(sent, transport.Requests.Count);
         Check.False(client.IsDistrusted, "A press the client refused to write is not the Agent's fault.");
 
@@ -167,11 +156,7 @@ static partial class WpdCameraAgentClientV3Tests
             WpdCameraAgentProtocolV3Tests.Hello().PressRefusals.Single(row => row.Code == "focusUnavailable").Text,
             refused.Refusal.Text!);
         Check.Equal(sent + 1, transport.Requests.Count);
-        Check.Equal(3, ids.Count);
-        var focusRefused = await joinedClient.FocusAfterJoinedMoveAsync();
-        Check.Equal("focusUnavailable", focusRefused.Refusal!.Code!);
-        Check.Equal(sent + 2, transport.Requests.Count);
-        Check.Equal(4, ids.Count);
+        Check.Equal(2, ids.Count);
         Check.False(client.IsDistrusted, "A refusal does not distrust the Agent.");
 
         // An acceptance that repeats other fields than the press that was sent distrusts the Agent.
@@ -191,8 +176,9 @@ static partial class WpdCameraAgentClientV3Tests
         var distrusted = await AcceptedClientAsync(WrongAcceptance());
         await Check.ThrowsAsync<HardwareProtocolViolationException>(() => ((IWpdAfAreaJoinedClient)distrusted).MoveJoinedAfAreaAsync(click));
         Check.True(distrusted.IsDistrusted, "An acceptance of another press distrusts the Agent.");
-        var distrustedFocus = await AcceptedClientAsync(WrongAcceptance());
-        await Check.ThrowsAsync<HardwareProtocolViolationException>(() => ((IWpdAfAreaJoinedClient)distrustedFocus).FocusAfterJoinedMoveAsync());
-        Check.True(distrustedFocus.IsDistrusted, "An acceptance of another second press distrusts the Agent.");
+
+        // The removed second press has no entry on the client: the interface of the joined AF area holds the read and the move only.
+        Check.False(typeof(IWpdAfAreaJoinedClient).GetMethods().Any(method => method.Name.Contains("FocusAfterJoinedMove", StringComparison.Ordinal)),
+            "The client has no call of the removed press.");
     }
 }

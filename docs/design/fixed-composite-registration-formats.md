@@ -1,8 +1,8 @@
-# 固定の合成条件 v3 と報告 v8・v9・v10・v11・v12 の書式
+# 固定の合成条件 v3 と報告 v8・v9・v10・v11・v12・v13 の書式
 
 Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を合わせる）で、複数の実装が同時に書く条件 v3 と報告 v8 の欄を 1 か所に固めた表。設計の正本は `fixed-composite-registration.md` の 11 節（11.9 の配線、11.17 の警告、11.19〜11.22、11.25、11.27）。この文書は欄の名前・型・単位・必須か・埋める担当・予約かを決めるだけで、処理の説明は設計に任せる。実測の値、機体の識別子、パス、作業の日付は書かない。
 
-状態: 「v3 と v8 は main に入るまで凍結しない」は、v8 が main に入る前の決まり。v8 は main に入ったので、その後の変更は報告 v9（4.13）にした（#437。v8 の読み手は残す）。G1・G2 の写像の紙面の意味を変える変更は報告 v10（4.14）にした（#434。v8・v9 の読み手は残す）。写真の直しなどの欄を足す変更は報告 v11（4.15）にした（#437。v8〜v10 の読み手は残す）。今、撮影の道が書くのは v11。表の中身は、設計の追補（11.16 以降）と所有者の決定（12 項）に合わせてある。所有者の確認済み: 古い試し撮りの記録（この書式より前の v8）は読めなくてよい。版は上げず、欄を省略可にもしない。v3 の `basePose` が `registration.envelope` の内にあることは手直し（`manual-adjustment`）の書き込みと読み込みでは求めず、条件を撮影やライブの C に使う読み手が求める。
+状態: 「v3 と v8 は main に入るまで凍結しない」は、v8 が main に入る前の決まり。v8 は main に入ったので、その後の変更は報告 v9（4.13）にした（#437。v8 の読み手は残す）。G1・G2 の写像の紙面の意味を変える変更は報告 v10（4.14）にした（#434。v8・v9 の読み手は残す）。写真の直しなどの欄を足す変更は報告 v11（4.15）にした（#437。v8〜v10 の読み手は残す）。警告の符号を 1 つ足す変更は報告 v12（4.17）、後から調べ直すための数を 3 つ足す変更は報告 v13（4.18）にした（#456。どちらも v8〜の読み手は残す）。今、撮影の道が書くのは v13。表の中身は、設計の追補（11.16 以降）と所有者の決定（12 項）に合わせてある。所有者の確認済み: 古い試し撮りの記録（この書式より前の v8）は読めなくてよい。版は上げず、欄を省略可にもしない。v3 の `basePose` が `registration.envelope` の内にあることは手直し（`manual-adjustment`）の書き込みと読み込みでは求めず、条件を撮影やライブの C に使う読み手が求める。
 
 ## 1. 欄を足す時の決まり
 
@@ -108,7 +108,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 | `profile` | `profile_file` ほか | v7 と同じ（`file`・`fileSha256`・`fingerprintSha256`・`profileId`） | 必須 | J8 | |
 | `raster` | `raster` | v7 と同じ | 必須 | J8 | |
 | `seam` | `seam_column`・`seam_origin` | v7 と同じ | 必須 | J8 | |
-| `layout` | `layout`（`RegistrationGeometry`） | `{mixingWidthPx, omegaMarginPx, guardPx, bandHalfWidthPx}` 整数 | 必須 | J8 | |
+| `layout` | `layout`（`RegistrationGeometry`）、v13 は `registration.band_measure_half_width_px` も | `{mixingWidthPx, omegaMarginPx, guardPx, bandHalfWidthPx}` 整数。v13 は最後に `bandMeasureHalfWidthPx`（整数か null。4.18） | 必須 | J8 | |
 | `basePose` | `base_pose` | 条件の写し（3 節と同じ 6 値） | 必須 | J8 | |
 | `limits` | `limits`（`RegistrationLines`） | 判定に使った線の写し（4.3） | 必須 | J8 | |
 | `registration` | `registration.registration`（`RegistrationResult`） | オブジェクト（4.6） | 必須 | EST（構造体）、J8（書く） | `design` の中身 |
@@ -183,7 +183,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
   - `baselineEquivalentMotionMm`: h0 と同じずれを平面の原点で作る B の動き（`surface-height` の 2 つ目の読み方）
 - `applied`: 姿勢を合成に当てたか
 - `design`: 推定器の設計定数。予約。決まるまで `{}`
-- `diagnostics`: `{counts{outerIterations, points, inliers, gatePoints, uniqueBlocks, consistentBlocks}}`（`RegistrationDiagnostics` の整数。※仮）
+- `diagnostics`: `{counts{outerIterations, points, inliers, gatePoints, uniqueBlocks, consistentBlocks}}`（`RegistrationDiagnostics` の整数。※仮）。v13 は `consistentBlocks` の後に `anchorBlocks`（`RegistrationDiagnostics::anchor_blocks`。推定が位置合わせの決め手にした模様の数。4.18）
 
 ### 4.7 `surface`
 
@@ -246,7 +246,7 @@ Issue #417（撮影ごとに図面の中身で左右のカメラの継ぎ目を�
 - `cause`: `none`／`lift`／`pose`／`displacement`／`unmeasurable`。`remedy`: `GateCauseRemedy(cause)` の符号
 - `lift`: null か `{pointsExceeding, baselineShare, signAgreementShare, heightEstimateMm（数か null）}`
 - `rows`: `{dxMeasuredShare, rowsWithContent, rowsDxMeasured, unmeasured[{first, last}], outsideMeasurable[{first, last}], rowsBlank, rowsMeasured, rowsContentUnmeasured, rowsOneSided, rowsUnconfirmed, contentUnmeasuredShare, blank[{first, last}], contentUnmeasured[{first, last}], rowsCorrected, corrected[{first, last}]}`（`registration_gate::GateRows`。設計 11.30 の行の分類）。層 2 が行を分けた時（`parallax.split.mode` が `split` で段が G1）、`rowsCorrected` と `corrected` 以外の数と範囲は検査用の行だけで数える。`rowsCorrected` は直す用の行のうち参考の測定が持つ格子の行の数、`corrected` はその出力の行。分けない時は 0 と `[]`。`rowsWithContent` = `rowsUnconfirmed` ＋ `rowsMeasured` ＋ `rowsContentUnmeasured`、`rowsDxMeasured` ≤ `rowsMeasured`、`rowsOneSided` ≤ `rowsContentUnmeasured`、`dxMeasuredShare` = `rowsDxMeasured` / `rowsWithContent`、`contentUnmeasuredShare` = `rowsContentUnmeasured` / `rowsWithContent`（中身のある行が無ければ 0）。読み手はこれを確かめる。`unmeasured` は測れた行のうち基線の向きを測れなかった行、`contentUnmeasured` は中身があるのに測れない行と未確認の行、`blank` は白い行。`not-run` の時は 2 つの割合が null
-- `placement`: `{verifiedBy}`。`anchors`／`estimate`／`none`（`registration_gate::PlacementBasis`。設計 11.30）。`not-run` の時は `none`
+- `placement`: `{verifiedBy}`。`anchors`／`estimate`／`none`（`registration_gate::PlacementBasis`。設計 11.30）。`not-run` の時は `none`。v13 は `byEstimate` を足す（`{verifiedBy, byEstimate}`）。`byEstimate` は null か `{uniqueBlocks, consistentBlocks}`（`RegistrationGateResult::placement_by_estimate`。ゲートが B の置き場所を支える推定として渡された物の 2 つの数。記録だけ。4.18）
 - `maxima`: `{twoDirectionalPx, oneDirectionalPx, oneDirectionalNormal, oneDirectionalComponent}`。数か null。`oneDirectionalNormal` は `{x, y}` か null、`oneDirectionalComponent` は `across-baseline`／`with-baseline` か null
 - `before`・`after`: `{maximumPx, twoDirectionalPx, oneDirectionalPx}`。数か null。層 2 を当てない時は同じ値。行を分けた時は検査用の行の値（判定はこの値）
 - `corrected`: 直す用の行を同じ対で参考に測った値。null か `{maximumPx, twoDirectionalPx, oneDirectionalPx, beforeMaximumPx, rowsWithContent, rowsMeasured, independent}`。数の 4 つは数か null、`independent` は常に false（層 2 がこの行の画素を読んだ点で直したので、独立に確かめた値ではない）。判定・所見・警告には入らない。ゲートが走り、段が G1 で `parallax.split.mode` が `split` の時だけ値（読み手が確かめる）。`rowsMeasured` ≤ `rowsWithContent` ≤ `rows.rowsCorrected`
@@ -408,7 +408,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 
 撮影の後に位置を写真から直した結果（写真の直し）、いつもの道で描けなかった合成を最後の手で描いた理由、画面が警告を出す許容、撮影の入口が断った位置を記録する版。v10 との差はこれだけで、ほかの欄は名前・型・単位・並びとも v10 のまま。決まり 8 により版を上げた（欄と段の符号を足す。v10 の読み手は知らない欄を拒否する）。v8・v9・v10 の読み手は残し、今までどおり読む。
 
-状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道は v11 を書いていた（写真の直しを撮影の道で判定する。`ApplyPhotoCorrection`）。今は v12（4.17）を書く。撮影の道が書くのは `compositeFallback` が null、`refusedPosition` が null、`warningTolerance` が `{線, seam-line}` の記録だけ（最後の砦と、入口が断った位置を運ぶ事は後の変更）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。v8 から v10 の読み手は残し、前に保存した報告を今までどおり読む。
+状態: この版の書式、書き手の関数（`FixedCompositeRegistrationJson` の `RegistrationReportFormat::v11`）、読み手（`ReadFixedCompositeRegistrationReport`）、文、試験を入れた。撮影の道は v11 を書いていた（写真の直しを撮影の道で判定する。`ApplyPhotoCorrection`）。今は v13（4.18）を書く。撮影の道が書くのは `compositeFallback` が null、`refusedPosition` が null、`warningTolerance` が `{線, seam-line}` の記録だけ（最後の砦と、入口が断った位置を運ぶ事は後の変更）。保存した報告を開く側は v11 の schema を v8 から v10 と同じ「登録済みの合成」として扱う。v8 から v10 の読み手は残し、前に保存した報告を今までどおり読む。
 
 | JSON の名前 | C++ の名前 | 型 | 必須 | 埋める担当 |
 |---|---|---|---|---|
@@ -579,7 +579,7 @@ v10 は、`confirmedPosition.surface.slopeX` が 0 でない位置を書かず�
 #### 4.16.1 版のフォルダと報告
 
 - 置き場所: run の下の `review-rNNNN/uncalibrated-review.{jpg,json}`。`NNNN` は 4 桁で `0002`〜`0999`（`record_store::ReviewRevisionNumber`）。版 1 は撮影の合成の `review/` で、作り直しは版 1 と前の版を書き換えない。フォルダは排他で作る（既に有れば作り直さない）
-- 報告は v12（4.17）。版を表す欄は足さない（スキーマは変えない）。版の番号はフォルダの名前だけが持つ
+- 報告は v13（4.18。v11 以降のどの版でも親にできる）。版を表す欄は足さない（スキーマは変えない）。版の番号はフォルダの名前だけが持つ
 - `confirmedPosition`: 手で入れた量の合計（版 1 の位置が持っていた量 + 結果の画面で入れた量）が 0 でなければ、`source` は `manual`、`baseSource` は元の位置の出どころ、`manualEntered` は合計。合計が 0 なら、元の位置の `pose`・`surface` と出どころをそのまま書き、`baseSource` と `manualEntered` は null（4.13.1 の「合計が 0 に戻った位置は手で直した位置ではない」と同じ）。`serial` は撮影に渡された位置の通し番号（無ければ 0）、`conditionSha256` は親の報告の条件の物
 - 警告と文は 4.13〜4.15 の導き方のまま（作り直しのための符号は足さない）
 - `timeBudget`（4.11）の意味は作り直した版で変わる。段 1〜3 の 4 つ（`coarse`・`fine-and-fit`・`parallax`・`fold-refit`）の `plannedStages`／`skipped` は、親の報告から写した物（最初の撮影でその段が走ったか、落とされたか）。残りの 3 つ（`wide-search-diagnostic`・`band-measurement`・`gate`）は、作り直しの時に、［作り直す］を押した時刻から 180 秒の残りで計画し直した物。7 つの段が 1 回ずつ 5.4 の順に入る事は v11 と同じ
@@ -625,13 +625,36 @@ UTF-8、改行なし、欄はこの順。
 - 文（画面と結果の `warnings[].text`）: 「【基準外】継ぎ目の合否に使わなかった所で、ずれが基準を越えています（最大 約 N mm、基準 M mm）。継ぎ目がずれているかもしれません。合成を見て、撮り直すか出力するかを選んでください」。N は `value`、M は `limit` を画素の大きさで mm にした値（画素の大きさが無い時は px のまま）。直し方の 1 行は付けない（remedy `none`）
 - v8・v9・v10・v11 の読み手は、この符号がある文（`warnings` と `assessment` のどちらでも）を拒否する（`warning code`・`assessment code`）。v8〜v11 の書き手は、この警告を持つ記録を書かない（`std::logic_error`。文は `report v11 record is not consistent: warnings` の形）
 - v8〜v11 の読み手は、この警告を出す条件に当たる記録でも、この警告を除いた導き方と比べる（v12 より前に書かれた報告は、今までどおり読める）。v12 の読み手と書き手は、条件に当たるのにこの警告が無い記録を拒否する（`warnings`）
-- 撮影の道は v12 を書く。結果のパイプの警告の符号にも同じ綴りを足した（`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`、26 個）
+- 撮影の道は v12 を書いていた（今は v13。4.18）。結果のパイプの警告の符号にも同じ綴りを足した（`docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md`、26 個）
 
 #### 4.17.1 試験
 
 `m2_capture_registration_contracts`（`ReportV12`）: 線の内側（最大 0・0.5・線から余裕を引いた境の 0.75）では出ない、線を超える時だけ 1 つ出て `exceeded`・`outside-criteria`・値と線が `seam-displacement` と同じ形、v12 の往復、v11 の書き手と読み手の拒否、警告を除いた v11 の報告が今までどおり読める事。文は `fixed_composite_registration_text_tests`、パイプの符号は `wpd_camera_agent_protocol_v3_tests`・`agent_stage3_capture_tests`・C# の `WpdCameraAgentProtocolV3Tests`。
 
-## 5. 符号
+### 4.18 報告 v13（`a0.uncalibrated-still-review.v13`、#456）
+
+後から調べ直すための数を 3 つ足す版（所有者の答え 2026-12-15「はい、足す」）。足すのは記録だけで、画面の見た目も、合成の結果も、ゲートや警告の判定も変えない。v12 との差はこの 3 つの欄だけで、ほかの欄は名前・型・単位・並びとも v12 のまま。決まり 8 により版を上げた（欄を足す。v12 以前の読み手は知らない欄を拒否する）。
+
+| JSON の名前 | C++ の名前 | 型 | 必須 | 埋める担当 |
+|---|---|---|---|---|
+| `schema` | （定数） | 文字列 `a0.uncalibrated-still-review.v13` | 必須 | J8 |
+| `fixedCompositeRegistration.layout.bandMeasureHalfWidthPx` | `CaptureRegistration::band_measure_half_width_px` | 整数（1 以上、`layout.bandHalfWidthPx` 以下）か null。`bandHalfWidthPx` の次（`layout` の最後） | 必須（v13 は欄が必ずある。値は null 可） | J8 |
+| `fixedCompositeRegistration.registration.diagnostics.counts.anchorBlocks` | `RegistrationDiagnostics::anchor_blocks` | 整数。`consistentBlocks` の次（`counts` の最後） | 必須 | EST、J8 |
+| `fixedCompositeRegistration.gate.placement.byEstimate` | `RegistrationGateResult::placement_by_estimate`（`PlacementByEstimate{unique_blocks, consistent_blocks}`） | null か `{uniqueBlocks, consistentBlocks}`（整数 2 つ）。`verifiedBy` の次（`placement` の最後） | 必須（値は null 可） | GΩ、J8 |
+
+- `bandMeasureHalfWidthPx`: 層 2 の点を測った帯の半幅（px）。撮影の道は、設計の `band_measure_half_width_px`（0 は推定器の帯の意味）と推定器の帯 `layout.bandHalfWidthPx` の小さい方を書く（`RegistrationGateRequest::band_measure_half_width_px` の決め方と同じ。`MakeRegistrationGateLayout`）。帯の測定の段が走らなかった記録は null。値が 0 か `bandHalfWidthPx` より大きい記録は、書き手が `std::logic_error`（`report v13 record is not consistent: layer two band`）、読み手が `report v13: layer two band` で拒否する。作り直し（#445）は親の報告の値を写す（層 2 を写すのと同じ。親が v13 より前の報告なら null のまま）
+- `anchorBlocks`: 推定が位置合わせの決め手にした模様の数（`RegistrationDiagnostics::anchor_blocks`）。`counts` に今まで無かった。v13 より前の報告から読んだ記録は 0（書かれていなかった。0 個だった事ではない）。`consistentAnchorBlocks` と `rivalAnchorSupport` は足さない（読み戻した記録では 0 のまま。`AssessEvidenceShortage` には撮影の道のメモリ上の推定を渡す）
+- `byEstimate`: ゲートが B の置き場所を支える推定として渡された物の 2 つの数。ゲートに渡したのは G1・G2 で、推定が信頼でき、全体のずれの矛盾が 0 の時だけ（`MeasureGateStages`）。それ以外は null。目印がその置き場所を確かめた（`verifiedBy` が `anchors`）時も、渡した数は残る（`verifiedBy` が使ったかどうかを言う）。2 つの数は `registration.diagnostics.counts.uniqueBlocks`・`consistentBlocks` と同じ物（撮影の道は同じ場所から埋める）。**一致を書き手と読み手が確かめる**: 違う記録は `placement by estimate counts`、走っていないゲートに数がある記録は `placement by estimate of a gate not run`、`verifiedBy` が `estimate` なのに `byEstimate` が null の記録（ゲートは推定を渡された時だけ推定で確かめる）は `placement verified by estimate without one` で拒否する
+- 読み方: v8〜v12 の読み手はこの 3 つの欄がある報告を拒否する（欄の名前が厳格）。v13 の読み手は欄が無い報告を拒否する。v8〜v12 の報告は今までどおり読め、読んだ記録の 3 つは空・0・空。v8〜v12 の書き手はこの 3 つを書かない（記録に値があっても落とす）。v12 の警告 `seam-unused-rows-beyond` の導き方は v13 でも v12 と同じ
+- 警告との関係（`DropWarningsOfLaterVersions`・`IsWarningCodeOfV12`）: v13 は v12 の警告をそのまま持つ（v12 以降は同じ導き方）。理由の語 `patterns-disagree`（5.4）は v13 でも同じに書き、読む
+- Python や生の経路にこの 3 つを書く物は無い（2026-12-15 に `src` と `tests` を `uniqueBlocks`・`anchorBlocks`・`bandMeasure`・`placement_by_estimate` で検索して確認。`fixed_composite_recalibration.cpp` が `uniqueBlocks`・`anchorBlocks` を書くのは別の記録）。C#（`src/m3`）は報告の schema の文字列も、この欄も読まない（同じ検索で一致なし）
+- ログ（撮影の側、`pair_review_registration`）の 1 行目の末尾に `anchors=N band_measure_half_width_px=N|none placement_by_estimate=U/C|none` を足した。記録を見直すための文で、判定には使わない
+
+#### 4.18.1 試験
+
+- `m2_capture_registration_contracts`（`ReportV13`）: 3 つの欄の場所と往復、空の記録（null・0・null）、v12 の書き手が 3 つを落とす事と v12 の報告が今までどおり読める事、v8〜v12 の読み手が v13 の報告を拒否し v13 の読み手が欠けた報告を拒否する事、帯の幅 0 と 257・`byEstimate` の数の食い違い・`verifiedBy` が `estimate` で `byEstimate` が無い記録・走っていないゲートの `byEstimate` の拒否。`BandStageAnchors` の中で、撮影が書く帯の幅が設計と推定器の帯の小さい方（0 は推定器の帯）に等しい事と、置き場所を推定で確かめた時の `byEstimate` が推定の数に等しい事
+- `still_review_registration_contracts`（`ReadsOlderReports`・`RemakeFromSavedPhotos`）: v12 と v11 の報告のファイル全体を `LoadSavedStillReview` が読む事と、それを親にした作り直し（#445）が推定を走らせずに v13 の親の作り直しと同じ JPEG と記録（v12 の形で）を作る事。作り直しが親の帯の幅・anchors を写す事
+- `pair_review_registration_contracts`・`seam_crops_contracts`: 撮影の報告が v13 である事、ログの数
 
 ### 5.1 警告の符号（`code`）と `class`・`remedy`
 
@@ -677,7 +700,7 @@ UTF-8、改行なし、欄はこの順。
 
 - 段（`level`）: `G1`／`G2`／`G3`／`G4`、v9 だけ `confirmed`（4.13.3）。段を下げた理由の符号は `seam-outside-overlap-at-level`、`output-uncovered-at-level`（設計 11.18）、v10 だけ `surface-rule-failed`（4.14）。符号を足す時は 1 節の 6
 - 層 2 の理由の符号: `not-implemented`（層 2 が入る前の固定値。今は書かない）、`disabled`、`pose-untrusted`、`time-budget`、`baseline-unmeasured`、`too-few-points`、`beyond-lift-line`、`layer-two-failed`（層 2 か、その下の写像 M0・帯の測定が例外を投げた）（`parallax_correction.hpp` の注）。行の `reason` の符号も同じ注
-- 推定の理由の符号に増えた物（`registration.reasons`）: `repeating-only`、`coarse-ambiguous`、`time-budget`（`content_registration.hpp` の注）、`estimate-failed`（推定か、その設定の検査が例外を投げた。撮影の経路が書く）
+- 推定の理由の符号に増えた物（`registration.reasons`）: `repeating-only`、`coarse-ambiguous`、`time-budget`（`content_registration.hpp` の注）、`estimate-failed`（推定か、その設定の検査が例外を投げた。撮影の経路が書く）、`patterns-disagree`（#456。模様はあったが互いに合わなかった事。`unique-blocks` が最初の理由で（`too-few-points` には足さない。点が少なすぎて止まった時は、前と同じ「測れた点が足りません」の側の文）、`AssessEvidenceShortage` が「目印が足りない」でなく疑いと言った時だけ、撮影の経路が推定の直後に理由の列の最後へ 1 つ足す。読み手は理由の列に何も制限をかけないので版は上げなかった（足した時の報告は v12。後の v13 は別の理由で、この符号は v13 でも同じに書き、読む）。境目: 足す前に書かれた報告はこの符号を持たず、前と同じ文で読まれる。この符号は 2 番目以降にだけ入り、最初の理由は変わらない。この符号を知らない読み手は最初の理由で文を選ぶので、前と同じ「足りない」側の文になり、位置を当てる・合成する事は変わらない。「食い違いました」の文が出るのは、この符号を知る読み手だけ）
 - 折り目の種類: `fold`／`gutter`
 - 層 2 の点の出所を使わなかった理由（`pointSource.fallbackReason`）: `edge-share`（探索の端に当たった点の割合が線を超えた）、`no-points`（止め方を通った点が無い）、`measurer-failed`（速い測定が例外を投げた）。符号を足す時は 1 節の 6
 - 時間の予算の段（落とす順）: `wide-search-diagnostic`、`band-measurement`、`parallax`、`fold-refit`、`fine-and-fit`、`coarse`、`gate`（合成・符号化・書き込み・報告は落とさない）

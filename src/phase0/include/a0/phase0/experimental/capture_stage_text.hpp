@@ -237,7 +237,7 @@ namespace detail {
     std::optional<SettingDifference> difference = std::nullopt,
     const SettingsPairSummary* pair = nullptr) {
     SettingsText result{{}, "この設定で承認",
-        {"読んだ撮影の設定を承認しますか。承認すると、次の撮影からこの設定で撮ります。設定が変わった時は、もう一度承認が要ります。",
+        {"読んだ撮影の設定を承認しますか。承認した後に設定が変わった時は、撮影の結果に警告が出ます。",
             "承認する", "やめる"}};
     switch (status) {
     case SettingsStatus::Unread:
@@ -274,7 +274,7 @@ namespace detail {
         result.rows.push_back({"settingsRead", "撮影の設定: 両方のカメラで同じです（" + detail::ExposureSummaryText(*summary) + "）"});
     }
     result.rows.push_back({"settingsNotice", status == SettingsStatus::Approved ? "この設定で承認済みです。" :
-        "この設定での撮影はまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください。"});
+        "この設定はまだ承認されていません。撮影はできますが、結果に警告が出ます。よければ『この設定で承認』を押してください。"});
     return result;
 }
 
@@ -375,10 +375,22 @@ enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, 
     return {};
 }
 
+// RegistrationOrWriteHold: the registration changed, or a settings write was not yet confirmed, between the press and the shutter. The
+// approval of the settings is not a reason to stop (#458): a capture whose settings were not approved is taken and says so with the row
+// of the kind "settingsUnapproved" (DescribeSettingsUnapproved).
 enum class ResultReason {
     NoPhotograph, SaveUnavailable, CoverageShort, NoCondition, StoppedBeforeCapture, SettingsMismatch,
-    SettingsNotApproved, RecordingDestination, CaptureUncertain, Composite, CorrectedComposite, HoldNotice, Deadline
+    RegistrationOrWriteHold, RecordingDestination, CaptureUncertain, Composite, CorrectedComposite, HoldNotice, Deadline
 };
+
+// The row of the kind "settingsUnapproved" (#458): a pair capture sent its shutters while the approval record did not match the settings
+// that it read. It is a warning only; the capture, the composite and its output go on as for an approved capture.
+inline constexpr std::string_view kSettingsUnapprovedRowKind = "settingsUnapproved";
+inline constexpr std::string_view kSettingsUnapprovedRowText =
+    "警告　承認していない撮影の設定で撮りました。設置・校正の画面で設定を確かめ、よければ『この設定で承認』を押してください";
+[[nodiscard]] inline Row DescribeSettingsUnapproved() {
+    return {kSettingsUnapprovedRowKind, std::string(kSettingsUnapprovedRowText)};
+}
 
 inline constexpr Refusal kDeadlineWarning{"capture-deadline",
     "撮影の時間の枠を過ぎました。カメラの後片付けが間に合いませんでした"};
@@ -413,9 +425,9 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
     case ResultReason::SettingsMismatch:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
             {"settings", "2 台の撮影の設定が違います。同じ設定にしてから、もう一度撮影してください"}};
-    case ResultReason::SettingsNotApproved:
+    case ResultReason::RegistrationOrWriteHold:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
-            {"settings", "撮影の設定がまだ承認されていません。設置・校正の画面で『この設定で承認』を押してください"}};
+            {"settings", "設定の書き込みの確かめが済んでいません。済むまで撮影できません"}};
     case ResultReason::RecordingDestination:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
             {"settings", "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。"}};
@@ -435,7 +447,7 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
 
 // The result of a capture of one camera: the shutter goes to the one camera a person chose, and nothing is composed. The reasons that a
 // pair capture and a one-camera capture share are not here; the capture says them with DescribeResult: Deadline,
-// SettingsMismatch, SettingsNotApproved, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
+// SettingsMismatch, RegistrationOrWriteHold, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
 // the two photographs or the composite are missing or made, so each reads the same for one camera.
 enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain };
 
@@ -488,6 +500,24 @@ inline constexpr std::string_view kLiveIdleRowText = "ライブは止まって�
 inline constexpr std::string_view kDrawingSwapRowKind = "drawingSwap";
 inline constexpr std::string_view kDrawingSwapRowText = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
 
+// The sentences of a Live session that runs on one camera (#460): the registered pair was looked for when Live started and only one body was
+// found. The camera that was not found is said as it is, and every press that needs both cameras says one sentence. None names a camera alias
+// (the pipe refuses an alias in a displayed sentence); the screen shows each as it is and draws no sentence of its own for them.
+//  - kCameraNotFoundText: the level row, the focus rows and the row of the move of the AF frame of the camera that was not found;
+//  - kOneCameraPressReasonText: the reason of a press that needs both cameras (the capture of the pair, the estimate button, the way back to
+//    automatic, the steps of the position, the move of both AF frames), also the sentence of `capture.allowed` and of the CapturePair row;
+//  - kOneCameraCompositeStatusText: the "status" row of the composite band (no joined picture is made from one camera);
+//  - kCameraMissingRowKind and kCameraMissingRowText: the row of capture.rows that says why only one camera shows and how to get both back.
+inline constexpr std::string_view kCameraNotFoundText = "このカメラは、ライブを始めた時に見つかりませんでした";
+inline constexpr std::string_view kOneCameraPressReasonText =
+    "カメラが 1 台だけなので押せません。1 台で撮る時は、カメラごとの表示のボタンを使ってください";
+inline constexpr std::string_view kOneCameraCompositeStatusText =
+    "カメラが 1 台だけなので、つないだ映像は作れません。カメラごとの表示で確かめてください";
+inline constexpr std::string_view kCameraMissingRowKind = "cameraMissing";
+inline constexpr std::string_view kCameraMissingRowText =
+    "登録した 2 台のうち 1 台が見つからなかったので、見つかったカメラだけでライブを映しています。"
+    "2 台で撮る時は、もう 1 台をつないでから、ライブを止めて、もう一度始めてください";
+
 // `camera_word` names the camera in the language of the screen ("the camera on the left side": WpdAgentV2PositionWord with
 // WpdAgentV2PositionWordKind::Camera, the word of the level rows). A sentence of a result never names an alias, so an empty word, a word
 // that holds an alias and a word the text rules refuse give nothing. Every row that is made is then held to the rule of a displayed
@@ -503,7 +533,7 @@ inline constexpr std::string_view kDrawingSwapRowText = "図面を入れ替え�
     case OneCameraResult::Saved:
         rows = std::vector<Row>{{"result", camera + "だけを撮影して、原画像を保存しました"},
             {kNoCompositeRowKind,
-                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません。この 1 枚は出力できません"}};
+                "合成なし　1 台だけ撮ったので、つないだ画像は作っていません"}};
         break;
     case OneCameraResult::NoPhotograph:
         rows = std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};

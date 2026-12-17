@@ -717,11 +717,11 @@ static partial class WpdCameraAgentProtocolV3Tests
             }
         }
 
-        Check.Equal(3, answers);
+        Check.Equal(4, answers);
         Check.Equal(17, answerViolations);
         Check.Equal(2, readRefusals);
         Check.Equal(2, pressAccepts);
-        Check.Equal(16, pressRefusals);
+        Check.Equal(18, pressRefusals);
         Check.Equal(3, states);
         Check.Equal(10, stateViolations);
         Check.Equal(ownCodes.Count, codes.Count);

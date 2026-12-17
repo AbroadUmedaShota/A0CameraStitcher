@@ -13,7 +13,8 @@
 #        - the one-camera function holds no compose, seam view, tilt, review or pair word, and the pair function holds none of the one-camera
 #          words (OC-2)
 #        - the one-body engine gives every step the target body and no other (OC-3)
-#        - the approval check before the first shutter is tied to "no shutter was sent yet", not to a body index (OC-4)
+#        - the check of the registration and the settings write hold before the first shutter is tied to "no shutter was sent yet",
+#          not to a body index, and the approval record is not read there: it never stops a capture (#458) (OC-4)
 #        - the main names no word of the one-camera shot (OC-5)
 #        - the mark of the run is written before the runner, and a mark that cannot be written ends the function before any command (OC-6)
 #        - the admission of each function says which purpose it takes, and the product still calls the one-camera function by that purpose (OC-7)
@@ -21,6 +22,10 @@
 #          or "one_camera" by hand (OC-9)
 #        - the answer writer of the one-camera screen reads the protocol header and standard headers only and holds no word of a camera or a
 #          capture (OC-10)
+#        - a body that Live View did not find (#460): the engine skips only a body that is not present and is not the target, and calls no step
+#          at all when the target is not present, reading `present` in those two places only (OC-11); the one-camera function refuses an absent
+#          target before the run folder, marks and returns the facts of the present bodies only, the pair function holds no `present`, and the
+#          product still takes `present` from the frozen view alone and never opens an absent body (OC-12)
 #   AF frame  In a build without the AF frame (the standard build and the build with the focus press only) the Agent has the shared declarations of
 #        the AF frame and nothing else: the gate's AdmitAfArea stands once, as a declaration, in every translation unit that reads the gate, the
 #        turn's two functions stand once, as declarations, only where the focus turn is read, and the names of the AF frame's own headers stand
@@ -119,6 +124,17 @@ set(strict_purpose_body_IsOneCameraCapture [==[
     return false;
 ]==])
 
+# The two places where the engine of one body reads `present` (#460): the skip of a body that is not present and not the target (its block ends in
+# `continue`), and the refusal of a target that is not present (its block ends in `return finished()`). Neither block calls a step.
+set(strict_skip_regex "if[ \t\n]*[(][ \t\n]*![ \t\n]*present[[]static_cast<std::size_t>[(]i[)][]][ \t\n]*&&[ \t\n]*i[ \t\n]*![=][ \t\n]*target[ \t\n]*[)][ \t\n]*[{][^}]*continue[^}]*[}]")
+set(strict_target_absent_regex "if[ \t\n]*[(][ \t\n]*![ \t\n]*present[[]static_cast<std::size_t>[(]target[)][]][ \t\n]*[)][ \t\n]*[{][^}]*return[ \t\n]+finished[(][)][^}]*[}]")
+set(strict_step_call_regex "steps[.](preflight|prepare|shutter|collect|close|rescue)[ \t\n]*[(]")
+# The same two places in the one-camera function (its admission of a target that is not present) and the three that carry the present bodies.
+set(strict_one_absent_regex "![ \t\n]*request[.]present[[]static_cast<std::size_t>[(]target[)][]][ \t\n]*[)][ \t\n]*[{][^;]*[;][ \t\n]*return[ \t\n]+completion[ \t\n]*[;]")
+set(strict_one_marked_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*marked[.]push_back[(]aliases[[]i[]][)]")
+set(strict_one_facts_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*facts[.]push_back[(]pair[.]holds[[]i[]][)]")
+set(strict_one_runner_tail_regex "[}][ \t\n]*,[ \t\n]*[{][}][ \t\n]*,[ \t\n]*marked[ \t\n]*[)]")
+
 # The words that the one-camera function must not hold: the compose, the seam view, the tilt, the review, the pair's runner and engine.
 set(strict_one_forbidden Compose AddComposite MakeSeamView MatTiltSourcesOf verified_review ApplyVerifiedReview ShouldComposeAtCapture
     ShouldMeasureTilt ShouldApplyVerifiedReview CapturePair CaptureStillPairShutterFirstOnce)
@@ -205,7 +221,8 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
         list(APPEND violations "OC-3: the one-body engine calls ${step_calls} steps and ${target_calls} of them with the target (5 and all) and ${preflight_calls} preflight loops (1)")
     endif()
 
-    # OC-4: the approval check before the first shutter is tied to "no shutter was sent yet" and to nothing about which body it is.
+    # OC-4: the check before the first shutter (the registration and the settings write hold) is tied to "no shutter was sent yet" and to
+    # nothing about which body it is. The approval record is not read in the shutter step: it is not a reason to stop (#458).
     a0_strict_body("${cap}" "${strict_shutter_head}" shutter_body)
     if("${shutter_body}" STREQUAL "")
         list(APPEND violations "OC-4: the shutter step of the transaction is not found")
@@ -215,11 +232,14 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
         a0_count("${shutter_body}" "approved[ \t\n]*[(]" approval_checks)
         a0_count("${shutter_body}" "(^|[^A-Za-z0-9_])i[ \t\n]*(==|!=|<=|>=|<|>)" index_before)
         a0_count("${shutter_body}" "(==|!=|<=|>=|<|>)[ \t\n]*i([^A-Za-z0-9_]|$)" index_after)
-        if(NOT checked_words EQUAL 2 OR NOT registration_checks EQUAL 1 OR NOT approval_checks EQUAL 1)
-            list(APPEND violations "OC-4: the approval before the first shutter is not the one check behind the flag shutter_checked (${checked_words} flag words)")
+        if(NOT checked_words EQUAL 2 OR NOT registration_checks EQUAL 1)
+            list(APPEND violations "OC-4: the check before the first shutter is not the one check behind the flag shutter_checked (${checked_words} flag words, ${registration_checks} checks)")
+        endif()
+        if(approval_checks GREATER 0)
+            list(APPEND violations "OC-4: the shutter step reads the approval record (${approval_checks} times): the approval never stops a shutter")
         endif()
         if(index_before GREATER 0 OR index_after GREATER 0)
-            list(APPEND violations "OC-4: the approval before the first shutter is tied to the index of the body")
+            list(APPEND violations "OC-4: the check before the first shutter is tied to the index of the body")
         endif()
     endif()
     a0_count("${cap}" "bool[ \t\n]+shutter_checked[ \t\n]*=[ \t\n]*false[ \t\n]*;" checked_declared)
@@ -299,6 +319,68 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
             list(APPEND violations "OC-10: the answer writer of the one-camera screen holds ${word}")
         endif()
     endforeach()
+
+    # OC-11: the engine of one body reads `present` in two places only. It skips a body that is not present and is not the target (the block ends
+    # in `continue` and calls no step), and it ends before any step when the target is not present. The skip stands before the preflight call,
+    # the refusal before every step, and the word `present` is indexed exactly twice in the body: "not present" is never worked out from what a
+    # step answered.
+    a0_count("${engine_body}" "${strict_skip_regex}" skip_blocks)
+    a0_count("${engine_body}" "${strict_target_absent_regex}" target_absent_blocks)
+    a0_count("${engine_body}" "(^|[^A-Za-z0-9_])present[ \t\n]*[[]" present_reads)
+    a0_position("${engine_body}" "${strict_skip_regex}" at_skip)
+    a0_position("${engine_body}" "${strict_target_absent_regex}" at_target_absent)
+    a0_position("${engine_body}" "steps[.]preflight[ \t\n]*[(]" at_preflight)
+    a0_position("${engine_body}" "${strict_step_call_regex}" at_first_step)
+    string(REGEX MATCH "${strict_skip_regex}" skip_block "${engine_body}")
+    string(REGEX MATCH "${strict_target_absent_regex}" target_absent_block "${engine_body}")
+    if(NOT skip_blocks EQUAL 1 OR NOT target_absent_blocks EQUAL 1 OR NOT present_reads EQUAL 2 OR at_skip LESS 0 OR at_target_absent LESS 0
+            OR at_preflight LESS 0 OR at_first_step LESS 0 OR NOT at_skip LESS at_preflight OR NOT at_target_absent LESS at_first_step
+            OR "${skip_block}" MATCHES "steps" OR "${target_absent_block}" MATCHES "steps")
+        list(APPEND violations "OC-11: the one-body engine does not read present in exactly the skip of an absent other body and the refusal of an absent target (${skip_blocks} skips, ${target_absent_blocks} refusals, ${present_reads} reads)")
+    endif()
+
+    # OC-12: the one-camera function refuses a target that is not present before the run folder and the mark of the run, marks the present bodies
+    # only (the same filter makes the facts it returns), and hands the marked bodies to the hold runner as its last argument. The pair function
+    # holds no `present` and no list of marked bodies. The transaction hands `present` to the one-body engine alone and the pair engine gets none.
+    # The product still copies `present` from the frozen view only (one place), refuses a pair that lacks a body, and refuses to open a body that
+    # was not present before the port is opened.
+    a0_count("${one_body}" "${strict_one_absent_regex}" one_absent_admissions)
+    a0_position("${one_body}" "${strict_one_absent_regex}" at_one_absent)
+    a0_position("${one_body}" "RecordRun::CreateExclusive[ \t\n]*[(]" at_one_run)
+    a0_position("${one_body}" "WriteOneCameraRecord[ \t\n]*[(]" at_one_mark)
+    a0_count("${one_body}" "${strict_one_marked_regex}" one_marked)
+    a0_count("${one_body}" "${strict_one_facts_regex}" one_facts)
+    a0_count("${one_body}" "${strict_one_runner_tail_regex}" one_runner_tails)
+    a0_count("${one_body}" "request[.]present" one_present_words)
+    if(NOT one_absent_admissions EQUAL 1 OR at_one_absent LESS 0 OR at_one_run LESS 0 OR at_one_mark LESS 0 OR NOT at_one_absent LESS at_one_run
+            OR NOT at_one_absent LESS at_one_mark OR NOT one_marked EQUAL 1 OR NOT one_facts EQUAL 1 OR NOT one_runner_tails EQUAL 1
+            OR NOT one_present_words EQUAL 4)
+        list(APPEND violations "OC-12: the one-camera function does not refuse an absent target first, or does not mark and report the present bodies only (${one_absent_admissions} refusals, ${one_marked} marks, ${one_facts} fact filters, ${one_runner_tails} runner tails, ${one_present_words} reads)")
+    endif()
+    a0_count("${pair_body}" "(^|[^A-Za-z0-9_])present([^A-Za-z0-9_]|$)" pair_present_words)
+    a0_count("${pair_body}" "(^|[^A-Za-z0-9_])marked([^A-Za-z0-9_]|$)" pair_marked_words)
+    if(pair_present_words GREATER 0 OR pair_marked_words GREATER 0)
+        list(APPEND violations "OC-12: the pair function holds present or a list of marked bodies")
+    endif()
+    a0_count("${cap}" "CaptureStillOneShutterOnce[ \t\n]*[(]steps,[ \t\n]*one_target,[ \t\n]*admission,[ \t\n]*request[.]deadline,[ \t\n]*request[.]present[)]" one_engine_calls)
+    a0_count("${cap}" "CaptureStillPairShutterFirstOnce[ \t\n]*[(]steps,[ \t\n]*admission,[ \t\n]*request[.]deadline[)]" pair_engine_calls)
+    # The capture header assigns no `present` of a request. Its one assignment to a member of that name is the answer of the seam view
+    # (`answer.present = true;`, #418), which is not the bodies that were found: it is counted apart, and anything else is a violation.
+    a0_count("${cap}" "[.]present[ \t\n]*=[^=]" cap_present_all_assignments)
+    a0_count("${cap}" "answer[.]present[ \t\n]*=[ \t\n]*true[ \t\n]*;" cap_answer_present_assignments)
+    math(EXPR cap_present_assignments "${cap_present_all_assignments} - ${cap_answer_present_assignments}")
+    if(NOT one_engine_calls EQUAL 1 OR NOT pair_engine_calls EQUAL 1 OR cap_present_assignments GREATER 0 OR cap_answer_present_assignments GREATER 1)
+        list(APPEND violations "OC-12: the transaction does not hand present to the one-body engine alone, or the capture header assigns present (${one_engine_calls} one-body calls, ${pair_engine_calls} pair calls, ${cap_present_assignments} assignments)")
+    endif()
+    a0_count("${product_still}" "request[.]present[ \t\n]*=[ \t\n]*view->present[ \t\n]*[;]" still_present_copies)
+    a0_count("${product_still}" "[.]present[ \t\n]*=[^=]" still_present_assignments)
+    a0_count("${product_still}" "![ \t\n]*IsOneCameraCapture[ \t\n]*[(]purpose[)][ \t\n]*&&[ \t\n]*![ \t\n]*[(]view->present[[]0[]][ \t\n]*&&[ \t\n]*view->present[[]1[]][)]" still_pair_guards)
+    a0_position("${product_still}" "if[ \t\n]*[(][ \t\n]*![ \t\n]*request[.]present[[]index[]][ \t\n]*[)][ \t\n]*throw" at_open_guard)
+    a0_position("${product_still}" "port->Open[ \t\n]*[(]" at_port_open)
+    if(NOT still_present_copies EQUAL 1 OR NOT still_present_assignments EQUAL 1 OR NOT still_pair_guards EQUAL 1 OR at_open_guard LESS 0
+            OR at_port_open LESS 0 OR NOT at_open_guard LESS at_port_open)
+        list(APPEND violations "OC-12: the product still does not take present from the frozen view alone, does not refuse a pair that lacks a body, or can open a body that was not present (${still_present_copies} copies, ${still_present_assignments} assignments, ${still_pair_guards} pair guards)")
+    endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
@@ -322,9 +404,11 @@ set(strict_af_turn_names ReserveAfArea RunAfAreaReservation ArmedAfArea ProductL
 # pure geometry's caller. They stand in no text of a build without that option, the build with the move of the AF frame alone included. The bare
 # word AfAreaJoined is not one of them: the protocol, the session and the dispatcher carry it in every build.
 set(strict_joined_names ProductLiveAfAreaJoined WpdAgentV3AfAreaJoined WpdAgentV3AfClick wpd_agent_v3_af_area_joined_detail)
-# The names of the second press (LIVE_AF_AREA_JOINED_FOCUS_ENABLED): in a build without that option the chain flag is never raised, the deadline
-# of the chain never set, and the second press neither defined nor called (it is only declared, with the focus turn).
-set(strict_follow_names AfAreaJoinedFollow FollowProductLiveAfAreaJoined)
+# The names of the second press of a double click on the merged picture. It was withdrawn (#444) and removed (#456), with its build option: no
+# build holds any of these names (the chain flag and its deadline, the function that raised them, its time, its entrance, its press and its
+# boundary), and none is even declared.
+set(strict_follow_names AfAreaJoinedFollow FollowProductLiveAfAreaJoined FollowAfAreaWithFocus ProductLiveAfAreaFollow af_then_focus_ follow_deadline_
+    kProductLiveAfAreaFollowWindow FocusAfterJoinedMove af_area_follow_press)
 
 # Violations of one text: none of the names of the AF frame's own headers.
 function(a0_strict_af_names text label out)
@@ -364,12 +448,11 @@ function(a0_strict_af_declarations text with_focus_turn label out)
     if(NOT run_named EQUAL ${turn_expected} OR NOT run_declared EQUAL ${turn_expected})
         list(APPEND violations "AF-2: ${label} names RunAfAreaReservation ${run_named} times and declares it ${run_declared} times (${turn_expected} each, as a declaration only)")
     endif()
-    # The second press of the double click on the merged picture (#442) is declared with the focus turn, once, and defined and called nowhere here
-    # (its definition is the follow file's, read only in the build with that option).
+    # The second press of the double click on the merged picture (#442) was removed (#456): it is not declared with the focus turn either.
     a0_count("${text}" "${a0_name_boundary_start}FollowAfAreaWithFocus${a0_name_boundary_end}" follow_named)
     a0_count("${text}" "ProductLiveAfAreaFollow[ \t\n]+FollowAfAreaWithFocus[ \t\n]*[(][^;{}]*[)][ \t\n]*;" follow_declared)
-    if(NOT follow_named EQUAL ${turn_expected} OR NOT follow_declared EQUAL ${turn_expected})
-        list(APPEND violations "AF-2: ${label} names FollowAfAreaWithFocus ${follow_named} times and declares it ${follow_declared} times (${turn_expected} each, as a declaration only)")
+    if(NOT follow_named EQUAL 0 OR NOT follow_declared EQUAL 0)
+        list(APPEND violations "AF-2: ${label} names FollowAfAreaWithFocus ${follow_named} times and declares it ${follow_declared} times (0 each: the second press was removed)")
     endif()
     # The worker's step between frames is only asked for (worker.AfAreaBetweenFrames), never defined or declared here.
     a0_count("${text}" "(^|[^.A-Za-z0-9_])AfAreaBetweenFrames" between_defined)
@@ -425,8 +508,8 @@ function(a0_strict_joined_sections prefix label out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Violations of one text in a build without the second press (#442): the chain flag is never raised, the deadline of the chain never set, the
-# second press neither defined nor called, and none of the names of the follow file stands.
+# Violations of one text, in every build: the second press (#442, removed in #456) is neither defined nor called, the chain flag is never raised, the
+# deadline of the chain is never set, and none of the names of the second press stands.
 function(a0_strict_chain_names text label out)
     set(violations "")
     a0_count("${text}" "ProductLiveFocusTurn::FollowAfAreaWithFocus[ \t\n]*[(]" defined)
@@ -454,7 +537,7 @@ function(a0_strict_chain_names text label out)
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
 
-# Violations of the sections of a unit in a build without the second press: the follow file and the focus folder with it are not read.
+# Violations of the sections of a unit in every build: the removed follow file and the removed focus folder are not read.
 function(a0_strict_chain_sections prefix label out)
     set(violations "")
     if(${prefix}_COUNT GREATER 0)
@@ -508,9 +591,9 @@ if(NOT LIVE_AF_AREA_ENABLED)
         endforeach()
     endforeach()
 endif()
-# The merged picture (#442) and its second press: a build without the option holds none of the names, reads none of the files and none of the
-# focus folders of it. These run in every build that lacks the option, the build with the move of the AF frame alone included (the source check
-# reads the build that has it).
+# The merged picture (#442): a build without the option holds none of the names, reads none of the files and none of the focus folders of it.
+# These run in every build that lacks the option, the build with the move of the AF frame alone included (the source check reads the build
+# that has it). Its removed second press is checked below, in every build.
 if(NOT LIVE_AF_AREA_JOINED_ENABLED)
     a0_strict_joined_names("${agent_all}" "the main unit" strict_joined_main_names)
     a0_strict_joined_names("${product_all}" "the product path" strict_joined_product_names)
@@ -527,22 +610,20 @@ if(NOT LIVE_AF_AREA_JOINED_ENABLED)
         endforeach()
     endforeach()
 endif()
-if(NOT LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-    a0_strict_chain_names("${agent_all}" "the main unit" strict_chain_main_names)
-    a0_strict_chain_names("${product_all}" "the product path" strict_chain_product_names)
-    a0_strict_chain_sections(agent "the main unit" strict_chain_main_sections)
-    a0_strict_chain_sections(product "the product path" strict_chain_product_sections)
-    foreach(violation IN LISTS strict_chain_main_names strict_chain_product_names strict_chain_main_sections strict_chain_product_sections)
+a0_strict_chain_names("${agent_all}" "the main unit" strict_chain_main_names)
+a0_strict_chain_names("${product_all}" "the product path" strict_chain_product_names)
+a0_strict_chain_sections(agent "the main unit" strict_chain_main_sections)
+a0_strict_chain_sections(product "the product path" strict_chain_product_sections)
+foreach(violation IN LISTS strict_chain_main_names strict_chain_product_names strict_chain_main_sections strict_chain_product_sections)
+    list(APPEND failures "[strict second press] ${violation}")
+endforeach()
+foreach(strict_unit RANGE 1 ${unit_total})
+    a0_strict_chain_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_chain_unit_names)
+    a0_strict_chain_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_chain_unit_sections)
+    foreach(violation IN LISTS strict_chain_unit_names strict_chain_unit_sections)
         list(APPEND failures "[strict second press] ${violation}")
     endforeach()
-    foreach(strict_unit RANGE 1 ${unit_total})
-        a0_strict_chain_names("${unit_${strict_unit}_all}" "the unit ${strict_unit}" strict_chain_unit_names)
-        a0_strict_chain_sections(unit_${strict_unit} "the unit ${strict_unit}" strict_chain_unit_sections)
-        foreach(violation IN LISTS strict_chain_unit_names strict_chain_unit_sections)
-            list(APPEND failures "[strict second press] ${violation}")
-        endforeach()
-    endforeach()
-endif()
+endforeach()
 
 # --- blindness: every check refuses a copy with one change made on purpose --------------------------------------------------------------------
 
@@ -557,7 +638,12 @@ a0_expect("B2: the engine prepares another body than the target" strict_copy "OC
 
 a0_strict_replaced("B3" "${strict_cap}" "if (!shutter_checked) {" "if (!shutter_checked && i == 0) {" strict_b3)
 a0_strict_one_camera_files("${strict_b3}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
-a0_expect("B3: the approval before the first shutter tied to the index of the body" strict_copy "OC-4: the approval before the first shutter is tied to the index")
+a0_expect("B3: the check before the first shutter tied to the index of the body" strict_copy "OC-4: the check before the first shutter is tied to the index")
+
+# The approval record read in the shutter step, where it would stop a shutter again (#458).
+a0_strict_replaced("B3b" "${strict_cap}" "if (!shutter_checked) {" "if (!shutter_checked) { if (!approved()) return StillShutterOutcome{};" strict_b3b)
+a0_strict_one_camera_files("${strict_b3b}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B3b: the shutter step stops for the approval" strict_copy "OC-4: the shutter step reads the approval record")
 
 a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}\nvoid injected(){RunWpdAgentStillCaptureOne;}\n" "${strict_one}" strict_copy)
 a0_expect("B4: the main names the one-camera function" strict_copy "OC-5")
@@ -596,6 +682,48 @@ a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_st
     "${strict_one}\ninline void injected(){RunHeldPairCapture();}\n" strict_copy)
 a0_expect("B10b: the answer writer holds a capture word" strict_copy "OC-10: the answer writer of the one-camera screen holds RunHeldPairCapture")
 
+# A body that Live View did not find (#460): each change below is made to the real text and must be refused.
+a0_strict_replaced("B13" "${strict_pair}" "if(!present[static_cast<std::size_t>(i)] && i!=target){" "if(!present[static_cast<std::size_t>(i)]){" strict_b13)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13: the engine skips the target too" strict_copy "OC-11")
+a0_strict_replaced("B13b" "${strict_pair}" "log(std::string(\"one_camera_other_absent body=\")+name(i));" "(void)steps.prepare(i,deadline);" strict_b13b)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13b}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13b: the skip of an absent body calls a step" strict_copy "OC-11")
+a0_strict_replaced("B13c" "${strict_pair}" "if(!present[static_cast<std::size_t>(target)]){result.error=\"one-camera target is not present\";return finished();}" "" strict_b13c)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13c}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13c: the engine no longer refuses an absent target" strict_copy "OC-11")
+a0_strict_replaced("B13d" "${strict_pair}" "result.preflight[i]=status;result.preflight_checked[i]=true;" "result.preflight[i]=status;result.preflight_checked[i]=true;if(present[0]){}" strict_b13d)
+a0_strict_one_camera_files("${strict_cap}" "${strict_b13d}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B13d: the engine reads present in a third place" strict_copy "OC-11")
+a0_strict_replaced("B14" "${strict_cap}" "if (request.present[i]) marked.push_back(aliases[i]);" "marked.push_back(aliases[i]);" strict_b14)
+a0_strict_one_camera_files("${strict_b14}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14: every body is marked" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14b" "${strict_cap}" "}, {}, marked);" "});" strict_b14b)
+a0_strict_one_camera_files("${strict_b14b}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14b: the marked bodies are not handed to the hold runner" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14c" "${strict_cap}" "if (request.present[i]) facts.push_back(pair.holds[i]);" "facts.push_back(pair.holds[i]);" strict_b14c)
+a0_strict_one_camera_files("${strict_b14c}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14c: the facts of every body are returned" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14d" "${strict_cap}" "if (!request.present[static_cast<std::size_t>(target)]) {" "if (false) {" strict_b14d)
+a0_strict_one_camera_files("${strict_b14d}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14d: an absent target is not refused first" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14e" "${strict_cap}" "pair = CapturePair(request, run, root, io, control, completion.settings, failure, approval_matched);"
+    "pair = CapturePair(request, run, root, io, control, completion.settings, failure, approval_matched); (void)request.present;" strict_b14e)
+a0_strict_one_camera_files("${strict_b14e}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14e: the pair function reads present" strict_copy "OC-12: the pair function holds present")
+a0_strict_replaced("B14f" "${strict_cap}" "admission, request.deadline, request.present);" "admission, request.deadline);" strict_b14f)
+a0_strict_one_camera_files("${strict_b14f}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14f: the transaction does not hand present to the engine" strict_copy "OC-12: the transaction")
+a0_strict_replaced("B15" "${strict_product_still}" "if (!request.present[index]) throw std::runtime_error(\"camera was not present\");" "" strict_b15)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15: a body that was not present can be opened" strict_copy "OC-12: the product still")
+a0_strict_replaced("B15b" "${strict_product_still}" "request.present = view->present;" "request.present = {true, true};" strict_b15b)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15b}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15b: present is not taken from the frozen view" strict_copy "OC-12: the product still")
+a0_strict_replaced("B15c" "${strict_product_still}" "if (!IsOneCameraCapture(purpose) && !(view->present[0] && view->present[1])) {" "if (false) {" strict_b15c)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15c}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15c: a pair that lacks a body is not refused" strict_copy "OC-12: the product still")
+
 # One shot, in the preprocessed main unit.
 a0_strict_one_camera_agent("${agent_all}\nvoid injected(){auto held = RunHeldPairCapture(h, l, a, d, f);}\n" strict_copy)
 a0_expect("B11: a third caller of the hold runner" strict_copy "OC-1: the hold runner")
@@ -610,7 +738,7 @@ a0_expect("B12b: a hand-written 'one_camera'" strict_copy "OC-9: 1 comparisons")
 # move (where the Agent holds the move's names and the first two checks below are not run on it) the three shared declarations alone, which is the
 # text of a build without it.
 if(LIVE_AF_AREA_ENABLED)
-    set(strict_af_base "bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);\nProductLiveAfAreaFollow FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now);")
+    set(strict_af_base "bool AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now);\nbool ReserveAfArea(const ProductLiveAfAreaSpot& spot, bool capture, bool writing, Clock::time_point now);\nstd::optional<ProductLiveAfAreaEnd> RunAfAreaReservation(Run run, StopPair stop_pair);")
 else()
     set(strict_af_base "${agent_all}")
 endif()
@@ -652,7 +780,7 @@ a0_strict_af_sections(strict_section_copy "the copy" strict_copy)
 if(strict_copy)
     list(APPEND failures "the AF section check reports the focus turn's header (${strict_copy})")
 endif()
-# The second press is declared with the focus turn and defined nowhere in a build without it (the same copies, with the declaration of the base).
+# The second press was removed (#456): it is neither declared nor defined, and a definition or a call of it is refused (the same copies, on the base).
 a0_strict_af_declarations("${strict_af_base}\ninline ProductLiveAfAreaFollow ProductLiveFocusTurn::FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now){return ProductLiveAfAreaFollow::Refused;}\n"
     ${strict_focus_turn} "the copy" strict_copy)
 a0_expect("A2f: a definition of FollowAfAreaWithFocus" strict_copy "AF-2: the copy names FollowAfAreaWithFocus [12] times")
@@ -703,16 +831,11 @@ foreach(strict_joined_allowed
     endif()
 endforeach()
 
-# The second press (#442), in a build without it. The base text is the Agent's own text in a build without the option, and in the build with it the
-# declaration of the second press and the lowerings of the chain flag alone (what the focus turn's header holds in a build without it).
-if(LIVE_AF_AREA_JOINED_FOCUS_ENABLED)
-    set(strict_chain_base "ProductLiveAfAreaFollow FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now);\nbool af_then_focus_{};\nClock::time_point follow_deadline_{};\nvoid injected_lowering(){af_then_focus_ = false;}\n")
-else()
-    set(strict_chain_base "${agent_all}")
-endif()
+# The second press (#442, removed in #456), in every build. The base text is the Agent's own text.
+set(strict_chain_base "${agent_all}")
 a0_strict_chain_names("${strict_chain_base}" "the base" strict_copy)
 if(strict_copy)
-    list(APPEND failures "the second-press check reports the declaration and the lowerings alone (${strict_copy})")
+    list(APPEND failures "the second-press check reports the Agent's own text (${strict_copy})")
 endif()
 a0_strict_chain_names("${strict_chain_base}\ninline ProductLiveAfAreaFollow ProductLiveFocusTurn::FollowAfAreaWithFocus(Clock::time_point first_press, bool capture, bool writing, Clock::time_point now){return ProductLiveAfAreaFollow::Refused;}\n"
     "the copy" strict_copy)

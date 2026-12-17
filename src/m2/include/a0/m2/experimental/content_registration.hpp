@@ -549,7 +549,9 @@ struct EvidenceShortage {
     std::string doubt;
 };
 // The counts AssessEvidenceShortage reads, copied from the in-memory diagnostics of an estimate. A report read back from a file does not
-// carry the anchor counts (they are 0 there, so it has no anchor), so unique-blocks is always a doubt for such a record.
+// carry the consistent anchor count or the vote's rival count (0 there), and carries the anchor count only from report v13 on (anchorBlocks,
+// record only; older reports read 0), so the verdict of this function is not to be asked of a record read back: the capture's estimate site
+// decides it once, from the counts in memory, and keeps the answer as kPatternsDisagreeReason in `reasons` (below). The callers (the recalibration) give it the in-memory estimate.
 struct EvidenceCounts {
     std::uint32_t inliers{}, points{};
     std::uint32_t unique_blocks{}, consistent_blocks{};
@@ -563,10 +565,34 @@ struct EvidenceCounts {
     std::uint32_t outer_iterations{std::numeric_limits<std::uint32_t>::max()};
 };
 [[nodiscard]] EvidenceCounts EvidenceCountsOf(const RegistrationDiagnostics& diagnostics);
-// Pass the full estimates of a recalibration's check and sample only; the result of a follow job or of an estimate on a grid is not passed.
+// Pass the full estimates of a recalibration's check and sample. PatternsDisagreed (below) also passes the first reason of the live view's
+// estimate on a grid, to tell the live row from the capture's sentence; a follow job's result (no vote, nothing counted) reads as case T0.
 [[nodiscard]] EvidenceShortage AssessEvidenceShortage(const std::vector<std::string>& reasons, const EvidenceCounts& counts,
     const RegistrationLimits& limits);
 [[nodiscard]] EvidenceShortage AssessEvidenceShortage(const RegistrationResult& result, const RegistrationLimits& limits);
+
+// "The patterns were there and did not agree", as opposed to "there were too few patterns" (#456, Q21). The two have one reason code
+// (unique-blocks; too-few-points is never told as a disagreement) and are told apart only by the counts of the estimate, which a report read back from a file does not carry
+// (no anchor counts, no limits). So the estimate's caller decides it once, from the counts in memory, and keeps the answer as one more code at
+// the end of `reasons`: kPatternsDisagreeReason. Every sentence that tells the two apart reads that code and never counts again, so the live
+// row, the result of a capture (made from the saved report) and a remade capture say the same thing about the same estimate.
+//  PatternsDisagreed        the first reason is unique-blocks and AssessEvidenceShortage (the one place that decides it)
+//                           does not call that reason a lack of marks. too-few-points, coarse-no-unique-blocks and the other reasons are never disagreement.
+//  ReasonsWithPatternsNote  `result.reasons` as they are, and kPatternsDisagreeReason at the end when PatternsDisagreed (not added twice).
+//                           The estimator itself does not call it: the capture path (EstimateRegistration) and the live path
+//                           (EstimateRegistrationOnGrid) both do, right after the estimate. A reason list that has the code does not change what
+//                           AssessEvidenceShortage says (the first reason it reads was already a doubt, and an unknown code is a doubt).
+//  HasPatternsDisagreeReason  whether the list carries the code (a list written before this note does not: its sentence is the one it had).
+// The code is in the open list of `registration.reasons` of the report (a reader takes any string there), so the report format did not change for it (v12 when it was added; the later v13 is for other members);
+// an older reader that does not know the code falls to its sentence for an unknown reason (docs/design/fixed-composite-registration-formats.md 5.4).
+inline constexpr const char* kPatternsDisagreeReason = "patterns-disagree";
+[[nodiscard]] bool PatternsDisagreed(const RegistrationResult& result, const RegistrationLimits& limits);
+[[nodiscard]] std::vector<std::string> ReasonsWithPatternsNote(const RegistrationResult& result, const RegistrationLimits& limits);
+// Defined here: the sentences that read the code are header-only and are also built by programs that do not link the estimator.
+[[nodiscard]] inline bool HasPatternsDisagreeReason(const std::vector<std::string>& reasons) {
+    for (const auto& reason : reasons) if (reason == kPatternsDisagreeReason) return true;
+    return false;
+}
 
 // The caller's control (design addendum 11.25). The estimator has no clock: `stop`, when set, is asked before each call
 // of the measurer and between outer iterations; a true answer ends the fine stage and the fit, and the result is

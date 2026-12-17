@@ -243,6 +243,9 @@ struct RegistrationGateResult {
     GateQuantities before,after;
     std::optional<std::pair<std::uint32_t,std::uint32_t>> anchor_columns;   // [first,last] output columns the anchors were taken from
     PlacementBasis placement{PlacementBasis::none};
+    // What the caller gave the gate as an estimate that places B (RegistrationGateRequest::placement_by_estimate), whether or not the gate used it
+    // (it does when the anchors verify nothing: `placement`). Record only (report v13, gate.placement.byEstimate): nothing reads it for a decision.
+    std::optional<PlacementByEstimate> placement_by_estimate;
     std::optional<GateWideSearch> wide_search;
     GateDesign design{};
     std::string geometry_hash;                           // set by the capture path (capture_registration.hpp)

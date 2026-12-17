@@ -280,17 +280,12 @@ if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE
     message(FATAL_ERROR "The operator move of the AF frame requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS.")
 endif()
 # The move of both AF frames from one point of the merged picture (the optional operation `afAreaJoined` and the press `MoveAfAreaJoined` of
-# v3; #442) and, on top of it, the second press of a double click on that picture (the press `FocusAfterJoinedMove`: one AF for each camera whose
-# frame was placed). Both OFF by default: no other build has any part of either. The first reads src/phase0/agent_live_focus/on_af_joined, the
-# second src/phase0/agent_live_focus/on_af_joined_focus; neither adds an operation code or a send: the reservations go through the turns and the
-# send port of the move of the AF frame and of the focus press. The first needs the move of the AF frame, the second needs the first.
+# v3; #442). OFF by default: no other build has any part of it. It reads src/phase0/agent_live_focus/on_af_joined and adds no operation code
+# and no send: the reservations go through the turns and the send port of the move of the AF frame and of the focus press. It needs the move
+# of the AF frame. The second press of a double click on that picture had a build option of its own; it was withdrawn (#444) and removed (#456).
 option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED "Enable the move of both AF frames from the merged picture in the dedicated WPD Agent build" OFF)
 if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
     message(FATAL_ERROR "The move of both AF frames requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA.")
-endif()
-option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS "Enable the AF after the move of both frames (second press of a double click) in the dedicated WPD Agent build" OFF)
-if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED)
-    message(FATAL_ERROR "The AF after the move of both frames requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED.")
 endif()
 # The one-button recalibration of the operator screen (the optional operation `calibration` and the press `Recalibration` of v3; #351, #439).
 # OFF by default: the standard Agent builds the disabled translation unit, which returns an empty boundary, so it has no operation, no press
@@ -1341,6 +1336,10 @@ if(BUILD_TESTING)
     target_include_directories(a0_agent_stage3_session_tests PRIVATE src/common/include src/m2/include)
     target_link_libraries(a0_agent_stage3_session_tests PRIVATE a0_phase0_record_store_test_root shell32 ole32)
     target_compile_definitions(a0_agent_stage3_session_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    if(MSVC)
+        # The object file passes the section limit with the stage 2 stand-ins of #457.
+        target_compile_options(a0_agent_stage3_session_tests PRIVATE /bigobj)
+    endif()
     add_test(NAME agent_stage3_session_contracts COMMAND a0_agent_stage3_session_tests "${CMAKE_CURRENT_SOURCE_DIR}")
     # How long the v3 dispatcher holds its lock for state, compositeFrame, DismissResult and tick (#304, a measurement, not a test: no add_test).
     add_executable(a0_agent_lock_hold_bench EXCLUDE_FROM_ALL tests/agent_lock_hold_bench.cpp)
@@ -3690,7 +3689,6 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DLIVE_AF_AREA_JOINED_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED}"
-            "-DLIVE_AF_AREA_JOINED_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
@@ -3707,7 +3705,6 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DLIVE_AF_AREA_JOINED_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED}"
-            "-DLIVE_AF_AREA_JOINED_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED_FOCUS}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"

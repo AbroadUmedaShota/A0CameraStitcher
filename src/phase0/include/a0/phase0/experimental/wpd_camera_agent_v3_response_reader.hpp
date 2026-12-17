@@ -22,6 +22,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 
 #include <algorithm>
@@ -55,7 +56,8 @@ struct WpdAgentV3Response {
                  WpdAgentFramePayload, WpdAgentV2CompositeFramePayload, WpdAgentV3RefusalPayload,
                  WpdAgentV3RecordingDestinationPreparation, WpdAgentV3CameraSettings, WpdAgentV3SeamView,
                  WpdAgentV3Calibration, WpdAgentV3AfArea, WpdAgentV3OneCameraCapture, WpdAgentV3AfAreaJoinedAnswer, WpdAgentV3AfAreaMarks,
-                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview, WpdAgentV3SendsEnded, WpdAgentV3CompositeOverlap>
+                 WpdAgentV3ResultAdjust, WpdAgentV3ResultPreview, WpdAgentV3SendsEnded, WpdAgentV3CompositeOverlap,
+                 WpdAgentV3ResultOriginals>
         payload;
 };
 
@@ -186,6 +188,15 @@ struct WpdAgentV3ResponseExpectation {
     // which is read as a refusal.
     [[nodiscard]] static WpdAgentV3ResponseExpectation ForCompositeOverlap(std::string request_id) {
         return WpdAgentV3ResponseExpectation(WpdAgentV3Operation::CompositeOverlap, std::move(request_id));
+    }
+
+    // The saved originals of the result on the screen of an Agent that offers it (#458): the cameras it names are registered cameras of
+    // `hello`, once each. An Agent that does not offer it answers UnsupportedOperation, which is read as a refusal.
+    [[nodiscard]] static WpdAgentV3ResponseExpectation ForResultOriginals(
+        std::string request_id, std::vector<std::string> registered_aliases) {
+        WpdAgentV3ResponseExpectation expectation(WpdAgentV3Operation::ResultOriginals, std::move(request_id));
+        expectation.registered_aliases = std::move(registered_aliases);
+        return expectation;
     }
 
     // The capture of one camera of an Agent that offers it: the cameras it lists are registered cameras, once each, in the order of
@@ -1005,8 +1016,6 @@ namespace wpd_agent_v3_detail {
         return left.af_seen_frame == right.af_seen_frame && left.af_joined_seen_serial == right.af_joined_seen_serial &&
                left.af_frame_width == right.af_frame_width && left.af_frame_height == right.af_frame_height &&
                left.af_x == right.af_x && left.af_y == right.af_y;
-    case WpdAgentV3Press::FocusAfterJoinedMove:
-        return true;
     case WpdAgentV3Press::AdjustResult:
         return left.adjust_action == right.adjust_action && left.adjust_run_id == right.adjust_run_id &&
                left.seen_adjust_serial == right.seen_adjust_serial &&
@@ -1400,8 +1409,8 @@ namespace wpd_agent_v3_detail {
     }
 }
 
-// The refusals an answer to afAreaJoined or to a MoveAfAreaJoined or FocusAfterJoinedMove press may carry (#442): the set of the AF
-// area without UnknownCameraAlias, since neither the operation nor these presses name a camera.
+// The refusals an answer to afAreaJoined or to a MoveAfAreaJoined press may carry (#442): the set of the AF
+// area without UnknownCameraAlias, since neither the operation nor this press names a camera.
 [[nodiscard]] constexpr bool IsAfAreaJoinedRefusal(WpdAgentV3Rejection refusal, bool is_press) noexcept {
     return refusal != WpdAgentV3Rejection::UnknownCameraAlias && IsAfAreaRefusal(refusal, is_press);
 }
@@ -1481,6 +1490,52 @@ namespace wpd_agent_v3_detail {
         const auto value = ReadCount(element, 0U, *width);
         if (!value) return "a row of the composite overlap ends outside the picture";
         out.end.push_back(*value);
+    }
+    return nullptr;
+}
+
+// The refusals an answer to resultOriginals may carry (#458): the common ones. The operation names no camera and has no press, and it has no
+// field, so a field that is added is among them.
+[[nodiscard]] constexpr bool IsResultOriginalsRefusal(WpdAgentV3Rejection refusal) noexcept {
+    return IsAfAreaJoinedRefusal(refusal, false);
+}
+
+// The reader of the answer to resultOriginals (#458): the five documented items only, each of its type, the list of originals with the four
+// fields of an image and the role of an original. The rules that tie one item to another (not offered means nothing else, the sizes, the
+// digests, the cameras) are CheckWpdAgentV3ResultOriginals, which the caller applies after this. The sentences name no value.
+[[nodiscard]] inline const char* ReadResultOriginalsState(const JsonValue& payload, WpdAgentV3ResultOriginals& out) {
+    out = WpdAgentV3ResultOriginals{};
+    if (!HasExactKeys(payload, {"offered", "runId", "originals", "label", "note"})) {
+        return "the result originals fields are not the documented fields";
+    }
+    const JsonValue* offered = Member(payload, "offered", JsonKind::boolean);
+    const JsonValue* originals = Member(payload, "originals", JsonKind::array);
+    const JsonValue* label = Member(payload, "label", JsonKind::string);
+    const JsonValue* note = Member(payload, "note", JsonKind::string);
+    if (offered == nullptr || originals == nullptr || label == nullptr || note == nullptr) return "a result originals field has the wrong type";
+    const JsonValue& run_id = payload.object.at("runId");
+    if (run_id.kind == JsonKind::string) {
+        out.run_id = run_id.string;
+    } else if (run_id.kind != JsonKind::null_value) {
+        return "the run of the result originals is not null or a string";
+    }
+    if (originals->array.size() > kWpdAgentV3ResultOriginalsMaxImages) return "the result originals list more originals than the limit";
+    out.offered = offered->boolean;
+    out.label = label->string;
+    out.note = note->string;
+    for (const JsonValue& element : originals->array) {
+        if (!HasExactKeys(element, {"cameraAlias", "sha256", "bytes"})) return "an original has fields that are not the documented fields";
+        const JsonValue* alias = Member(element, "cameraAlias", JsonKind::string);
+        const JsonValue* sha256 = Member(element, "sha256", JsonKind::string);
+        if (alias == nullptr || sha256 == nullptr) return "an original field has the wrong type";
+        const auto bytes = ReadCount(element.object.at("bytes"), 1U, kWpdAgentV3MaxCounter);
+        if (!bytes.has_value()) return "an original size is out of range";
+        WpdAgentV3Image image;
+        image.role = WpdAgentV3ImageRole::Original;
+        image.camera_alias = alias->string;
+        image.sha256 = sha256->string;
+        image.bytes = *bytes;
+        out.originals.push_back(std::move(image));
     }
     return nullptr;
 }
@@ -2139,8 +2194,7 @@ namespace wpd_agent_v3_detail {
             !IsAfAreaRefusal(*rejection, af_area_press)) {
             return violation("the refusal code is not a code of the AF area");
         }
-        const bool af_area_joined_press = expectation.refused_press == WpdAgentV3Press::MoveAfAreaJoined ||
-                                          expectation.refused_press == WpdAgentV3Press::FocusAfterJoinedMove;
+        const bool af_area_joined_press = expectation.refused_press == WpdAgentV3Press::MoveAfAreaJoined;
         if ((af_area_joined_press || expectation.operation == WpdAgentV3Operation::AfAreaJoined) &&
             !IsAfAreaJoinedRefusal(*rejection, af_area_joined_press)) {
             return violation("the refusal code is not a code of the joined AF area");
@@ -2164,6 +2218,9 @@ namespace wpd_agent_v3_detail {
         }
         if (expectation.operation == WpdAgentV3Operation::CompositeOverlap && !IsCompositeOverlapRefusal(*rejection)) {
             return violation("the refusal code is not a code of the composite overlap");
+        }
+        if (expectation.operation == WpdAgentV3Operation::ResultOriginals && !IsResultOriginalsRefusal(*rejection)) {
+            return violation("the refusal code is not a code of the result originals");
         }
         const bool one_camera_press = expectation.refused_press == WpdAgentV3Press::CaptureOne;
         if ((one_camera_press || expectation.operation == WpdAgentV3Operation::OneCameraCapture) &&
@@ -2212,7 +2269,7 @@ namespace wpd_agent_v3_detail {
               WpdAgentV3Operation::SeamView, WpdAgentV3Operation::AfArea, WpdAgentV3Operation::Calibration,
               WpdAgentV3Operation::OneCameraCapture, WpdAgentV3Operation::AfAreaJoined, WpdAgentV3Operation::AfAreaMarks,
               WpdAgentV3Operation::ResultAdjust, WpdAgentV3Operation::ResultPreview, WpdAgentV3Operation::ReadSendsEnded,
-              WpdAgentV3Operation::CompositeOverlap}) {
+              WpdAgentV3Operation::CompositeOverlap, WpdAgentV3Operation::ResultOriginals}) {
             if (WpdAgentV3SuccessCode(candidate) == result_code->string) return candidate;
         }
         return std::nullopt;
@@ -2406,6 +2463,14 @@ namespace wpd_agent_v3_detail {
         if (const char* reason = ReadCompositeOverlapState(*payload, overlap)) return violation(reason);
         if (const char* reason = CheckWpdAgentV3CompositeOverlap(overlap)) return violation(reason);
         response.payload = std::move(overlap);
+        break;
+    }
+    case WpdAgentV3Operation::ResultOriginals: {
+        WpdAgentV3ResultOriginals originals;
+        if (const char* reason = ReadResultOriginalsState(*payload, originals)) return violation(reason);
+        if (expectation.registered_aliases.empty()) return violation("the expectation does not hold the registered cameras");
+        if (const char* reason = CheckWpdAgentV3ResultOriginals(originals, expectation.registered_aliases)) return violation(reason);
+        response.payload = std::move(originals);
         break;
     }
     }

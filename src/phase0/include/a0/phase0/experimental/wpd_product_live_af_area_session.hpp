@@ -20,6 +20,7 @@
 //
 // Every sentence here is a sentence of the shared AF parts (live_af_area.hpp, live_af_area_operation.hpp) or of the focus entrance. A
 // sentence the pipe does not allow is left out.
+#include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/live_af_area.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_af_area_marks.hpp"
@@ -243,16 +244,25 @@ inline constexpr std::string_view kProductLiveAfAreaMergedHint = "AF枠はカメ
 // none. It takes the place of the camera's own reason, as the capture's or the stopped Live's reason takes the place of the focus row's.
 // `merged_hint` is the sentence for the merged picture: the one above, or (an Agent that takes a press on the merged picture, #442) the one of
 // ProductLiveAfAreaJoinedMergedHint.
+// A camera that the search at the start of Live did not find (#460; only a stage 2 session that can say which, with AbsentAliases) takes no
+// click, and its row says that it was not found, in place of the sentence of the hold and of the camera's own reason. The camera that was
+// found is judged as before.
 template<class Stage2>
 std::string BuildProductLiveAfAreaAnswer(Stage2& stage2, std::string_view request_id, const std::vector<std::string>& aliases,
     const std::string& hold_reason, bool owns_writer_lease, std::string merged_hint = std::string(kProductLiveAfAreaMergedHint)) {
     WpdAgentV3AfArea answer;
     answer.merged_hint = std::move(merged_hint);
+    std::vector<std::string> absent;
+    if constexpr (requires { stage2.AbsentAliases(); }) absent = stage2.AbsentAliases();
     for (const auto& alias : aliases) {
         auto row = ViewProductLiveAfArea(stage2, alias, owns_writer_lease);
         if (!hold_reason.empty()) {
             row.click_allowed = false;
             row.click_reason = hold_reason;
+        }
+        if (std::ranges::find(absent, alias) != absent.end()) {
+            row.click_allowed = false;
+            row.click_reason = std::string(capture_stage_text::kCameraNotFoundText);
         }
         answer.cameras.push_back(std::move(row));
     }

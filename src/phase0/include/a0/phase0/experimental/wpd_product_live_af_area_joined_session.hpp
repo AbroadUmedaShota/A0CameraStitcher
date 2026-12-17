@@ -72,23 +72,15 @@ struct ProductLiveAfAreaJoinedShown {
     LiveCompositeGeometry geometry;
 };
 
-// What the answer says of the second press of a double click. An Agent without that press leaves the callback empty.
-struct ProductLiveAfAreaJoinedFocusSay {
-    bool allowed{};
-    std::wstring reason;
-    std::wstring line;
-};
-
-// What the entrances of one Agent share: the record of the last press, and the one callback that the second press installs.
+// What the entrances of one Agent share: the record of the last press.
 struct ProductLiveAfAreaJoinedState {
     std::mutex mutex;
     ProductLiveAfAreaJoinedRecord record;
-    std::function<ProductLiveAfAreaJoinedFocusSay(const ProductLiveAfAreaJoinedRecord&, ProductLiveFocusTurn::Clock::time_point)> focus_say;
 };
 
 // The sentence of the merged picture's hint (the answer to `afArea` and to `afAreaJoined` carry it) as the pipe carries it.
-inline std::string ProductLiveAfAreaJoinedMergedHint(bool with_focus) {
-    return ProductLiveAfAreaSentence(LiveAfJoinedHintText(with_focus));
+inline std::string ProductLiveAfAreaJoinedMergedHint() {
+    return ProductLiveAfAreaSentence(LiveAfJoinedHintText());
 }
 
 // The picture that is shown now and its tables, or nothing when none is shown or its plan draws no tables. A Stage 2 session without a
@@ -241,12 +233,13 @@ inline std::optional<WpdAgentV3AfRect> ProductLiveAfAreaJoinedRequested(const Pr
 
 // The whole answer to `afAreaJoined` from the rows that the per-camera view gives (ViewProductLiveAfArea), in the order of hello. `shown` is
 // the picture that is shown now (nothing: the numbers are zero and no click is allowed). `hold_reason` is the session's reason that holds
-// every camera back, as for `afArea`. `say` is what the answer says of the second press (empty callback: this Agent has none). `focus_marks`
+// every camera back, as for `afArea`. The answer's `focus` is never allowed: the second press of a double click was withdrawn (#444) and the
+// field stays so that the answer keeps its shape. `focus_marks`
 // are the body's own focus mark of each row's header (ProductLiveAfAreaFocusMarkOf: nothing when the header is not usable or old), in the
 // order of the rows; the screen colours the green outline by it. It is the body's report, not a statement about the picture.
 inline WpdAgentV3AfAreaJoinedAnswer BuildProductLiveAfAreaJoinedAnswer(const std::vector<WpdAgentV3AfAreaCamera>& rows,
     const std::vector<std::optional<bool>>& focus_marks, const std::optional<ProductLiveAfAreaJoinedShown>& shown,
-    const std::string& hold_reason, const ProductLiveAfAreaJoinedRecord& record, const ProductLiveAfAreaJoinedFocusSay& say,
+    const std::string& hold_reason, const ProductLiveAfAreaJoinedRecord& record,
     ProductLiveFocusTurn::Clock::time_point now) {
     WpdAgentV3AfAreaJoinedAnswer answer;
     if (shown) {
@@ -285,13 +278,9 @@ inline WpdAgentV3AfAreaJoinedAnswer BuildProductLiveAfAreaJoinedAnswer(const std
         answer.click.reason = !hold_reason.empty() ? hold_reason : !shown ? std::string(kProductLiveFocusWaitingForFrame) : first_reason;
         if (answer.click.reason.empty()) answer.click.reason = std::string(kProductLiveFocusWaitingForFrame);
     }
-    answer.focus.allowed = say.allowed && answer.click.allowed;
-    if (!answer.focus.allowed) {
-        answer.focus.reason = ProductLiveAfAreaSentence(say.reason);
-        if (answer.focus.reason.empty()) answer.focus.reason = ProductLiveAfAreaSentence(LiveAfJoinedNoFollowText());
-    }
-    answer.line = ProductLiveAfAreaSentence(say.line);
-    if (answer.line.empty() && note_shown && record.moved) answer.line = ProductLiveAfAreaSentence(LiveAfJoinedMovedText());
+    answer.focus.allowed = false;
+    answer.focus.reason = ProductLiveAfAreaSentence(LiveAfJoinedNoFollowText());
+    if (note_shown && record.moved) answer.line = ProductLiveAfAreaSentence(LiveAfJoinedMovedText());
     return answer;
 }
 
@@ -309,17 +298,12 @@ std::string BuildProductLiveAfAreaJoinedAnswerOf(Stage2& stage2, std::string_vie
         marks.push_back(mark);
     }
     ProductLiveAfAreaJoinedRecord record;
-    std::function<ProductLiveAfAreaJoinedFocusSay(const ProductLiveAfAreaJoinedRecord&, ProductLiveFocusTurn::Clock::time_point)> focus_say;
     {
         std::lock_guard lock(state.mutex);
         record = state.record;
-        focus_say = state.focus_say;
     }
-    ProductLiveAfAreaJoinedFocusSay say;
-    if (focus_say) say = focus_say(record, now);
-    else say.reason = LiveAfJoinedNoFollowText();
     return BuildWpdAgentV3AfAreaJoinedResponse(request_id,
-        BuildProductLiveAfAreaJoinedAnswer(rows, marks, ProductLiveAfAreaJoinedShownOf(stage2), hold_reason, record, say, now));
+        BuildProductLiveAfAreaJoinedAnswer(rows, marks, ProductLiveAfAreaJoinedShownOf(stage2), hold_reason, record, now));
 }
 
 // One press on the merged picture for the session. The session judged the capture and the rest before it came here.
@@ -342,12 +326,10 @@ ProductLiveAfAreaPress ReserveProductLiveAfAreaJoined(Stage2& stage2, const std:
 
 // Gives the boundaries of the session the press on the merged picture and the answer to `afAreaJoined`, after the move of the AF frame
 // (InstallProductLiveAfArea): the reservations are the ones of that entrance, so without it nothing is given. `owns_writer_lease` is the same
-// lease word as the others (when it is false, or throws, no press is taken). Returns the state that the second press shares, or nothing when
-// nothing was given.
+// lease word as the others (when it is false, or throws, no press is taken).
 template<class Stage2>
-std::shared_ptr<ProductLiveAfAreaJoinedState> InstallProductLiveAfAreaJoined(WpdAgentStage3Boundaries<Stage2>& boundaries,
-    std::function<bool()> owns_writer_lease) {
-    if (!boundaries.af_area_answer || !boundaries.af_area_press) return nullptr;
+void InstallProductLiveAfAreaJoined(WpdAgentStage3Boundaries<Stage2>& boundaries, std::function<bool()> owns_writer_lease) {
+    if (!boundaries.af_area_answer || !boundaries.af_area_press) return;
     const auto owns = [owns_writer_lease] {
         try {
             return owns_writer_lease && owns_writer_lease();
@@ -370,6 +352,5 @@ std::shared_ptr<ProductLiveAfAreaJoinedState> InstallProductLiveAfAreaJoined(Wpd
         }
         return WpdAgentAfAreaPress::Refused;
     };
-    return state;
 }
 }

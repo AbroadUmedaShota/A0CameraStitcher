@@ -116,8 +116,11 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 //                 reestimate-doubtful (it replaces the code reestimate-not-verified) when that estimator was undetermined for a reason
 //                 that is not "too few marks"
 //   unverified    reestimate-not-verified when that estimator was undetermined and every one of its reasons is "too few marks"
-// `reason` of an estimate-not-verified finding is the estimator's first reason code; of a reestimate-doubtful finding, the first reason
-// that is not "too few marks"; of a no-overlap finding, the reason of the wide search; of a band-uncovered or range-collapsed finding,
+//   estimate-doubtful  (it replaces the code estimate-not-verified, class no_candidate) when the estimate of the pair was undetermined for a
+//                 reason that is not "too few marks" (#456, Q27). An estimate-not-verified finding is then a lack of marks, a pose out of
+//                 range, or an estimate that says no reason
+// `reason` of an estimate-not-verified finding is the estimator's first reason code; of an estimate-doubtful or a reestimate-doubtful finding,
+// the first reason that is not "too few marks"; of a no-overlap finding, the reason of the wide search; of a band-uncovered or range-collapsed finding,
 // the lower-level reason that came with the refusal (Proposal::refusal_reason). `limits` are the condition's (alpha and beta of the estimator's first check, and the minimum number of unique blocks).
 [[nodiscard]] inline std::vector<RecalibrationFinding> ClassifyProposal(const a0::m2::experimental::recalibration::Proposal& proposal,
     const a0::m2::experimental::content_registration::RegistrationLimits& limits){
@@ -144,6 +147,13 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
         case rc::Refusal::estimate_not_verified:
             finding.klass=FindingClass::no_candidate;
             if(!proposal.estimate.reasons.empty())finding.reason=proposal.estimate.reasons.front();
+            // An undetermined estimate that shows a sign that the placement does not fit (patterns that disagree, an estimate that cannot be
+            // trusted, a computation that did not finish) is told apart from one that had too little to measure: the code is
+            // estimate-doubtful and the reason is the first one that is not a lack of marks (the same decision as reestimate-doubtful).
+            if(proposal.estimate.state==cr::RegistrationState::undetermined && !proposal.estimate.reasons.empty()){
+                const auto assessed=cr::AssessEvidenceShortage(proposal.estimate,limits);
+                if(!assessed.shortage_only){finding.code="estimate-doubtful";finding.reason=assessed.doubt;}
+            }
             break;
         case rc::Refusal::reestimate_not_verified:{
             const auto& check=proposal.verification;
@@ -410,6 +420,27 @@ struct RecalibrationJobOutcome {
     std::filesystem::path staging_folder;
     double seconds{};
 };
+
+// The lines that a screen says for an outcome (the development window and the camera program say them through this one function).
+// Three findings of the job are for a caller that made a mistake, not for the person: the folder is new every time and the live view is
+// stopped before the job is asked, so neither screen can make them, and if one ever came back the screen says that nothing was started
+// (the verdict line and the sentence of RecalibrationNotStartedText) instead of the sentence that tells the caller what to do.
+// `reasons_end` is the index after the lines that give the reasons of the verdict.
+struct RecalibrationLines {std::vector<std::string> lines;std::size_t reasons_end{};};
+[[nodiscard]] inline bool RecalibrationFindingIsCallerMistake(const std::string& code){
+    return code=="staging-exists" || code=="live-not-stopped" || code=="staging-in-settings";
+}
+[[nodiscard]] inline RecalibrationLines RecalibrationDisplayLines(const RecalibrationJobOutcome& outcome){
+    RecalibrationLines result;
+    for(const auto& finding:outcome.findings)
+        if(RecalibrationFindingIsCallerMistake(finding.code)){
+            result.lines={RecalibrationVerdictLine(RecalibrationVerdict::unusable),RecalibrationNotStartedText()};
+            result.reasons_end=2;return result;
+        }
+    result.lines=outcome.screen_lines;
+    result.reasons_end=std::min(result.lines.size(),1+outcome.findings.size());
+    return result;
+}
 
 // ---- What the job needs from the place that keeps its record ----
 // The two originals of the sample, under the names that the review writer takes.

@@ -29,6 +29,7 @@ internal static partial class WpdCaptureStageContracts
         await AfButtonEndsACtrlFThatWaitsAsync();
         await AfBothButtonIsCtrlFAsync();
         await AfBothButtonIsHiddenAndWordedAsync();
+        await AfButtonsSayWhyWhenOnlyTheScreenHoldsThemBackAsync();
         AfButtonSources();
     }
 
@@ -477,6 +478,136 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(1, CountOf(xamlSource, "AutomationProperties.HelpText=\"{Binding AfBothHelp}\""));
 
         Console.WriteLine("  wpd-af-buttons the button of both cameras is hidden without both rows and uses the existing words");
+    }
+
+    // The reasons that only the screen knows (#456, the owner's answer of 2026-12-15): while the Agent's row allows AF and the screen holds the press
+    // back for a short wait, the buttons say so with the two sentences the Agent itself uses for the same states. The Agent's own reason of a row
+    // that does not allow AF still wins, and a screen that holds a press back for any other reason (no state, a screen that does not allow
+    // actions, the settings screen, a distrusted Agent) has no sentence of its own, as before.
+    private static async Task AfButtonsSayWhyWhenOnlyTheScreenHoldsThemBackAsync()
+    {
+        Check.Equal("前の操作が終わるまで待ってください", WpdCaptureStageViewModel.AfWaitForPreviousText);
+        Check.Equal("撮影中です", WpdCaptureStageViewModel.AfCaptureRunningText);
+
+        // A press that was sent and not answered yet: the next one waits for the answer.
+        var waiting = await FocusStageAsync(FocusState());
+        try
+        {
+            var (stage, client, _, _) = waiting;
+            var release = new TaskCompletionSource<WpdV3Reply<WpdV3PressResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.OnFocusReply = _ => release.Task;
+            AfPressOf(stage, "Left");
+            await FocusSettleAsync();
+            FocusSentAre(client, "The press is sent.", "CAM-A");
+            foreach (var text in new[] { stage.AfLeftToolTip, stage.AfRightToolTip, stage.AfBothToolTip, stage.AfLeftHelp, stage.AfRightHelp, stage.AfBothHelp })
+                Check.Equal("前の操作が終わるまで待ってください", text);
+            Check.Equal("左のカメラ（CAM-A）だけ AF", stage.AfLeftName);
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, stage.AfBothName);
+            release.SetResult(WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult { Press = WpdV3Press.AutoFocus, PressId = "test-press" }));
+            await FocusSettleAsync();
+            await stage.ApplyStateAsync(FocusState());
+            Check.Equal("左のカメラ（CAM-A）だけ AF", stage.AfLeftToolTip);
+            Check.Equal("右のカメラ（CAM-B）だけ AF", stage.AfRightToolTip);
+            Check.Equal(WpdCaptureStageViewModel.FocusGuideText, stage.AfBothToolTip);
+            Check.True(stage.AfLeftHelp.Length == 0 && stage.AfRightHelp.Length == 0 && stage.AfBothHelp.Length == 0,
+                "Once the state that follows the press is read, the buttons are back to their names.");
+        }
+        finally
+        {
+            FocusDone(waiting);
+        }
+
+        // Ctrl+F that waits for its second camera: the press it sent has not been answered by a state read yet, so the button of both cameras
+        // says the wait.
+        var run = await FocusStageAsync(FocusState());
+        try
+        {
+            var (stage, _, _, _) = run;
+            var started = FocusCmd(stage).ExecuteAsync(null);
+            Check.Equal("前の操作が終わるまで待ってください", stage.AfBothToolTip);
+            var applied = stage.ApplyStateAsync(FocusState());
+            await applied;
+            await FocusWithinAsync(started, "The run ends.");
+        }
+        finally
+        {
+            FocusDone(run);
+        }
+
+        // A capture under way (the Agent's rows say AF is allowed): the screen says the capture runs.
+        var capturing = await FocusStageAsync(FocusState("state-capture-capturing", a: true, b: true));
+        try
+        {
+            var stage = capturing.Stage;
+            foreach (var text in new[] { stage.AfLeftToolTip, stage.AfRightToolTip, stage.AfBothToolTip, stage.AfLeftHelp, stage.AfRightHelp, stage.AfBothHelp })
+                Check.Equal("撮影中です", text);
+            Check.False(stage.AfOneCommand.CanExecute("Left") || stage.AfOneCommand.CanExecute("Right") || stage.AfBothCommand.CanExecute(null),
+                "A capture that is under way holds every AF button back.");
+        }
+        finally
+        {
+            FocusDone(capturing);
+        }
+
+        // The Agent's own reason wins for a row that does not allow AF. For the button of both cameras, one row that does not allow it is not a
+        // reason of its own: the screen's sentence is said; both rows that do not allow it say both reasons, as before.
+        var oneRow = await FocusStageAsync(FocusState("state-capture-capturing", a: false, b: true, reasonA: "reason given by the Agent"));
+        try
+        {
+            var stage = oneRow.Stage;
+            Check.Equal("reason given by the Agent", stage.AfLeftToolTip);
+            Check.Equal("reason given by the Agent", stage.AfLeftHelp);
+            Check.Equal("撮影中です", stage.AfRightToolTip);
+            Check.Equal("撮影中です", stage.AfRightHelp);
+            Check.Equal("撮影中です", stage.AfBothToolTip);
+            Check.Equal("撮影中です", stage.AfBothHelp);
+            await stage.ApplyStateAsync(FocusState("state-capture-capturing", a: false, b: false, reasonA: "reason A", reasonB: "reason B"));
+            Check.Equal("reason A\nreason B", stage.AfBothHelp);
+            Check.Equal("reason A", stage.AfLeftToolTip);
+            Check.Equal("reason B", stage.AfRightToolTip);
+        }
+        finally
+        {
+            FocusDone(oneRow);
+        }
+
+        // The other reasons that hold a press back have no sentence of their own: the buttons say their names.
+        async Task NoSentence(string why, WpdV3StateResult? state, Func<FocusCtx, Task>? setup = null)
+        {
+            var ctx = await FocusStageAsync(state);
+            try
+            {
+                if (setup is not null)
+                    await setup(ctx);
+                var stage = ctx.Stage;
+                Check.False(stage.AfOneCommand.CanExecute("Left") || stage.AfBothCommand.CanExecute(null), why + ": the buttons cannot be pressed.");
+                foreach (var text in new[] { stage.AfLeftHelp, stage.AfRightHelp, stage.AfBothHelp })
+                    Check.Equal(string.Empty, text);
+                foreach (var text in new[] { stage.AfLeftToolTip, stage.AfRightToolTip, stage.AfBothToolTip })
+                {
+                    Check.False(text == WpdCaptureStageViewModel.AfWaitForPreviousText || text == WpdCaptureStageViewModel.AfCaptureRunningText,
+                        why + ": the screen has no sentence of its own for it.");
+                }
+            }
+            finally
+            {
+                FocusDone(ctx);
+            }
+        }
+
+        await NoSentence("the screen does not allow actions", FocusState(), ctx => { ctx.Stage.SetScreenAllowsActions(false); return Task.CompletedTask; });
+        await NoSentence("the settings screen is open", FocusState(), ctx =>
+        {
+            ctx.Stage.OpenSettingsCommand.Execute(null);
+            return Task.CompletedTask;
+        });
+        await NoSentence("the Agent is not trusted", FocusState(), async ctx =>
+        {
+            ctx.Client.IsDistrusted = true;
+            await ctx.Stage.ApplyStateAsync(FocusState());
+        });
+
+        Console.WriteLine("  wpd-af-buttons the buttons say why when only the screen holds them back, and the Agent's reason still wins");
     }
 
     // The sources: one entry for the button, the same one place that sends AF as Ctrl+F, no near or far path, and the markup names.

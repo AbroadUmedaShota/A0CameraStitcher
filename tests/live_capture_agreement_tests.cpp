@@ -17,9 +17,11 @@
 //    the same line when the plan has that S, and do not when the plan has the nominal S;
 //  - a position corrected from the photos (#437): the capture path's corrected mapping H, the table the live runtime bakes with it in the
 //    session after the shot, the position that runtime then gives the next capture and that capture's mapping are H to the bit, and the
-//    live log's position reads as the next capture's record of it.
+//    live log's position reads as the next capture's record of it;
+//  - patterns that disagreed against too few patterns (#456, Q21): the one function that both estimate sites call gives the code, and the live
+//    row, the capture's sentence and AssessEvidenceShortage tell the same thing about every estimate of a table of counts.
 // Everything is synthetic: the scenes of tests/parallax_scene.hpp on its standard raster (48 dpi) and camera A, with camera B 2 percent
-// higher than A, and the synthetic values of the fixture. No camera or window; the one file read is the fixture (argv[1] is its folder).
+// higher than A, and the synthetic values of the fixture. No camera or window; the one data file read is the fixture (argv[1] is its folder), and the check of the two estimate sites reads two source files.
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/capture_registration.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
@@ -42,6 +44,7 @@
 #include <iomanip>
 #include <iterator>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1152,9 +1155,106 @@ void CorrectedPositionIsDrawnAndGivenToTheNextCapture(){
         }
     }
 }
+
+// "The patterns were there and disagreed" against "there were too few patterns" (#456, Q21). One function decides it from the counts in memory
+// (cr::ReasonsWithPatternsNote, which both estimate sites call right after the estimate); the live row and the capture's result read only the code
+// it adds. Every estimate below is given to that function once, and the live sentence, the capture's sentence and AssessEvidenceShortage (the one place
+// that decides a lack of marks) must tell the same thing about it.
+std::string ReadSourceFile(const char* relative_to_repository){
+    // __FILE__ is this file (tests/live_capture_agreement_tests.cpp): the repository is two levels up.
+    std::string path=__FILE__;
+    const auto cut=path.find_last_of("/\\");
+    if(cut==std::string::npos)return {};
+    path.resize(cut);
+    const auto parent=path.find_last_of("/\\");
+    if(parent==std::string::npos)return {};
+    path.resize(parent+1);
+    std::ifstream in(path+relative_to_repository,std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+}
+void PatternsDisagreeLiveAndCaptureAgree(){
+    std::cout<<"the live row and the capture's result tell patterns that disagreed from too few patterns alike\n";
+    cr::RegistrationLimits limits;
+    limits.brown_lowe_alpha=8.0;limits.brown_lowe_beta=0.3;limits.minimum_unique_blocks=3;
+    struct Case{const char* name;std::vector<std::string> reasons;std::uint32_t u,c,a,ca,r,outer;};
+    const Case cases[]={
+        {"unique-blocks, S1 (the coarse stage stopped on the number of blocks)",{"unique-blocks"},2,0,1,0,0,1},
+        {"unique-blocks, S2 (V2 failed on the number of anchors alone)",{"unique-blocks"},6,6,1,1,0,1},
+        {"unique-blocks, more than half of the blocks disagree",{"unique-blocks"},8,3,8,3,0,1},
+        {"unique-blocks, the only anchor was dropped",{"unique-blocks"},6,5,1,0,0,1},
+        {"unique-blocks, an anchor pointed to another place",{"unique-blocks"},6,6,2,2,1,1},
+        {"unique-blocks, no vote carried",{"unique-blocks"},6,6,1,1,std::numeric_limits<std::uint32_t>::max(),1},
+        {"too-few-points, nothing counted on the first measurement (T0)",{"too-few-points"},0,0,0,0,0,1},
+        {"too-few-points, the blocks agree (T1)",{"too-few-points"},8,8,8,8,0,1},
+        {"too-few-points, stopped on the second measurement",{"too-few-points"},8,8,8,8,0,2},
+        {"too-few-points, more than half of the blocks disagree",{"too-few-points"},8,3,8,3,0,1},
+        {"too-few-points, an anchor pointed to another place",{"too-few-points"},6,6,2,2,1,1},
+        {"a doubt first, then unique-blocks",{"residual-shape","unique-blocks"},6,6,1,1,0,1},
+        {"a shortage first, then a doubt",{"unique-blocks","residual-shape"},6,6,1,1,0,1},
+        {"coarse-no-unique-blocks",{"coarse-no-unique-blocks"},0,0,0,0,0,1},
+        {"repeating-only",{"repeating-only"},0,0,0,0,0,1},
+        {"time-budget",{"time-budget"},0,0,0,0,0,1},
+    };
+    const std::string disagreed_live="模様が食い違いました";
+    const std::string disagreed_capture="位置を決める手がかりの模様どうしが食い違いました";
+    int told_apart_shortage=0,told_apart_disagreement=0,too_few_points_cases=0;
+    for(const auto& k:cases){
+        cr::RegistrationResult result;
+        result.state=cr::RegistrationState::undetermined;
+        result.reasons=k.reasons;
+        auto& d=result.diagnostics;
+        d.unique_blocks=k.u;d.consistent_blocks=k.c;d.anchor_blocks=k.a;d.consistent_anchor_blocks=k.ca;d.coarse_vote.rival_anchor_support=k.r;d.outer_iterations=k.outer;
+        // What both sites store: the estimator's reasons and, after counting, the code. Nothing else about the result is changed.
+        const auto stored=cr::ReasonsWithPatternsNote(result,limits);
+        auto live_view=result;live_view.reasons=stored;
+        auto capture_view=result;capture_view.reasons=stored;
+        // Only unique-blocks can be told as patterns that disagreed: too-few-points keeps its sentence whatever its counts say.
+        const bool front_is_family=k.reasons.front()=="unique-blocks";
+        const bool front_is_too_few_points=k.reasons.front()=="too-few-points";
+        // The decision, read once more by hand from the one place that decides a lack of marks (the first reason alone).
+        const bool shortage=cr::AssessEvidenceShortage(std::vector<std::string>{k.reasons.front()},cr::EvidenceCountsOf(result.diagnostics),limits).shortage_only;
+        const bool disagreed=front_is_family && !shortage;
+        const std::string live=LiveEstimateReasonText(stored);
+        const std::string capture=RegistrationPoseSummaryText(capture_view,RegistrationTextContext{});
+        if(!(cr::PatternsDisagreed(result,limits)==disagreed && cr::HasPatternsDisagreeReason(stored)==disagreed))std::cerr<<"case: "<<k.name<<std::endl;
+        CHECK(cr::PatternsDisagreed(result,limits)==disagreed);
+        CHECK(cr::HasPatternsDisagreeReason(stored)==disagreed);
+        // The code is added after the estimator's reasons and changes none of them, nor what AssessEvidenceShortage says about the list.
+        CHECK(stored.size()==k.reasons.size()+(disagreed?1:0) && std::equal(k.reasons.begin(),k.reasons.end(),stored.begin()));
+        CHECK(cr::AssessEvidenceShortage(live_view,limits).shortage_only==cr::AssessEvidenceShortage(result,limits).shortage_only &&
+            cr::AssessEvidenceShortage(live_view,limits).doubt==cr::AssessEvidenceShortage(result,limits).doubt);
+        // Asked again with the code already there, the answer is the same list (the live path may be given a list the caller already counted).
+        CHECK(cr::ReasonsWithPatternsNote(live_view,limits)==stored);
+        // Both sentences say "disagreed" exactly when the function does, and for no other reason.
+        if(front_is_family){
+            CHECK((live==disagreed_live)==disagreed);
+            CHECK((capture.find(disagreed_capture)!=std::string::npos)==disagreed);
+        }else{
+            CHECK(live!=disagreed_live && capture.find(disagreed_capture)==std::string::npos);
+        }
+        // The live row and the capture's sentence agree with each other.
+        CHECK((live==disagreed_live)==(capture.find(disagreed_capture)!=std::string::npos));
+        (disagreed?told_apart_disagreement:told_apart_shortage)+=front_is_family?1:0;
+        if(front_is_too_few_points){
+            // Whatever the counts say (also the ones AssessEvidenceShortage calls a doubt), a stop for want of points says what it said before:
+            // no code is kept, and the live row and the capture's sentence are the ones of "too few".
+            ++too_few_points_cases;
+            CHECK(!cr::PatternsDisagreed(result,limits) && !cr::HasPatternsDisagreeReason(stored) && stored==k.reasons);
+            CHECK(live=="模様が足りません" && capture.find("測れた点が足りません")!=std::string::npos);
+        }
+    }
+    // The table had both kinds of unique-blocks, and every kind of too-few-points.
+    CHECK(told_apart_disagreement>=4 && told_apart_shortage>=3 && too_few_points_cases>=5);
+    // The two estimate sites call that one function (a source check: the estimators themselves are not run here).
+    const auto capture_site=ReadSourceFile("src/m2/capture_registration.cpp");
+    const auto live_site=ReadSourceFile("src/phase0/include/a0/phase0/experimental/live_registration_estimate.hpp");
+    CHECK(!capture_site.empty() && capture_site.find("ReasonsWithPatternsNote(")!=std::string::npos);
+    CHECK(!live_site.empty() && live_site.find("ReasonsWithPatternsNote(")!=std::string::npos);
+}
 }
 
 int main(int argc,char** argv){
+    try{PatternsDisagreeLiveAndCaptureAgree();}catch(const std::exception& e){Threw("PatternsDisagreeLiveAndCaptureAgree",e);}
     try{LiveSurfaceIsTheCaptureRule();}catch(const std::exception& e){Threw("LiveSurfaceIsTheCaptureRule",e);}
     try{SlopeAcrossAloneLeavesTheMapping();}catch(const std::exception& e){Threw("SlopeAcrossAloneLeavesTheMapping",e);}
     try{StretchAcrossTheWidth();}catch(const std::exception& e){Threw("StretchAcrossTheWidth",e);}

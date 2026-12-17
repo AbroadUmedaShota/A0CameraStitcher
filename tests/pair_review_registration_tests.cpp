@@ -122,6 +122,9 @@ void Sentences(const m2e::StillReviewResult& review, const char* name) {
     // The log: the head names the level, the stages, the gate and the assessment; one line per warning with its sentence; the times.
     CHECK(!lines.log.empty() && lines.log.front().rfind("pair_review_registration level=" + std::string(m2e::GeometryLevelCode(record.registration.level.level)) + " ", 0) == 0);
     CHECK(Contains(lines.log.front(), " gate=") && Contains(lines.log.front(), " assessment=") && Contains(lines.log.front(), "quality_accepted=0") && Contains(lines.log.front(), "geometry_hash=" + record.registration.geometry_hash));
+    // The numbers the report v13 keeps to look back on (#456): the anchors count is the record's, the other two are named even when empty.
+    CHECK(Contains(lines.log.front(), " anchors=" + std::to_string(record.registration.registration.diagnostics.anchor_blocks) + " ") &&
+          Contains(lines.log.front(), " band_measure_half_width_px=") && Contains(lines.log.front(), " placement_by_estimate="));
     std::size_t warning_lines = 0;
     for (const auto& line : lines.log) if (line.rfind("pair_review_registration_warning ", 0) == 0) {
         CHECK(Contains(line, " text=" + lines.warnings[warning_lines]));
@@ -431,7 +434,7 @@ void LivePositionThroughTheWriter(const Settings& settings, const m2e::FixedComp
         CHECK(outcome.review.has_value() && !outcome.skip);
         if (!outcome.review || !outcome.review->fixed_composite_registration) return;
         const auto text = ReadText(outcome.review->report);
-        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v12\""));
+        CHECK(Contains(text, "\"a0.uncalibrated-still-review.v13\""));
         const auto saved = m2e::LoadSavedStillReview(outcome.review->report);
         CHECK(saved.fixed_composite_registration.has_value() && saved.fixed_composite_registration->registration.confirmed_position.has_value());
         if (!saved.fixed_composite_registration || !saved.fixed_composite_registration->registration.confirmed_position) return;
@@ -517,7 +520,7 @@ int main(int argc, char** argv) {
                 CHECK(record.registration.level.level == m2e::GeometryLevel::g1);
                 CHECK(record.registration.time_budget.skipped.empty());
                 CHECK(record.registration.gate.state != m2e::registration_gate::GateState::not_run);
-                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration, m2e::RegistrationReportFormat::v12) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration, m2e::RegistrationReportFormat::v12));
+                CHECK(m2e::FixedCompositeRegistrationJson(*review.fixed_composite_registration, m2e::RegistrationReportFormat::v13) == m2e::FixedCompositeRegistrationJson(*saved.fixed_composite_registration, m2e::RegistrationReportFormat::v13));
                 Sentences(review, "G1");
                 const auto lines = DescribeRegistrationReview(review);
                 CHECK(Contains(lines.status.back(), "警告") || Contains(lines.status[3], "警告"));

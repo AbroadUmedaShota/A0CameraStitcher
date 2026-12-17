@@ -1573,6 +1573,19 @@ EvidenceShortage AssessEvidenceShortage(const std::vector<std::string>& reasons,
 EvidenceShortage AssessEvidenceShortage(const RegistrationResult& result, const RegistrationLimits& limits) {
     return AssessEvidenceShortage(result.reasons, EvidenceCountsOf(result.diagnostics), limits);
 }
+bool PatternsDisagreed(const RegistrationResult& result, const RegistrationLimits& limits) {
+    if (result.reasons.empty()) return false;
+    const std::string& first = result.reasons.front();
+    // too-few-points is never told as a disagreement of patterns: a stop for want of points keeps the sentence it had.
+    if (first != "unique-blocks") return false;
+    // Only the first reason is read, so the sentence that is about the first reason is the one that is told apart.
+    return !AssessEvidenceShortage(std::vector<std::string>{first}, EvidenceCountsOf(result.diagnostics), limits).shortage_only;
+}
+std::vector<std::string> ReasonsWithPatternsNote(const RegistrationResult& result, const RegistrationLimits& limits) {
+    std::vector<std::string> reasons = result.reasons;
+    if (!HasPatternsDisagreeReason(reasons) && PatternsDisagreed(result, limits)) reasons.emplace_back(kPatternsDisagreeReason);
+    return reasons;
+}
 
 std::string_view CoarseBlockStatusCode(CoarseBlockStatus status) {
     switch (status) {

@@ -470,7 +470,7 @@ internal static partial class WpdCaptureStageContracts
             await AfPollAsync(client, stage);
             await FocusWithinAsync(run, "The run ends after the poll.");
             FocusSentAre(client, "Ctrl+F sends both cameras without a frame move.", "CAM-A", "CAM-B");
-            Check.True(client.Moves.Count == 0 && client.AfPresses.Count == 0 && client.Focuses == 0,
+            Check.True(client.Moves.Count == 0 && client.AfPresses.Count == 0,
                 "No frame is moved and no AF after a move is asked for.");
         }
         finally

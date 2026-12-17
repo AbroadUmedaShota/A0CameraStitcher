@@ -211,7 +211,8 @@ internal static partial class WpdCaptureStageContracts
             }
 
             await OnePollAsync(client, stage, second);
-            Check.Equal(WpdCaptureStageViewModel.ReviewUnavailable, stage.Notice);
+            // The check of a new version that was refused says its own sentence (#456): the version on the screen can still be output.
+            Check.Equal(WpdCaptureStageViewModel.ReviewNewVersionUnavailable, stage.Notice);
             Check.True(stage.OutputCommand.CanExecute(null), "After the third failure the version on the screen can be written.");
             Check.True(stage.RetakeCommand.CanExecute(null), "After the third failure the version on the screen can be put away.");
             Check.True(ReferenceEquals(picture, stage.ResultImage), "The version on the screen is the first one.");
@@ -378,7 +379,7 @@ internal static partial class WpdCaptureStageContracts
             await OnePollAsync(client, stage, first);
             Check.True(stage.IsAdjustOffered && !stage.IsAdjustExpanded, "The part is folded while nothing is under way.");
 
-            var failed = AdjustAnswerFor(shown, serial: 2, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-failed" });
+            var failed = AdjustAnswerFor(shown, serial: 2, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-scope", "row-failed" });
             client.Answer = failed;
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.True(stage.IsAdjustExpanded, "A failure opens the part.");

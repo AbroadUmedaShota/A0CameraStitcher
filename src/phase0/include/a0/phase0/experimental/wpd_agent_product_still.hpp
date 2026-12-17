@@ -282,6 +282,12 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
     if (!view) return std::nullopt;
     const auto frozen_runtime = view->runtime;
     try {
+        // Which bodies the session found is the frozen view's alone (#460); a pair capture and a calibration shot need both. The session does
+        // not give such a view a body that is missing, so this is the last stop: the frozen position machine takes its capture back.
+        if (!IsOneCameraCapture(purpose) && !(view->present[0] && view->present[1])) {
+            if (frozen_runtime) frozen_runtime->EndCapture();
+            return std::nullopt;
+        }
         // A one-camera capture composes nothing, so it needs no drawn view or placement of the frozen view: its setup is empty.
         auto setup = IsOneCameraCapture(purpose) ? WpdAgentStillCaptureSetup{}
                                                  : CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
@@ -289,6 +295,7 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
         setup.estimate_button = stage.EstimateConnected();
         WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,
             one_camera_target};
+        request.present = view->present;
         using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
         auto verified_review = std::make_shared<std::optional<Review>>();
         WpdAgentStillCaptureJob job;
@@ -310,6 +317,8 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
                     throw std::runtime_error("camera binding or capture admission changed");
                 const auto index = alias == "CAM-A" ? 0U : alias == "CAM-B" ? 1U : 2U;
                 if (index >= ids.size()) throw std::runtime_error("unknown camera alias");
+                // A body that Live View did not find is never opened (#460). Nothing here decides that from a failed open.
+                if (!request.present[index]) throw std::runtime_error("camera was not present");
                 auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
                 port->Open(ids[index], hashes[index]);
                 return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },

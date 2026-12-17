@@ -68,6 +68,13 @@ struct VerifiedStillPair {
     // opened for it.
     std::array<VerifiedStillPreflight,2> preflight;
     std::array<bool,2> preflight_checked{};
+    // Set only by CaptureStillOneShutterOnce (#458): the other body's preflight refused for a state of that body alone, which does
+    // not stop the one-camera capture (StillOneCameraOtherMayStay). Its `preflight[i]` still holds what the preflight read.
+    std::array<bool,2> preflight_tolerated{};
+    // Why a body's recheck right before the exposure refused (#458), for the body whose `recheck_refused` is set: its `kind` and
+    // `event_code` only. Set only by the camera agent's transaction; the development preview's pairs keep it empty.
+    std::array<VerifiedStillPreflight,2> recheck;
+    std::array<bool,2> recheck_refused{};
     // Whether each body's shutter command was handed to the transport. Both false
     // means nothing was exposed.
     std::array<bool,2> shutter_dispatched{};
@@ -257,10 +264,25 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
     return original.success && original.closed && !original.path.empty() && original.bytes && original.sha256.size()==64 &&
         original.sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
+// Whether a one-camera capture may go on although the other (not exposed) body's preflight refused (#458). Only a state of that body
+// alone qualifies (not ready, out of focus, live view on, quality, size, recording media), and only when its session was confirmed
+// closed, its notices were read to the end, and it reported no object at the preflight and no image on the card. Notices, an unsettled
+// body, identity, transport, Close, the deadline and a stop request still stop the capture.
+[[nodiscard]] inline bool StillOneCameraOtherMayStay(const VerifiedStillPreflight& status){
+    if(status.ready || !status.closed || !status.holds.notification_read_complete || status.holds.object_at_preflight || status.holds.card_image)return false;
+    switch(status.kind){
+    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:case StillPreflightKind::LiveViewOn:
+    case StillPreflightKind::Quality:case StillPreflightKind::Size:case StillPreflightKind::RecordingMedia:return true;
+    default:return false;
+    }
+}
+// Both registered bodies present: what CaptureStillOneShutterOnce assumes when it is not told which bodies were found (#460).
+inline constexpr std::array<bool,2> kStillBothPresent={true,true};
 // One transaction for one body (the one-camera capture, #351): `target` is 0 for CAM-A or 1 for CAM-B. It runs the same steps in the
 // same order as CaptureStillPairShutterFirstOnce, with one difference: only the target is exposed.
-//   preflight+Close A, preflight+Close B          (both bodies are read whichever is the target; a refusal stops both, and B is
-//                                                  still checked after a camera-state refusal of A: #430)
+//   preflight+Close A, preflight+Close B          (both bodies are read whichever is the target; a refusal of the target, or of the
+//                                                  other body for anything StillOneCameraOtherMayStay does not accept, stops both,
+//                                                  and B is still checked after a camera-state refusal of A: #430, #458)
 //   open the target and recheck it                (still no exposure; the other body is not opened again)
 //   shutter target                                (once)
 //   import+save target, close it
@@ -275,8 +297,13 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
 // whether its preflight closed is `preflight[other].closed`. `shutter_dispatched` holds the target only; `shutter_gap_ms` stays empty.
 // `steps.shutter` is called at most once, with the target, and that call is always the first and only shutter of the transaction.
 // `error` is empty exactly when the target was captured. An invalid target calls no step.
+// `present` says which registered bodies were found when Live View started (#460); a caller that does not pass it means both. A body that is
+// not present and is not the target is not opened at all: its preflight is not called, its `preflight_checked` stays false, and its hold facts
+// say what a body that was never opened says (`shutter_not_sent`, notices read to the end, no object and no card image). A target that is not
+// present ends the transaction before any step is called. When both are present the calls are the ones of a transaction without `present`, in
+// the same order. "Not present" is never inferred here from a body that could not be opened: that stays a failure of the preflight.
 inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,int target,const std::function<bool()>& admission,
-    std::chrono::steady_clock::time_point deadline){
+    std::chrono::steady_clock::time_point deadline,const std::array<bool,2>& present=kStillBothPresent){
     using Clock=std::chrono::steady_clock;
     VerifiedStillPair result;
     const auto name=[](int i){return i==0?"CAM-A":"CAM-B";};
@@ -303,9 +330,16 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
         return std::move(result);
     };
     if(target!=0 && target!=1){result.error="one-camera target is not a registered body";return finished();}
-    // The preflight of both bodies: the same reading, the same stops and the same log line as the pair's (#430).
+    if(!present[static_cast<std::size_t>(target)]){result.error="one-camera target is not present";return finished();}
+    // The preflight of both bodies: the same reading and the same log line as the pair's (#430). The other body's preflight is
+    // called whenever that body is present; only a refusal that StillOneCameraOtherMayStay accepts is set aside (#458). A body that
+    // is not present and is not the target is skipped whole (#460).
     std::string refusals;
     for(int i=0;i<2;++i){
+        if(!present[static_cast<std::size_t>(i)] && i!=target){
+            log(std::string("one_camera_other_absent body=")+name(i));
+            continue;
+        }
         if(!may_start()){
             if(refusals.empty()){result.error="one-camera preflight deadline/admission";return finished();}
             break;
@@ -318,6 +352,11 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
             if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;
+        if(i!=target && StillOneCameraOtherMayStay(status)){
+            result.preflight_tolerated[i]=true;
+            log(std::string("one_camera_other_tolerated body=")+name(i)+" kind="+StillPreflightKindText(status.kind));
+            continue;
+        }
         if(!status.ready || !status.closed){
             result.out_of_focus=result.out_of_focus || status.out_of_focus;
             refusals+=std::string(refusals.empty()?"":"; ")+name(i)+" preflight: "+(status.error.empty()?"readiness/close unconfirmed":status.error);

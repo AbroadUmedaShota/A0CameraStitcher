@@ -3,13 +3,13 @@
 // The answer to the optional operation `afAreaJoined` of `a0.camera-agent.wpd-dual.v3` (#442: the move of the AF frames of both cameras
 // from one click on the joined picture of the operator app). The operation takes no field and changes nothing in the Agent. The answer
 // tells which picture the rest belongs to (its frame number, the placement serial it was drawn against and its size), whether a click on
-// that picture may be sent and why not, whether the second click of a double click (one AF after the move) may be sent and why not, the
-// sentence of the focus line, the place that was asked for (in pixels of the joined picture), and, for each camera in the order of
+// that picture may be sent and why not, whether the second click of a double click may be sent and why not (it never may: the AF after the
+// move was withdrawn in #444 and the field stays so that the answer keeps its shape), the sentence of the focus line, the place that was asked for (in pixels of the joined picture), and, for each camera in the order of
 // hello, the frame the camera reported (in pixels of the joined picture) with the body's focus mark, a sentence of the camera and the reason that camera has
 // no frame on the picture. The place of each camera is computed by the Agent from the table that drew the picture; a screen only sends
 // the clicked pixel (the press MoveAfAreaJoined) and draws what is here as it is.
 //
-// The presses (MoveAfAreaJoined, FocusAfterJoinedMove) are not here: their fields are in wpd_camera_agent_protocol_v3.hpp, which this
+// The press (MoveAfAreaJoined) is not here: its fields are in wpd_camera_agent_protocol_v3.hpp, which this
 // header builds on and does not change. The per-camera `afArea` (wpd_camera_agent_v3_af_area.hpp) is not changed by this header either.
 // Like the v3 header, this one only reads and writes bytes: the sentences and the rectangles are made by the caller, and a value that
 // breaks a rule is not sent (the writer throws instead). A sentence never names a camera alias and is at most kWpdAgentMaxTextBytes
@@ -62,7 +62,7 @@ struct WpdAgentV3AfAreaJoinedAnswer {
     std::uint64_t placement_serial{0};
     std::uint32_t frame_width{0};
     std::uint32_t frame_height{0};
-    // The first click (MoveAfAreaJoined) and the second click of a double click (FocusAfterJoinedMove).
+    // The first click (MoveAfAreaJoined) and the second click of a double click (never allowed, #444).
     WpdAgentV3AfClick click;
     WpdAgentV3AfClick focus;
     // The sentence of the focus line while the frames move. May be empty.

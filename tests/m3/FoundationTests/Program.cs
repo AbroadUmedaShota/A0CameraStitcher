@@ -106,10 +106,31 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD export to a folder refuses the app's own records and settings folders (#456)", WpdExportNamingTests.ExportToFolderRefusesTheAppsOwnRecordsAndSettingsAsync),
     ("WPD export to a folder refuses names that are not plain names (#443)", WpdExportNamingTests.ExportToFolderRefusesNamesThatAreNotPlainNamesAsync),
     ("WPD export to a folder keeps the earlier rules for pending records and cancellation (#443)", WpdExportNamingTests.ExportToFolderKeepsTheEarlierRulesForRecordsAndCancellationAsync),
+    ("WPD originals are output byte for byte, each under its own name (#458)", WpdOriginalsExportTests.BothOriginalsAreCopiedByteForByteAsync),
+    ("WPD originals output never replaces a file, and one taken name stops the whole output (#458)", WpdOriginalsExportTests.ATakenNameStopsTheWholeOutputAndReplacesNothingAsync),
+    ("WPD originals that do not check out are not output and a .partial is no source (#458)", WpdOriginalsExportTests.AnOriginalThatDoesNotCheckOutIsNotOutputAsync),
+    ("WPD originals output keeps the first file when the second fails (#458)", WpdOriginalsExportTests.AFailureAfterTheFirstFileKeepsTheFirstFileAsync),
+    ("WPD originals output refuses the app's own folders (#458)", WpdOriginalsExportTests.TheAppsOwnFoldersAreRefusedAsync),
+    ("WPD originals output does not follow a linked camera folder (#458)", WpdOriginalsExportTests.ALinkedCameraFolderIsNotASourceAsync),
+    ("WPD originals output refuses outputs that are not valid before anything is read (#458)", WpdOriginalsExportTests.OutputsThatAreNotValidAreRefusedBeforeAnythingIsReadAsync),
+    ("WPD originals output failures name no path, run or digest (#458)", WpdOriginalsExportTests.NoFailureNamesAPathARunOrADigestAsync),
     ("WPD export preferences round trip and are replaced in one step (#443)", WpdExportNamingTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
     ("WPD export preferences that are not exactly right read as the default (#443)", WpdExportNamingTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
     ("WPD export preferences that cannot be written leave the old file (#443)", WpdExportNamingTests.PreferencesThatCannotBeWrittenLeaveTheOldFileAsync),
     ("WPD export preferences live beside the evidence and not inside it (#443)", WpdExportNamingTests.PreferencesKnownFolderIsBesideTheEvidenceAndNotInsideItAsync),
+    ("WPD export destination takes a drive or a share, written exactly as Windows writes it (#458)", WpdExportNamingTests.DestinationFormsAreReadStrictlyAsync),
+    ("WPD export destination knows this PC by its names and addresses (#458)", WpdExportNamingTests.DestinationKnowsThisComputerByItsNamesAsync),
+    ("WPD export destination refuses the app's own folders by any other name (#458)", WpdExportNamingTests.DestinationRefusesTheAppsOwnFoldersByAnyOtherNameAsync),
+    ("WPD export destination never publishes a file that does not read back (#458)", WpdExportNamingTests.DestinationNeverPublishesAFileThatDoesNotReadBackAsync),
+    ("WPD export destination gives up a write that does not finish and leaves nothing (#458)", WpdExportNamingTests.DestinationGivesUpAWriteThatDoesNotFinishAsync),
+    ("WPD export destination failures name no path (#458)", WpdExportNamingTests.DestinationFailuresNameNoPathAsync),
+    ("WPD export destination warns about removable and network folders and still writes (#458)", WpdExportNamingTests.DestinationWarnsAboutRemovableAndNetworkFoldersAndStillWritesAsync),
+    ("WPD export destination shared entry checks its arguments (#458)", WpdExportNamingTests.DestinationSharedEntryChecksItsArgumentsAsync),
+    ("WPD display preferences have the fixed defaults and bring every number into range (#459)", WpdDisplayPreferencesStoreTests.DefaultsAndClampingAreFixedAsync),
+    ("WPD display preferences round trip and are replaced in one step (#459)", WpdDisplayPreferencesStoreTests.PreferencesRoundTripAndAreReplacedInOneStepAsync),
+    ("WPD display preferences that are not exactly right read as the default (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatAreNotExactlyRightReadAsTheDefaultAsync),
+    ("WPD display preferences that cannot be written are reported and nothing throws (#459)", WpdDisplayPreferencesStoreTests.PreferencesThatCannotBeWrittenAreReportedAndNothingThrowsAsync),
+    ("WPD display preferences live in the settings folder of the export preferences (#459)", WpdDisplayPreferencesStoreTests.PreferencesKnownFolderIsTheSettingsFolderOfTheExportPreferencesAsync),
     ("WPD dual v3 codec reads and writes every accepted sample and the client writes the requests byte for byte (#351)", WpdCameraAgentProtocolV3Tests.AcceptedSamplesAsync),
     ("WPD dual v3 codec reads every refusal sample as a typed refusal and refuses to write what the samples refuse (#351)", WpdCameraAgentProtocolV3Tests.RefusalSamplesAsync),
     ("WPD dual v3 codec reads an envelope of another version and a hello of another stage as a version mismatch (#351)", WpdCameraAgentProtocolV3Tests.AVersionThatDoesNotMatchIsReadAsOneAsync),
@@ -167,7 +188,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 client moves the AF area by a press that names the clicked frame (#351, #426)", WpdCameraAgentClientV3Tests.AfAreaIsMovedByAPressThatNamesTheClickedFrameAsync),
     ("WPD dual v3 joined AF area names and tables are the names of the agreement (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 afAreaJoined request has an empty payload (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedRequestHasAnEmptyPayloadAsync),
-    ("WPD dual v3 MoveAfAreaJoined and FocusAfterJoinedMove press requests are written field for field (#442)", WpdCameraAgentProtocolV3Tests.MoveAfAreaJoinedPressRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v3 MoveAfAreaJoined press requests are written field for field (#442)", WpdCameraAgentProtocolV3Tests.MoveAfAreaJoinedPressRequestsAreWrittenFieldForFieldAsync),
     ("WPD dual v3 joined AF area press answers are read against the press that was sent (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedAnswersAreReadAgainstThePressThatWasSentAsync),
     ("WPD dual v3 afAreaJoined answer is read as the Agent said it (#442)", WpdCameraAgentProtocolV3Tests.AfAreaJoinedAnswerIsReadAsTheAgentSaidItAsync),
     ("WPD dual v3 afAreaJoined answer broken in one place is a violation (#442)", WpdCameraAgentProtocolV3Tests.BrokenAfAreaJoinedAnswersAreViolationsAsync),
@@ -192,6 +213,15 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 compositeOverlap reader cases are violations that hold no value (#454)", WpdCameraAgentProtocolV3Tests.CompositeOverlapReaderCasesAreViolationsWithoutValuesAsync),
     ("WPD dual v3 compositeOverlap sources hold no sentence of the refusal table (#454)", WpdCameraAgentProtocolV3Tests.TheCompositeOverlapSourcesHoldNoSentenceAsync),
     ("WPD dual v3 client reads the compositeOverlap, or the refusal of an Agent without it (#454)", WpdCameraAgentClientV3Tests.CompositeOverlapIsReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 resultOriginals names are the names of the agreement (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsNamesAreTheNamesOfTheAgreementAsync),
+    ("WPD dual v3 resultOriginals request has an empty payload (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsRequestHasAnEmptyPayloadAsync),
+    ("WPD dual v3 resultOriginals answer is read as the Agent said it (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsAnswerIsReadAsTheAgentSaidItAsync),
+    ("WPD dual v3 resultOriginals refusals are the ones of the operation (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsRefusalsAreTheOnesOfTheOperationAsync),
+    ("WPD dual v3 resultOriginals answer broken in one place is a violation (#458)", WpdCameraAgentProtocolV3Tests.BrokenResultOriginalsAnswersAreViolationsAsync),
+    ("WPD dual v3 resultOriginals samples are read as the fixtures say (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsSamplesAreReadAsTheFixturesSayAsync),
+    ("WPD dual v3 resultOriginals reader cases are violations that hold no value (#458)", WpdCameraAgentProtocolV3Tests.ResultOriginalsReaderCasesAreViolationsWithoutValuesAsync),
+    ("WPD dual v3 resultOriginals sources hold no sentence of the refusal table (#458)", WpdCameraAgentProtocolV3Tests.TheResultOriginalsSourcesHoldNoSentenceAsync),
+    ("WPD dual v3 client reads the resultOriginals, or the refusal of an Agent without it (#458)", WpdCameraAgentClientV3Tests.ResultOriginalsIsReadOrRefusedAsUnsupportedAsync),
     ("WPD dual v3 result hand adjustment names and tables are the names of the agreement (#445)", WpdCameraAgentProtocolV3Tests.ResultAdjustNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 resultAdjust request has an empty payload (#445)", WpdCameraAgentProtocolV3Tests.ResultAdjustRequestHasAnEmptyPayloadAsync),
     ("WPD dual v3 AdjustResult press requests are written field for field (#445)", WpdCameraAgentProtocolV3Tests.AdjustResultPressRequestsAreWrittenFieldForFieldAsync),
@@ -217,6 +247,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 put-away sources hold no sentence of the refusal table (#449)", WpdCameraAgentProtocolV3Tests.TheResultDismissSourcesHoldNoSentenceAsync),
     ("WPD dual v3 DismissResult samples are read and their press requests written byte for byte (#449)", WpdCameraAgentProtocolV3Tests.ResultDismissSamplesAreReadAndWrittenAsync),
     ("WPD dual v3 samples of the live rows are read and carry their row where the index says (#453, #304)", WpdCameraAgentProtocolV3Tests.LiveRowSamplesAreReadAsync),
+    ("WPD dual v3 states of the Live View with one body of the two are read with their sentences (#460)", WpdCameraAgentProtocolV3Tests.OneBodyLiveStatesAreReadAsync),
+    ("WPD dual v3 states of the Live View with one body of the two keep the checks of the reader (#460)", WpdCameraAgentProtocolV3Tests.OneBodyLiveStatesKeepTheReadersChecksAsync),
+    ("WPD dual v3 capture of one camera lists the body that is there and refuses the one that was not found (#460)", WpdCameraAgentProtocolV3Tests.OneBodyLiveCaptureOneIsReadAsync),
     ("WPD dual v3 client presses the put-away once with a press ID of its own (#449)", WpdCameraAgentClientV3Tests.ResultDismissIsPressedOnceWithAPressIdOfItsOwnAsync),
     ("WPD dual v3 readSendsEnded names are the names of the agreement (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedNamesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 readSendsEnded request has an empty payload (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedRequestHasAnEmptyPayloadAsync),
@@ -290,6 +323,27 @@ if (args.SequenceEqual(new[] { "--journal-compatibility" }))
 if (args.SequenceEqual(new[] { "--wpd-export-naming" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests)).ToArray();
+}
+// The output of the saved originals of a result without a composite (#458): only the tests of WpdOriginalsExportTests.
+if (args.SequenceEqual(new[] { "--wpd-originals-export" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdOriginalsExportTests)).ToArray();
+}
+// The folder of the export since #458 (a drive or a share, the app's own folders by any name, the checked write): only its tests.
+if (args.SequenceEqual(new[] { "--wpd-export-destination" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdExportNamingTests) &&
+        test.Run.Method.Name.StartsWith("Destination", StringComparison.Ordinal)).ToArray();
+}
+// The remembered display preferences of the live grid (#459): only the tests of WpdDisplayPreferencesStoreTests.
+if (args.SequenceEqual(new[] { "--wpd-display-preferences" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdDisplayPreferencesStoreTests)).ToArray();
+}
+// The reader of the WPD dual v3 answers (#460 added the samples of one body of the two): only the tests of WpdCameraAgentProtocolV3Tests.
+if (args.SequenceEqual(new[] { "--wpd-protocol-v3" }))
+{
+    tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

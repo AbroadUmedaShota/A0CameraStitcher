@@ -13,6 +13,11 @@
 //   - the level rows: the body's level of each camera from the header of its frames, in the words of d810_level_text.hpp, renewed at most
 //     once a second, with the mark spelled by the pipe agreement (agent_stage2_level.hpp);
 //   - the rows of the band and the answer of compositeFrame.
+// A Live session that runs on one camera (#460: the search at the start found one of the registered pair, AbsentAliases of stage 1 says which
+// is missing) draws no joined picture and moves no position: the loop of C is stopped at once, the band says the one sentence of a session on
+// one camera, the position steps are refused, the level row of the missing camera says it was not found, and the one-camera freeze gives the
+// body that was found alone. P, its source, its serial and the amounts entered by hand are not touched; the estimate that the start asked for
+// stays asked for, and runs once in the next session that has both cameras. A session with both cameras is unchanged in every answer.
 // The v3 product session uses this live session, and the camera-free stage 2 host test drives it with the v2 dispatcher.
 //
 // Included inside the anonymous namespace of the host's main file, after wpd_camera_agent_session.hpp, with the host having included at file
@@ -61,6 +66,10 @@ concept WpdAgentStage2Camera=WpdAgentLiveCamera<Camera> && requires(Camera& came
 constexpr const char* kAgentStepReasonNotLive="ライブが動いている時だけ、位置を動かせます";
 constexpr const char* kAgentStepReasonNoCondition="固定の合成条件を読めていないので、位置を動かせません";
 constexpr const char* kAgentCompositeLiveStoppedText="ライブが止まっているので、つないだ映像は出ていません";
+// The reason of a position step in a Live session that runs on one camera (#460): the shared sentence of a press that needs both cameras. The
+// step's row and the press return it as a C string, so the view must end with a terminator.
+constexpr const char* kAgentStepReasonOneCamera=capture_stage_text::kOneCameraPressReasonText.data();
+static_assert(capture_stage_text::kOneCameraPressReasonText.data()[capture_stage_text::kOneCameraPressReasonText.size()]=='\0');
 
 template<WpdAgentStage2Camera Camera,WpdAgentBackend Backend>
 class WpdCameraAgentV2Session final {
@@ -93,19 +102,28 @@ public:
     // ---- what the dispatcher calls ----
 
     std::vector<std::string> RegisteredAliases(){return base_.RegisteredAliases();}
+    // The registered cameras that the search at the start of the Live session did not find (#460), in the registered order: the stage 1
+    // session's own answer, passed on as it is. Empty while no session runs and when both cameras were found. The stage 3 session reads the
+    // judgements of its presses and its sentences from it; nothing here opens or sends anything.
+    [[nodiscard]] std::vector<std::string> AbsentAliases(){return base_.AbsentAliases();}
     std::vector<WpdAgentV2StepSizeText> StepSizes(){
         return {{WpdAgentV2StepSize::Fine,AgentStepSizeText(true)},{WpdAgentV2StepSize::Coarse,AgentStepSizeText(false)}};
     }
 
     WpdAgentV2Answer<WpdAgentV2StatePayload> State(){
         const auto aliases=base_.RegisteredAliases();
+        const auto absent=base_.AbsentAliases();
         auto first=base_.State();
         const auto* live=std::get_if<WpdAgentStatePayload>(&first);
         if(!live)return WpdAgentV2Rejection::AgentFailure;
         WpdAgentV2StatePayload state;
         state.cameras=live->cameras;
+        // The row of StartLive says what Press does: stage 1's rule first, then the one rule of this session (LiveStartWaitReason).
+        const char* start_wait=LiveStartWaitReason();
         for(const auto& press:live->presses){
-            state.presses.push_back({press.press==WpdAgentPress::StartLive?WpdAgentV2Press::StartLive:WpdAgentV2Press::StopLive,press.allowed,press.reason});
+            const bool start=press.press==WpdAgentPress::StartLive;
+            if(start && press.allowed && start_wait)state.presses.push_back({WpdAgentV2Press::StartLive,false,start_wait});
+            else state.presses.push_back({start?WpdAgentV2Press::StartLive:WpdAgentV2Press::StopLive,press.allowed,press.reason});
         }
         const char* step=StepRefusal();
         state.presses.push_back({WpdAgentV2Press::StepPosition,step==nullptr,step?step:""});
@@ -122,6 +140,12 @@ public:
             entry.position=WpdAgentV2PositionWord(aliases[index],aliases,order?&*order:nullptr,WpdAgentV2PositionWordKind::Camera);
             entry.mark=WpdAgentV2LevelMarkOf(row.mark);
             entry.text=row.text;
+            // A camera that the search did not find has no frame to read a level from: its row says so (the shared sentence), whatever the
+            // row's own state machine says.
+            if(std::ranges::find(absent,aliases[index])!=absent.end()){
+                entry.mark=WpdAgentV2LevelMark::None;
+                entry.text=std::string(capture_stage_text::kCameraNotFoundText);
+            }
             state.level.push_back(std::move(entry));
         }
         for(std::size_t index=1;index<aliases.size();++index){
@@ -136,6 +160,14 @@ public:
     bool Press(const WpdAgentV2Request& request){
         switch(request.press){
         case WpdAgentV2Press::StartLive:
+            // The session before has not ended completely: refused here, before stage 1 is asked, so that nothing is started (no starter, no
+            // search for the bodies, no camera) and nothing waits inside the host lock for the check of a hand step (#457). The Agent does not
+            // send the start again by itself; a person's next press is judged anew.
+            if(LiveStartWaitReason()!=nullptr){
+                if(LiveSessionsClosed())LaneLog(std::string("C agent_live_start_refused reason=previous-session-ending hand_busy=")+(hand_->Busy()?"1":"0")+
+                    " lanes_ended="+(!lane_ || lane_->Quiescent()?"1":"0")+" quality_accepted=0");
+                return false;
+            }
             if(base_.Press(WpdAgentPress::StartLive))return false;
             BeginLanes();
             return true;
@@ -198,7 +230,9 @@ public:
         // The lanes stop when the session stops (a press, a failure, the end of the workers), not while the bodies are still being looked for.
         // The two are read under two locks, in this order: the state only goes from looking for the bodies to running and from running to
         // stopped, so a look that ends between the two reads is seen as running, never as stopped.
-        if(lane_ && lane_->Running() && !BodiesBeingLookedFor() && !base_.LiveRunning())lane_->RequestStop();
+        // A session that runs on one camera (the search did not find the other) has no pair to join: the lane of C stops at once and draws
+        // nothing, and the estimate that the start asked for stays asked for the next session that has both cameras (#460).
+        if(lane_ && lane_->Running() && !BodiesBeingLookedFor() && (!base_.LiveRunning() || OneCameraSession()))lane_->RequestStop();
         NoteEstimatedPlacement();
         hand_->Advance();
     }
@@ -221,6 +255,10 @@ public:
 
     struct StillView {
         std::array<std::wstring,2> ids;
+        // Whether each registered camera was in the Live session when the view was frozen (#460): false for a camera that the search at the
+        // start did not find, whose id is then empty. Always true for a pair capture, whose view is frozen only with both. The capture
+        // carries it to the shutter steps, which open and send to no camera whose entry is false.
+        std::array<bool,kAgentLiveCameraCount> present{true,true};
         AgentCondition condition;
         std::shared_ptr<const FixedPreviewPlan> drawn;
         std::optional<LivePlacementGrant> grant;
@@ -238,10 +276,10 @@ public:
         return picture && runtime_ && runtime_->DrawnWithPlacement(picture->plan);
     }
 
-    // Whether FreezeStillViewOneCamera can give its view now: the two bodies that Live shows have a fresh frame each. The drawn composite is
-    // not asked about (a one-camera capture composes nothing), unlike CanFreezeStillView.
+    // Whether FreezeStillViewOneCamera can give its view now: the bodies that Live shows (both, or the one that the search found, #460) have a
+    // fresh frame each. The drawn composite is not asked about (a one-camera capture composes nothing), unlike CanFreezeStillView.
     [[nodiscard]] bool CanFreezeStillViewOneCamera(){
-        return StillTargets().has_value();
+        return StillTargetsOneCamera().has_value();
     }
 
     [[nodiscard]] std::optional<StillView> FreezeStillView(std::uint32_t seen_serial){
@@ -269,15 +307,17 @@ public:
         }
     }
 
-    // The freeze of a one-camera capture: the two bodies that Live shows (the same targets as FreezeStillView) and nothing of the position
-    // machine. It does not stop P and reads neither the drawn plan nor a grant, so the view has no runtime (the capture ends nothing on it);
-    // the hand presses that wait are dropped and counted, as the development window does for a one-camera capture. A check of a hand press
-    // that already runs goes on.
+    // The freeze of a one-camera capture: the bodies that Live shows (the same targets as FreezeStillView when both were found; only the one
+    // that the search found otherwise, with `present` false and an empty id for the other, #460) and nothing of the position machine. It does
+    // not stop P and reads neither the drawn plan nor a grant, so the view has no runtime (the capture ends nothing on it); the hand presses
+    // that wait are dropped and counted, as the development window does for a one-camera capture. A check of a hand press that already runs
+    // goes on.
     [[nodiscard]] std::optional<StillView> FreezeStillViewOneCamera(){
-        auto ids=StillTargets();
-        if(!ids)return std::nullopt;
+        auto targets=StillTargetsOneCamera();
+        if(!targets)return std::nullopt;
         StillView view;
-        view.ids=std::move(*ids);
+        view.ids=std::move(targets->ids);
+        view.present=targets->present;
         hand_->DropWaitingForOneCamera();
         view.unentered_presses=hand_->capture_unentered_presses;
         return view;
@@ -320,7 +360,7 @@ public:
     // "自動に戻す" from the pipe (stage 3). False: not allowed now (no runtime or no lanes, or Live is not running); nothing was changed. True: taken, and what it
     // came to is said in the handNotice row (AgentHandReturnPress: the development preview's sentences, a stale picture judged as a hand step's is).
     [[nodiscard]] bool ReturnToAutomatic(std::uint32_t seen_serial){
-        if(!base_.LiveRunning() || !runtime_ || !lane_)return false;
+        if(!base_.LiveRunning() || !runtime_ || !lane_ || OneCameraSession())return false;
         NoteEstimatedPlacement();
         AgentHandReturnPress(*hand_,seen_serial,runtime_->Status().placement.serial,EstimateConnected());
         return true;
@@ -332,7 +372,7 @@ public:
     // pipe). A press while an estimate is asked for or runs is taken and adds nothing. Nothing is sent to a body: the estimate reads the frames that
     // the cameras already hold.
     [[nodiscard]] bool AskEstimate(std::uint32_t seen_serial){
-        if(!base_.LiveRunning() || !lane_ || !EstimateAvailable())return false;
+        if(!base_.LiveRunning() || !lane_ || !EstimateAvailable() || OneCameraSession())return false;
         NoteEstimatedPlacement();
         (void)AgentHandEstimatePress(*hand_,seen_serial,runtime_->Status().placement.serial,lane_->DrawnPlan());
         return true;
@@ -359,6 +399,21 @@ public:
     [[nodiscard]] bool LiveBlocked() const {return base_.LiveBlocked();}
     // The stage 1 session's LiveWorkersIdle: no Live start, worker or close is under way. Read only; sends nothing.
     [[nodiscard]] bool LiveWorkersIdle() const {return base_.LiveWorkersIdle();}
+    // Whether the camera sessions of the Live before are closed: stage 1's own judgment, whether it would allow a StartLive (its row of StartLive).
+    // Stage 1 allows it only once every worker of the Live session was joined and every camera was confirmed closed (its Finish), with no close under
+    // way, no mark of a stop or of a failed start and no start under way. It says nothing of the check of a hand step and of the lanes of C: they
+    // hold no camera session (they read copies of frames through stage 1 and find none once the run is gone). The counterpart of the development
+    // preview's LiveStoppedAndClosed(); "may start" is the different fact (StartLive's row, LiveStartWaitReason() as well). Read only; it takes
+    // stage 1's mutex for a moment and sends nothing. For the refusal's log it is also the test whether stage 1 would have taken the press.
+    [[nodiscard]] bool LiveSessionsClosed(){
+        const auto reply=base_.State();
+        const auto* state=std::get_if<WpdAgentStatePayload>(&reply);
+        if(!state)return false;
+        return std::ranges::any_of(state->presses,[](const auto& press){return press.press==WpdAgentPress::StartLive && press.allowed;});
+    }
+    // The session before has not ended completely, so StartLive is refused for now (the same decision as the state row and the press): the check of
+    // a hand step still runs or waits, or the loop of C and the bake have not ended. Read only; it ends by itself and leaves no mark.
+    [[nodiscard]] bool LiveStartWaitsForSessionEnd() const {return LiveStartWaitReason()!=nullptr;}
 
     // ---- read by a camera-free test ----
     [[nodiscard]] std::shared_ptr<LiveRegistrationRuntime> PositionRuntime() const {return runtime_;}
@@ -419,6 +474,57 @@ private:
         if(!live || ids[0].empty() || ids[1].empty() || ids[0]==ids[1] ||
             !PreviewPairFresh(Clock::now(),frames[0],frames[1]))return std::nullopt;
         return ids;
+    }
+
+    // The search at the start of the running Live session did not find a registered camera (#460): the session runs on the cameras that were
+    // found. False when both were found and when no session runs.
+    bool OneCameraSession(){return !base_.AbsentAliases().empty();}
+
+    struct OneCameraTargets {
+        std::array<std::wstring,2> ids;
+        std::array<bool,kAgentLiveCameraCount> present{true,true};
+    };
+    // The bodies of a one-camera capture, frozen under the host lock. Both found: the same targets as StillTargets, both present. One found
+    // (#460): that body only, when Live runs and it holds a fresh frame (the one frame is judged by the pair's rule on itself); the body that
+    // the search did not find has an empty id and `present` false, and is never visited, opened or asked. A session whose present bodies are
+    // not all running with a fresh frame gives none.
+    std::optional<OneCameraTargets> StillTargetsOneCamera(){
+        const auto absent=base_.AbsentAliases();
+        if(absent.empty()){
+            auto ids=StillTargets();
+            if(!ids)return std::nullopt;
+            return OneCameraTargets{std::move(*ids),{true,true}};
+        }
+        OneCameraTargets targets;
+        for(std::size_t index=0;index<targets.present.size();++index){
+            const auto* alias=index==0?"CAM-A":"CAM-B";
+            targets.present[index]=std::ranges::find(absent,std::string(alias))==absent.end();
+        }
+        std::array<Clock::time_point,2> frames;
+        std::array<bool,2> seen{false,false};
+        const bool live=base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+            if(index>=targets.ids.size())return;
+            std::lock_guard lock(camera.mutex);
+            const auto alias=index==0?"CAM-A":"CAM-B";
+            if(!targets.present[index] || camera.alias!=alias || camera.frames==0 || camera.pixels.bytes.empty() ||
+                !camera.opened || camera.done.load() || camera.failed.load())return;
+            targets.ids[index]=camera.id;
+            frames[index]=camera.last;
+            seen[index]=true;
+        });
+        if(!live)return std::nullopt;
+        bool any=false;
+        for(std::size_t index=0;index<targets.present.size();++index){
+            if(!targets.present[index]){
+                if(!targets.ids[index].empty())return std::nullopt;
+                continue;
+            }
+            // The one frame of a camera is as new as a pair of it with itself: the pair's own rule, with one time given twice.
+            if(!seen[index] || targets.ids[index].empty() || !PreviewPairFresh(Clock::now(),frames[index],frames[index]))return std::nullopt;
+            any=true;
+        }
+        if(!any)return std::nullopt;
+        return targets;
     }
 
     static void LaneLog(const std::string& line){Log(AgentShortHashes(line));}
@@ -579,9 +685,20 @@ private:
         return true;
     }
 
+    // The reason a StartLive is not allowed now although stage 1 allows it, or nullptr. The one place that decides it: the state row and the press
+    // both ask. The same decision as the development preview's CanRestartPreview (!LiveHandBusy()): the start of a session waits for the check of
+    // a hand step of the session before (Drain) and for the lanes (Join), and that must not happen inside the host lock. Stage 1's own sentence
+    // for a session that is ending. Reads only; it asks nothing to stop (StopLive and Tick do).
+    const char* LiveStartWaitReason() const {
+        if(hand_->Busy() || (lane_ && !lane_->Quiescent()))return kAgentReasonStopping;
+        return nullptr;
+    }
+
     // The reason a StepPosition is not allowed now, or nullptr.
     const char* StepRefusal(){
         if(!base_.LiveRunning())return kAgentStepReasonNotLive;
+        // A session that runs on one camera has no pair to move: the step is refused with the shared sentence of a press that needs both (#460).
+        if(OneCameraSession())return kAgentStepReasonOneCamera;
         if(!condition_ || !condition_->Read() || !runtime_ || !lane_)return kAgentStepReasonNoCondition;
         return nullptr;
     }
@@ -629,6 +746,12 @@ private:
     WpdAgentV2Composite Composite(){
         WpdAgentV2Composite composite;
         composite.rows.push_back({"unconfirmed",AgentUnconfirmedRowText()});
+        // A session that runs on one camera draws no joined picture (its lane is stopped): the band says so with the "unconfirmed" row and
+        // the status row only, and stays unavailable. No row of an estimate, a position or a seam is said, as none of them is made (#460).
+        if(OneCameraSession()){
+            composite.rows.push_back({"status",std::string(capture_stage_text::kOneCameraCompositeStatusText)});
+            return composite;
+        }
         const bool live=lane_ && base_.LiveRunning();
         const AgentCompositeView view=lane_?lane_->View():AgentCompositeView{};
         const bool out=live && view.has_picture;

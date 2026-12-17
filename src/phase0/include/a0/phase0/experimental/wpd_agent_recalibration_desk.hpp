@@ -1081,7 +1081,8 @@ private:
             break;
         }
         case RecalibrationPhase::result: {
-            const auto lines = outcome_ ? outcome_->screen_lines :
+            // The development window's lines: the same function, so a job that could not start says the same two sentences in both.
+            const auto lines = outcome_ ? RecalibrationDisplayLines(*outcome_).lines :
                 RecalibrationScreenLines(state_.verdict, {}, RecalibrationResultFacts{});
             for (std::size_t i = 0; i < lines.size(); ++i) AddRow(rows, i == 0 ? K::head : K::text, lines[i]);
             if (state_.verdict == RecalibrationVerdict::unusable) {

@@ -273,7 +273,8 @@ internal sealed class WpdAgentTalkV3(
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
         : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient,
-            IWpdOneCameraClient, IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient
+            IWpdOneCameraClient, IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient,
+            IWpdResultOriginalsClient
     {
         private volatile bool _sendsEndedSaidUnsupported;
 
@@ -350,11 +351,6 @@ internal sealed class WpdAgentTalkV3(
                 ? SendAsync(WpdV3Press.MoveAfAreaJoined, () => joined.MoveJoinedAfAreaAsync(press, cancellationToken))
                 : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
 
-        public Task<WpdV3Reply<WpdV3PressResult>> FocusAfterJoinedMoveAsync(CancellationToken cancellationToken = default) =>
-            inner is IWpdAfAreaJoinedClient joined
-                ? SendAsync(WpdV3Press.FocusAfterJoinedMove, () => joined.FocusAfterJoinedMoveAsync(cancellationToken))
-                : throw new InvalidOperationException("The Agent's client has no AF frame move from the joined picture; nothing is pressed on it.");
-
         public Task<WpdV3Reply<WpdV3AfAreaMarks>> ReadAfAreaMarksAsync(CancellationToken cancellationToken = default) =>
             inner is IWpdAfAreaMarksClient marks
                 ? marks.ReadAfAreaMarksAsync(cancellationToken)
@@ -391,6 +387,17 @@ internal sealed class WpdAgentTalkV3(
             inner is IWpdResultAdjustClient adjust
                 ? adjust.ReadResultAdjustAsync(cancellationToken)
                 : Task.FromResult(WpdV3Reply<WpdV3ResultAdjust>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+
+        // A read and not a press (#458): it is passed through without the tracking, like the read of the adjustment above, and an Agent's
+        // client that has no such part is answered as an Agent that refuses the operation.
+        public Task<WpdV3Reply<WpdV3ResultOriginals>> ReadResultOriginalsAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdResultOriginalsClient originals
+                ? originals.ReadResultOriginalsAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3ResultOriginals>.Refused(new WpdV3Refusal
                 {
                     ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
                     Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],

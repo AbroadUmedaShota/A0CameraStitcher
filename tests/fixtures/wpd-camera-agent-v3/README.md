@@ -36,7 +36,7 @@
 - 合成の画像を持つ結果（`kind` が `composite`。`state-capture-composite`・`-composite-held`・`-composite-revision`・`-composite-unmeasured`・`-composite-warning`・`-corrected`・`-deadline`・`-kept-by-hand`）は、`result.rows` の 2 番目（結果の文の次）に種類 `unconfirmed` の行を 1 つ持つ。文はライブの帯の先頭の行と同じ「未確認　正式の校正がまだ無いため、品質の保証には使えません」で、Agent の撮影の係が書く（`AddComposite`）。合成の画像を持たない結果（`originalsOnly`・`none`）には無い
 - `placement.source` の `after-capture`（`state-capture-corrected`）と、手で直した位置（`state-live-manual`・`state-capture-kept-by-hand`）と、［自動調整］で映像から合わせた位置 `auto-button`（`state-live-auto-adjusted`）
 - 押下 `AutoAdjust`（［自動調整］）は `pressId` と `seenSerial` だけを持つ（`press-auto-adjust`）。断る符号は `liveNotRunning`・`captureRunning`・`autoAdjustUnavailable`（`refuse-auto-adjust-live-not-running`・`refuse-auto-adjust-unavailable`）。受けた答えは推定の結果ではなく、進み具合と結果は `composite.rows` が言う
-- 設定は撮影の前の確かめで止める（`state-capture-stopped-settings`・`-stopped-settings-mismatch`）。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0
+- 設定は撮影の前の確かめで読む。`CapturePair` の押下では断らない。設定を読む前（`state-live`）は `settingsSerial` が 0。承認が無い・承認と違う設定でも撮影は止めず、撮って結果に種類 `settingsUnapproved` の行を足す（#458。この行を持つ見本は無い。文は `capture_stage_text.hpp` の表で、C# の読み手が通す事は `WpdCameraAgentProtocolV3Tests` の `CorrectStatesAreNotRefusedAsync` が見本の写しで確かめる）。撮影を止めるのは、2 台の設定が左右の決まりに合わない時（`state-capture-stopped-settings-mismatch`。`ApproveCaptureSettings` は `settingsMismatch` で断る）と、登録が変わった時と、設定の書き込みの確かめが済んでいない時（`state-capture-stopped-settings`。結果の行は `result` と `settings`。読んだ設定は承認が無いままで、承認の有無は止めの理由ではない）
 - 止めの見本（`state-hold-*`）は、準備の画面に出す行 `rows` と、結果の画面に出す行 `resultRows` を両方持つ。結果の画面の行は、押すボタンを「準備の画面の『…』」と名指す。全部の台の止め（`recordsMissing`・`registrationChanged`・`unknownRecord`）は `alias` が `null` の 1 件で、押下 1 回で全部の台の止めを解く。`unknownRecord` は台の止めを並べて出し、解く押下は台の止めを動かさない
 - 止めを解く押下は `ReleaseCameraHold` だけ（`seenHoldSerial`）。知らない記録の止めも同じ押下で、Agent が知らない物を脇へ移す
 - `state` の見本の文は、カメラ用プログラム（C++）が実際に返す文とバイト単位で同じにしてある（下の「C++ との突き合わせ」）。画面は受け取った文をそのまま出す
@@ -191,28 +191,27 @@
 
 ## 結合画像からの AF 枠の移動（任意。#442）
 
-操作 `afAreaJoined` と押下 `MoveAfAreaJoined`・`FocusAfterJoinedMove` の見本。結合した画像の 1 か所を押すと、2 台の AF 枠が一緒に動く。二度押しの 2 回目は、動かした後に 1 台ずつ AF を 1 回送る。押した画素から各カメラの位置を出すのは Agent で、画面は押した画素と、押した時に見えていた画像の番号・配置の通し番号・大きさだけを送る。`index.json` の `cases` には入れず、別の節 `afAreaJoined` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-joined` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。`focusOffered` が偽の事例は、枠の移動は持つが「移動の後の AF」を持たない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
+操作 `afAreaJoined` と押下 `MoveAfAreaJoined` の見本。結合した画像の 1 か所を押すと、2 台の AF 枠が一緒に動く。二度押しの 2 回目以降は何も送らない。動かした後に AF を 1 回送る押下 `FocusAfterJoinedMove`（#442）は、所有者の判断（2026-12-10、#444）で取り下げ、押下・見本・組み込みの選択肢を #456 で外した。その名は、どの Agent にとっても知らない押下（`UnknownPress`）である。答えの `focus`（2 回目を送れるか）の欄は、答えの形を変えないために残してあり、Agent は常に「送れない」と書く（見本の `focus` が「送れる」の物は、読む側が両方を受けることの確認で、Agent が書く値ではない）。押した画素から各カメラの位置を出すのは Agent で、画面は押した画素と、押した時に見えていた画像の番号・配置の通し番号・大きさだけを送る。`index.json` の `cases` には入れず、別の節 `afAreaJoined` に一覧と表（`pressNotAllowedCodes`・`limits`）を置く（`cases` の数と固定の表は変えない）。名は `af-area-joined` で始める（`af-area` の節の試験は、この名を自分の節の外として扱う）。`offered` が偽の事例は、この部品を組み込んでいない Agent の答え。C++ の codec の試験と C# の codec の試験が、この節を同じように読む。
 
 | 見本 | 状態 |
 | --- | --- |
-| `af-area-joined-ready` | 画像あり（番号 21・通し番号 5・960 × 400）。1 回目も 2 回目も押せる。頼んだ枠あり。CAM-A は報告された枠と `focusMark` が真、CAM-B は報告された枠と `focusMark` が偽 |
-| `af-area-joined-busy` | 移動中。どちらの押下も押せない（理由と行がある）。CAM-A は `focusMark` が偽と文を持ち、CAM-B はこの画像に枠が無い（`reported` と `focusMark` が null） |
-| `af-area-joined-one-side` | 片方だけ位置が出る。CAM-A は枠あり・`focusMark` が真、CAM-B は枠が無く理由を持つ。1 回目は押せるが、2 回目（AF）は押せない |
-| `af-area-joined-no-picture` | Agent にまだ画像が無い。番号・通し番号・大きさは 0、どちらの押下も押せない、頼んだ枠も無い |
+| `af-area-joined-ready` | 画像あり（番号 21・通し番号 5・960 × 400）。押下は押せる（`focus` も「送れる」の形で、読む側の確認用）。頼んだ枠あり。CAM-A は報告された枠と `focusMark` が真、CAM-B は報告された枠と `focusMark` が偽 |
+| `af-area-joined-busy` | 移動中。押下も `focus` も押せない（理由と行がある）。CAM-A は `focusMark` が偽と文を持ち、CAM-B はこの画像に枠が無い（`reported` と `focusMark` が null） |
+| `af-area-joined-one-side` | 片方だけ位置が出る。CAM-A は枠あり・`focusMark` が真、CAM-B は枠が無く理由を持つ。押下は押せ、`focus` は「送れない」 |
+| `af-area-joined-no-picture` | Agent にまだ画像が無い。番号・通し番号・大きさは 0、押下も `focus` も押せない、頼んだ枠も無い |
 | `af-area-joined-unsupported` | 組み込んでいない Agent の `UnsupportedOperation` |
 | `af-area-joined-extra-field` | 要求に欄を足した時の `UnexpectedField`（操作は中身を持たない） |
 | `af-area-joined-press-move`・`-press-move-corner` | 受けた押下（欄をそのまま返す）。後者は番号・通し番号・大きさの最大と画像の最後の画素 |
-| `af-area-joined-press-focus` | 2 回目の押下。欄は `press` と `pressId` だけ |
-| `af-area-joined-refuse-*`（`live-not-running`・`capture-running`・`settings-write-hold`・`focus-unavailable`）、`af-area-joined-focus-refuse-*`（同じ 4 つ） | 2 つの押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
+| `af-area-joined-refuse-*`（`live-not-running`・`capture-running`・`settings-write-hold`・`focus-unavailable`） | 押下の断り（`PressNotAllowed` と、フォーカス系の押下と同じ 4 つの符号） |
 | `af-area-joined-refuse-invalid-field-type-*` | 範囲の外（画素が画像の外・画像の番号 0・通し番号が 2^53・画像の幅が 1024 超）。範囲の外の数は、v3 のほかの所と同じく `InvalidFieldType` |
-| `af-area-joined-refuse-unexpected-field-*`、`-focus-refuse-unexpected-field-extra` | `y` の無い押下、カメラの別名を足した押下（この押下はカメラを名指さない）、欄を足した 2 回目の押下 |
+| `af-area-joined-refuse-unexpected-field-*` | `y` の無い押下、カメラの別名を足した押下（この押下はカメラを名指さない） |
 | `af-area-joined-refuse-invalid-press-id`・`-refuse-press-reuse` | 書式の違う `pressId`、同じ `pressId` の使い回し |
-| `af-area-joined-press-unsupported`・`-focus-unsupported`・`-focus-unsupported-with-move` | 組み込んでいない Agent の `UnknownPress`。最後の 1 つは、枠の移動だけを持つ Agent が 2 回目の押下を知らない場合 |
+| `af-area-joined-press-unsupported` | 組み込んでいない Agent の `UnknownPress` |
 
 - 文は全部、試験用の作り物（`Placeholder …`）。本物の文は Agent が 1 度だけ作る。見本は文の中身を決めない
 - 値は作り物（960 × 400 の結合画像、番号 21〜23）。矩形は結合画像の画素。`seenSerial` と `placementSerial` は 0 から 2^53 - 1 まで（JSON の数が正確に持てる最大）。画像の大きさは 1〜1024（結合画像の JPEG の上限）
 - 各カメラの `focusMark` は、本体の合焦の印（ヘッダの報告）で、光学的な合焦の判定ではない。真・偽・null の 3 つを、見本のどれかが持つ。`reported` が null の時は必ず null
-- 押下 `MoveAfAreaJoined` の欄は `seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順（カメラの別名は無い）。`FocusAfterJoinedMove` は欄を持たない
+- 押下 `MoveAfAreaJoined` の欄は `seenFrame`・`seenSerial`・`frameWidth`・`frameHeight`・`x`・`y` の順（カメラの別名は無い）
 - 答えの `cameras` は hello の順で、台数も同じ。`click` と `focus` は `allowed` が真の時は `reason` が空、偽の時は空でない
 
 ## AF 枠の合焦の印（任意。#442）
@@ -258,6 +257,35 @@
 - 読み手が拒むべき答えは、受け入れの見本から 1 か所だけを崩した物で、どれも 1 つの決まりだけを破る
 - 実機で動かした答えや、実測の S のビルドの答えは写していない。行の数は手で作った物で、カメラの重なりを測った値ではない
 - 上限（`limits`）は `compositeFrame` と同じ: 一辺 1〜1024、`frameNumber` 1〜2,147,483,647、`placementSerial` 0〜2,147,483,647。断りとして受けるのは、共通の断りと `refusals` の 4 つだけ
+
+## 結果の元の画像（任意。#458）
+
+操作 `resultOriginals` の見本。つないだ画像が無い結果（合成できなかった組・片台の撮影・校正を決めた結果）について、保存済みの元の画像をそのまま出力してよいか、どの画像か、ボタンの名前とその下の文を返す。答えの 5 項目は `offered`・`runId`・`originals`（各要素は `cameraAlias`・`sha256`・`bytes` だけ。役割も場所も持たない）・`label`・`note`。`offered` が偽の時は `runId` が null、`originals` が空、`label` と `note` が空文字。真の時は `runId` が状態の結果の `runId`、`originals` が 1〜2 件で状態の結果の `images` と同じ並び・同じ値、`label` と `note` が表示してよい文。出すのは、状態が見せている結果の種類が `originalsOnly` で、画像が 1〜2 件ですべて元の画像の時だけ（撮影の目的は問わない）。つないだ画像のある結果と、写真の無い結果は出さない。選択肢（`choices`）には足さない。押下は無く、要求は欄を持たない。Agent はカメラへ何も送らず、何も変えない。`index.json` の `cases` には入れず、別の節 `resultOriginals` に一覧と表（`limits`・`refusals`・`texts`）を置く（`cases` の数と固定の表は変えない）。名は `result-originals` で始める。事例の `kind` は `accept`・`refuse` で、`offered` は「この部品を組み込んだ Agent の答えか」を表す（偽は組み込んでいない Agent の `UnsupportedOperation`）。読み手が拒むべき答えは節の中の `reader` に置き、`readerVerdict` は `violation`。取り決めは `docs/HARDWARE_CAMERA_AGENT_WPD_DUAL_V3.md` の「#458 結果の元の画像」。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `result-originals.request.json` | 1 | 読みの頼み（`payload` は `{}`、`requestId` は `wd-8901`）。下の答えと断りは、`extra-field` を除いてこの頼みの答え |
+| `result-originals-two.response.json` | 1 | 受け入れ。合成できなかった組が両方の元の画像を残した。CAM-A・CAM-B の 2 件 |
+| `result-originals-one.response.json` | 1 | 受け入れ。片台の撮影、または片方だけ残った組。CAM-B の 1 件 |
+| `result-originals-not-offered.response.json` | 1 | 受け入れ。出さない答え（結果が無い・つないだ画像がある・元の画像が無い）。`runId` は null、一覧と 2 つの文は空 |
+| `result-originals-unsupported.response.json` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `result-originals-extra-field.request.json`・`.response.json` | 2 | 頼みに欄（`runId`）を足した時の `UnexpectedField`（操作は中身を持たない。結果は選ばせない） |
+| `result-originals-invalid-not-offered-with-run`・`-original`・`-label`・`-note` | 4 | 出さない答えに、run・元の画像・名前・文のどれかが付いている |
+| `result-originals-invalid-offered-no-run`・`-no-original` | 2 | 出す答えに run が無い、または一覧が空 |
+| `result-originals-invalid-three-originals`・`-duplicate-camera`・`-unknown-camera` | 3 | 3 件ある、同じカメラが 2 件ある、hello に無いカメラ（CAM-C） |
+| `result-originals-invalid-short-digest`・`-digest-not-hex`・`-bytes-zero`・`-bytes-past-limit`・`-run-id-form` | 5 | 64 桁でない・16 進でない SHA-256、大きさが 0・上限超え、run の形が違う |
+| `result-originals-invalid-label-empty`・`-note-empty`・`-note-names-camera`・`-label-with-path` | 4 | 名前が空・文が空・文がカメラの別名を書く・名前に場所を書く |
+| `result-originals-invalid-extra-item`・`-missing-item` | 2 | 答えの項目が 6 つ、または 4 つ |
+| `result-originals-invalid-original-has-role`・`-original-missing-bytes`・`-original-extra-field`・`-original-without-camera` | 4 | 元の画像の要素が、役割を持つ・大きさが無い・欄が余る・カメラが無い |
+| `result-originals-invalid-offered-not-boolean`・`-originals-not-list` | 2 | `offered` が真偽でない、`originals` が配列でない |
+
+合わせて 33 本。受け入れ 3・断り 2（`unsupported`・`extra-field`）・読み手が拒むべき形 26・頼み 2。
+
+- 値は全部作り物。SHA-256 は 16 桁の並びを 4 回くり返した物、大きさは数百、カメラは CAM-A・CAM-B だけ。run は `run-111-1`
+- 場所（パス）は答えに入れない。画面は run とカメラで保存済みのファイルを探し、答えの大きさと SHA-256 と突き合わせる
+- 名前とその下の文は Agent が作る（`result_originals_text`）。画面はそのまま表示し、自分では文を持たない。`texts` に正本の字をそのまま置いてある
+- 実機で動かした答えは写していない
+- 上限（`limits`）は 1〜2 件、大きさ 1〜2,147,483,647、SHA-256 64 桁。断りとして受けるのは共通の断り（`UnsupportedOperation`・`UnexpectedField` ほか）だけ
 
 ## 片台の撮影（任意。#351）
 
@@ -306,6 +334,7 @@
 | `state-capture-composite-revision` | 状態。作り直した合成。結果の最後の欄が `revision`（2）で、行に kind `revision` がある |
 
 - 文は見本の文。本物の文は Agent が 1 度だけ作る（`result_adjust_text`）。見本は文の中身を決めない
+- 手直しを出せる答え（`available` が真）の `rows` は、1 行目が見出し、2 行目がこの手直しの効く範囲の文（「この手直しは、この 1 枚だけに使います。次の撮影には使いません」。`result_adjust_text::OnlyThisSheetText`。#456）、3 行目からが確かめ中・断り・進み・失敗の文。出せない答え（`available` が偽）には 2 行目の文は無い
 - 値は作り物（run、通し番号 3〜7）。`adjustSerial` は 0 から 2^31 - 1 まで、`revision` は 1 から 999 まで。状態の結果の `revision` は 2 以上の時だけ書く。版 1 と合成の無い結果には欄そのものが無い
 - 押下の欄の順は `press`・`pressId`・`action`・`runId`・`seenAdjustSerial`、矢印だけ続けて `direction`・`size`。量（px・度）は線に載せない
 - 答えの `allowed` が全部偽なのは、結果が無い時・出せない時・確かめている間・作り直している間
@@ -360,11 +389,34 @@
 | `state-live-starting` | 止まっている所から `StartLive` を押し、本体を探している間。両台が `starting`、`StartLive` は「ライブを開始しています。しばらくお待ちください」で断り、`StopLive` は押せる。`capture.rows` に `liveStarting`（「ライブを始めています（0 秒）」。秒は Agent が開始を送ってからの秒で、見本は 0） |
 | `state-capture-drawing-swap` | 両台の撮影の結果を片付け、取っておいたライブの開始が送られた後。両台が `live`、結果は状態に残り（`capture.status` は `ended`、`liveHeld` の行は無い）、`capture.rows` に `drawingSwap`。フォーカスを組み込んだ Agent の形（`focus` の行は許可） |
 | `state-capture-composite-live-stopped` | 時間の枠を過ぎた撮影の結果（`state-capture-deadline` と同じ結果）を、結果のあいだライブを止めておく Agent が出した状態。開始は取っておかれず、カメラは止まっていて `StartLive` は押せる。結果の最後の行が `liveStopped` |
+| `state-live-one-camera-a`・`-b` | 登録した 2 台のうち 1 台だけでライブを映している間（#460）。見つかった本体は `live`、見つからなかった本体は `stopped`。`capture.rows` に `cameraMissing` が 1 行。下の節 |
 
 - 行が付く条件は `wpd_camera_agent_v3_session.hpp` の `State`・`AddLiveAndSwapRows`、文は `capture_stage_text.hpp`（`LiveStartingRowText`・`kLiveIdleRowText`・`kDrawingSwapRowText`・`kLiveStoppedRowText`）
 - `state-live-starting` の段 2 の部分（`StartLive`・`StopLive` の行、`composite` の「つないだ映像を待っています」）は、段 2 のセッションが本体を探している間に書く文
 - `tests/agent_stage3_fixture_agreement_tests.cpp` が 3 本とも本物の段 3 のセッションの状態と比べる。`liveStarting` は止めた時計、`drawingSwap` は片付けの押下でセッションが位置の機械に付ける印、`liveStopped` は開始を取っておけない撮影で出す
 - 値は作り物（run は `run-111-1`）
+
+## 1 台だけでライブを映す時（#460）
+
+登録した 2 台のうち、ライブを始めた時の探しで見つかったのが 1 台だけの時の状態の見本。登録は 2 台のまま（`hello` と `state` のカメラの数は 2）で、押下の表 11・状態の語 5 つ・断りの符号 17 は増えない。`index.json` では節 `liveRows` の `rowKinds` に `cameraMissing` を足し、見本 2 本を同じ節の `cases` に置いた（`index.json` の `cases` の 80 件は変わらない）。2 台そろった時の見本は 1 バイトも変えていない。
+
+意味の決まりは 4 つ。
+
+1. 動いている間の `stopped` は、ライブを始めた時に見つからなかった登録の本体。止めたからでも、止まったからでもない。`frameCount` は 0、`frameAgeMs` は `null`、`failureText` は空。この印は、探しの結果だけで決まる（途中で映像が来なくなっても `stopped` にはならない）
+2. その間は `capture.rows` に `cameraMissing` の行が 1 行。理由は文で言う（文にカメラの名前は入れない。読む側が断る）
+3. `oneCameraCapture` の `cameras` には、いない本体を書かない（`hello` の順の部分列。1 台だけを書く）。いない別名を `CaptureOne` で撮る頼みは、`PressNotAllowed` の符号 `compositeNotReady` で断る
+4. 1 台撮影で、撮らない側がいない本体の時は、開かず・読まず・止めの記録を作らない（カメラ用プログラムの動き。状態の答えには出ない）。撮る側の本体がいない時は、命令を 1 つも送らずに断る
+
+| 見本 | 内容 |
+|---|---|
+| `state-live-one-camera-a` | 1 台目だけがいる。1 台目が `live`（フレームあり）、2 台目が `stopped`。`StopLive` は押せる。`StepPosition`・`CapturePair`・`ReturnToAutomatic`・`AutoAdjust` は「カメラが 1 台だけなので押せません。…」で断り、`capture.allowed` は `CapturePair` の行と同じ文・符号 `compositeNotReady`。`AutoFocus`・`FocusNear`・`FocusFar` は 1 台目の行だけが許可で、押下の表は許可。2 台目の `focus` の 3 つは「このカメラは、ライブを始めた時に見つかりませんでした」で不許可、水準器の行の文も同じ。`composite` は `unavailable`（`unconfirmed` の行と、つないだ映像は作れないと言う `status` の行）。`capture.rows` は `cameraMissing` の 1 行 |
+| `state-live-one-camera-b` | 2 台目だけがいる。上の左右を入れ替えた形 |
+| `one-camera-subset-camera-a` | `oneCameraCapture` の答え。1 台目だけを書く（2 台目だけの答えは `one-camera-subset`） |
+| `one-camera-refuse-camera-missing-a`・`-b` | いない別名への `CaptureOne`（`-a` は 1 台目がいない時の 1 台目、`-b` は 2 台目がいない時の 2 台目）。`PressNotAllowed`、符号 `compositeNotReady` |
+
+- 文は 4 つ（字は `capture_stage_text.hpp` の正本。見本は正本の字をそのまま置く）。`cameraMissing` の行、つないだ映像の `status` の行、いない側の水準器の行と `focus` の理由（同じ文）、2 台だけの押下の理由と `capture.allowed` の理由（同じ文）
+- `state-live-one-camera-*` は `state-` で始まるので、`tests/agent_stage3_fixture_agreement_tests.cpp` が本物の段 3 のセッション（1 台だけがいる設定）の状態と比べる。`one-camera-` で始まる 3 種は、節 `oneCamera` の `cases` に置いた（C++ と C# の codec の試験が読む）
+- 値は作り物（`frameCount` は `state-live-ready` と同じ 30 と 29）。実機で動かした答えは写していない
 
 ## 手で直した位置の物差しの行（#456 R-1）
 

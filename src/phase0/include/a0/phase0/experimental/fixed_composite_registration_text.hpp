@@ -65,6 +65,7 @@ namespace a0::phase0::experimental {
 //  seam-unused-rows-beyond (report v12, #456)
 //                        value: the largest displacement of the rows the seam gate did not use plus the measurement uncertainty U, px;
 //                        limit: the line L (what seam-displacement compares)
+//  (report v13, #456 adds three numbers to the record, not to the text: no sentence or code reads them)
 
 // What the sentence of the geometry level needs besides the decision. A capture that was given a position (the live view's) is made with it, whatever
 // the estimate on the originals says; the level is then G4 for the condition's own position, and "the estimate was not trusted" is not why.
@@ -640,6 +641,10 @@ inline HeightMm HeightInMm(const ex::RegistrationWarning& w, const RegistrationT
         const std::string reason = result.reasons.empty() ? std::string{} : result.reasons.front();
         std::string why;
         if (reason == "no-overlap") why = "二台の重なりが足りません";
+        // Q21: unique-blocks is a lack of patterns or patterns that disagreed. A report does not carry the counts that tell them apart, so the
+        // estimate's caller kept the answer as a code after the reasons (cr::ReasonsWithPatternsNote); a list without it keeps the sentence it had.
+        // too-few-points never takes this sentence, with or without the code.
+        else if (reason == "unique-blocks" && cr::HasPatternsDisagreeReason(result.reasons)) why = "位置を決める手がかりの模様どうしが食い違いました";
         else if (reason == "coarse-no-unique-blocks" || reason == "unique-blocks") why = "位置を決める手がかりになる模様が足りません";
         else if (reason == "coarse-inconsistent") why = "大まかな位置が一致しませんでした";
         else if (reason == "too-few-points") why = "測れた点が足りません";

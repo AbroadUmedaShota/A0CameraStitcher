@@ -71,6 +71,65 @@
             </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
+
+            <!-- マス目（#459）: ライブの映像の上に重ねる格子の共通の作り。使う側が DataContext に LiveGridViewModel を渡す。
+                 太さは画面の上の画素数（映像を Viewbox で拡大・縮小しても、指定どおりの太さで見える）。クリックは取らない。 -->
+            <Style x:Key="LiveGridOverlayStyle" TargetType="controls:GridLinesOverlay">
+                <Setter Property="IsHitTestVisible" Value="False" />
+                <Setter Property="IsThicknessInScreenPixels" Value="True" />
+                <Setter Property="Columns" Value="{Binding ColumnDivisions}" />
+                <Setter Property="Rows" Value="{Binding RowDivisions}" />
+                <Setter Property="LineThickness" Value="{Binding Thickness}" />
+                <Setter Property="ShowDiagonals" Value="{Binding ShowDiagonals}" />
+                <Setter Property="Visibility" Value="{Binding IsShown, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <Setter Property="LineBrush" Value="{StaticResource LiveGridYellowGreenBrush}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding ColorName}" Value="White">
+                        <Setter Property="LineBrush" Value="{StaticResource LiveGridWhiteBrush}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding ColorName}" Value="Black">
+                        <Setter Property="LineBrush" Value="{StaticResource LiveGridBlackBrush}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding ColorName}" Value="Red">
+                        <Setter Property="LineBrush" Value="{StaticResource LiveGridRedBrush}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding ColorName}" Value="LightBlue">
+                        <Setter Property="LineBrush" Value="{StaticResource LiveGridLightBlueBrush}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding ColorName}" Value="YellowGreen">
+                        <Setter Property="LineBrush" Value="{StaticResource LiveGridYellowGreenBrush}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- マス目の［マス目］［設定］ボタン。見た目は構図グリッドの設定ボタンと同じ（入っている間は枠が強調色）。 -->
+            <Style x:Key="LiveGridToggleStyle" TargetType="ToggleButton">
+                <Setter Property="FontSize" Value="{StaticResource FontSizeBody}" />
+                <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                <Setter Property="MinHeight" Value="22" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Face" Background="{StaticResource ControlSunkenBrush}"
+                                    BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                    Padding="10,0">
+                                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Face" Property="Background" Value="{StaticResource ControlHoverBrush}" />
+                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Face" Property="Background" Value="{StaticResource ControlHoverBrush}" />
+                                    <Setter TargetName="Face" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </Window.Resources>
 
@@ -308,6 +367,16 @@
                                           ToolTip="{Binding WpdCaptureStage.OverlapBandDisabledReason}" ToolTipService.ShowOnDisabled="True"
                                           AutomationProperties.HelpText="{Binding WpdCaptureStage.OverlapBandDisabledReason}"
                                           AutomationProperties.Name="表示 重なりの範囲表示切替" />
+                                <!-- マス目（#459）: ライブの映像の上の格子。［マス目］のボタン・G キーと同じ 1 つのスイッチ。 -->
+                                <MenuItem x:Name="WpdCaptureStage_LiveGridMenu" Header="マス目" IsCheckable="True"
+                                          IsChecked="{Binding WpdCaptureStage.LiveGrid.IsShown, Mode=TwoWay, FallbackValue=False}"
+                                          ToolTip="マス目を出す・消す（G キー）"
+                                          AutomationProperties.Name="表示 マス目の表示切替" />
+                                <MenuItem x:Name="WpdCaptureStage_LiveGridSettingsMenu" Header="マス目の設定…"
+                                          IsEnabled="{Binding WpdCaptureStage.IsPreparationVisible, FallbackValue=False}"
+                                          Click="LiveGridSettingsMenu_Click"
+                                          ToolTip="マス目の設定を開く"
+                                          AutomationProperties.Name="表示 マス目の設定を開く" />
                             </MenuItem>
                             <MenuItem Header="ツール(_T)" AutomationProperties.Name="ツールメニュー 設置校正 再合成別job 保存診断"
                                       Visibility="{Binding IsStandardStageVisible, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -1374,6 +1443,81 @@
                                                              Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
                                                              DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
                                                              AutomationProperties.Name="表示の切り替え" />
+                                                    <!-- マス目（#459）: 映像の上に格子を出して、図面がまっすぐ置けているかを見る。表示だけで、撮影・出力・判定には使わない。
+                                                         ［マス目］は出す・消す（G キー・メニュー「表示」の「マス目」と同じ 1 つのスイッチ）、［設定］は小さい吹き出しを開く。 -->
+                                                    <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                                                                VerticalAlignment="Top" Margin="0,0,0,8">
+                                                        <ToggleButton x:Name="WpdCaptureStage_LiveGridToggle" Style="{StaticResource LiveGridToggleStyle}"
+                                                                      Content="マス目" Margin="0,0,6,0"
+                                                                      IsChecked="{Binding LiveGrid.IsShown, Mode=TwoWay}"
+                                                                      ToolTip="マス目を出す・消す（G キー）"
+                                                                      AutomationProperties.Name="マス目の表示切替" />
+                                                        <ToggleButton x:Name="WpdCaptureStage_LiveGridSettingsToggle" Style="{StaticResource LiveGridToggleStyle}"
+                                                                      Content="設定"
+                                                                      IsChecked="{Binding LiveGrid.IsSettingsOpen, Mode=TwoWay}"
+                                                                      ToolTip="マス目の設定を開く"
+                                                                      AutomationProperties.Name="マス目の設定を開く" />
+                                                        <!-- 値を変えると、閉じなくても線がすぐ変わる（どれも ViewModel の同じ値）。範囲の外の数は ViewModel が丸める。 -->
+                                                        <Popup x:Name="WpdCaptureStage_LiveGridPopup" PlacementTarget="{Binding ElementName=WpdCaptureStage_LiveGridSettingsToggle}"
+                                                               Placement="Bottom" HorizontalOffset="-240" StaysOpen="False" AllowsTransparency="True"
+                                                               IsOpen="{Binding LiveGrid.IsSettingsOpen, Mode=TwoWay}">
+                                                            <Border Width="304" Padding="12" Margin="0,0,8,8"
+                                                                    Background="{StaticResource BarBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
+                                                                    BorderThickness="1" Effect="{StaticResource DropdownShadow}">
+                                                                <StackPanel DataContext="{Binding LiveGrid}">
+                                                                    <TextBlock Text="マス目の設定" FontWeight="Medium" FontSize="{StaticResource FontSizeLabel}" />
+                                                                    <Grid Margin="0,10,0,0">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                            <ColumnDefinition Width="64" />
+                                                                            <ColumnDefinition Width="*" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <Grid.RowDefinitions>
+                                                                            <RowDefinition Height="Auto" />
+                                                                            <RowDefinition Height="Auto" />
+                                                                            <RowDefinition Height="Auto" />
+                                                                        </Grid.RowDefinitions>
+                                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="横の線の数" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                                        <TextBox x:Name="WpdCaptureStage_LiveGridHorizontalLines" Grid.Row="0" Grid.Column="1" Margin="0,0,0,6"
+                                                                                 Text="{Binding HorizontalLineCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                                 AutomationProperties.Name="横の線の数 1から99" />
+                                                                        <TextBlock Grid.Row="0" Grid.Column="2" Text="(1〜99)" VerticalAlignment="Center" Margin="8,0,0,6"
+                                                                                   Style="{StaticResource MutedTextStyle}" FontSize="{StaticResource FontSizeCompact}" />
+                                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="縦の線の数" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                                        <TextBox x:Name="WpdCaptureStage_LiveGridVerticalLines" Grid.Row="1" Grid.Column="1" Margin="0,0,0,6"
+                                                                                 Text="{Binding VerticalLineCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                                 AutomationProperties.Name="縦の線の数 1から99" />
+                                                                        <TextBlock Grid.Row="1" Grid.Column="2" Text="(1〜99)" VerticalAlignment="Center" Margin="8,0,0,6"
+                                                                                   Style="{StaticResource MutedTextStyle}" FontSize="{StaticResource FontSizeCompact}" />
+                                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="線の太さ" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                                        <TextBox x:Name="WpdCaptureStage_LiveGridThickness" Grid.Row="2" Grid.Column="1"
+                                                                                 Text="{Binding Thickness, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                                 AutomationProperties.Name="線の太さ 1から10" />
+                                                                        <TextBlock Grid.Row="2" Grid.Column="2" Text="(1〜10)" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                                                   Style="{StaticResource MutedTextStyle}" FontSize="{StaticResource FontSizeCompact}" />
+                                                                    </Grid>
+                                                                    <CheckBox x:Name="WpdCaptureStage_LiveGridDiagonals" Content="対角線を表示" Margin="0,10,0,0"
+                                                                              IsChecked="{Binding ShowDiagonals, Mode=TwoWay}"
+                                                                              FontSize="{StaticResource FontSizeCompact}"
+                                                                              AutomationProperties.Name="対角線を表示" />
+                                                                    <DockPanel Margin="0,10,0,0">
+                                                                        <TextBlock DockPanel.Dock="Left" Text="線の色" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                                                   Style="{StaticResource MutedTextStyle}" />
+                                                                        <ComboBox x:Name="WpdCaptureStage_LiveGridColor" ItemsSource="{Binding ColorOptions}"
+                                                                                  DisplayMemberPath="Text" SelectedValuePath="Name"
+                                                                                  SelectedValue="{Binding ColorName, Mode=TwoWay}"
+                                                                                  AutomationProperties.Name="線の色" />
+                                                                    </DockPanel>
+                                                                    <Button x:Name="WpdCaptureStage_LiveGridReset" Content="初めの値に戻す" Margin="0,12,0,0"
+                                                                            Command="{Binding ResetCommand}"
+                                                                            AutomationProperties.Name="初めの値に戻す" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </Popup>
+                                                    </StackPanel>
                                                     <Viewbox Grid.Row="1" Stretch="Uniform"
                                                              Visibility="{Binding IsJoinedView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <!-- つないだ映像の上で両台のAF枠を動かす（#442）: 格子の中の座標がつないだ映像のJPEGの画素なので、窓の大きさ・DPI・拡大率に左右されない。
@@ -1398,6 +1542,11 @@
                                                                       Stroke="{StaticResource LiveOverlapRangeEdgeBrush}" StrokeThickness="1"
                                                                       Points="{Binding OverlapBandRightEdge}"
                                                                       Visibility="{Binding IsOverlapBandVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <!-- マス目（#459）: 重なりの範囲の上、継ぎ目の線の下。座標は映像の JPEG の画素で、太さは画面の上の画素数。クリックは取らない。 -->
+                                                            <controls:GridLinesOverlay x:Name="WpdCaptureStage_LiveGrid" IsHitTestVisible="False"
+                                                                                       Style="{StaticResource LiveGridOverlayStyle}"
+                                                                                       DataContext="{Binding LiveGrid}"
+                                                                                       AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
                                                             <Line x:Name="WpdCaptureStage_SeamLine" IsHitTestVisible="False" Stroke="#FF00FF" StrokeThickness="1"
                                                                   X1="{Binding SeamLineCenter}" X2="{Binding SeamLineCenter}"
                                                                   Y1="0" Y2="{Binding LivePictureHeight}"
@@ -1466,6 +1615,17 @@
                                                                             <Image Source="{Binding Image}" Stretch="Uniform"
                                                                                   controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                   Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                            <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
+                                                                                 （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
+                                                                            <Grid IsHitTestVisible="False"
+                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                                <controls:GridLinesOverlay IsHitTestVisible="False"
+                                                                                                           Style="{StaticResource LiveGridOverlayStyle}"
+                                                                                                           DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                           FitsPicture="True"
+                                                                                                           PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
+                                                                                                           AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                            </Grid>
                                                                             <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
                                                                                  窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
                                                                             <Viewbox Stretch="Uniform"
@@ -1475,6 +1635,11 @@
                                                                                       controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
                                                                                     <Image Source="{Binding Image}" Stretch="Fill" />
+                                                                                    <!-- マス目（#459）: 映像のすぐ後、AF枠の前。格子の中の座標が映像の画素。設定はつないだ映像と同じ 1 つ。 -->
+                                                                                    <controls:GridLinesOverlay IsHitTestVisible="False"
+                                                                                                               Style="{StaticResource LiveGridOverlayStyle}"
+                                                                                                               DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
                                                                                     <Canvas IsHitTestVisible="False">
                                                                                         <Rectangle Stroke="{Binding AfReportedStroke}" StrokeThickness="2" IsHitTestVisible="False"
                                                                                                   AutomationProperties.Name="{Binding AfReportedName}" AutomationProperties.HelpText="{Binding AfReportedHelpText}"
@@ -2720,6 +2885,11 @@
                                                                FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource BlockerBrush}"
                                                                Visibility="{Binding HasFolderMessage, Converter={StaticResource BoolToVisibilityConverter}}"
                                                                AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
+                                                    <!-- 保存先の注意（取り外せるドライブ・ネットワークの先・PC の外へ同期されるフォルダ・時間内に確かめられなかった時）。出力は止めないので注意の色。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_FolderWarning" Text="{Binding FolderWarning}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                               FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource CautionBrush}"
+                                                               Visibility="{Binding HasFolderWarning, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True" />
                                                     <!-- 名前の決まりを保存できなかった時。出力は今の決まりのまま続けられるので、止める色ではなく注意の色。 -->
                                                     <TextBlock x:Name="WpdCaptureStage_NamingSaveProblem" Text="{Binding SaveProblem}" Margin="0,4,0,0" TextWrapping="Wrap"
                                                                FontSize="{StaticResource FontSizeCompact}" Foreground="{StaticResource CautionBrush}"
@@ -3011,6 +3181,21 @@
                                                                 <Button Content="書き出す" Command="{Binding ExportCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdExport"
                                                                         Visibility="{Binding HasAcceptedReview, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                <!-- 元の画像の出力（Issue #458）。合成が無い結果で、カメラ用プログラムの答えが画面の結果に結び付いた時だけ出す。
+                                                                     ボタンの名前と下の一言はカメラ用プログラムの文のまま。持たないカメラ用プログラムでは何も出ない（FallbackValue）。 -->
+                                                                <StackPanel x:Name="WpdCaptureStage_ResultOriginals" Margin="0,8,0,0"
+                                                                            Visibility="{Binding IsResultOriginalsVisible, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                                                                    <Button x:Name="WpdCaptureStage_OutputOriginals" Content="{Binding ResultOriginalsLabel}"
+                                                                            Command="{Binding ResultOriginalsCommand}"
+                                                                            AutomationProperties.AutomationId="WpdOutputOriginals"
+                                                                            AutomationProperties.Name="{Binding ResultOriginalsLabel}"
+                                                                            AutomationProperties.HelpText="{Binding ResultOriginalsNote}" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_OutputOriginalsNote" Text="{Binding ResultOriginalsNote}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Style="{StaticResource MutedTextStyle}" />
+                                                                    <TextBlock x:Name="WpdCaptureStage_OutputOriginalsDone" Text="{Binding ResultOriginalsDoneReason}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                                               Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding HasResultOriginalsDoneReason, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                                </StackPanel>
                                                                 <Button Content="校正" Command="{Binding CalibrationCommand}" Margin="0,8,0,0"
                                                                         AutomationProperties.AutomationId="WpdCalibration"
                                                                         Visibility="{Binding ShowCalibration, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -3040,6 +3225,9 @@
                                                                             <TextBlock Text="{Binding AdjustHeading}" TextWrapping="Wrap" />
                                                                         </Expander.Header>
                                                                         <StackPanel>
+                                                                            <TextBlock x:Name="WpdCaptureStage_ResultAdjustScopeNote" Text="{Binding AdjustScopeNote}" TextWrapping="Wrap"
+                                                                                       Margin="0,0,0,4" Foreground="{StaticResource TextPrimaryBrush}"
+                                                                                       Visibility="{Binding HasAdjustScopeNote, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <TextBlock x:Name="WpdCaptureStage_ResultAdjustEntered" Text="{Binding AdjustEntered}" TextWrapping="Wrap"
                                                                                        Foreground="{StaticResource TextPrimaryBrush}"
                                                                                        Visibility="{Binding HasAdjustEntered, Converter={StaticResource BoolToVisibilityConverter}}" />

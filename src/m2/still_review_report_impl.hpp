@@ -516,8 +516,9 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
     // v10 is v9 with the surface rule the G1 and G2 mappings apply (inside fixedCompositeRegistration); the members at this level are v8's.
     // v11 is v10 with the photo correction, the composite fallback and the warning tolerance (inside fixedCompositeRegistration); the members at this level are v8's.
     // v12 (#456) is v11 with one more warning code (inside warnings and assessment); the members at this level are v8's.
+    // v13 (#456) is v12 with three record-only numbers (inside fixedCompositeRegistration); the members at this level are v8's.
     const bool registered=schema=="a0.uncalibrated-still-review.v8" || schema=="a0.uncalibrated-still-review.v9" || schema=="a0.uncalibrated-still-review.v10" ||
-        schema=="a0.uncalibrated-still-review.v11" || schema=="a0.uncalibrated-still-review.v12";
+        schema=="a0.uncalibrated-still-review.v11" || schema=="a0.uncalibrated-still-review.v12" || schema=="a0.uncalibrated-still-review.v13";
     const auto basis=automatic?ReviewString(ReviewAt(root,"geometryBasis")):std::string();
     const bool corrected=basis=="auto-still-similarity" || basis=="auto-still-rotation";
     if(automatic && !corrected && basis!="auto-still-translation" && basis!="live-preview")ReviewReject();

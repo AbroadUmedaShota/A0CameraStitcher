@@ -9,6 +9,6 @@ template<class Boundaries,class Owns>
 void InstallAgentLiveFocus(Boundaries& boundaries,Owns&& owns){
     const std::function<bool()> lease(std::forward<Owns>(owns));
     InstallProductLiveFocus(boundaries,lease);
-    InstallProductLiveAfArea(boundaries,lease,ProductLiveAfAreaJoinedMergedHint(false));
-    (void)InstallProductLiveAfAreaJoined(boundaries,lease);
+    InstallProductLiveAfArea(boundaries,lease,ProductLiveAfAreaJoinedMergedHint());
+    InstallProductLiveAfAreaJoined(boundaries,lease);
 }

@@ -33,10 +33,24 @@
 //                by a failure) or failed. StopLive is allowed until a stop has been asked; StartLive is not.
 //   finished     every worker ended and was joined. When no camera failed the session is dropped at once and the pair is closed again. When a
 //                camera failed it stays: that camera says failed with its sentence, and only a StopLive press (an acknowledgement) drops it.
-//   start failed no session could be made (no two registered bodies were found). Both cameras say failed with a fixed sentence. Only a
-//                StopLive press (an acknowledgement) clears it.
+//   start failed no session could be made (none of the registered bodies was found, two bodies answered under one registered identity,
+//                the registered identities or the list of devices could not be used, or what was found did not fit the registered
+//                aliases). Both cameras say failed with a fixed sentence, and the log line says the cause as one fixed word
+//                (live_start_failed=bodies reason=<word>, the words of LiveLookRefusalWord). Only a StopLive press (an acknowledgement)
+//                clears it. A D810 that no registered alias names, or that cannot be opened or read, is no cause: the look leaves it out.
 //   blocked      a session ended without a confirmed Stop and Close, or its workers could not be started. Nothing starts any more in this
 //                process; both cameras say failed. The operator closes the application and starts again.
+//
+// One body that was not found. Two aliases are registered (StartRefusal), and when the bodies are looked for, a registered body that is not
+// on the bus is left out and the Live goes on with the others (at least one). A D810 on the bus that is not registered (another program's
+// camera, for instance) is left out of the look too, and so is one that cannot be opened or whose identity cannot be read: neither is
+// opened again, sent to or given a camera, and neither stops the Live of the registered bodies. The look is still refused when no
+// registered body is found, when two bodies answer under one registered identity, or when the registered identities or the list of
+// devices cannot be used; the refusal is logged with its fixed word, never with the text of an exception. Only that look decides which body is absent, and it decides
+// once, for the whole session; a body that comes later is not taken up, and no session looks again by itself. The absent body has no
+// camera and no worker: its slot in the run is empty, nothing is opened for it and nothing is sent to it, and its camera says stopped,
+// with no frame and no failure sentence, whatever the other camera does. AbsentAliases says which aliases those are while the session
+// runs. With both bodies found nothing differs from a pair: the same cameras, the same workers, the same lines.
 
 constexpr std::size_t kAgentLiveCameraCount=2;
 // How long StopAndClose waits for the starter and then for the workers: a frame in flight (10 s) and a Stop (10 s) each have a deadline of
@@ -84,7 +98,10 @@ concept WpdAgentLiveCamera=std::constructible_from<Camera,LivePairShared&,std::s
 
 // What the session needs of the place where the registered bodies come from. A backend is copied into the starter thread.
 //   ReadRegisteredAliases  the aliases that the identity map names, in map order. Reads the map file; opens nothing.
-//   Discover               the registered bodies on the bus, each with the id it answers under. Opens every D810 once, for reading.
+//   Discover               the registered bodies that are on the bus, each with the id it answers under, in the order of the registered
+//                          aliases, at least one (a registered body that is not on the bus is left out, and so is a D810 that no alias names
+//                          or that cannot be read). Opens every D810 once, for reading. A look that finds no body throws LiveLookRefused with
+//                          the fixed word of its cause; any other exception is logged as the word "other".
 template<class Backend>
 concept WpdAgentBackend=std::copy_constructible<Backend> && requires(Backend& backend){
     {backend.ReadRegisteredAliases()}->std::same_as<std::vector<std::string>>;
@@ -100,7 +117,7 @@ struct ProductAgentBackend {
         return aliases;
     }
     // Called only by the session's starter thread, which only an allowed StartLive press makes.
-    std::vector<RegisteredCamera> Discover(){return DiscoverRegistered(AgentIdentityMapPath());}
+    std::vector<RegisteredCamera> Discover(){return DiscoverRegisteredPresent(AgentIdentityMapPath());}
 };
 
 template<WpdAgentLiveCamera Camera,WpdAgentBackend Backend>
@@ -160,6 +177,7 @@ public:
         auto& s=*shared_;
         if(!s.run||s.block||s.start_failure||s.closing)return WpdAgentRejection::LiveViewFrameUnavailable;
         for(std::size_t index=0;index<s.run->cameras.size();++index){
+            if(!s.run->cameras[index])continue;  // a body that was not found has no camera and no frame
             Camera& camera=*s.run->cameras[index];
             if(camera.alias!=alias)continue;
             if(StateOf(camera)!=WpdAgentCameraState::Live)return WpdAgentRejection::LiveViewFrameUnavailable;
@@ -239,6 +257,17 @@ public:
         std::lock_guard lock(shared_->mutex);
         return RunningLocked();
     }
+    // The aliases of the registered bodies that the look for the bodies did not find, in the registered order, for as long as the session
+    // is there to be read: while it starts its cameras, runs, or stops. Empty when both bodies were found, and empty when there is no such
+    // session (nothing started yet, the start failed, the session ended or was acknowledged, or the process is blocked). The answer is fixed for
+    // the session: nothing changes it after the look. Takes the session's mutex, so it is not called from inside a Visit callback. Opens
+    // nothing and sends nothing.
+    [[nodiscard]] std::vector<std::string> AbsentAliases() const {
+        std::lock_guard lock(shared_->mutex);
+        const auto& s=*shared_;
+        if(!s.run||s.finished||s.block||s.start_failure)return {};
+        return s.run->absent;
+    }
     // The Live session was not confirmed closed, so no StartLive or StopLive press is allowed again in this process. Read only.
     bool LiveBlocked() const {
         std::lock_guard lock(shared_->mutex);
@@ -292,13 +321,15 @@ private:
         std::mutex wpd_io;
         PreviewShutdownStages shutdown;
         LivePairShared shared{stopping,camera_end_observed,ready_count,kAgentLiveCameraCount,wpd_io,shutdown};
+        // One slot per registered alias, in the registered order. The slot of a body that was not found stays empty and has no worker.
         std::array<std::unique_ptr<Camera>,kAgentLiveCameraCount> cameras;
         std::array<std::jthread,kAgentLiveCameraCount> workers;
+        std::vector<std::string> absent;  // the aliases of the empty slots, in the registered order; written before the run is shown
         std::jthread watchdog;
     };
 
     static bool RunCloseReady(Run& run){
-        if(!LiveCamerasDone(run.cameras))return false;
+        if(!LiveCamerasDonePresent(run.cameras))return false;
         run.watchdog.request_stop();
         return run.watchdog_done.load();
     }
@@ -439,6 +470,7 @@ private:
                 while(!stop.stop_requested()){
                     for(auto& camera:run.cameras){
                         if(stop.stop_requested())break;
+                        if(!camera)continue;  // a body that was not found has no camera
                         camera->CancelStalled();
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -449,17 +481,40 @@ private:
         run.watchdog_done=true;
     }
 
+    // Whether what the look for the bodies found fits the registered aliases: both aliases are registered, at least one body was found, every
+    // body has an id, and the bodies are a part of the registered aliases in their order (no alias twice, none that is not registered).
+    // `slots[i]` is then the slot of the i-th body: its position among the registered aliases. A registered alias with no body is no
+    // failure; its slot stays empty.
+    static bool PlaceFoundBodies(const std::vector<std::string>& aliases,const std::vector<RegisteredCamera>& found,
+        std::array<std::size_t,kAgentLiveCameraCount>& slots){
+        if(aliases.size()!=kAgentLiveCameraCount||found.empty()||found.size()>kAgentLiveCameraCount)return false;
+        std::size_t next=0;
+        for(std::size_t index=0;index<found.size();++index){
+            if(found[index].id.empty())return false;
+            std::size_t slot=next;
+            for(;slot<aliases.size()&&aliases[slot]!=found[index].alias;++slot){}
+            if(slot>=aliases.size())return false;
+            slots[index]=slot;
+            next=slot+1;
+        }
+        return true;
+    }
+
     // The starter thread: looks for the bodies (no mutex held), then, under the mutex, makes the session or notes why it could not. Unless
     // the ending or a stop press came meanwhile: then it starts nothing.
     static void StartBodies(std::shared_ptr<Shared> shared,Backend backend,std::vector<std::string> aliases){
         std::vector<RegisteredCamera> found;
         bool discovered=false;
+        // The cause of a failed look, as one of the fixed words of LiveLookRefusalWord. Only this word is kept of a refusal: the text of an
+        // exception is never read.
+        LiveLookRefusal refusal=LiveLookRefusal::Other;
         {
             // Looking for the bodies goes through COM, and this thread is new: it takes the multithreaded apartment here and gives it
             // back before the mutex is taken, whichever way this block ends.
             const LiveThreadApartment apartment;
             if(apartment.Ready()){
                 try{found=backend.Discover();discovered=true;}
+                catch(const LiveLookRefused& refused){refusal=refused.reason;}
                 catch(...){}
             }
         }
@@ -478,20 +533,25 @@ private:
                 end();
                 return;
             }
-            bool matches=discovered&&found.size()==kAgentLiveCameraCount&&aliases.size()==kAgentLiveCameraCount;
-            for(std::size_t index=0;matches&&index<kAgentLiveCameraCount;++index)
-                matches=found[index].alias==aliases[index]&&!found[index].id.empty();
+            std::array<std::size_t,kAgentLiveCameraCount> slots{};
+            const bool matches=discovered&&PlaceFoundBodies(aliases,found,slots);
             if(!matches){
                 s.start_failure=true;
-                Log("live_start_failed=bodies");
+                // A look that found bodies which do not fit the aliases is a placement failure; otherwise the cause is the look's own.
+                Log(std::string("live_start_failed=bodies reason=")+LiveLookRefusalWord(discovered?LiveLookRefusal::Placement:refusal));
                 end();
                 return;
             }
+            const std::size_t present=found.size();
             auto run=std::make_unique<Run>();
+            // The workers of one pair wait for each other before the Live starts: the count is the bodies that are there.
+            run->shared.camera_count=present;
             try{
-                for(std::size_t index=0;index<kAgentLiveCameraCount;++index){
-                    run->cameras[index]=std::make_unique<Camera>(run->shared,found[index].alias,found[index].id);
+                for(std::size_t index=0;index<present;++index){
+                    run->cameras[slots[index]]=std::make_unique<Camera>(run->shared,found[index].alias,found[index].id);
                 }
+                for(std::size_t slot=0;slot<kAgentLiveCameraCount;++slot)
+                    if(!run->cameras[slot])run->absent.push_back(aliases[slot]);
                 run->watchdog=std::jthread([state=run.get()](std::stop_token stop){WatchLiveCalls(*state,stop);});
             }catch(...){
                 // No thread has started. Keep the incomplete run until the blocked session ends.
@@ -505,17 +565,22 @@ private:
             s.finished=false;
             std::size_t started=0;
             try{
-                for(;started<kAgentLiveCameraCount;++started){
-                    Camera* camera=s.run->cameras[started].get();
-                    s.run->workers[started]=std::jthread([camera]{camera->Run();});
+                // A slot with no camera has no worker: the stages of the shutdown wait for one worker less, told before any worker runs.
+                for(std::size_t slot=0;slot<kAgentLiveCameraCount;++slot)
+                    if(!s.run->cameras[slot])s.run->shutdown.MissingWorker();
+                for(;started<present;++started){
+                    Camera* camera=s.run->cameras[slots[started]].get();
+                    s.run->workers[slots[started]]=std::jthread([camera]{camera->Run();});
                 }
-                Log("live_session_started cameras=2");
+                std::string line="live_session_started cameras="+std::to_string(present);
+                for(std::size_t index=0;index<s.run->absent.size();++index)line+=(index==0?" absent=":",")+s.run->absent[index];
+                Log(line);
             }catch(...){
                 // A worker that started may already be in WPD. Let the bounded close path wait for it.
                 s.run->stopping=true;
-                for(std::size_t missing=started;missing<kAgentLiveCameraCount;++missing){
+                for(std::size_t missing=started;missing<present;++missing){
                     if(started!=0)s.run->shutdown.MissingWorker();
-                    s.run->cameras[missing]->done=true;
+                    s.run->cameras[slots[missing]]->done=true;
                 }
                 s.block=true;
                 Log("live_start_failed=workers");
@@ -560,14 +625,15 @@ private:
         auto& s=*shared_;
         JoinLiveCameras(s.run->workers);
         if(s.run->watchdog.joinable())s.run->watchdog.join();
-        LiveCamerasSummary(s.run->cameras,false,
+        LiveCamerasSummaryPresent(s.run->cameras,false,
             [](const Camera& camera){return camera.alias+" frames="+std::to_string(camera.frames)+" failed="+(camera.failed?"1":"0");},
             [](const Camera& camera){return !camera.failed;},
             [](const std::string& line){Log(line);});
         // `closing` is not passed on: a session is closed or not whatever the host is doing, and the host's own flag is judged by this class.
-        const bool closed=LiveCamerasStoppedAndClosed(s.run->cameras,true,false,false,false);
+        // A slot with no camera was never opened, so it is closed.
+        const bool closed=LiveCamerasStoppedAndClosedPresent(s.run->cameras,true,false,false,false);
         bool any_failed=s.run->watchdog_failed;
-        for(const auto& camera:s.run->cameras)any_failed=any_failed||camera->failed;
+        for(const auto& camera:s.run->cameras)any_failed=any_failed||(camera&&camera->failed);
         s.finished=true;
         if(!closed){
             s.block=true;

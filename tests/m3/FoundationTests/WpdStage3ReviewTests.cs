@@ -112,7 +112,8 @@ static class WpdStage3ReviewTests
         Check.False(File.Exists(destination), "Retaining the run ID cannot substitute a different accepted composite.");
         File.WriteAllText(metadataPath, approvedJson);
         Save(fallback, composite);
-        await Check.ThrowsAsync<InvalidDataException>(() => service.ExportAsync(accepted, Path.Combine(run, "export.jpg")));
+        // The app's own folder is refused with its own kind, so that the screen can say which folder it was (#456).
+        await Check.ThrowsAsync<WpdExportException>(() => service.ExportAsync(accepted, Path.Combine(run, "export.jpg")));
         var observedStagingFile = false;
         await service.ExportAsync(accepted, destination, afterFlushForTesting: () =>
         {

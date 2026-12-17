@@ -82,7 +82,7 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
    - R1 で重なりが一つに決まる（`no-overlap`）。重なりが幅の 10 % を割るほど広げた組はここで落ちる。`no-overlap` は R1 が重なりを見つけられなかった時だけに使い、所見の理由に R1 の理由を入れる
    - 範囲の上か下の行を B が写していない、または A と B の両方に写る列が全行に共通しない（`band-uncovered`）。R1 が重なりを見つけた後の断り。カメラが上下にずれた、または回った組で出る
    - 範囲の幅が無くなる（`range-collapsed`）
-2. R2 が `verified`（`estimate-not-verified`。理由は推定の `reasons`）
+2. R2 が `verified`（`estimate-not-verified`。理由は推定の `reasons`）。R2 が `undetermined` で、理由に「目印が足りない」の組（下の `AssessEvidenceShortage`）の外が 1 つでもある時は、符号を `estimate-doubtful` にして、理由を最初の外の理由にする（#456。扱いは `estimate-not-verified` と同じで何も作れず、文だけが「足りない」と「合わない・終わらなかった」で分かれる）
 3. 確かめの推定が `verified` で、継ぎ目の列の上で適用するずれ（姿勢と、紙面を推定した時はその平面）が `registration.limits.convergencePx` 以下（`reestimate-not-verified`、`reestimate-displacement`）。焼き込んだ profile を製品と同じ経路でもう一度推定して、ほぼ 0 になる事を実行時に確かめる。R2 の始めを大きな p_b で回す経路の取り違えもここで捕まる
 4. R2 の傾き |(rx, ry)| が `registration.envelope.tiltDeg` 以下、高さ |tz| が `heightPercent` 以下（`tilt-exceeded`、`height-exceeded`）。超えるのは「動かした」でなく「向きや高さが変わった」で、チャートでの校正が要る
 5. 作る時の検査 (a)〜(d)（`creation-check-failed`。検査の文は `detail` に入る）
@@ -109,7 +109,7 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
 
 | 区分 | 符号 | 扱い |
 |---|---|---|
-| 何も作れなかった | `no-overlap`、`band-uncovered`、`range-collapsed`、`estimate-failed`、`estimate-not-verified`、`stopped`。マットの道の `mat-grid-unavailable`（方眼を読む部品が渡されていない）、`mat-pair-decode-failed`・`mat-pair-hash-mismatch`・`mat-pair-size-mismatch`（マットだけの組を読めない・照合が合わない・大きさが違う） | 確定させない |
+| 何も作れなかった | `no-overlap`、`band-uncovered`、`range-collapsed`、`estimate-failed`、`estimate-not-verified`、`estimate-doubtful`、`stopped`。マットの道の `mat-grid-unavailable`（方眼を読む部品が渡されていない）、`mat-pair-decode-failed`・`mat-pair-hash-mismatch`・`mat-pair-size-mismatch`（マットだけの組を読めない・照合が合わない・大きさが違う） | 確定させない |
 | 確かめて合っていなかった・疑いがある | `tilt-exceeded`、`height-exceeded`、`creation-check-failed`、`raster-too-large`、`raster-outside-sheet`、`profile-invalid`、`reestimate-displacement`、`reestimate-not-verified`（確かめの推定が範囲の外と出た時）、`reestimate-doubtful`（確かめの推定が `undetermined` で、理由に「目印が足りない」の組の外が 1 つでもある時）、マットの道の `mat-refused`（マットの段が断った。所見の `reason` にマットの段の符号 `mat-...` が入る。符号の一覧は `recalibration_mat.cpp` の `RefusalCode`。どれも測った上での断りで、目印の不足には数えない）と `mat-grid-not-measured`（どちらかのカメラで方眼を測れなかった）、見本の推定が範囲の外（`sample-estimate-out-of-envelope`）、見本の推定が `undetermined` で理由に組の外がある時（`sample-estimate-doubtful`）、見本のゲートが `fail` で原因が `lift`・`pose`・`displacement` で、下の「線に届かない」に入らない時（`gate-fail`）、ゲートの `transition-outside-band`（`gate-transition-outside-band`）、ゲートの知らない符号と、状態が `pass` でないのに符号が無い時、知らない状態（`gate-unknown`）、ゲートの `gate-undetermined`（継ぎ目のずれを測る設定の食い違い。確かめる仕組みの故障で、目印の量の話ではない。文は「技術担当へ知らせてください」）、見本のゲートが `not_run`（`gate-not-run`。時間が足りなかった時も、処理が止まった時も確定させない。理由は finding の reason に入り、文だけが変わる。時間切れは「撮り直す」を押して撮り直す案内（続けて起きる時は技術担当へ）、処理の停止は技術担当への案内） | 確定させない |
 | 確かめられなかった | `reestimate-not-verified`（確かめの推定が `undetermined` で、理由のすべてが「目印が足りない」の組）、見本の推定が `undetermined` で理由のすべてが同じ組（`sample-estimate-undetermined`）、見本のゲートの `nothing-measured`・`content-unmeasured`・`dx-unmeasured`・`placement-unverified`（符号ごとに `gate-nothing-measured` などの文）、マットの道で図面を置いた組から紙のずれを測れなかった時（`paper-shift-not-measured`。新しい profile での確かめの推定が `verified` で線の内の時に限り、候補はマットの段が作ったまま使える。紙のずれが測れず（`measured` でない）、確かめの推定も目印の不足だけで測れなかった時は、番号を確かめる物が何も無いので候補を残さずに断る（`mat-refused`、理由 `mat-paper-shift-not-measured`。`JudgeMatCheck` と `recalibration_job_core.hpp` の同じ判定）。紙のずれが `measured` で確かめが目印の不足だけの時は、これまでどおり `reestimate-not-verified` で警告つき） | 既定は、警告を見たうえで人が確定できる。定数 `kRecalibrationUnverifiedPolicy` で確定させない側にも切り替えられる |
 | 線に届かない（所有者の決定） | 見本のゲートが継ぎ目のずれの超過を測った（`gate-line-not-met`）。測れた超過だけと言える時に限る（`MeasuredExcessOnly`: 原因が `lift`・`pose`・`displacement`、ゲートの理由に `seam-misalignment` があり、`predicted-misalignment`・`global-placement-mismatch`・`transition-outside-band`・知らない理由が無く、ゲート自身の所見が空で、最大が測った値）。見本のゲートが原因 `unmeasurable` で、線の近くか上の点が測り直しで確かめられなかった（`unconfirmed-content` を `gate-line-unconfirmed` として扱う） | どちらも、確かめの推定（`CandidateCheckVerified`）と見本の推定がともに `verified` の時だけこの区分に入る。画面に線と測れた最大の数、または「確かめられていません」を出した上で、人が「未確認のまま使う」で確定できる（「確かめられなかった」と同じく `kRecalibrationUnverifiedPolicy` にも従う）。所見が `gate-line-not-met` だけの時、確定の文と確定の記録の種類は「線に届いていない校正」（`line-not-met`）になり、ほかは「未確認の校正」（`unchecked`）になる（`RecalibrationUnverifiedKindOf`）。線の数字（継ぎ目の 1 px など）とゲートの判定は変えない。どちらかの推定が `verified` でない時は、測れた超過は `gate-fail`、`unconfirmed-content` は下の「測ったら怪しかった」のまま。定数 `kRecalibrationLineNotMetPolicy`（既定 `allow_with_warning`）を `reject` にすると、前の扱い（`gate-fail` で確定させない）に戻る |
@@ -117,7 +117,7 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
 
 計算の側の断りで警告つきで確定できる区分に入るのは、これまでどおり「確かめの推定が目印の不足だけで測れなかった」時（`reestimate-not-verified` が 1 つだけ）に限る（見本の側の区分は上の表のとおり）。`band-uncovered` と `range-collapsed` は幾何の断りで、目印の量には依らず、候補ができる前に止まるので、この区分には入らない。範囲を超えた結果を丸めて合格にしない事も変わらない。
 
-推定（確かめの推定と見本の推定）の「目印が足りない」の組は、`content_registration::AssessEvidenceShortage` が 1 か所で決める。確かめの推定、見本の推定、画面の文がこの関数だけを通る。理由は複数並ぶので、全部がこの組に入る時だけ「確かめられなかった」で、1 つでも外があれば疑いとして確定させない。理由が空の `undetermined` と、知らない符号も疑い。`unique-blocks` は推定器の 2 か所（粗い段と V2）から同じ符号で出る。`too-few-points` は細かい段で点が足りずに止まった符号で、この時は V2 が走らない。どちらも粗い段の数（一意の塊・一致した塊・目印の塊・一致した目印の塊・票で勝った位置と別の位置を指した目印の有無）で分け、数は推定のメモリ上の診断から渡す。別の位置を指した目印の数は、渡されなければ疑いになる値を持つ。v8 の報告は目印と票の数を持たないので、読み戻した記録では分けない。
+推定（R2 の推定、確かめの推定、見本の推定）の「目印が足りない」の組は、`content_registration::AssessEvidenceShortage` が 1 か所で決める。R2 の推定、確かめの推定、見本の推定、画面の文がこの関数だけを通る。理由は複数並ぶので、全部がこの組に入る時だけ「確かめられなかった」で、1 つでも外があれば疑いとして確定させない。理由が空の `undetermined` と、知らない符号も疑い。`unique-blocks` は推定器の 2 か所（粗い段と V2）から同じ符号で出る。`too-few-points` は細かい段で点が足りずに止まった符号で、この時は V2 が走らない。どちらも粗い段の数（一意の塊・一致した塊・目印の塊・一致した目印の塊・票で勝った位置と別の位置を指した目印の有無）で分け、数は推定のメモリ上の診断から渡す。別の位置を指した目印の数は、渡されなければ疑いになる値を持つ。v8 の報告は目印と票の数を持たないので、読み戻した記録では分けない。
 
 | 区分 | 理由の符号 |
 |---|---|
@@ -125,6 +125,18 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
 | 合っていない疑い | `coarse-ambiguous`、`coarse-inconsistent`、`fit-failed`、`not-converged`、`residual-shape`、`starts-disagree`、`no-overlap`、`estimate-failed`、`displacement-failed`、`time-budget`、`brown-lowe`（測った点が全部合っていても V1 を通らない数＝`points·(1−β) ≤ α` で、かつ `0 < inliers ≤ points` の時だけは目印が足りない側。点の数だけで落ちている時に限る。α・β は条件の `registration.limits` の値で新しい閾値ではない。α が有限で 0 以上、β が有限で 0 以上 1 未満でない時、`points` が 0 の時、`inliers` が 0 の時、`inliers` が `points` を超える時は疑い。今の値 α8・β0.3、点の最小数 12 では `points·(1−β)` は 8.4 以上なので起きず、`brown-lowe` は常に疑いになる）、`unique-blocks`（上の 2 つ以外。票で勝った位置と別の位置を指した目印が 1 つでもある時（粗い段が止まった時も、V2 で落ちた時も）、一意の塊の半分を超える数が当てはめと食い違った時、最小数以上あった目印が除かれて最小数を割った時、目印が 1 つでも除かれた時、目印の塊が 0 の時、数が欠けている・食い違う時、塊の最小数が設定されていない時。位置だけの推定では数えた塊はすべて目印なので、V2 から出る `unique-blocks` は常に疑い）、`too-few-points`（粗い段が数えた時で、上の場合以外。使った塊の半分を超える数が当てはめと食い違った時、目印が除かれて一致した目印が最小数を割った時、最小数未満の目印のうち 1 つでも除かれたか別の位置を指した時、目印の塊が 0 の時、数が食い違う時、塊の最小数が設定されていない時）、知らない符号 |
 
 上の表で `too-few-points` が「目印が足りない」に入るのは、さらに次を両方満たす時だけ。細かい段が 1 回目の測りで止まった（繰り返しの回数が 1）。粗い段が何も数えていない時も、票で勝った位置と別の位置を指した目印が無い。2 回目以降の点不足は、前の回で最小数以上を測って当てはめた後に崩れた形で、目印の量の話ではないので疑いにする。繰り返しの回数や、別の位置を指した目印の数が渡されなければ疑い。細かい段の早い戻り、繰り返しの回数、2 つ目の始点の扱い、V1 の α・β、点の最小数を変える時は、この分け方も同じ commit で見直し、セキュリティの確かめを通す。
+
+位置が決まらなかった時の理由ごとの文（#456。所有者が 2026-12-15 に承認した文。画面と記録の文は `recalibration_text.hpp` の `RecalibrationEstimateReasonSentence` と `RecalibrationDoubtfulReasonSentence` の 2 つの表が 1 か所で持つ）。「理由／次にする事」の 2 つ組で、画面には「理由。次にする事」の 1 行で出る。
+
+| 理由 | 出る符号と理由の符号 | 理由の文 | 次にする事 |
+|---|---|---|---|
+| 計算が時間内に終わらなかった | 疑いの符号（`estimate-doubtful`、`reestimate-doubtful`、`sample-estimate-doubtful`）と `time-budget` | 位置の計算が時間内に終わりませんでした | もう一度撮ってください。続く時は技術担当へ知らせてください |
+| 計算が途中で失敗した | 同じ符号と `estimate-failed` | 位置の計算が途中で失敗しました | もう一度撮ってください。続く時は技術担当へ知らせてください |
+| 測れた点そのものが少ない | `estimate-not-verified` と `brown-lowe`（目印が足りない側＝`points·(1−β) ≤ α`） | 位置を測れた点が少なく、確かな値になりません | 文字や図形が多い紙で撮り直してください |
+| 測った点の多くが外れていた | 疑いの符号と `brown-lowe`（疑い側） | 位置を測った点の多くが外れていて、確かな値になりません（文は変えない） | 紙を替えて撮り直してください |
+| 模様どうしが互いに合わなかった | 疑いの符号と `unique-blocks`・`too-few-points`（疑い側）。ただし `estimate-doubtful` の `too-few-points` は除く（次の段落） | 位置を決める模様どうしが、互いに合いませんでした | 撮り直してください。続く時は技術担当へ知らせてください |
+
+疑いの符号の文は、`reestimate-doubtful` が「新しい校正で確かめたところ、合っていない疑いが見つかりました（理由の文）」、`sample-estimate-doubtful` が「見本の合成で、位置の推定に食い違いの印が見つかりました（理由の文）。継ぎ目のずれが基準内でも、この校正は使えません」と、理由の文を括弧に入れる。`estimate-doubtful` は括弧を付けず、理由の文をそのまま出す。ただし `estimate-doubtful` の理由が `too-few-points`（細かい段が 2 回目以降の測りで点が足りずに止まった）の時は「模様どうしが、互いに合いませんでした」とは言わず、#456 の前と同じ `estimate-not-verified` の文（位置を測れる点が足りません）を出す（符号は `estimate-doubtful` のまま）。`reestimate-doubtful` と `sample-estimate-doubtful` の `too-few-points` は文を変えない。細かい段の時間切れは、細かい段の中で `stopped`（「中止しました」）に変わるので、`time-budget` の文が出るのは見本の推定の側の疑いの符号になる。※括弧に入った時の「合っていない疑い」「食い違いの印」と、時間切れ・途中失敗の文の取り合わせは読み心地が悪い（未解決）。`brown-lowe` の「目印が足りない側」は条件の今の値（α8・β0.3、点の最小数 12）では起きないので、画面に出るのは疑い側の文になる。
 
 見本のゲートは状態でなく、ゲートの `gate_findings` の符号で分ける（`ClassifyGateFinding`）。状態が `fail` で原因が `unmeasurable` の時と `undetermined` の時が対象で、符号が複数あれば 1 つずつ分け、1 つでも確定させない符号があれば確定させない。基準を超えた（`lift`・`pose`・`displacement`）時は所見の符号を見ず、測れた超過だけ（`MeasuredExcessOnly`）で 2 つの推定がともに `verified` で、`kRecalibrationLineNotMetPolicy` が許す時は `gate-line-not-met`、それ以外は `gate-fail`。原因が `unmeasurable` の `unconfirmed-content` は、同じ 2 つの条件で `gate-line-unconfirmed` になる。
 

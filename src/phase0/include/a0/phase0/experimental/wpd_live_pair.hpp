@@ -62,6 +62,13 @@ bool LiveCamerasDone(const std::array<std::unique_ptr<Camera>,N>& cameras){
     for(const auto& camera:cameras)if(!camera->done)return false;
     return true;
 }
+// The same for a session in which a body that was not found has no camera: its slot is empty (a null pointer), has no worker, and counts
+// as done. With no empty slot the answer is the one of LiveCamerasDone.
+template<class Camera,std::size_t N>
+bool LiveCamerasDonePresent(const std::array<std::unique_ptr<Camera>,N>& cameras){
+    for(const auto& camera:cameras)if(camera && !camera->done)return false;
+    return true;
+}
 // The summary of a session that was joined: one line per camera (the host words it and the host decides whether the camera passed), then
 // the overlap of the time when the frames came in, and the verdict. The overlap must be at least two seconds unless the host says it is
 // not required. Returns the verdict. `emit` takes each line.
@@ -81,6 +88,30 @@ bool LiveCamerasSummary(const std::array<std::unique_ptr<Camera>,N>& cameras,boo
     emit("simultaneous_overlap_seconds="+std::to_string(overlap)+" result="+(passed?"PASS":"FAIL"));
     return passed;
 }
+// The summary of a session in which a body that was not found has no camera (its slot is a null pointer): the lines and the verdict are
+// those of LiveCamerasSummary for the cameras that are there, in slot order. The overlap line and the overlap rule need two cameras, so
+// with one camera there is no such line and no such rule. With no empty slot the lines and the verdict are those of LiveCamerasSummary.
+template<class Camera,std::size_t N,class Line,class Passes,class Emit>
+bool LiveCamerasSummaryPresent(const std::array<std::unique_ptr<Camera>,N>& cameras,bool require_overlap,Line&& line,Passes&& passes,Emit&& emit){
+    static_assert(N>=1,"a pair has at least one camera");
+    bool passed=true;
+    std::size_t present=0;
+    const Camera* head=nullptr;
+    for(const auto& camera:cameras)if(camera){
+        const auto& c=*camera;
+        emit(line(c));
+        passed=passed && passes(c);
+        if(!head)head=&c;
+        ++present;
+    }
+    if(present<2)return passed;
+    auto latest_first=head->first;auto earliest_last=head->last;
+    for(const auto& camera:cameras)if(camera){latest_first=(std::max)(latest_first,camera->first);earliest_last=(std::min)(earliest_last,camera->last);}
+    const auto overlap=std::chrono::duration<double>(earliest_last-latest_first).count();
+    if(require_overlap)passed=passed && overlap>=2;
+    emit("simultaneous_overlap_seconds="+std::to_string(overlap)+" result="+(passed?"PASS":"FAIL"));
+    return passed;
+}
 // Both Live sessions are joined and closed, and nothing else holds the cameras: the state in which a restart or a settings read may
 // start. PreviewRestartAllowed is written for a pair. The cameras are not read before the workers are joined.
 template<class Camera,std::size_t N>
@@ -89,6 +120,17 @@ bool LiveCamerasStoppedAndClosed(const std::array<std::unique_ptr<Camera>,N>& ca
     if(!joined)return false;
     std::array<PreviewClosedState,2> state;
     for(std::size_t i=0;i<2;++i){const auto& c=*cameras[i];state[i]={c.opened,c.start_attempted,c.stopped,c.closed};}
+    return PreviewRestartAllowed(joined,closing,cleanup_only,capture_blocked,state);
+}
+// The same for a session in which a body that was not found has no camera (its slot is a null pointer). Such a slot was never opened, never
+// started and never closed, which is the state of a closed body, so it does not hold the restart back. With no empty slot the answer is
+// the one of LiveCamerasStoppedAndClosed. The cameras are not read before the workers are joined.
+template<class Camera,std::size_t N>
+bool LiveCamerasStoppedAndClosedPresent(const std::array<std::unique_ptr<Camera>,N>& cameras,bool joined,bool closing,bool cleanup_only,bool capture_blocked){
+    static_assert(N==2,"PreviewRestartAllowed decides for a pair");
+    if(!joined)return false;
+    std::array<PreviewClosedState,2> state;
+    for(std::size_t i=0;i<2;++i)if(cameras[i]){const auto& c=*cameras[i];state[i]={c.opened,c.start_attempted,c.stopped,c.closed};}
     return PreviewRestartAllowed(joined,closing,cleanup_only,capture_blocked,state);
 }
 // A string of UTF-16 code units as UTF-8. A lone surrogate becomes U+FFFD.

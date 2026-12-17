@@ -14,6 +14,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_one_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_press_judge.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 
 #include <algorithm>
@@ -362,20 +363,39 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 // them): a version remade from the saved photos carries them over from the version shown, so that a notice of the capture does not read as
 // solved when the version changes.
 [[nodiscard]] inline bool IsCarriedCaptureRowKind(std::string_view kind) noexcept {
-    return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning";
+    return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning" ||
+        kind == capture_stage_text::kSettingsUnapprovedRowKind;
 }
 
-// The rows that the limit of the rows never drops (the same kinds as ResultRowRank keeps, with the row of the version).
+// The rows that the limit of the rows never drops (the same kinds as ResultRowRank keeps, with the row of the version and the warning of a
+// capture whose settings were not approved: #458).
 [[nodiscard]] inline bool IsKeptResultRowKind(std::string_view kind) noexcept {
     return kind == "result" || kind == "unconfirmed" || kind == "revision" || kind == "calibrationMark" || kind == "calibration" ||
-        kind == "calibrationRevision";
+        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+}
+
+// #458: adds the row of the kind "settingsUnapproved" to the result of a pair capture whose shutters were sent while the approval record did
+// not match. It goes right after the leading rows that the limit never drops (result, unconfirmed, revision, the calibration's rows), once.
+// A full list gives up its last row that may be dropped, other than the notice of the hold; when there is none, the row is not added.
+inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
+    const auto kind = capture_stage_text::kSettingsUnapprovedRowKind;
+    if (std::ranges::any_of(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; })) return;
+    if (result.rows.size() >= kWpdAgentV3MaxRows) {
+        const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
+            [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind) && row.kind != "holdNotice"; });
+        if (droppable == result.rows.rend()) return;
+        result.rows.erase(std::next(droppable).base());
+    }
+    auto row = capture_stage_text::DescribeSettingsUnapproved();
+    const auto place = std::ranges::find_if(result.rows, [](const WpdAgentV3Row& other) { return !IsKeptResultRowKind(other.kind); });
+    result.rows.insert(place, WpdAgentV3Row{std::string(row.kind), std::move(row.text)});
 }
 
 // Carries the rows of the kinds above from the version shown to the version remade, in their order. calibrationMark goes right after the row
-// of the version (the row of the version stays right after the unconfirmed row); the others go at the end while there is room. A row of the
-// same kind and text that the remade result already has is not added again. A full list gives up its last row that may be dropped for
-// calibrationMark. The rows of the remade result are changed only when all of them could be carried (a throw leaves them as they were). The
-// text of a row is not changed.
+// of the version (the row of the version stays right after the unconfirmed row) and settingsUnapproved right after the leading rows that are
+// never dropped; the others go at the end while there is room. A row of the same kind and text that the remade result already has is not
+// added again. A full list gives up its last row that may be dropped for calibrationMark and settingsUnapproved. The rows of the remade
+// result are changed only when all of them could be carried (a throw leaves them as they were). The text of a row is not changed.
 inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& remade) {
     auto rows = remade.rows;
     const auto has = [&rows](const WpdAgentV3Row& row) {
@@ -385,7 +405,7 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
     std::vector<WpdAgentV3Row> others;
     for (const auto& row : shown.rows) {
         if (!IsCarriedCaptureRowKind(row.kind)) continue;
-        (row.kind == "calibrationMark" ? marks : others).push_back(row);
+        (row.kind == "calibrationMark" || row.kind == capture_stage_text::kSettingsUnapprovedRowKind ? marks : others).push_back(row);
     }
     for (auto& mark : marks) {
         if (has(mark)) continue;
@@ -394,6 +414,11 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
                 [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
             if (droppable == rows.rend()) continue;
             rows.erase(std::next(droppable).base());
+        }
+        if (mark.kind == capture_stage_text::kSettingsUnapprovedRowKind) {
+            const auto place = std::ranges::find_if(rows, [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
+            rows.insert(place, std::move(mark));
+            continue;
         }
         const auto after = [&rows](std::string_view kind) {
             return std::ranges::find_if(rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; });
@@ -490,18 +515,15 @@ struct WpdAgentStage3Boundaries {
     std::function<WpdAgentAfAreaPress(Stage2Session&, const std::string&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
         std::uint32_t)> af_area_press;
     // The move of both AF frames from one point of the merged picture (#442), installed after the move of the AF frame above (it needs both of
-    // that move's entrances). The three are empty in an Agent that does not offer them: the operation afAreaJoined and the press MoveAfAreaJoined
-    // (the first two) and the press FocusAfterJoinedMove (the third, which also needs the first two) are then not offered either.
+    // that move's entrances). The two are empty in an Agent that does not offer them: the operation afAreaJoined and the press MoveAfAreaJoined
+    // are then not offered either.
     //   af_area_joined_answer: the whole answer to afAreaJoined (as af_area_answer: request id, the aliases in the order of hello, the reason
     //     that holds every camera back, or empty).
     //   af_area_joined_press: the aliases in the order of hello, the number of the picture that was clicked, its placement serial, its size and
     //     the clicked pixel. The Agent checks the serial and the size against the picture it shows, and the pixel against that picture.
-    //   af_area_follow_press: the aliases in the order of hello. The second press of a double click: one AF for each camera whose frame was moved
-    //     by the last press on the merged picture and is placed.
     std::function<std::string(Stage2Session&, std::string_view, const std::vector<std::string>&, const std::string&)> af_area_joined_answer;
     std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&, std::uint32_t, std::uint64_t, std::uint32_t,
         std::uint32_t, std::uint32_t, std::uint32_t)> af_area_joined_press;
-    std::function<WpdAgentAfAreaPress(Stage2Session&, const std::vector<std::string>&)> af_area_follow_press;
     // The marks of the AF frames of the cameras (#442), installed with the move of the AF frame above (it reads what that move's entrance
     // reads). Empty in an Agent that does not offer it: the operation afAreaMarks is then not offered either. The whole answer to
     // afAreaMarks: request id and the aliases in the order of hello. It reads the headers that the cameras already hold and sends nothing,
@@ -729,6 +751,12 @@ public:
         const auto add = [&](WpdAgentV3Press press, std::optional<WpdAgentV3PressCode> code) {
             state.presses.push_back({press, !code, code ? std::string(RefusalText(*code)) : std::string{}});
         };
+        // The presses that need both cameras (ReturnToAutomatic, AutoAdjust): in a session that runs on one camera a Live that does not run
+        // says the sentence of that case; every other code, and a session of two cameras, says what `add` says (#460).
+        const bool one_camera_running = OneCameraRunning(*live);
+        const auto add_pair_only = [&](WpdAgentV3Press press, std::optional<WpdAgentV3PressCode> code) {
+            state.presses.push_back({press, !code, code ? PairOnlyReason(*code, one_camera_running) : std::string{}});
+        };
         if (PreparationBlocksControls()) {
             for (const auto press : kWpdAgentV3Presses) {
                 if (press == WpdAgentV3Press::CapturePair) {
@@ -753,7 +781,7 @@ public:
                 if (press == WpdAgentV3Press::CapturePair) {
                     state.presses.push_back({press, !capture, std::string(capture_reason)});
                 } else if (press == WpdAgentV3Press::ReturnToAutomatic) {
-                    add(press, ReturnRefusal(*live, state.placement));
+                    add_pair_only(press, ReturnRefusal(*live, state.placement));
                 } else if (press == WpdAgentV3Press::StartLive || press == WpdAgentV3Press::StopLive ||
                     press == WpdAgentV3Press::StepPosition) {
                     const auto own = std::ranges::find_if(live->presses, [press](const auto& item) {
@@ -790,14 +818,20 @@ public:
                         "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください"});
                 else state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
             state.presses.push_back({WpdAgentV3Press::CapturePair, !capture, std::string(capture_reason)});
-            add(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live, state.placement));
-            add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(*live, holds));
+            add_pair_only(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live, state.placement));
+            add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(SessionsClosed(*live), holds));
             add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
         }
 
-        const bool pair_live = Live(*live);
+        // Every camera that was found runs (LivePresentOf is Live when none is missing). A camera that the search missed says so on its row
+        // and has no press; the camera that was found has its own (#460).
+        const auto absent_aliases = AbsentAliases();
+        const bool pair_live = LivePresentOf(*live, absent_aliases);
         const bool write_blocked = FocusConnected() && !capture_ && pair_live && SettingsWriteBlocked();
-        for (const auto& camera : state.cameras) state.focus.push_back(FocusRow(camera, pair_live, write_blocked));
+        for (const auto& camera : state.cameras) {
+            const bool absent = std::ranges::find(absent_aliases, camera.alias) != absent_aliases.end();
+            state.focus.push_back(FocusRow(camera, pair_live && !absent, write_blocked, absent));
+        }
         // The capture and the recording destination branches above already wrote the whole fixed table.
         if (!capture_ && !calibration_hold && !PreparationBlocksControls() && !SettingsBusy() && !RemakeRunning()) {
             for (const auto press : {WpdAgentV3Press::AutoFocus, WpdAgentV3Press::FocusNear, WpdAgentV3Press::FocusFar}) {
@@ -805,7 +839,7 @@ public:
                 add(press, allowed ? std::nullopt : std::optional{Code::FocusUnavailable});
             }
             // The row and the press are judged by one function (AutoAdjustRefusal), as ReturnToAutomatic's are.
-            add(WpdAgentV3Press::AutoAdjust, AutoAdjustRefusal(*live));
+            add_pair_only(WpdAgentV3Press::AutoAdjust, AutoAdjustRefusal(*live));
         }
         // The row that says the retake does not bring Live View back for this result: a copy only, like the row of the kept start above, and
         // placed after the table of presses is complete because it is true only while StartLive is allowed. It is the last row, never drops
@@ -832,10 +866,12 @@ public:
     //  - liveStarting: no capture runs and a camera is still starting (the seconds are counted from the start that the Agent sent);
     //  - liveIdle: every camera is stopped, no capture runs or is shown (capture.status none, or the kept result was put away), and StartLive
     //    can be pressed now (with no row, the reason of the press is what is said);
+    //  - cameraMissing: a registered camera was not found when Live started, so Live runs on the one that was found (#460), and no capture
+    //    runs;
     //  - drawingSwap: a result of a pair capture was put away and the position was neither asked for again, moved by hand nor used for a
     //    capture since, it is not set by hand, and the press of the button 自動調整 is allowed now (with no estimate to ask for, the press
     //    would be refused and the row would advise it in vain).
-    // The order is the order of these three.
+    // The order is the order of these four.
     void AddLiveAndSwapRows(WpdAgentV3StatePayload& state) {
         namespace text = capture_stage_text;
         const bool starting = !capture_ && std::ranges::any_of(state.cameras, [](const WpdAgentCameraStatus& camera) {
@@ -868,6 +904,9 @@ public:
             std::ranges::any_of(state.presses, [](const auto& item) { return item.press == WpdAgentV3Press::StartLive && item.allowed; })) {
             add(text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText));
         }
+        // A registered camera was not found when Live started (#460): the Live View shows the camera that was found only, and the row says
+        // why the other one is not shown and what to do. It is not said while a capture runs (the capture rows are the capture's own).
+        if (!capture_ && !AbsentAliases().empty()) add(text::kCameraMissingRowKind, std::string(text::kCameraMissingRowText));
         // The row advises the press of the button 自動調整, so it is said only while that press is allowed in the table above (the verdict
         // of AutoAdjustRefusal, and of the branches that hold every press back).
         if (!capture_ && PlacementAdvisesNewEstimate() &&
@@ -938,7 +977,10 @@ public:
         const auto aliases = RegisteredAliases();
         if (aliases != std::vector<std::string>{"CAM-A", "CAM-B"}) return answer;
         const auto verdict = CaptureOneVerdict();
+        // A camera that was not found when Live started (#460) has no button: the list holds the cameras that were found, in the order of hello.
+        const auto absent = AbsentAliases();
         for (const auto& alias : aliases) {
+            if (std::ranges::find(absent, alias) != absent.end()) continue;
             answer.cameras.push_back({alias, capture_stage_text::DescribeOneCameraButton(alias), verdict.allowed, verdict.reason});
         }
         return answer;
@@ -958,18 +1000,17 @@ public:
         return boundaries_.af_area_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
     }
 
-    // The optional afAreaJoined operation and the presses MoveAfAreaJoined and FocusAfterJoinedMove (#442): an Agent that gave the session the
-    // entrances of the move of both frames (and, for the second press, the third entrance). The answer is made by the entrance from what the
+    // The optional afAreaJoined operation and the press MoveAfAreaJoined (#442): an Agent that gave the session the
+    // entrances of the move of both frames. The answer is made by the entrance from what the
     // cameras keep and from the picture that is shown, with the same one reason that holds every camera back as afArea.
     bool SupportsAfAreaJoined() const noexcept { return AfAreaJoinedConnected(); }
-    bool SupportsAfAreaJoinedFocus() const noexcept { return AfAreaJoinedConnected() && static_cast<bool>(boundaries_.af_area_follow_press); }
 
     std::string AfAreaJoinedResponse(std::string_view request_id) {
         if (!AfAreaJoinedConnected()) throw std::runtime_error("the move of both AF frames is unavailable");
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) throw std::runtime_error("camera state cannot be read");
-        return boundaries_.af_area_joined_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live));
+        return boundaries_.af_area_joined_answer(stage2_, request_id, RegisteredAliases(), AfAreaHoldReason(*live, true));
     }
 
     // The optional afAreaMarks operation (#442): an Agent that gave the session the entrance of the marks together with the move of the AF
@@ -1001,6 +1042,16 @@ public:
     // The optional press DismissResult (#449): on when the session can capture (the still capture boundary is connected) and keeps Live View
     // stopped while a result is on the screen. It has no operation of its own and no answer but PressAccepted.
     bool SupportsResultDismiss() const noexcept { return CaptureConnected() && boundaries_.hold_live_for_result; }
+
+    // The optional resultOriginals (#458): on when the session can capture (the still capture boundary is connected), as for resultAdjust. It
+    // has no press. The answer is the one of ResultOriginalsOf for the result that State shows; it reads no file, no hold and no camera, and
+    // changes nothing in the session. While a capture runs no result is shown, so nothing is offered.
+    bool SupportsResultOriginals() const noexcept { return CaptureConnected(); }
+
+    WpdAgentV3ResultOriginals ResultOriginals() const {
+        if (!SupportsResultOriginals()) throw std::runtime_error("the saved originals of the result are unavailable");
+        return capture_ ? ResultOriginalsOf(std::nullopt) : ResultOriginalsOf(capture_result_);
+    }
 
     // The optional operation readSendsEnded (#451): on when the stage 2 session can say whether the Live session was not confirmed closed and
     // whether a Live start, worker or close is under way (LiveBlocked and LiveWorkersIdle). A stage 2 session without them does not offer it,
@@ -1057,6 +1108,7 @@ public:
         answer.status = adjust.status;
         answer.entered = say::EnteredText(adjust.delta);
         answer.rows.push_back(say::HeadingText());
+        answer.rows.push_back(say::OnlyThisSheetText());
         if (remake_) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(WpdAgentStillClock::now() - remake_->started).count();
             answer.rows.push_back(say::RemakingText(static_cast<std::uint32_t>(std::clamp<long long>(elapsed, 0, 999999))));
@@ -1285,7 +1337,7 @@ public:
         }
         // A recording destination transaction never reaches here: the check at the top refuses every press.
         if (request.press == Press::AutoFocus || request.press == Press::FocusNear || request.press == Press::FocusFar) {
-            if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+            if (!LiveFor(*live, request.camera_alias) || capture_close_unconfirmed_) return Code::LiveNotRunning;
             const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
             if (camera == live->cameras.end() || !FocusConnected()) return Code::FocusUnavailable;
             if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
@@ -1306,7 +1358,7 @@ public:
         // press. A capture, a preparation, the calibration and the settings screen were refused above.
         if (request.press == Press::MoveAfArea) {
             if (!AfAreaConnected()) throw std::logic_error("the move of the AF frame is unavailable");
-            if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
+            if (!LiveFor(*live, request.camera_alias) || capture_close_unconfirmed_) return Code::LiveNotRunning;
             const auto camera = std::ranges::find(live->cameras, request.camera_alias, &WpdAgentCameraStatus::alias);
             if (camera == live->cameras.end()) return Code::FocusUnavailable;
             if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
@@ -1319,22 +1371,19 @@ public:
             }
             return Code::FocusUnavailable;
         }
-        // MoveAfAreaJoined and FocusAfterJoinedMove (#442): judged as MoveAfArea is (Live runs, no settings write is unconfirmed, no estimate is
+        // MoveAfAreaJoined (#442): judged as MoveAfArea is (Live runs, no settings write is unconfirmed, no estimate is
         // asked for or runs), with no camera of their own: the entrance reads the picture that is shown and asks each camera once. Reserved and
         // NotSent are both answers (the sentence is in the answer to afAreaJoined), Refused is focusUnavailable. A capture, a preparation, the
-        // calibration and the settings screen were refused above. Neither reads a hand position, position in force, composite serial of the
-        // press, estimate or approval, and neither changes one.
-        if (request.press == Press::MoveAfAreaJoined || request.press == Press::FocusAfterJoinedMove) {
-            const bool follow = request.press == Press::FocusAfterJoinedMove;
-            if (follow ? !SupportsAfAreaJoinedFocus() : !AfAreaJoinedConnected()) throw std::logic_error("the move of both AF frames is unavailable");
+        // calibration and the settings screen were refused above. It reads no hand position, position in force, composite serial of the
+        // press, estimate or approval, and changes none.
+        if (request.press == Press::MoveAfAreaJoined) {
+            if (!AfAreaJoinedConnected()) throw std::logic_error("the move of both AF frames is unavailable");
             if (!Live(*live) || capture_close_unconfirmed_) return Code::LiveNotRunning;
             if (SettingsWriteBlocked()) return Code::SettingsWriteHold;
             if (EstimateAskedOrRunning()) return Code::FocusUnavailable;
             const auto aliases = RegisteredAliases();
-            const auto pressed = follow
-                ? boundaries_.af_area_follow_press(stage2_, aliases)
-                : boundaries_.af_area_joined_press(stage2_, aliases, request.af_seen_frame, request.af_joined_seen_serial,
-                    request.af_frame_width, request.af_frame_height, request.af_x, request.af_y);
+            const auto pressed = boundaries_.af_area_joined_press(stage2_, aliases, request.af_seen_frame, request.af_joined_seen_serial,
+                request.af_frame_width, request.af_frame_height, request.af_x, request.af_y);
             switch (pressed) {
             case WpdAgentAfAreaPress::Reserved:
             case WpdAgentAfAreaPress::NotSent: return std::nullopt;
@@ -1384,13 +1433,20 @@ public:
                 LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "refused"}, {"reason", "one_camera_target"}});
                 return Code::CompositeNotReady;
             }
+            // A camera that was not found when Live started has no shutter to press (#460): the press is refused as one for a camera that
+            // is not one of the pair is, and the log says which of the two it was.
+            if (const auto absent = AbsentAliases(); std::ranges::find(absent, request.camera_alias) != absent.end()) {
+                LogWpdCapture(boundaries_.capture_log,
+                    {{"stage", "request"}, {"outcome", "refused"}, {"reason", "one_camera_target_absent"}});
+                return Code::CompositeNotReady;
+            }
             const auto level = std::ranges::find(live->level, request.camera_alias, &WpdAgentV2LevelEntry::alias);
             return BeginCapture(aliases, digest, request.seen_serial, WpdAgentCapturePurpose::one_camera,
                 request.camera_alias == "CAM-A" ? 0 : 1, level == live->level.end() ? std::string{} : level->position);
         }
         if (request.press == Press::ReleaseCameraHold) {
             if (capture_close_unconfirmed_) return Code::LiveRunning;
-            if (const auto refusal = ReleaseAvailability(*live, holds)) return refusal;
+            if (const auto refusal = ReleaseAvailability(SessionsClosed(*live), holds)) return refusal;
             const auto seen = std::find_if(visible_holds_.begin(), visible_holds_.end(), [&](const CameraHold& hold) {
                 return static_cast<std::uint32_t>(hold.hold_serial) == request.seen_hold_serial;
             });
@@ -1457,6 +1513,7 @@ public:
         auto previous_adjust = std::move(result_adjust_);
         // The start of Live View that is kept for that result goes back with it when the shot is refused (#449).
         auto previous_owed = std::move(live_owed_run_);
+        const bool previous_owed_one_camera = live_owed_one_camera_;
         live_owed_run_.reset();
         ClearCaptureResult();
         calibration_shot_.reset();
@@ -1467,6 +1524,7 @@ public:
             result_purpose_ = previous_purpose;
             ReplaceResultAdjust(std::move(previous_adjust));
             live_owed_run_ = std::move(previous_owed);
+            live_owed_one_camera_ = previous_owed_one_camera;
         }
         return refused;
     }
@@ -1529,6 +1587,10 @@ private:
         // row at the press), which the sentences of the result use.
         int one_camera_target{-1};
         std::string camera_word;
+        // A one-camera capture only: a registered camera was missing when it was pressed, that is, the search at the start of Live View did
+        // not find it (#460). Taken from the session's own word at the press, because the cameras are stopped, and no camera is said to be
+        // missing, by the time the capture ends. False for every other purpose.
+        bool had_absent_camera{false};
     };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
@@ -1550,23 +1612,89 @@ private:
         return {};
     }
 
+    // Both registered cameras run: the Live of the pair. The judgement of every press that needs both cameras (the capture of the pair, the
+    // estimate button, the way back to automatic, the steps of the position, the move of both AF frames, the calibration, the settings and the
+    // preparation of the recording destination) and of the state's `live` flag stays this one, so a session that runs on one camera (#460)
+    // refuses all of them.
     static bool Live(const WpdAgentV2StatePayload& state) {
         return !state.cameras.empty() && std::ranges::all_of(state.cameras, [](const auto& camera) {
             return camera.state == WpdAgentCameraState::Live;
         });
     }
 
-    static bool SessionsClosed(const WpdAgentV2StatePayload& state) {
-        // V2 allows a new start only once it can prove no run, start, or uncertain close remains.
-        return !state.cameras.empty() && std::ranges::all_of(state.cameras, [](const auto& camera) {
-            return camera.state == WpdAgentCameraState::Stopped;
-        }) && std::ranges::any_of(state.presses, [](const auto& press) {
-            return press.press == WpdAgentV2Press::StartLive && press.allowed;
-        });
+    // The registered cameras that the search at the start of the running Live session did not find (#460), in the registered order. Empty while
+    // no session runs, when both were found and for a stage 2 session that cannot say. The one place the session asks; the answer is the
+    // stage 1 session's own.
+    std::vector<std::string> AbsentAliases() {
+        if constexpr (requires(Stage2Session& stage) { stage.AbsentAliases(); }) {
+            return stage2_.AbsentAliases();
+        } else {
+            return {};
+        }
+    }
+    bool OneCameraSession() { return !AbsentAliases().empty(); }
+
+    // Every camera that was found runs, and at least one was found: the Live of a session that has a camera missing. With no camera missing
+    // it is Live().
+    static bool LivePresentOf(const WpdAgentV2StatePayload& state, const std::vector<std::string>& absent) {
+        if (absent.empty()) return Live(state);
+        bool found = false;
+        for (const auto& camera : state.cameras) {
+            if (std::ranges::find(absent, camera.alias) != absent.end()) continue;
+            if (camera.state != WpdAgentCameraState::Live) return false;
+            found = true;
+        }
+        return found;
+    }
+    bool LivePresent(const WpdAgentV2StatePayload& state) { return LivePresentOf(state, AbsentAliases()); }
+
+    // The camera `alias` is not one that the search missed, runs, and every camera that was found runs (#460). With no camera missing it is
+    // exactly Live(state), whatever the alias: the judgement of a two-camera session does not change by one byte. The AF, the move of one AF
+    // frame and the capture of one camera are judged by it; everything that needs both cameras stays on Live().
+    bool LiveFor(const WpdAgentV2StatePayload& state, std::string_view alias) {
+        const auto absent = AbsentAliases();
+        if (absent.empty()) return Live(state);
+        const std::string name(alias);
+        if (std::ranges::find(absent, name) != absent.end()) return false;
+        const auto camera = std::ranges::find(state.cameras, name, &WpdAgentCameraStatus::alias);
+        return camera != state.cameras.end() && camera->state == WpdAgentCameraState::Live && LivePresentOf(state, absent);
     }
 
-    static std::optional<Code> ReleaseAvailability(const WpdAgentV2StatePayload& state, const CameraHolds& holds) {
-        if (!SessionsClosed(state)) return Code::LiveRunning;
+    // A session that has a camera missing and runs on the one that was found: the case in which the sentence of a press that needs both says
+    // that only one camera is there, rather than that Live does not run.
+    bool OneCameraRunning(const WpdAgentV2StatePayload& state) {
+        const auto absent = AbsentAliases();
+        return !absent.empty() && LivePresentOf(state, absent);
+    }
+
+    // The sentence of the refusal `code` of a press that needs both cameras: in a session on one camera, liveNotRunning says the shared
+    // sentence of that case (#460) and every other code its own.
+    static std::string PairOnlyReason(Code code, bool one_camera) {
+        return one_camera && code == Code::LiveNotRunning ? std::string(capture_stage_text::kOneCameraPressReasonText)
+                                                          : std::string(wpd_agent_v3_session_detail::RefusalText(code));
+    }
+
+    // The camera sessions are closed: every camera is Stopped and stage 1 can prove no run, start, or uncertain close remains. That is not "StartLive
+    // may be pressed" (#457): while the check of a hand step or the lanes of C of the session before still end, stage 2 refuses StartLive, yet
+    // those hold no camera session, so the cameras stay closed. The work that opens a camera, writes into the settings folder or releases a hold
+    // looks at this fact; the path that sends StartLive and the rows that recommend it look at StartLive's row. A stage 2 that cannot say
+    // (LiveSessionsClosed) is judged by StartLive's row, as before. Called only inside the host lock (a tick or a press); the two reads then
+    // cannot disagree except toward "not closed" (a start under way shows its cameras as Starting or Stopping).
+    bool SessionsClosed(const WpdAgentV2StatePayload& state) {
+        if (state.cameras.empty() || !std::ranges::all_of(state.cameras, [](const auto& camera) {
+                return camera.state == WpdAgentCameraState::Stopped;
+            })) return false;
+        if constexpr (requires(Stage2Session& stage) { stage.LiveSessionsClosed(); }) {
+            return stage2_.LiveSessionsClosed();
+        } else {
+            return std::ranges::any_of(state.presses, [](const auto& press) {
+                return press.press == WpdAgentV2Press::StartLive && press.allowed;
+            });
+        }
+    }
+
+    static std::optional<Code> ReleaseAvailability(bool sessions_closed, const CameraHolds& holds) {
+        if (!sessions_closed) return Code::LiveRunning;
         if (!holds.holds_readable) return Code::HoldRecordUnreadable;
         if (holds.holds.empty()) return Code::HoldNotFound;
         return std::nullopt;
@@ -1592,8 +1720,11 @@ private:
 
     // An estimate from the Live View is asked for or runs (or its position waits to be drawn), as the position machine of the stage 2 session
     // says it. Never with a stage 2 session that has no machine.
+    // A session that runs on one camera (#460) asks for and runs no estimate (the lane is stopped there), so an estimate that was asked for
+    // before it stays kept for the next session of two cameras and holds nothing back here.
     bool EstimateAskedOrRunning() {
         if constexpr (requires(Stage2Session& stage) { stage.PlacementView(); }) {
+            if (OneCameraSession()) return false;
             const auto view = stage2_.PlacementView();
             if (!view) return false;
             using Activity = std::remove_cvref_t<decltype(view->activity)>;
@@ -1645,7 +1776,10 @@ private:
     // destination preparation, a capture, the calibration, the settings screen, Live that does not run, a settings write that is not
     // confirmed, an estimate that is asked for or runs. Empty when none holds (what is left is the camera's own: its picture, its mode, a
     // move that runs). A sentence that the pipe does not allow is replaced by the one of an estimate that runs.
-    std::string AfAreaHoldReason(const WpdAgentV2StatePayload& live) {
+    // In a session that runs on one camera (#460) the cameras that were found must run (the same as Live when none is missing), and the move
+    // of both frames (`joined`) says the sentence of that case, since it needs both cameras. A camera that was not found says so in the
+    // entrance's own row of that camera (BuildProductLiveAfAreaAnswer).
+    std::string AfAreaHoldReason(const WpdAgentV2StatePayload& live, bool joined = false) {
         using Why = capture_stage_text::FocusReason;
         const auto said = [](Why why) { return std::string(capture_stage_text::DescribeFocusReason(why)); };
         std::string reason;
@@ -1654,7 +1788,8 @@ private:
         else if (RemakeRunning()) reason = result_adjust_text::RemakingReasonText();
         else if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::other)) reason = refusal->sentence;
         else if (SettingsBusy()) reason = boundaries_.settings_write.busy_text();
-        else if (capture_close_unconfirmed_ || !Live(live)) reason = said(Why::LiveStopped);
+        else if (capture_close_unconfirmed_ || !LivePresent(live)) reason = said(Why::LiveStopped);
+        else if (joined && OneCameraSession()) reason = std::string(capture_stage_text::kOneCameraPressReasonText);
         else if (SettingsWriteBlocked()) reason = said(Why::SettingsWriteUnconfirmed);
         else if (EstimateAskedOrRunning()) reason = said(Why::EstimateRunning);
         if (!reason.empty() && !IsWpdAgentV3DisplayText(reason)) reason = said(Why::EstimateRunning);
@@ -1670,7 +1805,9 @@ private:
         }
     }
 
-    WpdAgentV3FocusRow FocusRow(const WpdAgentCameraStatus& camera, bool live_pair, bool write_blocked) {
+    // `live_pair` is whether the cameras that are there run (all of them in a session of two cameras). `absent` is true for a camera that the
+    // search at the start of Live did not find (#460): its row says so instead of saying that Live is stopped.
+    WpdAgentV3FocusRow FocusRow(const WpdAgentCameraStatus& camera, bool live_pair, bool write_blocked, bool absent = false) {
         using Press = WpdAgentV3Press;
         WpdAgentV3FocusRow row;
         row.alias = camera.alias;
@@ -1682,6 +1819,7 @@ private:
         if (capture_) reason = said(Why::CaptureRunning);
         else if (PreparationBlocksControls()) reason = std::string(PreparationControlReason());
         else if (RemakeRunning()) reason = result_adjust_text::RemakingReasonText();
+        else if (absent) reason = std::string(capture_stage_text::kCameraNotFoundText);
         else if (capture_close_unconfirmed_ || !live_pair) reason = said(Why::LiveStopped);
         else if (write_blocked) reason = said(Why::SettingsWriteUnconfirmed);
         else if (!camera.frame_age_ms || *camera.frame_age_ms >= 2000U) reason = said(Why::WaitingForFrame);
@@ -1819,6 +1957,9 @@ private:
         const auto now = WpdAgentStillClock::now();
         const auto result = boundaries_.settings_write.press(request, SettingsConditions(), now);
         if (result.refusal) return result.refusal;
+        // #458: a write of the cameras' settings was taken. The settings read before it no longer say what the cameras hold, so they are
+        // forgotten; the next capture reads them again and its result says whether they match the approval.
+        if (request.settings_action == WpdAgentV3CameraSettingsAction::ConfirmWrite) settings_ = {};
         if (result.live == WpdAgentSettingsWriteLive::StopLive) {
             if (SendLive(WpdAgentV2Press::StopLive)) boundaries_.settings_write.live_stop_taken(now);
         } else if (result.live == WpdAgentSettingsWriteLive::StartLive) {
@@ -1853,7 +1994,6 @@ private:
         case WpdAgentV3Press::AutoAdjust:
         case WpdAgentV3Press::MoveAfArea:
         case WpdAgentV3Press::MoveAfAreaJoined:
-        case WpdAgentV3Press::FocusAfterJoinedMove:
         case WpdAgentV3Press::Recalibration:
         case WpdAgentV3Press::CaptureOne:
         case WpdAgentV3Press::AdjustResult:
@@ -1899,7 +2039,10 @@ private:
         // result sends the start (PressRecalibration). So while the start can be sent, the flow is offered as it is when Live View runs; when
         // it cannot (a hold, a settings screen, a preparation, a capture that is not over) the facts are the real ones and `open` is refused.
         // A flow that is already open is asked with its real facts too: only an idle flow can be opened, so nothing but `open` needs these.
-        if (OwedLiveUsable(false) && !facts.stage3.hold_record_unreadable && !facts.stage3.camera_hold) {
+        // Not for a start that is kept after a capture of a session on one camera (#460): the start is sent whether or not the other camera
+        // is found again, and may bring Live View back on one camera only, so the open would be offered as a Live View of both that does
+        // not run. The facts are then the real ones, and `open` is refused with the code of a Live View that does not run.
+        if (OwedLiveUsable(false) && !live_owed_one_camera_ && !facts.stage3.hold_record_unreadable && !facts.stage3.camera_hold) {
             facts.stage3.live_running = true;
             facts.stage3.composite_ready = true;
         }
@@ -2055,6 +2198,10 @@ private:
         }
         // A remake of the result's composite (#445) keeps the capture away with captureRunning; the reason says what runs.
         if (say.refusal == Code::CaptureRunning && RemakeRunning()) say.reason = result_adjust_text::RemakingReasonText();
+        // A session that runs on one camera (#460) cannot make the composite of the pair: the refusal of the capture of the pair is
+        // compositeNotReady (CaptureRefusal) and the reason says that only one camera is there, not that the composite waits.
+        if (kind == CaptureKind::pair && say.refusal == Code::CompositeNotReady && OneCameraRunning(state))
+            say.reason = std::string(capture_stage_text::kOneCameraPressReasonText);
         return say;
     }
 
@@ -2085,10 +2232,14 @@ private:
             return Code::CaptureRunning;
         }
         if (SettingsBusy()) return Code::SettingsWriteHold;
-        const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && Live(state);
+        // A session that runs on one camera (#460): the capture of one camera is judged by the cameras that were found, and the capture of
+        // the pair, which needs both, is refused after the holds with compositeNotReady (a Live that runs and a composite that cannot be
+        // made; CaptureSayOf gives it the sentence of that case). With two cameras `one_camera` is false and LivePresent is Live.
+        const bool one_camera = kind == CaptureKind::pair && OneCameraRunning(state);
+        const bool live = !capture_close_unconfirmed_ && !PreparationBlocksControls() && LivePresent(state);
         const bool connected = CaptureConnected();
         const bool focus_busy = FocusConnected() && boundaries_.focus_busy(stage2_);
-        const bool ready = !focus_busy && CaptureReady(state, placement, live, kind);
+        const bool ready = !one_camera && !focus_busy && CaptureReady(state, placement, live, kind);
         const bool checked_settings = holds.holds_readable && holds.holds.empty() && live && ready;
         const auto refusal = WpdAgentV3CapturePairRefusal({false, !holds.holds_readable, !holds.holds.empty(),
             live, ready, checked_settings && SettingsWriteBlocked(), placement.serial == serial});
@@ -2229,6 +2380,7 @@ private:
         try {
             capture_->purpose = purpose;
             capture_->one_camera_target = one_camera_target;
+            capture_->had_absent_camera = one_camera && !AbsentAliases().empty();
             capture_->camera_word = std::move(camera_word);
             // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
             seam_view_.reset();
@@ -2325,11 +2477,19 @@ private:
         if (completion.result.run_id != id.Str()) completion = StopCompletion(id);
         try { capture_->job.finish(completion); }
         catch (...) { permit_restart = false; }
-        if (completion.settings) {
+        // #458: the approval of the settings never stopped this capture. A pair capture whose shutters were sent while the approval record did
+        // not match says so in its result; a one-camera capture reads no approval and keeps no settings.
+        const bool pair_settings = !IsOneCameraCapture(capture_->purpose);
+        if (pair_settings && completion.shot_without_approval) {
+            try { wpd_agent_v3_session_detail::AddSettingsUnapprovedRow(completion.result); }
+            catch (...) {}
+        }
+        if (pair_settings && completion.settings) {
             const auto& settings = *completion.settings;
             try {
                 ObservePreflightSettings(settings.digest, settings.bodies[0], settings.bodies[1]);
-                if (settings_.status == WpdAgentV3SettingsStatus::Approved && settings_.pair &&
+                // The left/right warning goes with every pair whose settings differ and whose shutter was handed over, approved or not.
+                if (settings_.pair && completion.result.camera_side != WpdAgentV3CameraSide::NotSent &&
                     completion.result.rows.size() < kWpdAgentV3MaxRows) {
                     if (auto warning = capture_stage_text::DescribeSettingsWarning(*settings_.pair))
                         completion.result.rows.push_back({std::string(warning->kind), std::move(warning->text)});
@@ -2344,6 +2504,7 @@ private:
             catch (...) {}
         }
         const auto purpose = capture_->purpose;
+        const bool absent_camera = capture_->had_absent_camera;
         if (IsCalibrationCapture(purpose)) {
             // A calibration shot: its end goes to the flow (TakeCalibrationShot), every end gives one, and a capture that ended without
             // saying how is a failed shot. No shot shows a result (R0 decision 3): the pair of a shot is the desk's, and the rows that say
@@ -2357,7 +2518,8 @@ private:
             calibration_shot_rows_.clear();
             if (shot->end == WpdAgentCalibrationShotEnd::failed) {
                 for (auto& row : completion.result.rows)
-                    if (row.kind != "settingsWarning") calibration_shot_rows_.push_back(std::move(row));
+                    if (row.kind != "settingsWarning" && row.kind != capture_stage_text::kSettingsUnapprovedRowKind)
+                        calibration_shot_rows_.push_back(std::move(row));
             }
             ClearCaptureResult();
             seam_view_.reset();
@@ -2384,7 +2546,7 @@ private:
         // Every condition that lets Live View start after this capture holds. When the result is on the screen and a person can put it away
         // (it offers a retake), the one start is kept for that (#449) instead of sent now.
         if (KeepLiveForResult()) {
-            HoldLiveForResult();
+            HoldLiveForResult(absent_camera);
             return;
         }
         (void)RestartLiveAfterCapture();
@@ -2398,14 +2560,19 @@ private:
     }
 
     // Keeps the one start of Live View for the result that is shown now. Nothing is sent. The run id is held in memory only and is not logged.
-    void HoldLiveForResult() {
+    // `one_camera_absent`: the capture was one of a session that ran on one camera (#460). The kept start is then not a start of both
+    // cameras, so the calibration is not offered as if Live View ran (RecalibrationFacts). It is set here, with the run, and it falls with it
+    // (DropLiveOwed, UseLiveOwed). The log line is the same for both.
+    void HoldLiveForResult(bool one_camera_absent = false) {
         live_owed_run_ = capture_result_->run_id;
+        live_owed_one_camera_ = one_camera_absent;
         LogWpdCapture(boundaries_.capture_log, {{"live_restart", "held"}});
     }
 
     // Drops the kept start without sending it (a person started Live View, another capture begins, the result goes, the Agent stops). The
     // reason is a fixed word; no run id, device identifier or path is logged. Nothing is logged when nothing was kept.
     void DropLiveOwed(std::string_view reason) noexcept {
+        live_owed_one_camera_ = false;
         if (!live_owed_run_) return;
         live_owed_run_.reset();
         LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", reason}});
@@ -2432,6 +2599,7 @@ private:
     void UseLiveOwed(std::string_view word, bool from_open) noexcept {
         if (!live_owed_run_) return;
         live_owed_run_.reset();
+        live_owed_one_camera_ = false;
         try {
             if (const char* blocker = LiveOwedBlocker(from_open)) {
                 LogWpdCapture(boundaries_.capture_log, {{"live_restart", "dropped"}, {"reason", blocker}});
@@ -2493,7 +2661,7 @@ private:
         std::vector<WpdAgentV3Row> kept, own;
         for (const auto& row : completion.result.rows) {
             if (row.kind == "holdNotice" || row.kind == "handNotice") kept.push_back(row);
-            else if (row.kind != "settingsWarning") own.push_back(row);
+            else if (row.kind != "settingsWarning" && row.kind != stage_text::kSettingsUnapprovedRowKind) own.push_back(row);
         }
         const bool shutter_sent = completion.result.camera_side != WpdAgentV3CameraSide::NotSent || end != WpdAgentOneCameraEnd::not_captured;
         // Past the deadline with no photograph saved (M3, M4): whether the camera made one cannot be told, and a folder may hold the original
@@ -2527,6 +2695,11 @@ private:
         try {
             // A close that was not confirmed refuses StartLive for good, and the Agent that said it sends nothing more keeps its word.
             if (LiveRestartBlocked() || Stage1LiveBlocked() || sends_ended_) return false;
+            // Stage 2 still ends the session before (#457): its StartLive would be refused, so the host is not told of a restart and nothing is
+            // sent. A stage 2 that does not say has no such wait.
+            if constexpr (requires(Stage2Session& stage) { stage.LiveStartWaitsForSessionEnd(); }) {
+                if (stage2_.LiveStartWaitsForSessionEnd()) return false;
+            }
             const auto current = ReadCameraHolds(holds_, holds_location_, RegisteredAliases(), MapDigest());
             if (!current.holds_readable || !current.holds.empty()) return false;
             boundaries_.before_capture_restart();
@@ -2607,7 +2780,8 @@ private:
         WpdAgentV3ResultAdjustStatus status{WpdAgentV3ResultAdjustStatus::Idle};
         std::optional<result_adjust_text::RemakeFailure> failure;
         std::optional<LiveHandResult> step_refusal;       // the last step that the check refused, until the next press is taken
-        std::uint32_t steps_dropped{0};                   // the waiting steps dropped with `step_refusal` (#446)
+        std::uint32_t steps_dropped{0};                   // the steps dropped with `step_refusal`: the ones that waited, and the late ones (#446)
+        std::uint32_t refused_serial{0};                  // adjustSerial of the answer that first carries `step_refusal` (meaningful only while it is set)
         bool condition_changed{false};                    // the condition in force was found not to be the capture's
         LiveHandChecker checker;                          // made on the first step
     };
@@ -2748,6 +2922,15 @@ private:
         if (!SeenAdjustSerialTaken(press)) return Code::SeenSerialChanged;
         switch (press.action) {
         case WpdAgentV3ResultAdjustAction::Step:
+            // A step pressed on an answer older than the one that carries the refusal was pressed before the person could see it: it is
+            // not entered, and the Agent counts it with the steps that waited, so that the sentence of the refusal says how many presses
+            // were not entered. It is taken (not refused), is not checked and moves nothing; a press on the answer of the refusal or a
+            // later one is a new press and is handled below.
+            if (auto& adjust = *result_adjust_; adjust.step_refusal && press.seen_adjust_serial < adjust.refused_serial) {
+                if (adjust.steps_dropped < kWpdAgentV3MaxCounter) ++adjust.steps_dropped;
+                BumpAdjustSerial();
+                return std::nullopt;
+            }
             if (ResultStepChecking()) {
                 pending_steps_.push_back(press);
                 BumpAdjustSerial();
@@ -2795,6 +2978,7 @@ private:
             adjust.step_refusal = std::move(refused);
             DropPendingSteps(adjust);
             BumpAdjustSerial();
+            adjust.refused_serial = adjust_serial_;
             return std::nullopt;
         }
         if (delta.IsZero() || total.IsZero()) {
@@ -2823,6 +3007,7 @@ private:
             DropPendingSteps(adjust);
         }
         BumpAdjustSerial();
+        if (adjust.step_refusal) adjust.refused_serial = adjust_serial_;
         return std::nullopt;
     }
 
@@ -2909,6 +3094,7 @@ private:
             LiveHandCheck check;
             try { check = ended.worker.get(); }
             catch (...) { check.status = LiveHandCheck::Status::error; check.detail = "the check of the step failed"; }
+            ResultAdjustState* refused_now = nullptr;
             if (result_adjust_ && result_adjust_->run_id == ended.run_id) {
                 auto& adjust = *result_adjust_;
                 if (check.status == LiveHandCheck::Status::accepted) {
@@ -2920,11 +3106,13 @@ private:
                 } else {
                     adjust.step_refusal = wpd_agent_v3_session_detail::ResultHandRefusalOf(check, ended.total);
                     DropPendingSteps(adjust);
+                    refused_now = &adjust;
                     LogWpdCapture(boundaries_.capture_log, {{"stage", "result_step"}, {"outcome", "refused"},
                         {"reason", LiveHandOutcomeCode(adjust.step_refusal->outcome)}});
                 }
             }
             BumpAdjustSerial();
+            if (refused_now) refused_now->refused_serial = adjust_serial_;
             // The steps pressed meanwhile start now, one after the other (#446).
             RunPendingSteps();
         }
@@ -3291,6 +3479,10 @@ private:
     // only by a DismissResult press for the same run or by the opening of the calibration (UseLiveOwed), erased first; and it is dropped
     // when a person starts Live View, a capture begins, the result goes or is replaced, or the Agent stops (DropLiveOwed).
     std::optional<std::string> live_owed_run_;
+    // The start kept in live_owed_run_ is the one of a capture of a session that ran on one camera (#460). Set with live_owed_run_ by
+    // HoldLiveForResult, which always writes it, and dropped whenever live_owed_run_ is (DropLiveOwed, UseLiveOwed, the refused calibration
+    // shot of BeginCalibrationCapture puts it back with the run). Read only together with live_owed_run_.
+    bool live_owed_one_camera_{false};
     // The run of the result that a person put away with DismissResult (#453). Read only for the liveIdle row.
     std::optional<std::string> result_put_away_run_;
     // The moment the Agent sent the start of Live View that a camera is starting from, and whether a state has shown a camera starting since

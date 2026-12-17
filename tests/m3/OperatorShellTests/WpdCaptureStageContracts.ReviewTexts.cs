@@ -18,9 +18,16 @@ internal static partial class WpdCaptureStageContracts
         "保存先に同じ名前のファイルがあります。本体が「日付」なので、同じ日の 2 枚目は同じ名前になります。本体を「日付+時間」にするか、接頭辞か接尾辞を変えてください";
     private const string NameTakenAfterPressByClock =
         "同じ名前のファイルがあります。上書きはしません。本体を「日付+時間」にするか、接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
+    private const string NameTakenAfterPressByDateTime =
+        "同じ名前のファイルがあります。上書きはしません。接頭辞か接尾辞を変えて、もう一度［出力する］を押してください";
     private const string NameTakenAfterPressSequence = "同じ名前のファイルがあります。名前か次番を変えて、もう一度［出力する］を押してください";
+    // Since #458 a folder synced outside the PC is taken with a warning; only a folder that stands for another place is refused.
     private const string ReparsePointFolderSentence =
-        "このフォルダには出力できません。OneDrive などで同期しているフォルダや、ほかの場所につないだフォルダは使えません。ほかのフォルダを選んでください";
+        "このフォルダには出力できません。ほかの場所につないだフォルダ（リンクやジャンクション）は使えません。ほかのフォルダを選んでください";
+    private const string OwnFolderChosenSentence =
+        "このフォルダには出力できません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
+    private const string OwnFolderWindowSentence =
+        "このフォルダには書き出せません。アプリとカメラ用のプログラムが使う記録や設定のフォルダです。ほかのフォルダを選んでください";
     private const string NamingSaveProblemSentence =
         "名前の決まりを保存できませんでした。アプリを閉じるまでは今の決まりで出力します。開き直すと前の決まりに戻ります";
 
@@ -33,6 +40,8 @@ internal static partial class WpdCaptureStageContracts
         await ReviewTextsNameTakenBeforeThePressAsync();
         await ReviewTextsNameTakenAfterThePressAsync();
         await ReviewTextsReparsePointFolderAsync();
+        await ReviewTextsOwnFolderAsync();
+        await ReviewTextsOutputWithoutAdoptionAsync();
     }
 
     // The button is there while a composite is unchecked and nowhere else. It reads the files again, sends nothing, and once the composite
@@ -212,8 +221,10 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-capture-screen the warning of the naming card is shown under the card and goes with the next save");
     }
 
-    // A name that is already in the folder is said under the preview before any press, with the sentence of the core. The folder is looked at
-    // when the card changes and when the state is read, never when the sentence is read. The core with the time says nothing.
+    // A name that is already in the folder is said under the preview before any press, with the sentence of the core. Since #458 the folder
+    // is looked at when the name or the folder changes, never when the sentence is read and never again at a read of the state that finds the
+    // same name: a look may go to a network. A file that comes or goes without a change of the card is found by the press. The core with the
+    // time says nothing.
     private static async Task ReviewTextsNameTakenBeforeThePressAsync()
     {
         using var rig = await OneStepRigAsync();
@@ -228,26 +239,25 @@ internal static partial class WpdCaptureStageContracts
         File.WriteAllBytes(Path.Combine(folder, "A0_0001.jpg"), [1]);
         Check.False(naming.HasNameProblem, "The folder is not looked at when the sentence is read.");
         await rig.Stage.ApplyStateAsync(State("state-initial"));
+        Check.False(naming.HasNameProblem, "A read of the state with the same name does not look at the folder again.");
+        Check.False(raised.Contains(nameof(WpdExportNamingViewModel.NameProblem)),
+            "A read of the state that finds the same name tells the card nothing about the sentence.");
+        naming.NextNumberUpCommand.Execute(null);
+        Check.False(naming.HasNameProblem, "The next number makes a free name.");
+        raised.Clear();
+        naming.NextNumberDownCommand.Execute(null);
         Check.True(naming.HasNameProblem && naming.NameProblem == NameTakenInFolderSequence, "A name that is taken is said before a press.");
         Check.True(raised.Contains(nameof(WpdExportNamingViewModel.NameProblem)) && raised.Contains(nameof(WpdExportNamingViewModel.HasNameProblem)),
             "The card is told about the sentence.");
-        raised.Clear();
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.True(raised.Count == 0, "A read of the state that finds the same thing tells the card nothing.");
-        naming.NextNumberUpCommand.Execute(null);
-        Check.False(naming.HasNameProblem, "The next number makes a free name.");
-        naming.NextNumberDownCommand.Execute(null);
-        Check.Equal(NameTakenInFolderSequence, naming.NameProblem);
         File.Delete(Path.Combine(folder, "A0_0001.jpg"));
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.False(naming.HasNameProblem, "The sentence goes when the file goes.");
+        naming.NextNumberUpCommand.Execute(null);
+        naming.NextNumberDownCommand.Execute(null);
+        Check.False(naming.HasNameProblem, "The sentence goes when the file has gone and the name is looked at again.");
 
         // The date: two files of a day have one name.
         naming.SelectedCore = "日付";
         Check.True(naming.Preview == "A0_20261210.jpg" && !naming.HasNameProblem, "A date name that is free has no sentence.");
         File.WriteAllBytes(Path.Combine(folder, "A0_20261210.jpg"), [1]);
-        await rig.Stage.ApplyStateAsync(State("state-initial"));
-        Check.Equal(NameTakenInFolderDate, naming.NameProblem);
         naming.Prefix = "B_";
         Check.False(naming.HasNameProblem, "Another prefix makes a free name.");
         naming.Prefix = "A0_";
@@ -282,10 +292,12 @@ internal static partial class WpdCaptureStageContracts
         Check.True(File.ReadAllBytes(taken).SequenceEqual(other) && rig.Saved.Count == 0, "Nothing is replaced and nothing else is written.");
         Check.True(rig.Stage.HasAcceptedReview, "The adoption stays.");
 
+        // A name with the time in it does not offer the time again (#456): the sentence is the one without that suggestion.
         rig.Naming.SelectedCore = "日付+時間";
         File.WriteAllBytes(Path.Combine(rig.Folder.FullName, "A0_20261210-090807.jpg"), other);
         await rig.PressOutputAsync();
-        Check.Equal(OutputNotWritten + NameTakenAfterPressByClock, rig.Stage.Notice);
+        Check.Equal(WpdExportNamingViewModel.NameTakenByDateTimeText, NameTakenAfterPressByDateTime);
+        Check.Equal(OutputNotWritten + NameTakenAfterPressByDateTime, rig.Stage.Notice);
 
         rig.Naming.SelectedCore = "連番";
         File.WriteAllBytes(Path.Combine(rig.Folder.FullName, "A0_0001.jpg"), other);
@@ -322,5 +334,73 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-capture-screen a folder behind a reparse point is refused with its own sentence");
+    }
+
+    // The app's own folders (the three that the export already refused) have their own sentence, in the folder row and in the notice of the
+    // window route (#456). The folders are the same three as before: one that only starts with the same letters is still taken.
+    private static async Task ReviewTextsOwnFolderAsync()
+    {
+        using var rig = await OneStepRigAsync();
+        var naming = rig.Naming;
+        var app = Path.Combine(rig.Root.FullName, "A0CameraStitcher");
+        Check.Equal(OwnFolderChosenSentence, WpdExportNamingViewModel.OwnFolderText);
+        Check.Equal(OwnFolderWindowSentence, WpdExportNamingViewModel.OwnFolderExportText);
+
+        foreach (var name in new[] { "operator-wpd", "operator-wpd-review", "operator-wpd-preferences" })
+        {
+            var own = Directory.CreateDirectory(Path.Combine(app, name)).FullName;
+            rig.ChooseFolder(own);
+            Check.True(naming.Folder is null && naming.HasFolderMessage && naming.FolderMessage == OwnFolderChosenSentence,
+                $"The folder {name} is not taken and the sentence says it is the app's own.");
+            rig.ChooseFolder(Directory.CreateDirectory(Path.Combine(own, "below")).FullName);
+            Check.True(naming.Folder is null && naming.FolderMessage == OwnFolderChosenSentence,
+                $"A folder below {name} is refused with the same sentence.");
+        }
+
+        rig.ChooseFolder();
+        Check.True(naming.Folder == rig.Folder.FullName && !naming.HasFolderMessage, "A usable folder is taken and the sentence goes.");
+        rig.ChooseFolder(Path.Combine(app, "operator-wpd"));
+        Check.True(naming.Folder == rig.Folder.FullName && naming.FolderMessage == OwnFolderChosenSentence,
+            "A refused folder after a good one keeps the good one and says why.");
+
+        // A folder beside them is still taken.
+        var beside = Directory.CreateDirectory(Path.Combine(app, "operator-wpd-copy")).FullName;
+        rig.ChooseFolder(beside);
+        Check.True(naming.Folder == beside && !naming.HasFolderMessage, "A folder that only starts with the same letters is taken.");
+
+        // The window route: a file chosen in one of them writes nothing and says the window's sentence.
+        await rig.PressOutputAsync();
+        Check.True(rig.Stage.ExportCommand.CanExecute(null), "After the adoption the window route is offered.");
+        var refused = Path.Combine(app, "operator-wpd-review", "chosen.jpg");
+        rig.Stage.ChooseExportFile = () => refused;
+        await ((AsyncRelayCommand)rig.Stage.ExportCommand).ExecuteAsync(null);
+        Check.Equal(OwnFolderWindowSentence, rig.Stage.Notice);
+        Check.False(File.Exists(refused), "Nothing is written into the app's own folder.");
+
+        Console.WriteLine("  wpd-capture-screen the app's own folders are refused with their own sentences, and the three folders are the same");
+    }
+
+    // A press of the output whose adoption fails says that nothing was adopted and nothing was output, and a second press can still do it.
+    private static async Task ReviewTextsOutputWithoutAdoptionAsync()
+    {
+        using var rig = await OneStepRigAsync();
+        rig.ChooseFolder();
+        var held = ResultVerifyHoldLock(rig.Root);
+        try
+        {
+            await rig.PressOutputAsync();
+            Check.Equal(WpdCaptureStageViewModel.ReviewNotAdoptedText, rig.Stage.Notice);
+            Check.True(rig.Saved.Count == 0 && rig.FileNames().Count == 0, "Nothing is written when the adoption fails.");
+            Check.False(rig.Stage.HasAcceptedReview, "The composite is not adopted.");
+        }
+        finally
+        {
+            held.Dispose();
+        }
+
+        await rig.PressOutputAsync();
+        Check.True(rig.Stage.HasAcceptedReview && rig.Saved.Count == 1, "The same press adopts and writes once the record can be written.");
+
+        Console.WriteLine("  wpd-capture-screen an output that could not adopt the composite says so and can be pressed again");
     }
 }

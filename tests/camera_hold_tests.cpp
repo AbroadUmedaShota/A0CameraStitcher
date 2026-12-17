@@ -180,6 +180,19 @@ void Write(const fs::path& file, std::string_view bytes) {
     return facts;
 }
 
+// The facts of one body of a capture that sent a shutter and saved its original, for the bodies of `aliases` (#460).
+[[nodiscard]] std::vector<CaptureHoldSignals> FactsOf(const std::vector<std::string>& aliases) {
+    std::vector<CaptureHoldSignals> facts;
+    for (const auto& alias : aliases) {
+        CaptureHoldSignals body;
+        body.alias = alias;
+        body.original_published_and_verified = true;
+        body.notification_read_complete = true;
+        facts.push_back(body);
+    }
+    return facts;
+}
+
 [[nodiscard]] const CameraHold& OnlyRow(const CameraHolds& state, CameraHoldKind kind) {
     Check(state.holds_readable && state.holds.size() == 1 && state.holds.front().kind == kind, "expected exactly one hold of the given kind");
     return state.holds.at(0);
@@ -559,6 +572,139 @@ void KnownOutcomeKeepsOrdinaryRecoveryInThisSession() {
         CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::released, "power-only proof still releases a known outcome when targeted");
 }
 
+
+// #460: a capture of the bodies that Live View found writes a mark for those bodies only, and a body that was not marked is not touched:
+// no mark is written, moved or cleared for it. What is read stays every registered body.
+void OnlyTheMarkedBodyIsMarkedAndCleared() {
+    for (const std::string present : {"CAM-A", "CAM-B"}) {
+        const std::string absent = present == "CAM-A" ? "CAM-B" : "CAM-A";
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        std::vector<std::pair<std::string, std::int32_t>> clears;
+        const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            Check(fs::is_regular_file(store.Folder() / (present + ".power-cycle")), "the present body's mark precedes the first camera instruction");
+            Check(!fs::exists(store.Folder() / (absent + ".power-cycle")) && !fs::exists(store.Folder() / (absent + ".card-check")),
+                "no mark is written for the body that was not found");
+            Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.size() == 1, "one mark holds capture while the core runs");
+            return FactsOf({present});
+        }, [&](const HoldClearedEvent& event) { clears.emplace_back(event.alias, event.serial); }, std::vector<std::string>{present});
+        Check(result == HeldPairCaptureResult::completed, "a capture of the present body completes");
+        Check(clears.size() == 1 && clears.front().first == present, "only the present body's mark is cleared");
+        Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.empty(), "nothing holds capture afterwards");
+        Check(EntryCount(store.Folder() / "cleared") == 1 && EntryCount(store.Folder() / "released") == 0, "one archived mark and no release");
+        Check(!fs::exists(store.Folder() / (absent + ".power-cycle")), "the absent body still has no mark");
+        // The registration record is the same one a capture of both bodies writes.
+        Check(Read(store.Folder() / "registration.json") ==
+            "{\"schemaVersion\":\"a0.camera-agent.wpd-capture-hold-registration.v1\",\"mapSha256\":\"" + kMap + "\"}",
+            "the registration record is the one of a capture of both bodies");
+    }
+}
+
+// The reading side does not depend on which bodies are marked: a hold on any registered body stops the capture before any core call or
+// write, and the record of that hold stays byte for byte as it was, whether it belongs to the body that is marked or to the one that is not.
+void RetainedHoldOfEitherBodyStopsASubsetCapture() {
+    for (const std::string held_alias : {"CAM-A", "CAM-B"}) {
+        for (const std::string present : {"CAM-A", "CAM-B"}) {
+            Store store;
+            CameraHoldSession session;
+            store.Prepare(session);
+            Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+                auto facts = NormalFacts();
+                for (auto& body : facts)
+                    if (body.alias == held_alias) body.authorized_import_incomplete = true;
+                return facts;
+            }) == HeldPairCaptureResult::completed, "fixture retains one body's hold");
+            const auto record = store.Folder() / (held_alias + ".power-cycle");
+            const auto before = Read(record);
+            const auto registration = Read(store.Folder() / "registration.json");
+            bool called = false;
+            Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] { called = true; return FactsOf({present}); }, {},
+                std::vector<std::string>{present}) == HeldPairCaptureResult::camera_hold && !called,
+                "a hold on either body stops a capture of one body before any command");
+            Check(Read(record) == before && Read(store.Folder() / "registration.json") == registration,
+                "the retained record and the registration stay byte for byte as they were");
+            const auto other = held_alias == "CAM-A" ? "CAM-B" : "CAM-A";
+            Check(!fs::exists(store.Folder() / (std::string(other) + ".power-cycle")), "no mark was written for the other body");
+            Check(EntryCount(store.Folder() / "cleared") == 1 && EntryCount(store.Folder() / "released") == 0,
+                "nothing was cleared or released by the refused capture");
+            Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.size() == 1, "the one hold remains");
+        }
+    }
+}
+
+// A retained hold after a capture of one body is that body's alone, and it stops the next capture of either kind.
+void RetainedHoldAfterASubsetCaptureIsOnlyThatBodys() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = FactsOf({"CAM-B"});
+        facts[0].shutter_uncertain = true;
+        return facts;
+    }, {}, std::vector<std::string>{"CAM-B"}) == HeldPairCaptureResult::completed, "a retained failure of the present body completes the core");
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    const auto& row = OnlyRow(state, CameraHoldKind::power_cycle);
+    Check(row.alias == "CAM-B" && row.cause == CameraHoldCause::shutter_uncertain, "the hold is the present body's and keeps its cause");
+    Check(!fs::exists(store.Folder() / "CAM-A.power-cycle"), "the absent body has none");
+    bool called = false;
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] { called = true; return NormalFacts(); }) == HeldPairCaptureResult::camera_hold && !called,
+        "a capture of both bodies stops for it");
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] { called = true; return FactsOf({"CAM-A"}); }, {},
+        std::vector<std::string>{"CAM-A"}) == HeldPairCaptureResult::camera_hold && !called, "so does a capture of the other body alone");
+}
+
+// The facts the core returns are the marked bodies' facts: a set for a body that was not marked is a mismatch, and the marks stay.
+void FactsMustBeTheMarkedBodies() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, NormalFacts, {}, std::vector<std::string>{"CAM-A"}) ==
+        HeldPairCaptureResult::hold_finalization_failed, "facts for a body that was not marked finalize nothing");
+    Check(fs::is_regular_file(store.Folder() / "CAM-A.power-cycle") && !fs::exists(store.Folder() / "CAM-B.power-cycle"),
+        "the mark of the marked body stays and none appears for the other");
+    Store wrong_body;
+    CameraHoldSession other_session;
+    wrong_body.Prepare(other_session);
+    Check(RunHeldPairCapture(other_session, wrong_body.holds, kAliases, kMap, [] { return FactsOf({"CAM-B"}); }, {},
+        std::vector<std::string>{"CAM-A"}) == HeldPairCaptureResult::hold_finalization_failed, "facts of the wrong body finalize nothing");
+}
+
+// A list of bodies to mark that is empty, repeats a body or names one that is not registered is refused whole, before anything is written.
+void InvalidMarkListsAreRefusedBeforeAnyWrite() {
+    for (const auto& bad : {std::vector<std::string>{}, std::vector<std::string>{"CAM-A", "CAM-A"}, std::vector<std::string>{"CAM-C"},
+            std::vector<std::string>{"CAM-A", "CAM-C"}}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        bool called = false;
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] { called = true; return NormalFacts(); }, {}, bad) ==
+            HeldPairCaptureResult::record_unwritable && !called, "an invalid list of bodies to mark is refused with no core call");
+        Check(!fs::exists(store.Folder() / "registration.json") && !fs::exists(store.Folder() / "CAM-A.power-cycle") &&
+            !fs::exists(store.Folder() / "CAM-B.power-cycle"), "nothing was written");
+    }
+}
+
+// Naming both bodies is the same as naming none: the marks, the registration and the clears are those of a capture of both bodies.
+void NamingBothBodiesIsTheDefault() {
+    std::vector<std::string> trace[2];
+    for (const int named : {0, 1}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            trace[named].push_back(Read(store.Folder() / "CAM-A.power-cycle").substr(0, 60));
+            trace[named].push_back(std::to_string(fs::exists(store.Folder() / "CAM-B.power-cycle")));
+            return NormalFacts();
+        }, [&](const HoldClearedEvent& event) { trace[named].push_back(std::string(event.alias)); },
+            named == 0 ? std::nullopt : std::optional<std::vector<std::string>>{kAliases});
+        trace[named].push_back(std::to_string(static_cast<int>(result)));
+        trace[named].push_back(std::to_string(EntryCount(store.Folder() / "cleared")));
+        trace[named].push_back(std::to_string(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.size()));
+    }
+    Check(trace[0] == trace[1], "naming both bodies gives the same marks, clears and result as naming none");
+}
+
 } // namespace
 
 int main() {
@@ -566,7 +712,9 @@ int main() {
         InterruptedNotificationsRemainHeld, CoreAndCallbackExceptionsPreserveEvidence, CardEvidencePrecedesClearCallbacks,
         PendingCardRecordRequiresCardCheck, UnreadableAndUnknownRecords,
         ReleaseRequiresCurrentSerialAndClosedSessions, RegistrationChanges, UnwritablePreflightDoesNotCallCore,
-        UnrecordableCardImageRequiresBothChecksAfterRestart, KnownOutcomeKeepsOrdinaryRecoveryInThisSession}) {
+        UnrecordableCardImageRequiresBothChecksAfterRestart, KnownOutcomeKeepsOrdinaryRecoveryInThisSession,
+        OnlyTheMarkedBodyIsMarkedAndCleared, RetainedHoldOfEitherBodyStopsASubsetCapture, RetainedHoldAfterASubsetCaptureIsOnlyThatBodys,
+        FactsMustBeTheMarkedBodies, InvalidMarkListsAreRefusedBeforeAnyWrite, NamingBothBodiesIsTheDefault}) {
         try {
             test();
         } catch (...) {

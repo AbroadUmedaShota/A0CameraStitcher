@@ -19,6 +19,8 @@ internal static partial class WpdCaptureStageContracts
     private static async Task ResultAdjustAllAsync()
     {
         await ResultAdjustShowsOnlyTheAnswerOfTheShownVersionAsync();
+        await ResultAdjustScopeNoteIsTakenByPositionAsync();
+        await ResultAdjustPressesBeforeARefusalAreSentOnceAndCountedByTheAgentAsync();
         await ResultAdjustPressesFollowTheAnswerAsync();
         await ResultAdjustIsReadAboutOncePerSecondAsync();
         await ResultAdjustNewVersionIsCheckedBeforeItIsShownAsync();
@@ -124,7 +126,8 @@ internal static partial class WpdCaptureStageContracts
         Status = status,
         AdjustSerial = serial,
         Entered = entered,
-        Rows = rows ?? new[] { "row-heading", "row-detail" },
+        // The order the Agent writes for an offered answer: the heading, the sentence of what the adjustment is used for, then the rest (#456).
+        Rows = rows ?? new[] { "row-heading", "row-scope", "row-detail" },
         Allowed = new WpdV3ResultAdjustAllowed { Step = step, Reset = reset, Remake = remake },
     };
 
@@ -170,6 +173,8 @@ internal static partial class WpdCaptureStageContracts
             await OnePollAsync(client, stage, first);
             Check.True(stage.IsAdjustVisible && stage.IsAdjustOffered && !stage.IsAdjustNotOffered, "The answer of the shown version is shown.");
             Check.Equal("row-heading", stage.AdjustHeading);
+            Check.Equal("row-scope", stage.AdjustScopeNote);
+            Check.True(stage.HasAdjustScopeNote, "The second sentence is shown as the note of what the adjustment is used for.");
             Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "row-detail" }), "The other sentences are the Agent's, as they came.");
             Check.Equal("entered-3", stage.AdjustEntered);
             Check.True(stage.HasAdjustEntered, "The entered amount is shown when the Agent gives one.");
@@ -223,6 +228,194 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-result-adjust only the answer of the shown version is shown, as it came");
+    }
+
+    // The order of the rows of an offered answer is the Agent's own, and the rows carry no kind, so the screen takes them by position only
+    // (#456): the first is the heading, the second the note of what the adjustment is used for, the rest are the other sentences. The text
+    // is never compared. An answer that gives only the heading (an Agent that does not write the note) is shown without a note. An answer
+    // that is not offered has no note, whatever its rows.
+    private static async Task ResultAdjustScopeNoteIsTakenByPositionAsync()
+    {
+        var client = new AdjustFake();
+        var (stage, root, clock, first) = AdjustStage(client);
+        try
+        {
+            var shown = first.Capture.Result!;
+            await stage.ApplyStateAsync(first);
+
+            // The rows an Agent writes while a check runs: the heading, the note, the sentence of the check.
+            client.Answer = AdjustAnswerFor(shown, serial: 1, rows: new[] { "any-1", "any-2", "any-3", "any-4" });
+            await OnePollAsync(client, stage, first);
+            Check.Equal("any-1", stage.AdjustHeading);
+            Check.Equal("any-2", stage.AdjustScopeNote);
+            Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "any-3", "any-4" }),
+                "The rows from the third on are the other sentences, in the order they came.");
+
+            // The heading and the note alone: no other sentence.
+            client.Answer = AdjustAnswerFor(shown, serial: 2, rows: new[] { "any-1", "any-2" });
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.HasAdjustScopeNote && stage.AdjustScopeNote == "any-2" && stage.AdjustDetailRows.Count == 0,
+                "A note with no other sentence leaves the rest empty.");
+
+            // An older Agent that gives only the heading: it is shown, with no note and no other sentence.
+            client.Answer = AdjustAnswerFor(shown, serial: 3, rows: new[] { "any-1" });
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.IsAdjustVisible && stage.IsAdjustOffered && stage.AdjustHeading == "any-1", "A heading alone is shown.");
+            Check.False(stage.HasAdjustScopeNote, "An answer with only the heading has no note.");
+            Check.Equal(string.Empty, stage.AdjustScopeNote);
+            Check.Equal(0, stage.AdjustDetailRows.Count);
+
+            // An answer with no row at all, offered: no heading, no note, nothing to show.
+            client.Answer = AdjustAnswerFor(shown, serial: 4, rows: Array.Empty<string>());
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.AdjustHeading.Length == 0 && !stage.HasAdjustScopeNote && stage.AdjustDetailRows.Count == 0,
+                "An offered answer without a row has no heading, no note and no other sentence.");
+
+            // An answer that is not offered shows its sentences as the reason, and none of them is a note.
+            client.Answer = AdjustAnswerFor(shown, serial: 5, available: false, step: false, reset: false, remake: false,
+                rows: new[] { "why-1", "why-2" });
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.True(stage.IsAdjustNotOffered && !stage.HasAdjustScopeNote && stage.AdjustNotOfferedRows.SequenceEqual(new[] { "why-1", "why-2" }),
+                "The reason of an answer that is not offered is all of its rows and has no note.");
+
+            // The note goes with the answer: when the answer of the same shape comes again with another second sentence, the new one is shown.
+            client.Answer = AdjustAnswerFor(shown, serial: 6, rows: new[] { "any-1", "any-2b", "any-3" });
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            Check.Equal("any-2b", stage.AdjustScopeNote);
+
+            // A result put away takes the note with it.
+            stage.RetakeCommand.Execute(null);
+            Check.False(stage.HasAdjustScopeNote || stage.IsAdjustVisible, "Nothing of the adjustment is left once the result is put away.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-adjust the note of what the adjustment is used for is taken by its place");
+    }
+
+    // Q11. The number of presses that were not entered after a refusal is the Agent's: the screen sends every press it takes once, in the
+    // order pressed, each naming the serial of the answer that was on the screen when the person pressed it, and shows the Agent's answer as
+    // it comes. The screen decides nothing about the count and re-sends nothing. A press is counted once: it was pressed (a), sent (b) and
+    // counted by the Agent as one of the dropped, or it was not taken by the screen (c, beyond the queue) and is never sent.
+    // The fake Agent of the first two parts has the Agent's rule: a step that names an answer older than the one that carries its refusal is
+    // dropped and counted in the sentence (a placeholder with the number); the third part is an Agent without the rule.
+    private static async Task ResultAdjustPressesBeforeARefusalAreSentOnceAndCountedByTheAgentAsync()
+    {
+        var client = new AdjustFake();
+        var (stage, root, clock, first) = AdjustStage(client);
+        try
+        {
+            var shown = first.Capture.Result!;
+            await stage.ApplyStateAsync(first);
+            client.Answer = AdjustAnswerFor(shown, serial: 5);
+            await OnePollAsync(client, stage, first);
+            stage.StepSize = WpdV3StepSize.Fine;
+
+            var refusedAt = 0;
+            var dropped = 0;
+            WpdV3ResultAdjust Refusal(int serial) => AdjustAnswerFor(shown, serial: serial, rows: new[] { "row-heading", "row-scope", $"refused-{dropped}" });
+            client.AfterAdjustPress = press =>
+            {
+                if (refusedAt == 0)
+                {
+                    refusedAt = press.SeenAdjustSerial + 1;
+                    client.Answer = Refusal(refusedAt);
+                }
+                else if (press.SeenAdjustSerial < refusedAt)
+                {
+                    dropped++;
+                    client.Answer = Refusal(client.Answer!.AdjustSerial + 1);
+                }
+            };
+
+            // (a) Four presses while the first is being sent: the first is refused, the three behind it were pressed before the refusal.
+            var hold = new TaskCompletionSource();
+            client.HoldPress = hold;
+            stage.AdjustStepCommand.Execute("Left");
+            await OneSettleAsync();
+            stage.AdjustStepCommand.Execute("Right");
+            stage.AdjustStepCommand.Execute("Up");
+            stage.AdjustStepCommand.Execute("Down");
+            await OneSettleAsync();
+            Check.Equal(3, stage.PendingStepClicks);
+            hold.SetResult();
+            await OneSettleAsync();
+            Check.Equal(4, client.AdjustPresses.Count);
+            Check.True(client.AdjustPresses.Select(press => press.SeenAdjustSerial).SequenceEqual(new[] { 5, 5, 5, 5 }),
+                "Every press names the answer that was on the screen when it was pressed, so the Agent can tell the ones before its refusal.");
+            Check.True(client.AdjustPresses.Select(press => press.Direction).SequenceEqual(new WpdV3StepDirection?[]
+                { WpdV3StepDirection.Left, WpdV3StepDirection.Right, WpdV3StepDirection.Up, WpdV3StepDirection.Down }),
+                "Each is sent once, in the order pressed; none is sent again.");
+            Check.Equal(0, stage.PendingStepClicks);
+            Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "refused-3" }), "The number shown is the Agent's own count, as it came.");
+            Check.Equal(4 - 1, dropped);
+
+            // A press on the answer that carries the refusal is a new press for the Agent: it is not one of the dropped.
+            client.HoldPress = null;
+            var before = client.AdjustPresses.Count;
+            stage.AdjustStepCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.True(client.AdjustPresses.Count == before + 1 && client.AdjustPresses[^1].SeenAdjustSerial >= refusedAt,
+                "A press after the refusal was on the screen names an answer from the refusal on.");
+            Check.Equal(3, dropped);
+
+            // (c) Beyond the queue the screen does not take the press, so it is sent to nobody and counted by nobody: pressed = sent + not taken.
+            refusedAt = 0;
+            dropped = 0;
+            client.Answer = AdjustAnswerFor(shown, serial: 40);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            hold = new TaskCompletionSource();
+            client.HoldPress = hold;
+            before = client.AdjustPresses.Count;
+            var pressed = 0;
+            stage.AdjustStepCommand.Execute("Left");
+            pressed++;
+            await OneSettleAsync();
+            for (var press = 0; press < WpdCaptureStageViewModel.StepClickQueueMax + 3; press++)
+            {
+                stage.AdjustStepCommand.Execute("Right");
+                pressed++;
+            }
+
+            var notTaken = pressed - 1 - stage.PendingStepClicks;
+            Check.Equal(3, notTaken);
+            hold.SetResult();
+            await OneSettleAsync();
+            var sent = client.AdjustPresses.Count - before;
+            Check.Equal(1 + WpdCaptureStageViewModel.StepClickQueueMax, sent);
+            Check.Equal(pressed, sent + notTaken);
+            Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { $"refused-{WpdCaptureStageViewModel.StepClickQueueMax}" }) &&
+                dropped == sent - 1, "The number shown is what the Agent dropped from what was sent, and the screen added none of its own.");
+
+            // An Agent that does not drop a step because of the serial it names (an older one): every press is sent once, in order, and the
+            // sentence is whatever that Agent writes. Today's behaviour is kept.
+            client.AfterAdjustPress = _ => client.Answer = client.Answer! with { AdjustSerial = client.Answer.AdjustSerial + 1, Rows = new[] { "row-heading", "row-scope", "old-agent-row" } };
+            client.Answer = AdjustAnswerFor(shown, serial: 90);
+            await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
+            hold = new TaskCompletionSource();
+            client.HoldPress = hold;
+            before = client.AdjustPresses.Count;
+            stage.AdjustStepCommand.Execute("Left");
+            await OneSettleAsync();
+            stage.AdjustStepCommand.Execute("Right");
+            stage.AdjustStepCommand.Execute("Up");
+            hold.SetResult();
+            await OneSettleAsync();
+            Check.True(client.AdjustPresses.Skip(before).Select(press => press.Direction).SequenceEqual(new WpdV3StepDirection?[]
+                { WpdV3StepDirection.Left, WpdV3StepDirection.Right, WpdV3StepDirection.Up }), "An older Agent is sent each press once, in order.");
+            Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "old-agent-row" }), "Its sentences are shown as they come.");
+        }
+        finally
+        {
+            client.HoldPress = null;
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-result-adjust presses before a refusal are sent once and counted by the Agent");
     }
 
     // The buttons follow the Agent's allowed. One press of a person sends one request with the run and the serial of the answer on the
@@ -470,7 +663,7 @@ internal static partial class WpdCaptureStageContracts
                 "Output and retake follow the result on the screen.");
 
             // A failed remake opens the part and holds nothing.
-            client.Answer = AdjustAnswerFor(shown, serial: 4, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-failed" });
+            client.Answer = AdjustAnswerFor(shown, serial: 4, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-scope", "row-failed" });
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.True(stage.IsAdjustExpanded && !stage.IsAdjustRemaking, "A failure opens the part and holds nothing.");
             Check.True(stage.AdjustDetailRows.SequenceEqual(new[] { "row-failed" }), "The failure is the Agent's sentence.");
@@ -525,7 +718,7 @@ internal static partial class WpdCaptureStageContracts
             client.Answer = AdjustAnswerFor(shown, serial: 4, status: WpdV3ResultAdjustStatus.Remaking, step: false, reset: false, remake: false);
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.False(stage.ExportCommand.CanExecute(null), "The next remake holds the file save again.");
-            client.Answer = AdjustAnswerFor(shown, serial: 5, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-failed" });
+            client.Answer = AdjustAnswerFor(shown, serial: 5, status: WpdV3ResultAdjustStatus.Failed, rows: new[] { "row-heading", "row-scope", "row-failed" });
             await AdjustPollAfterAsync(clock, TimeSpan.FromSeconds(1), client, stage, first);
             Check.True(!stage.IsAdjustRemaking && stage.CanExport && stage.ExportCommand.CanExecute(null), "After a failed remake the file save can be pressed again.");
 
@@ -1019,6 +1212,15 @@ internal static partial class WpdCaptureStageContracts
                 "The remake follows the Agent's allowed.");
             var texts = VisualDescendants<TextBlock>(window).Where(text => text.IsVisible).Select(text => text.Text).ToArray();
             Check.True(texts.Contains("entered-window") && texts.Contains("row-detail"), "The amount and the sentences are the Agent's, as they came.");
+
+            // The note of what the adjustment is used for is under the heading and above the amount entered, which is above the rest (#456).
+            var note = VisualDescendants<TextBlock>(window).Single(text => text.Name == "WpdCaptureStage_ResultAdjustScopeNote");
+            var entered = VisualDescendants<TextBlock>(window).Single(text => text.Name == "WpdCaptureStage_ResultAdjustEntered");
+            var rest = VisualDescendants<ItemsControl>(window).Single(items => items.Name == "WpdCaptureStage_ResultAdjustRows");
+            Check.True(note.IsVisible && note.Text == "row-scope", "The note is shown with the Agent's sentence as it came.");
+            double TopOf(UIElement element) => element.TranslatePoint(new Point(0, 0), window).Y;
+            Check.True(TopOf(fold) < TopOf(note) && TopOf(note) < TopOf(entered) && TopOf(entered) < TopOf(rest),
+                "The note comes after the heading, before the amount entered, and the other sentences come after the amount.");
 
             // One press of the button is one press of the command.
             buttons["WpdAdjustLeft"].Command.Execute(buttons["WpdAdjustLeft"].CommandParameter);

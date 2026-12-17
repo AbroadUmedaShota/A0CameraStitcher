@@ -8,7 +8,8 @@
 // Not compared, by name (each is counted in the output):
 //   - the focus rows of the live fixtures that the state does not decide (kUndecidedLiveFocusRows): an Agent built without the focus
 //     entrance says that the build has no focus, an Agent built with it says each camera's reason from its mode, turn and lease;
-//   - the tilt against the mat of state-live and state-live-ready: it is measured from a saved original, which no fake gives here;
+//   - the tilt against the mat of state-live, state-live-ready and the two states of one body (state-live-one-camera-a and -b): it is
+//     measured from a saved original, which no fake gives here;
 //   - the serials of holds and settings (random in the session) and the run id of a result (made by the session at the press).
 // The stage 2 parts and the capture result are given from the fixture: their comparison shows only that the stage 3 session passes
 // them on unchanged. The stage 2 session's own sentences are checked by its own tests, not here.
@@ -61,7 +62,8 @@ constexpr std::array<std::string_view, 12> kUndecidedLiveFocusRows{
     "state-capture-originals-only.response.json", "state-live.response.json", "state-live-manual.response.json",
     "state-live-settings-pending.response.json", "state-live-pixel-scale.response.json"};
 // The fixtures with a tilt against the mat.
-constexpr std::array<std::string_view, 2> kMeasuredTilt{"state-live.response.json", "state-live-ready.response.json"};
+constexpr std::array<std::string_view, 4> kMeasuredTilt{"state-live.response.json", "state-live-ready.response.json",
+    "state-live-one-camera-a.response.json", "state-live-one-camera-b.response.json"};
 
 void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -118,14 +120,37 @@ WpdAgentV3StatePayload Fixture(const std::string& name) {
 struct Stage2View {
     WpdAgentV2StatePayload state;
     std::optional<LivePlacementView> placement;
+    // The registered cameras that the search at the start of Live View did not find (#460), as the stage 1 session says them while it runs.
+    // No fixture has a word for it: it is read from the cameras (AbsentAliasesOf).
+    std::vector<std::string> absent;
     // The mark of the position machine that a result of a pair capture was put away (#453). The session sets it and takes it off; no
     // fixture carries it, so showing another fixture keeps it.
     bool result_closed{};
 };
 
+// The registered cameras that the search at the start of Live View did not find, from the cameras of a fixture. The stage 1 session says a
+// camera is absent while its session runs (a camera starts, runs or stops), and an absent camera is shown as stopped with no frame, no frame
+// age and no failure sentence. No fixture of two cameras has one: in each, either no camera starts, runs or stops, or no camera is
+// stopped with no frame (the cameras of the fixtures are stopped and stopped, live and live, or starting and starting).
+std::vector<std::string> AbsentAliasesOf(const std::vector<WpdAgentCameraStatus>& cameras) {
+    std::vector<std::string> absent;
+    const bool running = std::ranges::any_of(cameras, [](const WpdAgentCameraStatus& camera) {
+        return camera.state == WpdAgentCameraState::Starting || camera.state == WpdAgentCameraState::Live ||
+            camera.state == WpdAgentCameraState::Stopping;
+    });
+    if (!running) return absent;
+    for (const auto& camera : cameras) {
+        if (camera.state == WpdAgentCameraState::Stopped && camera.frame_count == 0U && !camera.frame_age_ms.has_value() &&
+            camera.failure_text.empty())
+            absent.push_back(camera.alias);
+    }
+    return absent;
+}
+
 Stage2View StageTwoViewOf(const WpdAgentV3StatePayload& fixture) {
     Stage2View view;
     view.state.cameras = fixture.cameras;
+    view.absent = AbsentAliasesOf(fixture.cameras);
     for (std::size_t index = 0; index < kWpdAgentV2Presses.size(); ++index) {
         const auto& row = fixture.presses.at(index);
         view.state.presses.push_back({kWpdAgentV2Presses[index], row.allowed, row.reason});
@@ -153,6 +178,9 @@ class FixtureStage2 final {
 public:
     explicit FixtureStage2(Stage2View& view) : view_(view) {}
     std::vector<std::string> RegisteredAliases() { return kAliases; }
+    // The cameras that the search at the start of Live View did not find (#460): the view's own word. Empty for every fixture of two cameras,
+    // so that the session judges them as it does with a stage 2 that has no such word.
+    [[nodiscard]] std::vector<std::string> AbsentAliases() const { return view_.absent; }
     std::vector<WpdAgentV2StepSizeText> StepSizes() {
         return {{WpdAgentV2StepSize::Fine, "4 px"}, {WpdAgentV2StepSize::Coarse, "12 px"}};
     }
@@ -434,6 +462,9 @@ struct CaptureEnd {
     std::vector<CaptureHoldSignals> signals;
     WpdAgentV3Result result;
     std::optional<std::array<WpdAgentCaptureSettingsValues, 2>> settings;
+    // A settings write that is not confirmed rose while the capture ran (#458) and is still in force when the state is read. It is what
+    // stops a capture whose registration is unchanged; the approval of the settings never does.
+    bool write_hold{};
 };
 
 class Rig final {
@@ -445,7 +476,12 @@ public:
         if (options.fixed_clock) {
             boundaries.clock = [] { return WpdAgentStillClock::time_point{} + std::chrono::hours{1}; };
         }
-        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        // No write is unconfirmed until a capture says one rose (CaptureEnd::write_hold). A record that does not end with a newline is the
+        // journal of a write that was not confirmed.
+        boundaries.settings_write_hold = [this] {
+            if (write_hold_.load()) return SettingsWriteHoldsCapture(std::optional<std::string_view>{"unconfirmed"}, true);
+            return SettingsWriteHoldsCapture(std::nullopt, true);
+        };
         boundaries.return_to_automatic = [](FixtureStage2&, std::uint32_t) { return true; };
         // The fixtures' rule of "自動調整": an estimate can be asked for exactly when the condition was read (the stage 2 view has a position
         // machine; state-capture-no-condition is the one fixture without it). The press is taken.
@@ -655,6 +691,7 @@ private:
                     [signals] { return signals; }) == HeldPairCaptureResult::completed;
             }
             holds_recorded_.store(recorded);
+            write_hold_.store(end_.write_hold);
             WpdAgentStillCaptureCompletion completion;
             completion.result = end_.result;
             completion.result.run_id = run;
@@ -676,6 +713,7 @@ private:
     StepGate gate_;
     CaptureEnd end_;
     std::atomic<bool> holds_recorded_{false};
+    std::atomic<bool> write_hold_{false};
     unsigned sequence_{};
     std::optional<Session> session_;
     std::optional<Dispatcher> dispatcher_;
@@ -764,6 +802,21 @@ void AgreeLive() {
         agreed += rig.agreed_fixtures;
     }
     {
+        // The Live View runs with one body of the registered two (#460): the stage 2 view says one camera is live and the other is stopped
+        // with no frame, no frame age and no failure sentence, and the session says the camera is absent (FixtureStage2::AbsentAliases).
+        // Everything the session decides is compared: the presses that need both bodies and capture.allowed (the sentence of one body and
+        // compositeNotReady), the focus rows of the body that was not found, and the cameraMissing row of capture.rows. The rig is the one of
+        // state-live-ready: an Agent with the focus entrance, whose approved settings are the same on both bodies.
+        RigOptions options;
+        options.focus_offered = true;
+        Rig rig(options);
+        rig.ReleaseHolds();
+        rig.Approve(SameSettings());
+        rig.Agree("state-live-one-camera-a.response.json");
+        rig.Agree("state-live-one-camera-b.response.json");
+        agreed += rig.agreed_fixtures;
+    }
+    {
         // A start of Live View is on its way (#453): the stage 2 view says that both cameras are starting, and the session adds the
         // liveStarting row to capture.rows with the seconds of its own clock. The clock stands still, so the row says 0 seconds.
         RigOptions options;
@@ -796,6 +849,9 @@ struct CaptureCase {
     // machine and adds the drawingSwap row to capture.rows. The Agent is one built with the focus entrance, so that the focus rows of the
     // live cameras are decided.
     bool put_away{};
+    // The capture was stopped before its shutters by a settings write that is not confirmed (#458), and the write is still unconfirmed when
+    // the state is read: the result says so in its settings row and no row of it speaks of the approval.
+    bool write_hold{};
 };
 
 bool HasRowOfKind(const std::vector<WpdAgentV3Row>& rows, std::string_view kind) {
@@ -829,7 +885,12 @@ void AgreeCaptures() {
         {"state-capture-originals-only.response.json", cleared},
         {"state-capture-deadline.response.json", cleared},
         {"state-capture-failed.response.json", cleared},
-        {"state-capture-stopped-settings.response.json", cleared, false},
+        // A capture stopped by a settings write that is not confirmed (#458). The approval is not what stops it: the settings it read are
+        // not approved and the state says so (the notice of the settings, ApproveCaptureSettings allowed), and the result says the write.
+        // The stage 2 part is the fixture's: the cameras are stopped (no start of Live View was sent after the stop), so the capture row of
+        // the state says liveNotRunning although the write is still unconfirmed (settingsWriteHold is said only for a pair that is live).
+        {"state-capture-stopped-settings.response.json", cleared, false, std::array{SameSettings(), SameSettings()}, {}, false, false, false,
+            true},
         {"state-capture-stopped-settings-mismatch.response.json", cleared, false, std::array{SameSettings(), MismatchedSettings()}},
         {"state-capture-composite-held.response.json", {ConfirmedBody("CAM-A"), unread}},
         {"state-hold-power-cycle.response.json", {ConfirmedBody("CAM-A"), uncertain}},
@@ -873,7 +934,18 @@ void AgreeCaptures() {
                     ended.capture.rows.front().text == text::kDrawingSwapRowText,
                 std::string(item.fixture) + ": the one row of capture.rows is the drawingSwap row");
         }
-        rig.Capture({item.signals, std::move(result), item.settings}, first);
+        if (item.write_hold) {
+            // The sentence of a capture stopped for a settings write is the table's: the row of the result and the row of the settings, and
+            // neither the row of unapproved settings nor a sentence about the approval.
+            const auto expected = text::DescribeResult(text::ResultReason::RegistrationOrWriteHold);
+            bool same = result.rows.size() == expected.size();
+            for (std::size_t index = 0; same && index < expected.size(); ++index)
+                same = result.rows[index].kind == expected[index].kind && result.rows[index].text == expected[index].text;
+            Check(same, std::string(item.fixture) + ": the rows of the result are the rows of a stop for a settings write");
+            Check(!HasRowOfKind(result.rows, text::kSettingsUnapprovedRowKind) && ended.settings.status == WpdAgentV3SettingsStatus::NotApproved,
+                std::string(item.fixture) + ": the capture was not stopped for the approval, which the state still says is missing");
+        }
+        rig.Capture({item.signals, std::move(result), item.settings, item.write_hold}, first);
         if (!item.released.empty()) {
             rig.Show(item.fixture);
             for (const auto& alias : item.released) rig.ReleasePowerCycle(alias);

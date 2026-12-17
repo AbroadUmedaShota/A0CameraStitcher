@@ -167,6 +167,11 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     const std::string reason = reasons.empty() ? std::string() : reasons.front();
     if (reason == "too-dark") return "暗すぎます";
     if (reason == "no-overlap") return "二台の重なりが足りません";
+    // Q21: patterns that were there and disagreed are told apart from too few patterns by the code that the estimate's caller added after
+    // counting (content_registration::ReasonsWithPatternsNote); a list without it (an older one) keeps the sentence it had.
+    // too-few-points never takes this sentence, with or without the code.
+    if (reason == "unique-blocks" && a0::m2::experimental::content_registration::HasPatternsDisagreeReason(reasons))
+        return "模様が食い違いました";
     if (reason == "coarse-no-unique-blocks" || reason == "unique-blocks" || reason == "too-few-points") return "模様が足りません";
     if (reason == "repeating-only") return "模様が繰り返していて、位置が一つに決まりません";
     // Two near-identical hypotheses tied; the video alone did not settle on one position.

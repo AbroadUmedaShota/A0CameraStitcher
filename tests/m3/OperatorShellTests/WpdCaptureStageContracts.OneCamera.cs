@@ -716,7 +716,7 @@ internal static partial class WpdCaptureStageContracts
                 await stage.ApplyStateAsync(ended);
                 Check.True(stage.IsResultPanelVisible, $"The result stays on the screen when {name}.");
                 Check.True(stage.OneCameraResultImage is null && !stage.IsOneCameraImageVisible, $"No picture is shown when {name}.");
-                Check.True(stage.Notice.Length > 0, $"It is said when {name}.");
+                Check.Equal(WpdCaptureStageViewModel.OneCameraUnconfirmed, stage.Notice);
                 Check.True(stage.ResultRows.SequenceEqual(ended.Capture.Result!.Rows), $"The Agent's rows stay when {name}.");
                 Check.True(stage.CanRetake && !stage.ShowOutput, $"The retake stays when {name}.");
                 stage.RetakeCommand.Execute(null);

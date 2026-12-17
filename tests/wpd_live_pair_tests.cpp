@@ -152,6 +152,102 @@ int main(){
         }
     }
 
+    // A pair in which a body was not found (#460): its slot is a null pointer, has no worker, and is done and closed.
+    {
+        // Done: an empty slot counts as done, and the other rules are those of LiveCamerasDone.
+        Cameras cameras;
+        cameras[1]=std::make_unique<FakeCamera>();
+        check(!LiveCamerasDonePresent(cameras),"the camera that is there is not done");
+        cameras[1]->done=true;
+        check(LiveCamerasDonePresent(cameras),"an empty first slot does not hold the end back");
+        cameras[1]->done=false;
+        Cameras first_only;
+        first_only[0]=std::make_unique<FakeCamera>();
+        check(!LiveCamerasDonePresent(first_only),"the first camera alone is not done");
+        first_only[0]->done=true;
+        check(LiveCamerasDonePresent(first_only),"an empty second slot does not hold the end back");
+        Cameras full=ClosedPair();
+        check(!LiveCamerasDonePresent(full) && LiveCamerasDonePresent(full)==LiveCamerasDone(full),"with no empty slot: the answer of LiveCamerasDone (not done)");
+        full[0]->done=true;check(!LiveCamerasDonePresent(full) && LiveCamerasDonePresent(full)==LiveCamerasDone(full),"with no empty slot: one done is not done");
+        full[1]->done=true;check(LiveCamerasDonePresent(full) && LiveCamerasDonePresent(full)==LiveCamerasDone(full),"with no empty slot: two done is done");
+    }
+    {
+        // Stopped and closed: an empty slot was never opened and never started, so it does not hold a restart back.
+        Cameras none;
+        check(!LiveCamerasStoppedAndClosedPresent(none,false,false,false,false),"not joined: no, and no camera is read");
+        for(std::size_t index=0;index<2;++index){
+            Cameras cameras=ClosedPair();
+            cameras[1-index].reset();
+            check(LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false),"one camera closed, the other slot empty: yes");
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,false,false,false,false),"not joined: no");
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,true,false,false),"closing: no");
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,false,true,false),"cleanup only: no");
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,true),"capture blocks: no");
+            cameras[index]->closed=false;
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false),"the camera that is there opened but not closed: no");
+            cameras[index]->closed=true;cameras[index]->stopped=false;
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false),"the camera that is there started but not stopped: no");
+            cameras[index]->opened=cameras[index]->start_attempted=cameras[index]->stopped=cameras[index]->closed=false;
+            check(LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false),"the camera that is there never opened and never started: yes");
+            cameras[index]->start_attempted=true;
+            check(!LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false),"start tried without an open: no");
+        }
+        // With no empty slot the answer is the one of LiveCamerasStoppedAndClosed, for every state of each camera.
+        int disagreements=0;
+        for(int bits=0;bits<256;++bits){
+            Cameras cameras=ClosedPair();
+            for(std::size_t index=0;index<2;++index){
+                const int part=(bits>>(4*index))&15;
+                cameras[index]->opened=(part&1)!=0;cameras[index]->start_attempted=(part&2)!=0;
+                cameras[index]->stopped=(part&4)!=0;cameras[index]->closed=(part&8)!=0;
+            }
+            if(LiveCamerasStoppedAndClosedPresent(cameras,true,false,false,false)!=LiveCamerasStoppedAndClosed(cameras,true,false,false,false))++disagreements;
+        }
+        check(disagreements==0,"with no empty slot the two functions agree for each of the 256 states of the pair");
+    }
+    {
+        // The summary: the cameras that are there, in slot order. Two cameras: the lines of LiveCamerasSummary. One camera: its line and the
+        // verdict of the host, with no overlap line and no overlap rule.
+        const auto base=Clock::time_point{}+std::chrono::seconds(100);
+        const auto line=[](const FakeCamera& c){return c.alias+" line";};
+        const auto ok=[](const FakeCamera& c){return !c.failed;};
+        Cameras pair=ClosedPair();
+        pair[0]->alias="CAM-A";pair[1]->alias="CAM-B";
+        pair[0]->first=base;pair[0]->last=base+std::chrono::seconds(10);
+        pair[1]->first=base+std::chrono::seconds(1);pair[1]->last=base+std::chrono::seconds(4);
+        std::vector<std::string> old_lines,new_lines;
+        const bool old_verdict=LiveCamerasSummary(pair,true,line,ok,[&](const std::string& text){old_lines.push_back(text);});
+        const bool new_verdict=LiveCamerasSummaryPresent(pair,true,line,ok,[&](const std::string& text){new_lines.push_back(text);});
+        check(old_verdict==new_verdict && old_lines==new_lines && new_lines.size()==3,"with no empty slot: the same lines and verdict as LiveCamerasSummary");
+        pair[1]->last=base+std::chrono::seconds(2);
+        old_lines.clear();new_lines.clear();
+        const bool old_short=LiveCamerasSummary(pair,true,line,ok,[&](const std::string& text){old_lines.push_back(text);});
+        const bool new_short=LiveCamerasSummaryPresent(pair,true,line,ok,[&](const std::string& text){new_lines.push_back(text);});
+        check(!new_short && old_short==new_short && old_lines==new_lines,"with no empty slot: a short overlap fails the same way");
+        for(std::size_t index=0;index<2;++index){
+            Cameras one=ClosedPair();
+            one[1-index].reset();
+            one[index]->alias=index==0?"CAM-A":"CAM-B";
+            one[index]->first=base;one[index]->last=base+std::chrono::seconds(1);
+            std::vector<std::string> lines;
+            const bool verdict=LiveCamerasSummaryPresent(one,true,line,ok,[&](const std::string& text){lines.push_back(text);});
+            check(verdict && lines.size()==1 && lines[0]==one[index]->alias+" line","one camera: its line only, and no overlap rule even when the overlap is required");
+            one[index]->failed=true;
+            lines.clear();
+            check(!LiveCamerasSummaryPresent(one,false,line,ok,[&](const std::string& text){lines.push_back(text);}) && lines.size()==1,"one camera that does not pass fails the verdict");
+        }
+    }
+    // The shutdown stages of a pair that has one worker (#460): the barrier is told once that a worker is missing, before the worker runs,
+    // and the one worker passes both stages by itself. (Told twice, or not at all, the barrier would be broken or would never open.)
+    {
+        PreviewShutdownStages stages;
+        stages.MissingWorker();
+        std::atomic<bool> finished{};
+        std::jthread worker([&]{stages.TransfersDrained();stages.StopsAttempted();finished=true;});
+        worker.join();
+        check(finished.load(),"the one worker passes both stages without a second worker");
+    }
+
     // The sentence for a Live that stopped.
     {
         Cameras cameras=ClosedPair();

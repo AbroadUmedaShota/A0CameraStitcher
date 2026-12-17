@@ -520,7 +520,10 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            result = new WpdAgentShutdownResult(false, WpdLiveStageText.AlertCloseNotConfirmed);
+            // The sentence of the capture screen is the screen's own (the stage says it and marks the screen); the other routes keep theirs.
+            result = _viewModel.WpdCaptureStage is { } stage
+                ? stage.CloseNotConfirmed()
+                : new WpdAgentShutdownResult(false, WpdLiveStageText.AlertCloseNotConfirmed);
         }
 
         if (result.Completed)
@@ -685,10 +688,12 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "撮影結果の保存先を選択（このPC内のフォルダのみ）",
+            Title = "撮影結果の保存先を選択",
             Multiselect = false,
         };
-        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        // The naming card gives the present folder only when its last look, made off this thread, found it (#458). The folder is not
+        // looked at here, where a share that does not answer would hold the window.
+        if (!string.IsNullOrWhiteSpace(current))
         {
             dialog.InitialDirectory = current;
         }
@@ -929,6 +934,20 @@ public partial class MainWindow : Window
                 }
 
                 break;
+            case Key.G:
+                // The live grid of the two-camera capture screen (#459): the same switch as the button and the menu item. It is taken only
+                // while that screen is shown, and a held key switches it once.
+                if (_viewModel is { IsWpdCaptureStageVisible: true, WpdCaptureStage: { } gridStage })
+                {
+                    if (!eventArgs.IsRepeat)
+                    {
+                        gridStage.LiveGrid.IsShown = !gridStage.LiveGrid.IsShown;
+                    }
+
+                    break;
+                }
+
+                return;
             default:
                 return;
         }
@@ -941,6 +960,18 @@ public partial class MainWindow : Window
         var showing = TechnicalDetailRow.Visibility != Visibility.Visible;
         TechnicalDetailRow.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
         TechnicalDetailToggle.Content = showing ? "▾ 詳細情報" : "▸ 詳細情報";
+    }
+
+    // The menu item that opens the settings window of the live grid (#459). A window that stays open only while it has the focus is closed
+    // again at once when it is opened while the menu is still closing, so it is opened after the menu has closed.
+    private void LiveGridSettingsMenu_Click(object sender, RoutedEventArgs eventArgs)
+    {
+        if (_viewModel.WpdCaptureStage is not { } stage)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => stage.LiveGrid.OpenSettingsCommand.Execute(null)));
     }
 
     private void StageDragHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs) =>

@@ -100,7 +100,8 @@ namespace a0::phase0::experimental {
         outcome.band_brightness=result.band_brightness_a;
         outcome.detail=LiveEstimateDetail(result,settings.estimator.geometry);
         if(result.stopped){outcome.reasons.emplace_back(kLiveEstimateStoppedReason);return outcome;}
-        outcome.reasons=r.reasons;
+        // Q21: the same function as the capture's estimate; the row of the live view says "the patterns disagreed" only from this code.
+        outcome.reasons=cr::ReasonsWithPatternsNote(r,settings.estimator.limits);
         outcome.beyond_envelope=r.state==cr::RegistrationState::out_of_envelope;
         outcome.prediction_sigma_px=r.diagnostics.maximum_prediction_sigma_px;
         if(outcome.beyond_envelope)

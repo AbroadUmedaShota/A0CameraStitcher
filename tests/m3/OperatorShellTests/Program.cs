@@ -192,6 +192,34 @@ if (args is ["--wpd-result-put-away"])
         return 1;
     }
 }
+if (args is ["--wpd-result-originals"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunResultOriginalsAsync);
+        Console.WriteLine("PASS the saved originals of a result without a composite are output only on a press, under their own names (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the output of the saved originals: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-export-destination-screen"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunExportDestinationAsync);
+        Console.WriteLine("PASS the output folder: looks that do not answer hold nothing, warnings never stop the output (#458); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the output folder of #458: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-right-column"])
 {
     try
@@ -262,6 +290,20 @@ if (args is ["--wpd-second-bundle"])
         return 1;
     }
 }
+if (args is ["--wpd-owner-answers"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOwnerAnswersAsync);
+        Console.WriteLine("PASS the sentences and the question of the owner's answers of 2026-12-15 on the capture screen: the close during a capture, the close that could not be confirmed (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the owner's answers of the capture screen: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-live-wait-rows"])
 {
     try
@@ -276,6 +318,20 @@ if (args is ["--wpd-live-wait-rows"])
         return 1;
     }
 }
+if (args is ["--wpd-one-body-live"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunOneBodyLiveAsync);
+        Console.WriteLine("PASS the capture screen with the Live View of one body of the two shows the live body and the stopped one, takes the capture of one camera, the AF buttons, Ctrl+F and the click for the live body only, says the Agent's one sentence for every press that needs both bodies, asks for no joined picture, and holds none of the sentences (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the capture screen with the Live View of one body of the two: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-overlap-band"])
 {
     try
@@ -287,6 +343,20 @@ if (args is ["--wpd-overlap-band"])
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the band over the joined live picture: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-live-grid"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunLiveGridAsync);
+        Console.WriteLine("PASS the grid over the live pictures puts N lines in N + 1 equal parts, draws a line exactly as thick on the screen as it was asked to be, is off at first, is kept in the preferences file and read back, is never read by a capture, an output or a judgement, and sends nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the grid over the live pictures: {error}");
         return 1;
     }
 }

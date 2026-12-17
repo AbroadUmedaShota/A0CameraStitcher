@@ -4687,7 +4687,7 @@ void ScreenChosenFlow() {
         const auto shutter = LineIndex(view, L"  シャッター速度: CAM-B 1/30 → 1/10 ／ CAM-A 変えない");
         const auto iso = LineIndex(view, L"  ISO感度: CAM-B 変えない ／ CAM-A 64 → 200");
         check(shutter != static_cast<std::size_t>(-1) && iso != static_cast<std::size_t>(-1) && shutter < iso, "both: the rows follow the plan's steps, not the item table");
-        check(Shows(view, L"CAM-A は合成と校正の基準のカメラです。承認済みの撮影の設定と違う値になると、撮影の前の照合で止まります。"), "both: the note about CAM-A");
+        check(Shows(view, L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値になると、撮影の前に止まります。"), "both: the note about CAM-A");
         check(s.Confirm() && s.bench.begin_order == std::vector<std::pair<int, int>>{{1, 0x500d}, {0, 0x500f}} && NoResend(s.bench.a) && NoResend(s.bench.b), "both: written CAM-B first, CAM-A last");
         const auto* result = screen.View();
         check(Shows(result, L"  シャッター速度: CAM-B 一致（読み戻し 1/10） ／ CAM-A 変えない") && Shows(result, L"  ISO感度: CAM-B 変えない ／ CAM-A 一致（読み戻し 200）") &&
