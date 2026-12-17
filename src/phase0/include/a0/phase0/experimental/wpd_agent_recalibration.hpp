@@ -11,7 +11,7 @@
 // answers in the pipe's types and in the capture's. Every sentence comes from the calibration's own texts (recalibration_text.hpp): the
 // session makes none.
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
-#include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/agent_rig_layout_parts.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"

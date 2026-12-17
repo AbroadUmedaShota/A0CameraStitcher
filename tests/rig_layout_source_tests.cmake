@@ -228,6 +228,7 @@ endif()
 #    the session the reader, the writer and the maker of the provisional condition), the screen of the development preview.
 set(placement_allowed
     src/phase0/include/a0/phase0/experimental/rig_layout_text.hpp
+    src/phase0/include/a0/phase0/experimental/agent_rig_layout_parts.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp

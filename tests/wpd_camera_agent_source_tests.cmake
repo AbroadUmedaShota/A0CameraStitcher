@@ -1804,6 +1804,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/agent_host_lifetime.hpp
     src/phase0/include/a0/phase0/agent_pipe_server_loop.hpp
     src/phase0/include/a0/phase0/agent_pipe_timing.hpp
+    src/phase0/include/a0/phase0/experimental/agent_rig_layout_parts.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
