@@ -5848,7 +5848,7 @@ PlacementFingerprint RunPlacementScene(const PlacementScene& scene, const std::s
             (hold.cause ? std::to_string(static_cast<int>(*hold.cause)) : std::string("-")) + ":" + std::to_string(hold.hold_serial));
     }
     for (const auto& image : done.result.images) {
-        fingerprint.images.push_back(std::to_string(static_cast<int>(image.role)) + "|" + image.camera_alias + "|" + image.sha256 + "|" +
+        fingerprint.images.push_back(std::to_string(static_cast<int>(image.role)) + "|" + image.camera_alias.value_or("-") + "|" + image.sha256 + "|" +
             std::to_string(image.bytes));
     }
     fingerprint.camera_side = static_cast<int>(done.result.camera_side);
