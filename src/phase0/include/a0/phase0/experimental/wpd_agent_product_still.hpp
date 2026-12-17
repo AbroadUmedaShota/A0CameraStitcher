@@ -394,6 +394,8 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
 }
 
 } // namespace wpd_agent_product_still_detail
+// The host installs the boundaries of the rig layout record with this (#463); its body stays with the other helpers above.
+using wpd_agent_product_still_detail::InstallAgentRigLayout;
 
 // Registration reads return the same pinned byte snapshot used by the hold
 // reader. A separate read of an identity-map pathname cannot supply identities.
