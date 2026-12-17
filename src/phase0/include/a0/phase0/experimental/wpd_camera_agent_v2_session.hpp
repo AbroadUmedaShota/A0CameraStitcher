@@ -515,7 +515,8 @@ public:
         rig_probe_.reset();
         change.number=rig_record_.number;
         change.serial=rig_serial_;
-        if(lane_ && base_.LiveRunning() && !OneCameraSession())BeginLanes();
+        // Whether a lane runs now does not decide it: a placement that could not be drawn left none, and the change back must read the condition again.
+        if(base_.LiveRunning() && !OneCameraSession())BeginLanes();
         LaneLog("C rig_layout_changed "+m2::RigLayoutLogFields(next)+" number="+std::to_string(change.number)+" serial="+std::to_string(change.serial));
         return change;
     }

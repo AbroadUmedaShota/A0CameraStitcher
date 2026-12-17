@@ -387,6 +387,29 @@ void ChangeOfThePlacement(const fs::path& folder) {
     StopAndWait(*agent);
 }
 
+// A placement that could not be drawn leaves no lane. The change back reads the condition again as a start of Live does, so N is drawn again
+// without stopping Live (#463).
+void ChangeBackFromAPlacementThatCannotBeDrawn(const fs::path& folder) {
+    ClearLog();
+    // No maker (the standard Agent build): a placement that is not N's cannot be drawn.
+    auto agent = std::make_unique<Agent>(Boundaries(folder));
+    const auto first = StartAndDraw(*agent);
+    CHECK(first.has_value());
+    if (!first) return;
+    (void)agent->session.ChangeRigLayout(kBLeft);
+    const auto uncovered = agent->session.ConditionInForce();
+    CHECK(uncovered && uncovered->code == AgentConditionCode::layout_uncovered);
+    CHECK(agent->session.RigView().uncovered && !agent->session.LanesRunning());
+    (void)agent->session.ChangeRigLayout(kToday);
+    const auto back = agent->session.ConditionInForce();
+    CHECK(back && back->Read() && back->rig.placement == kToday && !back->rig.provisional);
+    const auto view = agent->session.RigView();
+    CHECK(view.placement == kToday && view.calibrated && !view.uncovered);
+    CHECK(agent->session.LanesRunning());
+    CHECK(PumpUntil(*agent, [&] { return CompositeFrame(*agent).has_value(); }, 30000));
+    StopAndWait(*agent);
+}
+
 void FailedWriteKeepsThePlacementInMemory(const fs::path& folder) {
     WriterLog writes;
     writes.result = false;
@@ -521,6 +544,8 @@ int main(int argc, char* argv[]) {
         UnreadableRecordDoesNotStopTheCameras(normal);
         step("a change of the placement");
         ChangeOfThePlacement(normal);
+        step("the change back from a placement that cannot be drawn");
+        ChangeBackFromAPlacementThatCannotBeDrawn(normal);
         step("a failed write keeps the placement in memory");
         FailedWriteKeepsThePlacementInMemory(normal);
         step("a read of the placement sends nothing");
