@@ -160,6 +160,7 @@ void TestRecalibrationWords() {
     Check(recal::CameraWord(0, "（CAM-B）") == "左のカメラ（CAM-B）", "a note stands after the word");
 
     a0::m2::experimental::recalibration::Display display{};
+    display.has_mat = true;
     display.mat_lines.tilt_state = {a0::m2::experimental::recalibration::MatLineShown::inside, a0::m2::experimental::recalibration::MatLineShown::inside};
     display.mat_lines.tilt_deg = {3.9, 4.1};
     const auto wanted = a0::m2::experimental::recalibration::MatLineShown::inside;

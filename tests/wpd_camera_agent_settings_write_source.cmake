@@ -599,6 +599,8 @@ struct WpdAgentSettingsWriteConditions {
     bool capture_running{};
     bool capture_failed{};
     bool closing{};
+    std::string a_column_word;
+    std::string b_column_word;
 };
 enum class WpdAgentSettingsWriteLive : unsigned char { None, StopLive, StartLive };
 struct WpdAgentSettingsWritePress {

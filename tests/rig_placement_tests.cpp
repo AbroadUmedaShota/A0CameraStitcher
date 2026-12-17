@@ -383,7 +383,8 @@ void Provisional(const fs::path&){
         // The profile: B on the left, written as 2.1.0 and bound to the record.
         const auto parsed=RigProfileV2::Parse(p.profile_bytes);
         CHECK(parsed.CameraBLeft() && c.source.profile_file_sha256==HashOf(p.profile_bytes) && c.source.profile_fingerprint_sha256==parsed.FingerprintSha256());
-        CHECK(Contains(p.profile_bytes,"\"schemaVersion\": \"2.1.0\"") && Contains(p.profile_bytes,"\"cameraOrder\": \"CAM-B-left-CAM-A-right\""));
+        // The profile is written by the compact JSON writer (no space after the colon).
+        CHECK(Contains(p.profile_bytes,"\"schemaVersion\":\"2.1.0\"") && Contains(p.profile_bytes,"\"cameraOrder\":\"CAM-B-left-CAM-A-right\""));
         // Each body keeps its own lens and takes the pose of the side it is on: with equal intrinsics the matrix of a side is the one N had there.
         const auto before=NormalisedMatrices(profile,n.condition.raster);
         const auto after=NormalisedMatrices(p.profile_bytes,c.raster);

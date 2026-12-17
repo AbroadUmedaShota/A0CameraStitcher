@@ -1,7 +1,7 @@
 #include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
-#include <fstream>
-#include <system_error>
+#include "fixed_composite_condition_v2_io.hpp"
+#include <exception>
 #include <vector>
 
 namespace a0::m2::experimental {
@@ -17,22 +17,17 @@ std::string ReadFixedCompositeProfileBytesV3(const std::filesystem::path& settin
     if (!IsFixedCompositeProfileFileName(condition.source.profile_file))
         throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the condition's profile is not a plain file name");
     const std::filesystem::path file = settings_folder / condition.source.profile_file;
-    // symlink_status does not follow a link: a link, a junction or any other reparse point is not a regular file here.
-    std::error_code error;
-    const auto status = std::filesystem::symlink_status(file, error);
-    if (status.type() == std::filesystem::file_type::not_found)
-        throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::missing, "the profile of the condition is missing from the settings folder");
-    if (error || status.type() != std::filesystem::file_type::regular)
-        throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile of the condition is not a regular file");
-    std::ifstream in(file, std::ios::binary);
-    if (!in) throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile of the condition is unreadable");
+    // The shared bounded reader: a regular file only (a link, a junction or any other reparse point is refused), at most
+    // kMaximumFixedCompositeProfileBytes. This file opens nothing itself.
+    bool found = true;
     std::string bytes;
-    bytes.resize(kMaximumFixedCompositeProfileBytes + 1);
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (in.bad()) throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile of the condition is unreadable");
-    bytes.resize(static_cast<std::size_t>(in.gcount()));
-    if (bytes.size() > kMaximumFixedCompositeProfileBytes)
-        throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile of the condition is too large");
+    try {
+        bytes = condition_v2_io::ReadRegularFile(file, kMaximumFixedCompositeProfileBytes, "the profile of the condition", found);
+    } catch (const std::exception&) {
+        throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile of the condition is not a readable regular file within the size limit");
+    }
+    if (!found)
+        throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::missing, "the profile of the condition is missing from the settings folder");
     if (hash(std::vector<unsigned char>(bytes.begin(), bytes.end())) != condition.source.profile_file_sha256)
         throw FixedCompositeProfileError(FixedCompositeProfileError::Kind::differs, "the profile file differs from the recorded SHA-256");
     return bytes;

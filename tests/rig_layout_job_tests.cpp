@@ -6,7 +6,8 @@
 // The computation is replaced by a stand-in that builds the candidate from the pieces the real one calls after its estimate (the profile text of the
 // placement, the condition v3 or v4, the binding), so the rest of the job runs for real: the originals are decoded, the sample is composed through the
 // review writer, the record is written and the confirmation writes into a copy of the settings folder. The frames are flat JPEGs of the full sensor
-// size with a different grey per body, so the picture says which body was drawn on which side. Camera and window free; every folder is temporary.
+// size with a different grey per body, so the picture says which body is the one on the left: the fixed seam render matches the colour of the body on
+// the right to the body on the left, so the whole picture is drawn in the grey of the body on the left. Camera and window free; every folder is temporary.
 // Argument 1 is the shared rig profile v2 fixture folder.
 // Every size, count, value and tolerance below is a value of this test; the rig is synthetic (two cameras side by side, 10 pixels per mm).
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
@@ -333,10 +334,11 @@ void ThroughTheMatPath(const std::string& tag,const std::optional<m2e::RigPlacem
         CHECK(At(At(report,"candidate"),"revisionSha256").string==candidate.sha256);
     }
 
-    // The sample is the composite of the candidate: the left of the picture is the body on the left, and the review's inputs stay in alias order.
+    // The sample is the composite of the candidate: the left of the picture is the body on the left (the body on the right is matched to it in colour),
+    // and the review's inputs stay in alias order.
     {
         CHECK(GreyAt(o.thumbnail,0.125)>=0);
-        CHECK(Near(GreyAt(o.thumbnail,0.125),kPairGrey[left_body]) && Near(GreyAt(o.thumbnail,0.875),kPairGrey[right_body]));
+        CHECK(Near(GreyAt(o.thumbnail,0.125),kPairGrey[left_body]) && Near(GreyAt(o.thumbnail,0.875),kPairGrey[left_body]));
         const auto review=staging/"review"/"uncalibrated-review.json";
         CHECK(fs::exists(review));
         if(fs::exists(review)){

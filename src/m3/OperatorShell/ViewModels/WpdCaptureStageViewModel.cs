@@ -921,6 +921,11 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private bool CanSwapSides =>
         IsRigLayoutAvailable && _rigLayout!.SwapAllowed && _client is IWpdRigLayoutClient && ReadyForAgentPress && !CaptureUnderWay;
 
+    // The same conditions inside the hold of the press. The press itself is what is busy there, so being busy is not asked again.
+    private bool CanSendSwapSides() =>
+        IsRigLayoutAvailable && _rigLayout!.SwapAllowed && _client is IWpdRigLayoutClient && !_closing && TrustedStage && _state is not null &&
+        _sentAgainst is null && _screenAllowsActions && !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && !CaptureUnderWay;
+
     // A drop counts only when it names the two cameras of the layout the screen shows, one on the other.
     private bool CanSwapSidesByDrop(WpdBandDrop drop) =>
         CanSwapSides && _rigLayout is { } layout && layout.SideOf(drop.FromAlias) is { } from && layout.SideOf(drop.OnAlias) is { } on && from != on;
@@ -944,7 +949,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                 _swapRefused = reply.Refusal is not null;
                 return reply;
             },
-            canSend: () => CanSwapSides && _rigLayout?.RigLayoutSerial == seenSerial,
+            canSend: () => CanSendSwapSides() && _rigLayout?.RigLayoutSerial == seenSerial,
             namesOwnSerial: true).ConfigureAwait(true);
         if (_swapRefused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
         {

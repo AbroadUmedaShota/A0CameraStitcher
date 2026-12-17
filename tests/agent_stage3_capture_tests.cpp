@@ -4151,6 +4151,8 @@ void ResultRemakeRefusesAnotherCondition() {
 
     auto other = rig.condition;
     other.sha256 = std::string(64, 'f');
+    // The condition that is drawn is the loaded one; `sha256` is the file on disk.
+    if (other.source.loaded_v3) other.source.loaded_v3->file_sha256 = std::string(64, 'f');
     rig.in_force = other;
     Check(rig.Adjust(Action::Remake) == Code::CompositeNotReady && rig.Logged("reason=condition_changed"),
         "with another condition drawn a remake is refused");
@@ -4652,6 +4654,8 @@ void ResultPreviewLetsThePhotosGo() {
     const auto loads = rig.loads.load();
     auto other = rig.condition;
     other.sha256 = std::string(64, 'f');
+    // The condition that is drawn is the loaded one; `sha256` is the file on disk.
+    if (other.source.loaded_v3) other.source.loaded_v3->file_sha256 = std::string(64, 'f');
     rig.in_force = other;
     Check(!rig.Adjust(Action::Step), "a step is taken while another condition is drawn");
     (void)rig.Settle();

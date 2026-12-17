@@ -4,7 +4,9 @@
 // that stay in alias order, and the confirmed position that names its roles by the placement.
 //
 // Everything is synthetic and camera free, and no window is opened. The frames are flat JPEGs of the full sensor size with a different grey per body
-// (CAM-A 40, CAM-B 220), so that the picture says which body was drawn on which side. The rig is the synthetic one of
+// (CAM-A 40, CAM-B 220), so that the picture says which body is the one on the left: the fixed seam render matches the colour of the body on the
+// right to the body on the left (a gain per channel measured over the paper pixels of the overlap, kept over the whole of the right body), so the whole
+// picture is drawn in the grey of the body on the left, whichever body that is. The rig is the synthetic one of
 // tests/registered_review_fixture.hpp (10 pixels per mm); the B-left rig is the same two cameras with their matrices traded, written as profile 2.1.0.
 // Argument 1 is the shared rig profile v2 fixture folder. Every size, value and tolerance below is a value of this test.
 #include "a0/m2/experimental/rig_placement.hpp"
@@ -133,8 +135,8 @@ void RoundTrip(const rr::Frames& frames,const rr::Settings& a_left,const rr::Set
         const auto given=Run(q);
         CHECK(given.text==control.text && given.saved.jpeg_sha256==control.saved.jpeg_sha256);
     }
-    // The picture of today's placement: A (grey 40) on the left, B (grey 220) on the right.
-    CHECK(Near(GreyAt(control,0.125),kGreyA) && Near(GreyAt(control,0.875),kGreyB));
+    // The picture of today's placement: A (grey 40) on the left, and B (grey 220) matched to it on the right.
+    CHECK(Near(GreyAt(control,0.125),kGreyA) && Near(GreyAt(control,0.875),kGreyA));
 
     // B on the left, the placement given.
     auto q=rr::RequestFor(frames,"b-left",b_left,4);
@@ -155,8 +157,8 @@ void RoundTrip(const rr::Frames& frames,const rr::Settings& a_left,const rr::Set
     CHECK(b.saved.placement.has_value() && *b.saved.placement==CompositePlacement{b_placement});
     CHECK(b.saved.geometry.orientation==MountOrientation::normal);
     CHECK(b.saved.fixed_composite_registration.has_value() && b.saved.fixed_composite_registration->condition_sha256==b_left.loaded.file_sha256);
-    // The composite follows the placement: the left of the picture is body B (grey 220), the right is body A (grey 40).
-    CHECK(Near(GreyAt(b,0.125),kGreyB) && Near(GreyAt(b,0.875),kGreyA));
+    // The composite follows the placement: the left of the picture is body B (grey 220), and body A (grey 40) is matched to it on the right.
+    CHECK(Near(GreyAt(b,0.125),kGreyB) && Near(GreyAt(b,0.875),kGreyB));
     // The same frames and the same condition without the placement in the request: the writer says the condition's own placement, the same bytes.
     {
         const auto implicit=Run(rr::RequestFor(frames,"b-left-implicit",b_left,4));
@@ -207,7 +209,7 @@ void OtherStates(const rr::Frames& frames,const rr::Settings& a_left,const rr::S
         CHECK(Has(o.text,"\"a0.uncalibrated-still-review.v14\"") && Has(o.text,"\"rigLayout\":"+RigPlacementJson(RigPlacement{})) && !Has(o.text,"mountOrientation"));
         CHECK(o.saved.placement && o.saved.placement->layout_record_unreadable && o.saved.placement->placement==RigPlacement{});
         CHECK(o.saved.geometry.orientation==MountOrientation::normal);
-        CHECK(Near(GreyAt(o,0.125),kGreyA) && Near(GreyAt(o,0.875),kGreyB));   // the picture is today's
+        CHECK(Near(GreyAt(o,0.125),kGreyA) && Near(GreyAt(o,0.875),kGreyA));   // the picture is today's
     }
     // The rig mounted a half turn, A on the left: v13 with mountOrientation as before, whether or not the placement is given (the default one).
     {

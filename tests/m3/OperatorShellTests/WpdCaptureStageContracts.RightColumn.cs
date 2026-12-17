@@ -254,9 +254,13 @@ internal static partial class WpdCaptureStageContracts
                 level.Descendants().Any(element => element.Name.LocalName == "PhotoTiltFigureView"),
             "The level indicator and the tilt figure stay beside the live picture.");
         var under = level.ElementsAfterSelf().First(element => RightColumnAttribute(element, "Grid.Row") == "2");
-        Check.True(under.Elements().Count() == 1 && RightColumnAttribute(under.Elements().Single(), "ItemsSource") == "{Binding CompositeRows}" &&
+        // The two sentences of the placement (#463) are the Agent's too, and stand before its rows.
+        var underParts = under.Elements().ToArray();
+        Check.True(underParts.Length == 3 && RightColumnAttribute(underParts[0], "Text") == "{Binding RigLayoutLine}" &&
+                RightColumnAttribute(underParts[1], "Text") == "{Binding RigLayoutRecordNote}" &&
+                RightColumnAttribute(underParts[2], "ItemsSource") == "{Binding CompositeRows}" &&
                 under.Descendants().All(element => element.Name.LocalName != "Button"),
-            "Under the live picture there are only the Agent's rows of the composite.");
+            "Under the live picture there are only the Agent's sentences of the placement and its rows of the composite.");
 
         // On the two-camera capture screen the setup judgement, the camera choice and the sentence of the operating mode take no room; the
         // other routes keep them.

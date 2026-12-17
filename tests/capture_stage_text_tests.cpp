@@ -190,6 +190,42 @@ const JsonValue& CameraOf(const JsonValue& state, std::string_view alias) {
     throw std::runtime_error("focus row of a camera that is not listed");
 }
 
+// A session that runs on one camera (#460): the registered pair was looked for when Live started and one body was not found. The state says
+// so with the row of kind cameraMissing in capture.rows; the camera that was found runs, and the one that was not found is shown stopped.
+bool OneCameraState(const JsonValue& state) {
+    bool says_missing = false;
+    for (const auto& row : Field(Field(state, "capture"), "rows").array) {
+        says_missing = says_missing || StringField(row, "kind") == text::kCameraMissingRowKind;
+    }
+    if (!says_missing) return false;
+    std::size_t live = 0;
+    std::size_t stopped = 0;
+    for (const auto& camera : Field(state, "cameras").array) {
+        const auto camera_state = StringField(camera, "state");
+        live += camera_state == "live" ? 1U : 0U;
+        stopped += camera_state == "stopped" ? 1U : 0U;
+    }
+    Require(live == 1U && stopped == 1U, "a state of one camera has one camera that runs and one that is not found");
+    return true;
+}
+
+// The camera that was not found in a session on one camera: it is the one that does not run.
+bool CameraNotFound(const JsonValue& state, const JsonValue& camera) {
+    return OneCameraState(state) && StringField(camera, "state") != "live";
+}
+
+// Whether the cameras that were found run: both in a session of two cameras, the one that was found in a session on one camera.
+bool FoundCamerasLive(const JsonValue& state) {
+    return OneCameraState(state) ? true : AllCameras(state, "live");
+}
+
+// The sentence of a press that needs both cameras while Live does not run on both: in a session on one camera that runs, it says that only
+// one camera is there (WpdCameraAgentV3Session::PairOnlyReason); otherwise it is the sentence of liveNotRunning. Empty when both run.
+std::string_view PairNeedsLiveRefusal(const JsonValue& state) {
+    if (AllCameras(state, "live")) return {};
+    return OneCameraState(state) ? text::kOneCameraPressReasonText : PressRefusalText("liveNotRunning");
+}
+
 // The reason the stage 3 session writes for a refused CapturePair (WpdCameraAgentV3Session::State): the sentence of its code, except
 // that a capture refused for a stopped live says how to start one, and a capture kept away by a focus press says that press's sentence.
 std::string_view CaptureRefusalReason(const JsonValue& state) {
@@ -201,6 +237,8 @@ std::string_view CaptureRefusalReason(const JsonValue& state) {
         for (const auto& row : Field(state, "focus").array) {
             if (StringField(row, "status") == "running") return StringField(row, "text");
         }
+        // A session on one camera cannot make the composite of the pair: the reason says that only one camera is there.
+        if (OneCameraState(state)) return text::kOneCameraPressReasonText;
     }
     return PressRefusalText(code);
 }
@@ -220,7 +258,7 @@ std::optional<std::string_view> ExpectedPressReason(const JsonValue& state, std:
     if (name == "StartLive" || name == "StopLive" || name == "StepPosition") return std::nullopt;
     if (name == "ReturnToAutomatic") {
         // ReturnRefusal, with the product's boundary for the return installed.
-        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (const auto refusal = PairNeedsLiveRefusal(state); !refusal.empty()) return refusal;
         if (StringField(Field(state, "placement"), "source") != "manual") return PressRefusalText("noManualPosition");
         return std::string_view{};
     }
@@ -252,7 +290,7 @@ std::optional<std::string_view> ExpectedPressReason(const JsonValue& state, std:
         // every read condition has a live estimate and the Agent has the estimate, so no estimate is "no condition read" (placement
         // none). An estimate that runs, a position from the photos that waits to be drawn and a hand that moves do not refuse the
         // row: the press is taken and the composite rows say it, as in the development preview.
-        if (!AllCameras(state, "live")) return PressRefusalText("liveNotRunning");
+        if (const auto refusal = PairNeedsLiveRefusal(state); !refusal.empty()) return refusal;
         if (StringField(Field(state, "placement"), "source") == "none") return PressRefusalText("autoAdjustUnavailable");
         return std::string_view{};
     }
@@ -291,7 +329,7 @@ std::size_t undecided_focus_actions = 0;
 std::optional<text::FocusReason> SessionFocusReason(const JsonValue& state, const JsonValue& row) {
     using Why = text::FocusReason;
     if (CaptureInProgress(StringField(Field(state, "capture"), "status"))) return Why::CaptureRunning;
-    if (!AllCameras(state, "live")) return Why::LiveStopped;
+    if (!FoundCamerasLive(state)) return Why::LiveStopped;
     const auto& age = Field(CameraOf(state, StringField(row, "alias")), "frameAgeMs");
     if (age.kind == JsonKind::null_value || std::stoul(age.string) >= 2000U) return Why::WaitingForFrame;
     return std::nullopt;
@@ -301,6 +339,16 @@ void CheckFocus(const JsonValue& state, std::string_view fixture) {
     const bool undecided = std::find(kUndecidedLiveFocusRows.begin(), kUndecidedLiveFocusRows.end(), fixture) !=
         kUndecidedLiveFocusRows.end();
     for (const auto& row : Field(state, "focus").array) {
+        // A camera that was not found when Live started (#460) says so in its three actions, instead of saying that Live is stopped.
+        if (CameraNotFound(state, CameraOf(state, StringField(row, "alias")))) {
+            Require(!undecided, "a fixture listed as undecided has a camera that was not found");
+            for (const char* key : {"autoFocus", "near", "far"}) {
+                const auto& action = Field(row, key);
+                Require(!Field(action, "allowed").boolean, "the session refuses the focus action of a camera that was not found");
+                CheckText(text::kCameraNotFoundText, StringField(action, "reason"));
+            }
+            continue;
+        }
         const auto reason = SessionFocusReason(state, row);
         Require(!undecided || !reason, "a fixture listed as undecided has a focus row that the session decides");
         for (const char* key : {"autoFocus", "near", "far"}) {
@@ -340,6 +388,10 @@ void CheckCapture(const JsonValue& state) {
         expected_rows.push_back({text::kLiveStartingRowKind, text::LiveStartingRowText(text::LiveElapsedText(0.0))});
     } else if (status == "none" && AllCameras(state, "stopped") && Field(PressOf(state, "StartLive"), "allowed").boolean) {
         expected_rows.push_back({text::kLiveIdleRowKind, std::string(text::kLiveIdleRowText)});
+    }
+    // A session on one camera (#460) says why the other camera is not shown, after the rows above and while no capture runs.
+    if (!CaptureInProgress(status) && OneCameraState(state)) {
+        expected_rows.push_back({text::kCameraMissingRowKind, std::string(text::kCameraMissingRowText)});
     }
     // The drawingSwap row follows the mark of the position machine, which the state does not carry. A fixture that has it has it as the
     // last row, with no capture under way and with the one sentence of capture_stage_text; no other place and no other sentence passes.

@@ -319,7 +319,8 @@ set(decided_dual_statements
     "inlineconstexprboolwindow_live_takes_photo_correction=true@SC@"
     "std::optional<a0::m2::experimental::ConfirmedPosition>confirmed=index==2?pending_confirmed:std::nullopt@SC@"
     "calibration_record->geometry=pending_geometry@SC@calibration_record->position=confirmed@SC@"
-    "pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{}@SC@"
+    "pending_condition_sha256=ConditionFileSha256()@SC@"
+    "returnfixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{}@SC@"
     "calibration_record->condition_sha256=pending_condition_sha256@SC@")
 # The line that names the revision a decided pair was made with: how the window decides which revision it expected and when the line is made (the
 # window's block, and the same statements in the copy of tests/agent_stage4_recalibration_tests.cpp, each exactly once), and how the window hands

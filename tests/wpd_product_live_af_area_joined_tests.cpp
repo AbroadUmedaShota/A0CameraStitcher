@@ -545,11 +545,13 @@ void BLeftPicture(){
         check(a.x<=250 && 250<a.x+a.width,"CAM-A's frame lies around the pixel of the right side");
         check(b.x<=50 && 50<b.x+b.width,"CAM-B's frame lies around the pixel of the left side");
     }
-    // The same rows with today's placement: A is the left, so its frame (taken at the right side's pixel) cannot be written back on the left.
+    // The same rows with today's placement: A is the left, so its frame is written back with the left source's table, the one that holds the columns
+    // 0..199, and not around the pixel 250 of the right side where the same rows put it when A stands on the right.
     auto today_shown=MakeShown();
     today_shown.geometry.placement=today;
     const auto mixed=BuildProductLiveAfAreaJoinedAnswer(rows,marks,today_shown,{},record,Clock::now());
-    check(!mixed.cameras[0].reported.has_value(),"with A on the left, a frame at the right side's pixel is not written back on the left");
+    check(mixed.cameras[0].reported.has_value() && mixed.cameras[0].reported->x+mixed.cameras[0].reported->width<=200,
+        "with A on the left, its frame is written back in the columns of the left source, not on the right side");
 }
 
 // The press on the merged picture with B on the left (#463, M2): the camera of each side comes from the placement of the picture, so a click on

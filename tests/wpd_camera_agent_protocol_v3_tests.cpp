@@ -3771,7 +3771,7 @@ void CheckAfAreaMarksOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::AfAreaMarks) == "afAreaMarks" && WpdAgentV3OperationFromName("afAreaMarks") == Operation::AfAreaMarks &&
         WpdAgentV3SuccessCode(Operation::AfAreaMarks) == "AfAreaMarks" && kWpdAgentV3ResultAfAreaMarks == "AfAreaMarks" &&
         !WpdAgentV3OperationFromName("AfAreaMarks") && !WpdAgentV3OperationFromName("afareamarks"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[12] == "afAreaMarks" &&
         static_cast<std::size_t>(Operation::AfAreaMarks) == static_cast<std::size_t>(Operation::AfAreaJoined) + 1U,
         "the new operation follows afAreaJoined and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4067,8 +4067,8 @@ void CheckCompositeOverlapOperation(const std::vector<std::string>& aliases) {
         WpdAgentV3SuccessCode(Operation::CompositeOverlap) == "CompositeOverlap" && kWpdAgentV3ResultCompositeOverlap == "CompositeOverlap" &&
         !WpdAgentV3OperationFromName("CompositeOverlap") && !WpdAgentV3OperationFromName("compositeoverlap"),
         "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
-        kWpdAgentV3OperationNames.back() == "resultOriginals" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
+        kWpdAgentV3OperationNames[17] == "resultOriginals" &&
         static_cast<std::size_t>(Operation::CompositeOverlap) == static_cast<std::size_t>(Operation::ReadSendsEnded) + 1U,
         "the new operation follows readSendsEnded and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4431,8 +4431,8 @@ void CheckResultOriginalsOperation(const std::vector<std::string>& aliases) {
         WpdAgentV3SuccessCode(Operation::ResultOriginals) == "ResultOriginals" && kWpdAgentV3ResultResultOriginals == "ResultOriginals" &&
         !WpdAgentV3OperationFromName("ResultOriginals") && !WpdAgentV3OperationFromName("resultoriginals") &&
         !WpdAgentV3OperationFromName("originals"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[17] == "resultOriginals" &&
-        kWpdAgentV3OperationNames.back() == "resultOriginals" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[17] == "resultOriginals" &&
+        kWpdAgentV3OperationNames[18] == "rigLayout" && kWpdAgentV3OperationNames.back() == "rigLayout" &&
         static_cast<std::size_t>(Operation::ResultOriginals) == static_cast<std::size_t>(Operation::CompositeOverlap) + 1U,
         "the new operation follows compositeOverlap and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -4753,16 +4753,16 @@ void ResultOriginalsOfFollowsTheResult(const std::vector<std::string>& aliases) 
 // The names of the operations keep their places, and the answers of the operations before it are what they were: adding the name at the end
 // moves no other name, no code and no byte of an answer.
 void OperationNamesKeepTheirPlaces(const fs::path& fixtures, const std::vector<std::string>& aliases) {
-    const std::array<std::string_view, 18> names{"hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation",
+    const std::array<std::string_view, 19> names{"hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation",
         "cameraSettings", "seamView", "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust",
-        "resultPreview", "readSendsEnded", "compositeOverlap", "resultOriginals"};
+        "resultPreview", "readSendsEnded", "compositeOverlap", "resultOriginals", "rigLayout"};
     Check(kWpdAgentV3OperationNames.size() == names.size(), "the table has the names it had and one more");
     for (std::size_t index = 0; index < names.size() && index < kWpdAgentV3OperationNames.size(); ++index) {
         Check(kWpdAgentV3OperationNames[index] == names[index], "the name keeps its place", names[index]);
         Check(WpdAgentV3OperationName(static_cast<Operation>(index)) == names[index] &&
             WpdAgentV3OperationFromName(names[index]) == static_cast<Operation>(index), "the operation keeps its number", names[index]);
     }
-    Check(static_cast<std::size_t>(Operation::ResultOriginals) == names.size() - 1U, "the new operation is the last");
+    Check(static_cast<std::size_t>(Operation::RigLayout) == names.size() - 1U, "the new operation is the last");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
         "the presses and the codes keep their size");
     // The success codes before it are the ones they were.
@@ -5666,7 +5666,7 @@ void CheckResultAdjustPress(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultAdjust) == "resultAdjust" && WpdAgentV3OperationFromName("resultAdjust") == Operation::ResultAdjust &&
         WpdAgentV3SuccessCode(Operation::ResultAdjust) == "ResultAdjust" && kWpdAgentV3ResultResultAdjust == "ResultAdjust" &&
         !WpdAgentV3OperationFromName("ResultAdjust") && !WpdAgentV3OperationFromName("AdjustResult"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[13] == "resultAdjust" &&
         static_cast<std::size_t>(Operation::ResultAdjust) == static_cast<std::size_t>(Operation::AfAreaMarks) + 1U,
         "the new operation follows afAreaMarks and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U &&
@@ -6997,7 +6997,7 @@ void CheckResultPreviewOperation(const std::vector<std::string>& aliases) {
     Check(WpdAgentV3OperationName(Operation::ResultPreview) == "resultPreview" && WpdAgentV3OperationFromName("resultPreview") == Operation::ResultPreview &&
         WpdAgentV3SuccessCode(Operation::ResultPreview) == "ResultPreview" && kWpdAgentV3ResultResultPreview == "ResultPreview" &&
         !WpdAgentV3OperationFromName("ResultPreview") && !WpdAgentV3OperationFromName("resultpreview"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[14] == "resultPreview" && kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
         static_cast<std::size_t>(Operation::ResultPreview) == static_cast<std::size_t>(Operation::ResultAdjust) + 1U,
         "the new operation follows resultAdjust and the others keep their numbers");
     Check(kWpdAgentV3Presses.size() == 11U && kWpdAgentV3PressNames.size() == 11U && kWpdAgentV3PressCodeNames.size() == 17U,
@@ -7489,7 +7489,7 @@ void CheckSendsEndedOperation(const std::vector<std::string>& aliases) {
         WpdAgentV3SuccessCode(Operation::ReadSendsEnded) == "SendsEnded" && kWpdAgentV3ResultSendsEnded == "SendsEnded" &&
         !WpdAgentV3OperationFromName("ReadSendsEnded") && !WpdAgentV3OperationFromName("readsendsended") &&
         !WpdAgentV3OperationFromName("sendsEnded"), "the names of the operation and of its answer");
-    Check(kWpdAgentV3OperationNames.size() == 18U && kWpdAgentV3OperationNames[15] == "readSendsEnded" &&
+    Check(kWpdAgentV3OperationNames.size() == 19U && kWpdAgentV3OperationNames[15] == "readSendsEnded" &&
         kWpdAgentV3OperationNames[16] == "compositeOverlap" &&
         static_cast<std::size_t>(Operation::ReadSendsEnded) == static_cast<std::size_t>(Operation::ResultPreview) + 1U,
         "the new operation follows resultPreview and the others keep their numbers");

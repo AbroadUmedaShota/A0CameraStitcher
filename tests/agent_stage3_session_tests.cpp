@@ -4966,11 +4966,13 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
     // The settings screen: a read or a write that runs, a block the screen holds, and the record of an earlier write.
     {
         SettingsProbe probe;
-        probe.busy = true;
         RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
             boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
             boundaries.settings_write = probe.Boundary();
         });
+        // Busy only once the rig has released the first hold of its root: with a hold up and the screen busy, the state would say
+        // settingsWriteHold where the reader requires cameraHold, and the state would not be valid.
+        probe.busy = true;
         ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the settings screen reads or writes");
         probe.busy = false;
         probe.holds_capture = true;
