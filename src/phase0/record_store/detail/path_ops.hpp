@@ -80,6 +80,7 @@ static_assert(kMaxRootChars == 166);
 //   \wpd-fixed-composite-revisions\r<6 digits>.json.<tag>.partial
 //   \wpd-fixed-composite-profile-<16 digits>.json.<tag>.partial
 //   \wpd-recalibration-marks\<16 digits>.json.<tag>.partial
+//   \wpd-rig-layouts\l<6 digits>.json.<tag>.partial
 inline constexpr std::size_t kSettingsTagChars = 16;
 inline constexpr std::size_t kSettingsDigestChars = 16;
 inline constexpr std::size_t kLongestSettingsRevisionRelativeChars =
@@ -91,6 +92,9 @@ inline constexpr std::size_t kLongestSettingsProfileRelativeChars =
 inline constexpr std::size_t kLongestSettingsMarkRelativeChars =
     (1 + sizeof("wpd-recalibration-marks") - 1) +
     (1 + kSettingsDigestChars + sizeof(".json") - 1 + 1 + kSettingsTagChars + sizeof(".partial") - 1);
+inline constexpr std::size_t kLongestSettingsRigLayoutRelativeChars =
+    (1 + sizeof("wpd-rig-layouts") - 1) +
+    (1 + sizeof("l000000.json") - 1 + 1 + kSettingsTagChars + sizeof(".partial") - 1);
 inline constexpr std::size_t kLongestSettingsRelativeChars =
     (kLongestSettingsRevisionRelativeChars > kLongestSettingsProfileRelativeChars
         ? (kLongestSettingsRevisionRelativeChars > kLongestSettingsMarkRelativeChars
@@ -101,6 +105,8 @@ inline constexpr std::size_t kMaxSettingsRootChars = kMaxPathChars - kLongestSet
 static_assert(kLongestSettingsRevisionRelativeChars == 68);
 static_assert(kLongestSettingsProfileRelativeChars == 75);
 static_assert(kLongestSettingsMarkRelativeChars == 71);
+static_assert(kLongestSettingsRigLayoutRelativeChars == 54);
+static_assert(kLongestSettingsRigLayoutRelativeChars <= kLongestSettingsRelativeChars);
 static_assert(kLongestSettingsRelativeChars == 75);
 static_assert(kMaxSettingsRootChars == 184);
 

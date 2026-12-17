@@ -1439,10 +1439,18 @@
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="176" />
                                                     </Grid.ColumnDefinitions>
-                                                    <ListBox Grid.ColumnSpan="2" Margin="0,0,0,8" HorizontalAlignment="Left"
-                                                             Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
-                                                             DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
-                                                             AutomationProperties.Name="表示の切り替え" />
+                                                    <!-- 左右の入れ替え（#463）: カメラ用プログラムが左右の並びを答えた時だけ出す。押すと入れ替えを1回送る（各カメラの見出しの帯を、もう一方の帯へドラッグして放すのと同じ）。
+                                                         押せるかどうかと押せない理由はカメラ用プログラムの答えで、理由はツールチップと読み上げに出す。 -->
+                                                    <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,0,0,8">
+                                                        <ListBox Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
+                                                                 DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
+                                                                 AutomationProperties.Name="表示の切り替え" />
+                                                        <Button x:Name="WpdCaptureStage_SwapSides" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                Content="左右を入れ替える" Command="{Binding SwapSidesCommand}" AutomationProperties.AutomationId="WpdSwapSides"
+                                                                ToolTip="{Binding SwapSidesReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding SwapSidesReason}"
+                                                                Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    </StackPanel>
                                                     <!-- マス目（#459）: 映像の上に格子を出して、図面がまっすぐ置けているかを見る。表示だけで、撮影・出力・判定には使わない。
                                                          ［マス目］は出す・消す（G キー・メニュー「表示」の「マス目」と同じ 1 つのスイッチ）、［設定］は小さい吹き出しを開く。 -->
                                                     <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right"
@@ -1590,6 +1598,16 @@
                                                                 <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
                                                                         AutomationProperties.Name="{Binding AccessibleName}">
                                                                     <DockPanel>
+                                                                        <!-- 見出しの帯（#463）: 左右の並びの答えがある時だけ出す。この帯をつかんで、もう一方のカメラの帯の上で放すと入れ替えを1回送る。
+                                                                             映像は押しても AF の枠を動かさない（AF は映像のクリックだけ）。文はカメラ用プログラムの答えの文をそのまま出す。 -->
+                                                                        <Border DockPanel.Dock="Top" Margin="0,0,0,4" Padding="4,2" Background="Transparent"
+                                                                                BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Cursor="SizeAll"
+                                                                                AutomationProperties.AutomationId="WpdPaneBand" AutomationProperties.Name="{Binding HeadingText}"
+                                                                                Visibility="{Binding IsHeadingVisible, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                                                MouseLeftButtonDown="OnWpdPaneBandMouseLeftButtonDown" MouseLeftButtonUp="OnWpdPaneBandMouseLeftButtonUp"
+                                                                                LostMouseCapture="OnWpdPaneBandLostMouseCapture">
+                                                                            <TextBlock Text="{Binding HeadingText}" FontWeight="Bold" />
+                                                                        </Border>
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
                                                                         <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。
@@ -1705,6 +1723,12 @@
                                                         </StackPanel>
                                                     </ScrollViewer>
                                                     <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                                                        <!-- 並びの文（#463）: 映像がどう並んでいるか（line）と、記録についての文（recordNote）。カメラ用プログラムの文をそのまま出し、無い時は出ない。 -->
+                                                        <TextBlock Margin="0,8,0,0" Text="{Binding RigLayoutLine}" TextWrapping="Wrap" AutomationProperties.AutomationId="WpdRigLayoutLine"
+                                                                   Visibility="{Binding IsRigLayoutLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <TextBlock Margin="0,4,0,0" Text="{Binding RigLayoutRecordNote}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.AutomationId="WpdRigLayoutRecordNote"
+                                                                   Visibility="{Binding IsRigLayoutRecordNoteVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                         <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                       ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                     </StackPanel>
@@ -2623,7 +2647,7 @@
                                                                     Content="←" Command="{Binding StepCommand}" CommandParameter="Left"
                                                                     ToolTip="左へ" ToolTipService.ShowOnDisabled="True"
                                                                     AutomationProperties.Name="左へ" AutomationProperties.HelpText="{Binding StepReason}" />
-                                                            <!-- 1台だけ AF: 真ん中のマスに左・両方・右の3つ。左右は1回押すとそのカメラだけに AF の押しを1回送る。左は状態の1台目、右は2台目。文と押せる・押せないはカメラ用プログラムの答え。
+                                                            <!-- 1台だけ AF: 真ん中のマスに左・両方・右の3つ。左右は1回押すとそのカメラだけに AF の押しを1回送る。左右は並びの答え（左右の入れ替え）の左右のカメラ。並びの答えが無いカメラ用プログラムでは状態の1台目が左、2台目が右。文と押せる・押せないはカメラ用プログラムの答え。
                                                                  両方AF は Ctrl+F と同じ命令（FocusAtFramesCommand）で、Ctrl+F と同じ事を1回する。2台とも行がある時だけ出す。 -->
                                                             <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
                                                                 <Button x:Name="WpdCaptureStage_AfLeft" Width="48" Height="34" Padding="0" Margin="0,0,4,4" FontSize="{StaticResource FontSizeReading}"

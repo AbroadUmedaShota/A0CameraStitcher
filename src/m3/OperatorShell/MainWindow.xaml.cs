@@ -542,6 +542,63 @@ public partial class MainWindow : Window
         return false;
     }
 
+    // ---- the swap of the two cameras by dragging a heading band onto the other (#463) ----
+    // The window only forwards one drag: the band of a camera is grabbed, and it is let go over the band of the other camera. The capture stage
+    // decides whether the swap may be sent, and the Agent decides the rest. A drag that ends anywhere else, or whose capture is lost, sends
+    // nothing; the click that activates the window is eaten over a band (OnWindowMessage), so it never starts a drag; and a drag never sends an
+    // AF press, because the bands are not the pictures.
+    private const string WpdPaneBandId = "WpdPaneBand";
+    private readonly WpdBandDrag _bandDrag = new();
+
+    private void OnWpdPaneBandMouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (eventArgs.ChangedButton != MouseButton.Left || eventArgs.ClickCount != 1 ||
+            sender is not FrameworkElement { DataContext: WpdLivePaneViewModel pane } band)
+        {
+            return;
+        }
+
+        _bandDrag.Begin(pane.Alias);
+        band.CaptureMouse();
+        eventArgs.Handled = true;
+    }
+
+    private void OnWpdPaneBandMouseLeftButtonUp(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (!_bandDrag.IsActive || sender is not FrameworkElement band)
+        {
+            return;
+        }
+
+        // The band under the pointer is found by a hit test: the grabbed band holds the mouse, so the event names the grabbed band itself.
+        var drop = _bandDrag.End(BandAliasUnderPointer());
+        band.ReleaseMouseCapture();
+        eventArgs.Handled = true;
+        if (drop is not null && _viewModel.WpdCaptureStage is { } stage)
+        {
+            stage.SwapSidesByDropCommand.Execute(drop);
+        }
+    }
+
+    private void OnWpdPaneBandLostMouseCapture(object sender, MouseEventArgs eventArgs) => _bandDrag.Cancel();
+
+    private string? BandAliasUnderPointer()
+    {
+        var current = InputHitTest(Mouse.GetPosition(this)) as DependencyObject;
+        while (current is not null)
+        {
+            if (current is FrameworkElement { DataContext: WpdLivePaneViewModel pane } element &&
+                AutomationProperties.GetAutomationId(element) == WpdPaneBandId)
+            {
+                return pane.Alias;
+            }
+
+            current = current is Visual ? VisualTreeHelper.GetParent(current) : (current as FrameworkContentElement)?.Parent;
+        }
+
+        return null;
+    }
+
     // ---- the AF area move on the per-camera pictures (#351, #426) and on the joined picture (#442) ----
     // The window only forwards a person's left click on the picture of one camera or on the joined picture, with the position in the pixels of that picture's JPEG.
     // What the Agent allows, the pixel and the press are decided by the capture stage; nothing is computed here.
@@ -625,7 +682,7 @@ public partial class MainWindow : Window
         while (current is not null)
         {
             if (current is FrameworkElement element &&
-                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture")
+                AutomationProperties.GetAutomationId(element) is "WpdAfPicture" or "WpdJoinedPicture" or WpdPaneBandId)
             {
                 return true;
             }

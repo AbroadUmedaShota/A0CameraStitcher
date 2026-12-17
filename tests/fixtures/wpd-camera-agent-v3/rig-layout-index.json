@@ -1,0 +1,367 @@
+{
+  "fixtureSet": "wpd-camera-agent-v3-rig-layout",
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "marker": "WpdDual",
+  "registeredAliases": [
+    "CAM-A",
+    "CAM-B"
+  ],
+  "operations": [
+    "rigLayout"
+  ],
+  "presses": [
+    "SwapSides",
+    "TurnCamera",
+    "TurnBoth"
+  ],
+  "turnDirections": [
+    "clockwise",
+    "counterclockwise"
+  ],
+  "pressCodes": {
+    "SwapSides": [
+      "captureRunning",
+      "seenSerialChanged",
+      "settingsWriteHold"
+    ],
+    "TurnCamera": [
+      "captureRunning",
+      "seenSerialChanged",
+      "settingsWriteHold"
+    ],
+    "TurnBoth": [
+      "captureRunning",
+      "seenSerialChanged",
+      "settingsWriteHold"
+    ]
+  },
+  "cases": [
+    {
+      "id": "rig-layout",
+      "kind": "accept",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout.request.json",
+      "response": "rig-layout.response.json"
+    },
+    {
+      "id": "rig-layout-calibrated",
+      "kind": "accept",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-calibrated.request.json",
+      "response": "rig-layout-calibrated.response.json"
+    },
+    {
+      "id": "rig-layout-turned",
+      "kind": "accept",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-turned.request.json",
+      "response": "rig-layout-turned.response.json"
+    },
+    {
+      "id": "rig-layout-unsupported",
+      "kind": "refuse",
+      "operation": "rigLayout",
+      "resultCode": "UnsupportedOperation",
+      "request": "rig-layout-unsupported.request.json",
+      "response": "rig-layout-unsupported.response.json",
+      "rigLayoutOffered": false
+    },
+    {
+      "id": "rig-layout-extra-field",
+      "kind": "refuse",
+      "operation": "rigLayout",
+      "resultCode": "UnexpectedField",
+      "request": "rig-layout-extra-field.request.json",
+      "response": "rig-layout-extra-field.response.json"
+    },
+    {
+      "id": "rig-layout-invalid-same-camera",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-same-camera.request.json",
+      "response": "rig-layout-invalid-same-camera.response.json",
+      "why": "both sides name one camera"
+    },
+    {
+      "id": "rig-layout-invalid-heading",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-heading.request.json",
+      "response": "rig-layout-invalid-heading.response.json",
+      "why": "the heading names the other side"
+    },
+    {
+      "id": "rig-layout-invalid-count-4",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-count-4.request.json",
+      "response": "rig-layout-invalid-count-4.response.json",
+      "why": "quarterTurns is 4"
+    },
+    {
+      "id": "rig-layout-invalid-reason-with-allowed",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-reason-with-allowed.request.json",
+      "response": "rig-layout-invalid-reason-with-allowed.response.json",
+      "why": "a reason is given while the change is allowed"
+    },
+    {
+      "id": "rig-layout-invalid-allowed-without-reason",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-allowed-without-reason.request.json",
+      "response": "rig-layout-invalid-allowed-without-reason.response.json",
+      "why": "the change is refused without a reason"
+    },
+    {
+      "id": "rig-layout-invalid-unknown-camera",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-unknown-camera.request.json",
+      "response": "rig-layout-invalid-unknown-camera.response.json",
+      "why": "a body is not a camera of hello"
+    },
+    {
+      "id": "rig-layout-invalid-line-names-camera",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-line-names-camera.request.json",
+      "response": "rig-layout-invalid-line-names-camera.response.json",
+      "why": "the line names a camera"
+    },
+    {
+      "id": "rig-layout-invalid-line-when-calibrated",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-line-when-calibrated.request.json",
+      "response": "rig-layout-invalid-line-when-calibrated.response.json",
+      "why": "a line is given while the placement is calibrated"
+    },
+    {
+      "id": "rig-layout-invalid-no-line-when-not-calibrated",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-no-line-when-not-calibrated.request.json",
+      "response": "rig-layout-invalid-no-line-when-not-calibrated.response.json",
+      "why": "no line while the placement is not calibrated"
+    },
+    {
+      "id": "rig-layout-invalid-serial-zero",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-serial-zero.request.json",
+      "response": "rig-layout-invalid-serial-zero.response.json",
+      "why": "the serial is 0"
+    },
+    {
+      "id": "rig-layout-invalid-missing-note",
+      "kind": "invalid",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-invalid-missing-note.request.json",
+      "response": "rig-layout-invalid-missing-note.response.json",
+      "why": "a member is missing"
+    },
+    {
+      "id": "swap-sides-press",
+      "kind": "accept",
+      "operation": "press",
+      "resultCode": "PressAccepted",
+      "request": "swap-sides-press.request.json",
+      "response": "swap-sides-press.response.json",
+      "press": "SwapSides"
+    },
+    {
+      "id": "swap-sides-press-unsupported",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownPress",
+      "request": "swap-sides-press-unsupported.request.json",
+      "response": "swap-sides-press-unsupported.response.json",
+      "press": "SwapSides",
+      "turnOffered": false,
+      "rigLayoutOffered": false
+    },
+    {
+      "id": "swap-sides-refuse-capture-running",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "swap-sides-refuse-capture-running.request.json",
+      "response": "swap-sides-refuse-capture-running.response.json",
+      "press": "SwapSides",
+      "pressCode": "captureRunning"
+    },
+    {
+      "id": "swap-sides-refuse-seen-serial-changed",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "swap-sides-refuse-seen-serial-changed.request.json",
+      "response": "swap-sides-refuse-seen-serial-changed.response.json",
+      "press": "SwapSides",
+      "pressCode": "seenSerialChanged"
+    },
+    {
+      "id": "swap-sides-refuse-settings-write-hold",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "swap-sides-refuse-settings-write-hold.request.json",
+      "response": "swap-sides-refuse-settings-write-hold.response.json",
+      "press": "SwapSides",
+      "pressCode": "settingsWriteHold"
+    },
+    {
+      "id": "swap-sides-refuse-unexpected-field-extra",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnexpectedField",
+      "request": "swap-sides-refuse-unexpected-field-extra.request.json",
+      "response": "swap-sides-refuse-unexpected-field-extra.response.json",
+      "press": "SwapSides"
+    },
+    {
+      "id": "swap-sides-refuse-unexpected-field-missing-serial",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnexpectedField",
+      "request": "swap-sides-refuse-unexpected-field-missing-serial.request.json",
+      "response": "swap-sides-refuse-unexpected-field-missing-serial.response.json",
+      "press": "SwapSides"
+    },
+    {
+      "id": "swap-sides-refuse-invalid-field-type-serial",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "InvalidFieldType",
+      "request": "swap-sides-refuse-invalid-field-type-serial.request.json",
+      "response": "swap-sides-refuse-invalid-field-type-serial.response.json",
+      "press": "SwapSides"
+    },
+    {
+      "id": "swap-sides-refuse-invalid-field-type-serial-zero",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "InvalidFieldType",
+      "request": "swap-sides-refuse-invalid-field-type-serial-zero.request.json",
+      "response": "swap-sides-refuse-invalid-field-type-serial-zero.response.json",
+      "press": "SwapSides"
+    },
+    {
+      "id": "turn-camera-press",
+      "kind": "accept",
+      "operation": "press",
+      "resultCode": "PressAccepted",
+      "request": "turn-camera-press.request.json",
+      "response": "turn-camera-press.response.json",
+      "press": "TurnCamera",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-both-press",
+      "kind": "accept",
+      "operation": "press",
+      "resultCode": "PressAccepted",
+      "request": "turn-both-press.request.json",
+      "response": "turn-both-press.response.json",
+      "press": "TurnBoth",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-camera-press-unsupported",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownPress",
+      "request": "turn-camera-press-unsupported.request.json",
+      "response": "turn-camera-press-unsupported.response.json",
+      "press": "TurnCamera",
+      "turnOffered": false
+    },
+    {
+      "id": "turn-both-press-unsupported",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownPress",
+      "request": "turn-both-press-unsupported.request.json",
+      "response": "turn-both-press-unsupported.response.json",
+      "press": "TurnBoth",
+      "turnOffered": false
+    },
+    {
+      "id": "turn-camera-refuse-unknown-direction",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownDirection",
+      "request": "turn-camera-refuse-unknown-direction.request.json",
+      "response": "turn-camera-refuse-unknown-direction.response.json",
+      "press": "TurnCamera",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-camera-refuse-unknown-camera-alias",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownCameraAlias",
+      "request": "turn-camera-refuse-unknown-camera-alias.request.json",
+      "response": "turn-camera-refuse-unknown-camera-alias.response.json",
+      "press": "TurnCamera",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-both-refuse-unknown-direction",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnknownDirection",
+      "request": "turn-both-refuse-unknown-direction.request.json",
+      "response": "turn-both-refuse-unknown-direction.response.json",
+      "press": "TurnBoth",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-both-refuse-unexpected-field-camera-alias",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnexpectedField",
+      "request": "turn-both-refuse-unexpected-field-camera-alias.request.json",
+      "response": "turn-both-refuse-unexpected-field-camera-alias.response.json",
+      "press": "TurnBoth",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-camera-refuse-unexpected-field-missing-direction",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "UnexpectedField",
+      "request": "turn-camera-refuse-unexpected-field-missing-direction.request.json",
+      "response": "turn-camera-refuse-unexpected-field-missing-direction.response.json",
+      "press": "TurnCamera",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-camera-refuse-capture-running",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "turn-camera-refuse-capture-running.request.json",
+      "response": "turn-camera-refuse-capture-running.response.json",
+      "press": "TurnCamera",
+      "pressCode": "captureRunning",
+      "turnOffered": true
+    }
+  ]
+}

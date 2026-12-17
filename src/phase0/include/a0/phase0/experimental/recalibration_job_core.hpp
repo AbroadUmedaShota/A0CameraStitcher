@@ -104,6 +104,10 @@ inline constexpr LineNotMetPolicy kRecalibrationLineNotMetPolicy=LineNotMetPolic
 // The time the sample composite may take (the stages it holds are all run). Not a line of acceptance; the 180-second window of a pair
 // capture is for the shutter and is not used here (the design, 2.4).
 inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
+// Finding code (class no_candidate) of a placement that the calibration cannot start from: the condition cannot be carried to it
+// (MakeProvisionalCondition refused). The code of a placement that is not the one the calibration may write for is
+// a0::m2::experimental::kPlacementChangedCode. Both are stopped before anything is made in the staging folder.
+inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -368,6 +372,14 @@ struct RecalibrationJobRequest {
     // The pair on the mat alone. Absent: the calibration of camera B alone, from the pair above, exactly as before. Present: the grid of the mat is measured
     // first, and a camera whose grid was refused stops the job before anything else is made.
     std::optional<RecalibrationMatPair> mat_pair;
+    // The placement (#463) that the pair with the drawing was taken in: which body is on the left and how each is turned. Absent: the placement of the
+    // condition in force. The two originals above stay in alias order (original_a is CAM-A's); the job puts them in their slots itself.
+    // The path of one pair runs only when this is the condition's placement and one that the older formats say (OnePairRecalibrationAllowed); the path
+    // of the mat runs for any placement that MakeProvisionalCondition can carry the condition to, and writes a revision of that placement.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout;
+    // The placement that the pair on the mat alone was taken in. Absent: the same as `rig_layout`. When the two differ the job stops with
+    // kPlacementChangedCode: the grid of the mat and the pair with the drawing must be read in one placement.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout_at_mat;
     std::filesystem::path settings_folder;   // read only
     std::filesystem::path staging_folder;    // a new folder (in the capture's run folder); an existing one is refused
     a0::m2::experimental::recalibration::SeamPlacement seam=kRecalibrationSeamPlacement;
@@ -415,6 +427,12 @@ struct RecalibrationJobOutcome {
     // What a confirmation writes, from memory (nothing is read back from the staging folder).
     std::optional<a0::m2::experimental::recalibration::Candidate> candidate;
     std::optional<RecalibrationMatGrid> mat_grid;   // set when the pair on the mat alone was measured (both cameras)
+    // The placement the job worked in (set once the condition in force was read; absent before that, and read as A on the left with no turn). A
+    // candidate made for it has this placement. The confirmation compares it with the placement in force at that time.
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout;
+    // SHA-256 of the provisional condition (rig_placement.hpp) that the calculation started from when the placement is not the condition's; empty
+    // otherwise. The parent of the candidate is always the revision on disk (`parent_sha256`).
+    std::string provisional_sha256;
     std::string parent_sha256,pair_id;
     std::uint32_t sequence{};
     std::filesystem::path staging_folder;
@@ -606,6 +624,8 @@ struct ReportInput {
     const rc::MatReport* mat_report{};        // set when the mat path ran: the report then has a `matPath` object, and has none otherwise
     const rc::Display* display{};             // with it, the lines that the screen shows
 };
+// The placement the outcome was worked in: its own when the job got as far as reading the condition, A on the left with no turn otherwise.
+inline m2e::RigPlacement PlacementOfOutcome(const RecalibrationJobOutcome& outcome){return outcome.rig_layout.value_or(m2e::RigPlacement{});}
 inline const char* MatLineShownCode(rc::MatLineShown shown){
     switch(shown){
     case rc::MatLineShown::not_looked: return "not-looked";
@@ -618,16 +638,20 @@ inline const char* MatLineShownCode(rc::MatLineShown shown){
 }
 // What the mat path did after the grid: the numbering it took, the frame, the tilt of each camera, the paper's shift, the bottom cut, the right edge and the state of every
 // line. The numbers of a step that was not reached are 0 and its state is "not-looked".
-inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display){
+// The stage's cameras and lines are in slots (the reference first); each is written under the alias of the body in that slot, in alias order (for A on the
+// left that is the order of the slots).
+inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display,const m2e::RigPlacement& placement=m2e::RigPlacement{}){
     std::ostringstream s;
+    const auto slot_of_alias=[&](std::size_t alias_index){return m2e::SlotOf(m2e::SideOf(placement,m2e::RigBodyAtRegisteredIndex(alias_index)));};
     const auto& st=m.stage;
     const auto& choice=st.numbering.candidates[0];
     s<<"{\"numbering\":{\"decided\":"<<Bool(st.numbering.decided)<<",\"turns\":"<<choice.choice.turns<<",\"shiftX\":"<<choice.choice.shift_x<<",\"shiftY\":"<<choice.choice.shift_y
      <<",\"spreadCells\":"<<Num(choice.spread_cells)<<",\"currentTurnDecided\":"<<Bool(st.numbering.current_turn_decided)<<"}"
      <<",\"frame\":{\"cellMm\":"<<Num(st.frame.cell_mm)<<",\"angleDeg\":"<<Num(st.frame.angle_deg)<<",\"cameraBMoveFromCurrentMm\":"<<Num(st.frame.residual_max_mm[1])<<"},\"cameras\":{";
-    for(std::size_t c=0;c<2;++c){
+    for(std::size_t a=0;a<2;++a){
+        const std::size_t c=slot_of_alias(a);
         const bool filled=st.reading_filled[c];
-        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"filled\":"<<Bool(filled)<<",\"tiltDeg\":"<<Num(st.camera[c].tilt_deg)<<",\"remainderDeg\":"<<Num(st.camera[c].remainder_deg)
+        s<<(a?",":"")<<Esc(m2e::RigBodyAlias(m2e::RigBodyAtRegisteredIndex(a)))<<":{\"filled\":"<<Bool(filled)<<",\"tiltDeg\":"<<Num(st.camera[c].tilt_deg)<<",\"remainderDeg\":"<<Num(st.camera[c].remainder_deg)
          <<",\"cornerMoveMaxMm\":"<<Num(st.camera[c].corners.max_mm)<<"}";
     }
     s<<"},\"paperShift\":";
@@ -642,11 +666,15 @@ inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display
      <<",\"errorMm\":"<<Num(m.right_edge.error_mm)<<",\"rows\":"<<m.right_edge.rows<<"}";
     if(display){
         const auto& l=display->mat_lines;
-        s<<",\"lines\":{\"tilt\":["<<Esc(MatLineShownCode(l.tilt_state[0]))<<","<<Esc(MatLineShownCode(l.tilt_state[1]))<<"],\"bottomCut\":"<<Esc(MatLineShownCode(l.bottom_cut_state))
+        s<<",\"lines\":{\"tilt\":["<<Esc(MatLineShownCode(l.tilt_state[slot_of_alias(0)]))<<","<<Esc(MatLineShownCode(l.tilt_state[slot_of_alias(1)]))<<"],\"bottomCut\":"<<Esc(MatLineShownCode(l.bottom_cut_state))
          <<",\"rightEdge\":"<<Esc(MatLineShownCode(l.right_edge_state))<<"}";
     }
     s<<",\"findings\":[";
-    for(std::size_t i=0;i<m.findings.size();++i)s<<(i?",":"")<<"{\"code\":"<<Esc(rc::mat::RefusalCode(m.findings[i].refusal))<<",\"camera\":"<<m.findings[i].camera<<"}";
+    for(std::size_t i=0;i<m.findings.size();++i){
+        // The finding's camera is a slot of the stage (-1: none); it is written as the registered index of the body in that slot.
+        const int camera=m.findings[i].camera<0?m.findings[i].camera:static_cast<int>(m2e::RegisteredIndexAt(placement,m2e::SideOfSlot(static_cast<std::size_t>(m.findings[i].camera))));
+        s<<(i?",":"")<<"{\"code\":"<<Esc(rc::mat::RefusalCode(m.findings[i].refusal))<<",\"camera\":"<<camera<<"}";
+    }
     s<<"]}";
     return s.str();
 }
@@ -655,10 +683,11 @@ inline std::string MatPathJson(const rc::MatReport& m,const rc::Display* display
 inline std::string MatGridJson(const RecalibrationMatGrid& grid){
     std::ostringstream s;
     s<<"{\"pairId\":"<<Esc(grid.pair_id)<<",\"measuredAtUtc\":"<<Esc(grid.measured_at_utc)
-     <<",\"originalSha256\":{"<<Esc(rc::kReferenceCamera)<<":"<<Esc(grid.original_sha256[0])<<","<<Esc(rc::kTargetCamera)<<":"<<Esc(grid.original_sha256[1])<<"},\"cameras\":{";
+     <<",\"originalSha256\":{"<<Esc(m2e::kRigCameraA)<<":"<<Esc(grid.original_sha256[0])<<","<<Esc(m2e::kRigCameraB)<<":"<<Esc(grid.original_sha256[1])<<"},\"cameras\":{";
+    // The grid is kept in alias order ([0] CAM-A, [1] CAM-B) whatever the placement: each reading is written under its own body's alias.
     for(std::size_t c=0;c<2;++c){
         const auto& r=grid.reading[c];
-        s<<(c?",":"")<<Esc(c?rc::kTargetCamera:rc::kReferenceCamera)<<":{\"measured\":"<<Bool(r.measured)<<",\"refusal\":"<<Esc(r.refusal)
+        s<<(c?",":"")<<Esc(m2e::RigBodyAlias(m2e::RigBodyAtRegisteredIndex(c)))<<":{\"measured\":"<<Bool(r.measured)<<",\"refusal\":"<<Esc(r.refusal)
          <<",\"tiltDeg\":"<<Num(r.tilt_deg)<<",\"tiltDegByMethod\":["<<Num(r.tilt_deg_by_method[0])<<","<<Num(r.tilt_deg_by_method[1])<<","<<Num(r.tilt_deg_by_method[2])
          <<"],\"methodSpreadDeg\":"<<Num(r.method_spread_deg)<<",\"fitRmsPx\":"<<Num(r.fit.rms_px)<<",\"fitMaxPx\":"<<Num(r.fit.max_px)<<",\"fitPoints\":"<<r.fit.points
          <<",\"visibleFraction\":"<<Num(r.visible_fraction)<<",\"lines\":["<<r.lines[0]<<","<<r.lines[1]<<"],\"settleStepPx\":"<<Num(r.settle_step_px)
@@ -676,16 +705,23 @@ inline std::string MatGridJson(const RecalibrationMatGrid& grid){
 inline std::string ReportJson(const ReportInput& in){
     const auto& o=*in.outcome;
     const auto& d=o.facts.display;
+    // The roles are the aliases of the bodies on the left and on the right; everything of a camera is written under its own alias.
+    const auto placement=PlacementOfOutcome(o);
+    // The edge shares of the display are the reference's and the target's (slots); they are written under the alias of the body in each slot.
+    const auto edge_shares=m2e::AliasValuesOfSlots(placement,std::array<double,2>{d.edge_share_a,d.edge_share_b});
     std::ostringstream s;
-    s<<"{\"schema\":\"a0.pair-recalibration-report.v1\",\"pairId\":"<<Esc(o.pair_id)<<",\"referenceCamera\":"<<Esc(rc::kReferenceCamera)
-     <<",\"targetCamera\":"<<Esc(rc::kTargetCamera)<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(o.verdict))
+    s<<"{\"schema\":\"a0.pair-recalibration-report.v1\",\"pairId\":"<<Esc(o.pair_id)<<",\"referenceCamera\":"<<Esc(m2e::AliasAt(placement,m2e::RigSide::left))
+     <<",\"targetCamera\":"<<Esc(m2e::AliasAt(placement,m2e::RigSide::right))<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(o.verdict))
      <<",\"unverified\":"<<Bool(o.unverified())<<",\"unverifiedPolicy\":"<<Esc(in.policy)<<",\"findings\":[";
     for(std::size_t i=0;i<o.findings.size();++i){
         const auto& f=o.findings[i];
         s<<(i?",":"")<<"{\"class\":"<<Esc(FindingClassCode(f.klass))<<",\"code\":"<<Esc(f.code)<<",\"reason\":"<<Esc(f.reason)<<"}";
     }
-    s<<"],\"originalSha256\":{"<<Esc(rc::kReferenceCamera)<<":"<<Esc(in.original_a_sha)<<","<<Esc(rc::kTargetCamera)<<":"<<Esc(in.original_b_sha)<<"}"
+    s<<"],\"originalSha256\":{"<<Esc(m2e::kRigCameraA)<<":"<<Esc(in.original_a_sha)<<","<<Esc(m2e::kRigCameraB)<<":"<<Esc(in.original_b_sha)<<"}"
      <<",\"parent\":{\"revisionSha256\":"<<Esc(o.parent_sha256)<<"}";
+    // Only a placement that the older records cannot say, or a start from a provisional condition, adds a member: today's report keeps its bytes.
+    if(!m2e::IsMountOrientationPlacement(placement) || !o.provisional_sha256.empty())
+        s<<",\"rigLayout\":"<<m2e::RigPlacementJson(placement)<<",\"provisionalConditionSha256\":"<<(o.provisional_sha256.empty()?std::string("null"):Esc(o.provisional_sha256));
     if(o.candidate){
         const auto& c=*o.candidate;
         s<<",\"candidate\":{\"sequence\":"<<c.condition.revision.sequence<<",\"revisionSha256\":"<<Esc(c.sha256)<<",\"profileFileSha256\":"<<Esc(c.condition.source.profile_file_sha256)
@@ -744,7 +780,7 @@ inline std::string ReportJson(const ReportInput& in){
      <<",\"rightPreviousMm\":"<<Num(d.right_previous_mm)<<",\"rightNewMm\":"<<(d.has_new?Num(d.right_new_mm):std::string("null"))
      <<",\"topPreviousMm\":"<<Num(d.top_previous_mm)<<",\"bottomPreviousMm\":"<<Num(d.bottom_previous_mm)
      <<",\"topNewMm\":"<<(d.has_new?Num(d.top_new_mm):std::string("null"))<<",\"bottomNewMm\":"<<(d.has_new?Num(d.bottom_new_mm):std::string("null"))
-     <<",\"hasEdgeDistance\":"<<Bool(d.has_edge_distance)<<",\"edgeShare\":{"<<Esc(rc::kReferenceCamera)<<":"<<Num(d.edge_share_a)<<","<<Esc(rc::kTargetCamera)<<":"<<Num(d.edge_share_b)<<"}";
+     <<",\"hasEdgeDistance\":"<<Bool(d.has_edge_distance)<<",\"edgeShare\":{"<<Esc(m2e::kRigCameraA)<<":"<<Num(edge_shares[0].value)<<","<<Esc(m2e::kRigCameraB)<<":"<<Num(edge_shares[1].value)<<"}";
     // The rows that the target camera does not see (band-uncovered), named by the role: it is a value of the target camera only.
     s<<",\"targetCoverShortfall\":";
     if(d.target_cover_shortfall.present){
@@ -754,7 +790,7 @@ inline std::string ReportJson(const ReportInput& in){
     }else s<<"null";
     s<<"}";
     if(in.mat_grid)s<<",\"matGrid\":"<<MatGridJson(*in.mat_grid);
-    if(in.mat_report)s<<",\"matPath\":"<<MatPathJson(*in.mat_report,in.display);
+    if(in.mat_report)s<<",\"matPath\":"<<MatPathJson(*in.mat_report,in.display,placement);
     s<<"}";
     return s.str();
 }
@@ -807,6 +843,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
     if(request.original_a.empty() || request.original_b.empty() || request.settings_folder.empty() || request.staging_folder.empty())
         throw std::invalid_argument("the originals, the settings folder and the staging folder are required");
     if(!m2e::fixed_composite_detail::IsUtcTimestamp(request.measured_at_utc))throw std::invalid_argument("the time of the shot is not a UTC time");
+    for(const auto* layout:{&request.rig_layout,&request.rig_layout_at_mat})
+        if(*layout && !m2e::IsValidPlacement(**layout))throw std::invalid_argument("the placement names one camera on both sides");
     if(request.mat_pair){
         const auto& mat_pair=*request.mat_pair;
         if(mat_pair.original_a.empty() || mat_pair.original_b.empty())throw std::invalid_argument("the originals of the mat pair are required");
@@ -913,6 +951,38 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         const auto profile_file=request.settings_folder/active->condition.source.profile_file;
         const auto profile_bytes=ReadPlainFile(profile_file,m2e::kMaximumFixedCompositeProfileBytes);
         if(!profile_bytes || Sha(request.hash,*profile_bytes)!=active->condition.source.profile_file_sha256){find(FindingClass::no_candidate,"profile-unreadable");return finish();}
+        const std::string profile_text(profile_bytes->begin(),profile_bytes->end());
+
+        // 1a. The placement (#463). The pair was taken with the cameras placed as `request.rig_layout` says (the condition's own when it does not). The path
+        // of one pair rewrites the target's block alone and runs only for the condition's own placement when the older formats can say it; every other
+        // placement is the path of the mat's, which measures both cameras and starts from the condition carried to that placement (a provisional
+        // condition, in memory). The revision that is made names the revision on disk as its parent, never the provisional one. Nothing is made in the
+        // staging folder before these checks pass.
+        const m2e::RigPlacement condition_placement=m2e::PlacementOfCondition(active->condition);
+        const m2e::RigPlacement layout=request.rig_layout.value_or(condition_placement);
+        const bool placement_differs=layout!=condition_placement;
+        out.rig_layout=layout;
+        if(placement_differs)log_line("recalibration_rig_layout "+m2e::RigLayoutLogFields(layout)+" condition_layout_differs=1");
+        if(request.mat_pair && request.rig_layout_at_mat.value_or(layout)!=layout){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+        if(!request.mat_pair && !m2e::OnePairRecalibrationAllowed(layout,condition_placement)){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+        std::optional<m2e::ProvisionalCondition> provisional;
+        if(placement_differs){
+            const auto made=m2e::MakeProvisionalCondition(*active,profile_text,layout,request.raster,request.seam,request.hash);
+            if(!made.condition){
+                const std::string refusal(m2e::ProvisionalRefusalCode(*made.refusal));
+                log_line("recalibration_provisional_refused reason="+refusal+" detail="+made.detail);
+                find(FindingClass::no_candidate,kPlacementUnusableCode.data(),refusal);
+                return finish();
+            }
+            // The parent of what is made is the revision on disk, checked by its hash: the provisional condition was made from exactly it.
+            if(made.condition->parent_sha256!=active->file_sha256){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
+            provisional=*made.condition;
+            out.provisional_sha256=provisional->provisional_sha256;
+            log_line("recalibration_provisional_start provisional_sha256="+out.provisional_sha256);
+        }
+        // What the calculation draws with: the provisional condition and its profile, or the revision in force and its own.
+        const m2e::FixedCompositeConditionV3& drawn_condition=provisional?provisional->loaded->condition:active->condition;
+        const std::string& drawn_profile=provisional?provisional->profile_bytes:profile_text;
 
         // The staging folder is made now: from here on there is a record, whatever happens.
         // A folder that appeared since the check above is not ours: it is refused and not written into. Any other failure ends as job-failed.
@@ -928,7 +998,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             const auto& mat_pair=*request.mat_pair;
             if(!request.computation.measure_grid){find(FindingClass::no_candidate,"mat-grid-unavailable");return finish();}
             stage(RecalibrationStage::decode);
-            const auto parent=m2e::BindFixedCompositeProfileV3(active->condition,std::string(profile_bytes->begin(),profile_bytes->end()),request.hash);
+            const auto parent=m2e::BindFixedCompositeProfileV3(drawn_condition,drawn_profile,request.hash);
             const std::array<fs::path,2> mat_originals{mat_pair.original_a,mat_pair.original_b};
             RecalibrationMatGrid grid;
             grid.original_sha256={mat_pair.sha_a,mat_pair.sha_b};
@@ -949,8 +1019,11 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                     find(FindingClass::no_candidate,"mat-pair-size-mismatch");return finish();
                 }
                 if(stop_asked())return finish();
-                const std::array<const render::CameraProjection*,2> projections{&parent.parameters.camera_a,&parent.parameters.camera_b};
-                const std::array<std::string_view,2> aliases{rc::kReferenceCamera,rc::kTargetCamera};
+                // The binding's cameras are in slots (the left one first); the grid of each photograph is measured with the lens and the matrix of its own
+                // body, so they are put back in alias order here ([0] CAM-A: the order of the photographs and of the readings).
+                const std::array<const render::CameraProjection*,2> slot_projections{&parent.parameters.camera_a,&parent.parameters.camera_b};
+                const auto projections=m2e::ToRegistered(layout,slot_projections);
+                const std::array<std::string_view,2> aliases{m2e::kRigCameraA,m2e::kRigCameraB};
                 for(std::size_t i=0;i<2;++i){
                     grid.reading[i]=request.computation.measure_grid(mat_images[i],aliases[i],*projections[i]);
                     mat_images[i]=render::BgrImage{};
@@ -997,17 +1070,27 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // 3. The computation. The images are let go as soon as it returns (the sample decodes them again).
         const auto stop=request.stop;
         rc::Inputs in;
-        in.camera_a=&images[0];in.camera_b=&images[1];
-        in.active=active->condition;in.active_sha256=active->file_sha256;in.profile_bytes=std::string(profile_bytes->begin(),profile_bytes->end());
+        // The originals and their hashes are in alias order (CAM-A's first); the computation takes them in slots (the left one, the reference, first).
+        const auto sided_images=m2e::ToSides(layout,std::array<const render::BgrImage*,2>{&images[0],&images[1]});
+        const auto sided_shas=m2e::ToSides(layout,shas);
+        in.camera_a=sided_images[0];in.camera_b=sided_images[1];
+        // The candidate's parent is the revision on disk (its hash); the profile and the record that are drawn with are the provisional ones when the placement is not the condition's.
+        in.active=drawn_condition;in.active_sha256=active->file_sha256;in.profile_bytes=drawn_profile;
         in.seam=request.seam;in.raster=request.raster;
         in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
-        in.pair_id=out.pair_id;in.original_a_sha256=shas[0];in.original_b_sha256=shas[1];in.measured_at_utc=request.measured_at_utc;
+        in.pair_id=out.pair_id;in.original_a_sha256=sided_shas[0];in.original_b_sha256=sided_shas[1];in.measured_at_utc=request.measured_at_utc;
         in.hash=request.hash;in.design=cr::kRegistrationDesignDraft;
         in.thread_count=request.thread_count?std::clamp(request.thread_count,1u,256u):std::clamp(std::thread::hardware_concurrency(),1u,256u);
         in.control.stop=[stop]{return stop.stop_requested();};
         in.now=request.now;
         in.progress=[&](rc::Stage s){stage(RecalibrationStageOf(s));};
-        auto proposal=mat_readings?request.computation.propose_from_mat(in,*mat_readings,out.mat_grid->original_sha256,root_bottom_um):request.computation.propose(in);
+        auto proposal=[&]{
+            if(!mat_readings)return request.computation.propose(in);
+            // The readings and the hashes of the mat photographs are kept in alias order; the mat path takes them in slots like the pair.
+            const auto sided_readings=m2e::ToSides(layout,*mat_readings);
+            const auto sided_mat_shas=m2e::ToSides(layout,out.mat_grid->original_sha256);
+            return request.computation.propose_from_mat(in,sided_readings,sided_mat_shas,root_bottom_um);
+        }();
         images[0]=render::BgrImage{};images[1]=render::BgrImage{};in.camera_a=nullptr;in.camera_b=nullptr;
         if(stop_asked())return finish();   // the computation is done; the rebuild, the sample and the crops are not started
 

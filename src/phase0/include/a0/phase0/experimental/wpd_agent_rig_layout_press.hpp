@@ -1,0 +1,68 @@
+#pragma once
+// The judgement of the press that exchanges the two cameras (SwapSides): whether it is taken now. A pure function of facts that the session
+// hands in; it reads no camera, no file and no clock, sends nothing and holds no state. What a taken press does (the record, the serial, the
+// lanes) is the stage 2 session's ChangeRigLayout; what a refused press says is the code, never an exception.
+//
+// The press changes the picture and the words only. Nothing here decides an order or a check of the cameras: the shutter order, the
+// settings writes, the holds, the identity checks, the lease and the approval record are decided by the alias of a body, and a placement is
+// not an input of any of them.
+#include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
+
+#include <cstdint>
+
+namespace a0::phase0::experimental {
+
+// The presses that change the placement of the two cameras.
+[[nodiscard]] constexpr bool IsRigLayoutPress(WpdAgentV3Press press) noexcept {
+    return press == WpdAgentV3Press::SwapSides || press == WpdAgentV3Press::TurnCamera || press == WpdAgentV3Press::TurnBoth;
+}
+
+// What the session knows when the press comes. Every field is a fact of the session at this moment.
+struct WpdAgentRigPressFacts {
+    // A recording destination preparation runs or its close is not confirmed.
+    bool preparing{false};
+    // A capture runs (the shots, the checks and the composition) or its close is not confirmed.
+    bool capturing{false};
+    // A remake of the result's composite runs.
+    bool remake_running{false};
+    // A calibration is open in any phase but idle.
+    bool calibration_open{false};
+    // An estimate is asked for or runs, or a check of a hand step runs.
+    bool estimate_busy{false};
+    // The start or the stop of Live View is under way, or a close was not confirmed.
+    bool live_changing{false};
+    // A focus press owns a camera.
+    bool focus_busy{false};
+    // A result is on the screen.
+    bool result_open{false};
+    // The settings screen reads or writes.
+    bool settings_busy{false};
+    // The serial of the placement that the screen saw (the press carries it), and the serial now.
+    std::uint32_t seen_serial{0};
+    std::uint64_t serial{0};
+};
+
+enum class WpdAgentRigPressDecision { Accept, CaptureRunning, SettingsWriteHold, SeenSerialChanged };
+
+// Whether something that the press must not disturb is under way (the cameras, a capture, a calibration, an estimate, a result). The same
+// answer that the `swapSides` entry of the placement gives for its `allowed`.
+[[nodiscard]] constexpr bool RigLayoutPressBlocked(const WpdAgentRigPressFacts& facts) noexcept {
+    return facts.preparing || facts.capturing || facts.remake_running || facts.calibration_open || facts.estimate_busy ||
+        facts.live_changing || facts.focus_busy || facts.result_open;
+}
+
+// The decision, in this order: a capture, a calibration, an estimate, a start or stop of Live, a focus press or a result on the screen
+// (captureRunning); the settings screen (settingsWriteHold); a press made against another placement than the one now (seenSerialChanged).
+[[nodiscard]] constexpr WpdAgentRigPressDecision DecideRigLayoutPress(const WpdAgentRigPressFacts& facts) noexcept {
+    if (RigLayoutPressBlocked(facts)) return WpdAgentRigPressDecision::CaptureRunning;
+    if (facts.settings_busy) return WpdAgentRigPressDecision::SettingsWriteHold;
+    if (static_cast<std::uint64_t>(facts.seen_serial) != facts.serial) return WpdAgentRigPressDecision::SeenSerialChanged;
+    return WpdAgentRigPressDecision::Accept;
+}
+
+// Whether a press of this kind would be taken now, whatever serial it carries (the `allowed` of the answer to `rigLayout`).
+[[nodiscard]] constexpr bool RigLayoutChangeAllowed(const WpdAgentRigPressFacts& facts) noexcept {
+    return !RigLayoutPressBlocked(facts) && !facts.settings_busy;
+}
+
+}  // namespace a0::phase0::experimental

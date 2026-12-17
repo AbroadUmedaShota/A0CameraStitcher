@@ -245,7 +245,7 @@ std::optional<LoadedFixedCompositeConditionAny> fixed_composite_detail::LoadFixe
     if(!found)return {};
     const auto schema=accept_v3?SchemaOfLarge(text):FixedCompositeConditionSchemaOf(text);
     // The v3 branch: one revision file (LoadFixedCompositeConditionV3 refuses a file that is not kept as a revision).
-    if(accept_v3 && schema==kFixedCompositeConditionSchemaV3){
+    if(accept_v3 && (schema==kFixedCompositeConditionSchemaV3 || schema==kFixedCompositeConditionSchemaV4)){
         auto loaded=LoadFixedCompositeConditionV3(file,hash);
         RequireFixedCompositeBasePoseInEnvelopeV3(loaded.condition);
         return LoadedFixedCompositeConditionAny{std::move(loaded)};

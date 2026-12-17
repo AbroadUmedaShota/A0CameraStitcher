@@ -149,6 +149,8 @@ struct AgentCapturePicture {
 struct AgentShownGeometry {
     std::uint32_t frame_number{}, placement_serial{}, width{}, height{};
     std::shared_ptr<const FixedPreviewPlan> plan;
+    // The placement of the two cameras that the picture was drawn with (the lane's own).
+    a0::m2::experimental::RigPlacement placement{};
 };
 
 // The overlap of the picture that is shown (#454): its number, the serial of P and its size, the seam column, and the rows that were found for
@@ -177,6 +179,9 @@ public:
     struct Config {
         FixedPreviewSource source;   // the condition (v3) that was read
         a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
+        // The placement of the two cameras that the frames come in: `frames` gives the left frame first (a_ is the camera at the left). The
+        // default is the camera A at the left, as the lane always drew.
+        a0::m2::experimental::RigPlacement placement{};
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         AgentFrameSource frames;
         AgentCompositeJpegEncoder encoder;
@@ -276,7 +281,8 @@ public:
     [[nodiscard]] std::optional<AgentShownGeometry> ShownGeometry() const {
         std::lock_guard lock(mutex_);
         if (!view_.has_picture || !picture_) return std::nullopt;
-        return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan};
+        return AgentShownGeometry{picture_->frame_number, picture_->placement_serial, picture_->width, picture_->height, picture_->plan,
+            config_.placement};
     }
     // The overlap of the newest picture while it is shown (as ShownPicture), without its JPEG or pixels. Empty: no picture is shown, or the
     // picture shown has no overlap. It only copies what DrawOnce kept with the picture; it measures nothing.
@@ -323,7 +329,7 @@ public:
         }
         const auto reduced = ReduceLivePair(pair->a, pair->b, config_.mount);
         const LiveViewMaps* maps = config_.view_maps ? &*config_.view_maps : nullptr;
-        if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps)) {
+        if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps, &config_.placement)) {
             const auto& chosen = *choice_.choice;
             if (chosen.mode == PreviewCMode::fixed_composite && chosen.plan.live) config_.runtime->PublishBase(chosen.plan);
             else config_.runtime->ClearBase();

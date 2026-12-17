@@ -235,7 +235,10 @@ namespace detail {
 [[nodiscard]] inline std::optional<SettingsText> DescribeSettings(SettingsStatus status,
     std::optional<SettingsSummary> summary = std::nullopt,
     std::optional<SettingDifference> difference = std::nullopt,
-    const SettingsPairSummary* pair = nullptr) {
+    const SettingsPairSummary* pair = nullptr,
+    // The words before the settings of `pair->left` and of `pair->right`. The defaults are today's; for another placement the caller gives
+    // the word of the side where that body sits (rig_layout_text.hpp BodyCameraWords).
+    std::string_view left_word = "左", std::string_view right_word = "右") {
     SettingsText result{{}, "この設定で承認",
         {"読んだ撮影の設定を承認しますか。承認した後に設定が変わった時は、撮影の結果に警告が出ます。",
             "承認する", "やめる"}};
@@ -263,8 +266,8 @@ namespace detail {
             pair->right.white_balance.empty() || pair->right.metering.empty()) return std::nullopt;
         auto warning = DescribeSettingsWarning(*pair);
         if (!warning) return std::nullopt;
-        const auto left = detail::CameraSettingsText("左", pair->left);
-        const auto right = detail::CameraSettingsText("右", pair->right);
+        const auto left = detail::CameraSettingsText(left_word, pair->left);
+        const auto right = detail::CameraSettingsText(right_word, pair->right);
         result.rows.push_back({"settingsRead", left});
         result.rows.push_back({"settingsRead", right});
         result.rows.push_back(std::move(*warning));

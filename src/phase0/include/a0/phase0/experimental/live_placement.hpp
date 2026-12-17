@@ -1,6 +1,7 @@
 #pragma once
 #include "a0/m2/experimental/confirmed_position.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/live_registration_tracker.hpp"
 #include <cmath>
 #include <cstdint>
@@ -275,6 +276,13 @@ struct LivePlacementView {
 // does not carry the cameras).
 [[nodiscard]] inline std::string LivePlacementCameraFields(){
     return "reference_camera="+std::string(a0::m2::experimental::kConfirmedReferenceCamera)+" target_camera="+std::string(a0::m2::experimental::kConfirmedTargetCamera);
+}
+
+// The same fields for a placement of the two cameras: the reference camera is the one at the left of the picture and the target the one at the
+// right (the roles of the registration follow the sides). With the camera A at the left it is the text above, byte for byte.
+[[nodiscard]] inline std::string LivePlacementCameraFields(const a0::m2::experimental::RigPlacement& placement){
+    return "reference_camera="+std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::left))+
+        " target_camera="+std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::right));
 }
 
 // The sum of the hand counts of a position that is by hand, as `key=value` fields for a log line: the displacement at the seam column's middle row

@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_composite_overlap.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_rig_layout.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 
@@ -74,6 +75,8 @@ public:
             parts.sends_ended = !stopping && SendsEndedEnabled();
             parts.composite_overlap = !stopping && CompositeOverlapEnabled();
             parts.result_originals = !stopping && ResultOriginalsEnabled();
+            parts.rig_layout = !stopping && RigLayoutEnabled();
+            parts.rig_layout_turn = !stopping && RigLayoutTurnEnabled();
             const auto parsed =
                 ParseWpdAgentV3Request(request, aliases, !stopping && PreparationEnabled(), !stopping && CameraSettingsEnabled(),
                     !stopping && SeamViewEnabled(), parts);
@@ -349,6 +352,34 @@ private:
         return false;
     }
 
+    // The placement of the two bodies (optional, #463): offered only by a session that has it and says so; otherwise rigLayout is refused
+    // with UnsupportedOperation and SwapSides with UnknownPress, as by an Agent built without it. Reading it sends nothing to a camera and
+    // changes nothing in the session. The presses go to the session's Press.
+    static constexpr bool kSessionSupportsRigLayout = requires(Session& session) {
+        { session.SupportsRigLayout() } -> std::same_as<bool>;
+        { session.RigLayout() } -> std::same_as<WpdAgentV3RigLayout>;
+    };
+
+    bool RigLayoutEnabled() {
+        if constexpr (kSessionSupportsRigLayout) {
+            return session_.SupportsRigLayout();
+        }
+        return false;
+    }
+
+    // The turns of the placement (optional, #463): TurnCamera and TurnBoth are refused with UnknownPress unless the session offers them
+    // (and the placement itself, which the parser asks for with them).
+    static constexpr bool kSessionSupportsRigLayoutTurn = requires(const Session& session) {
+        { session.SupportsRigLayoutTurn() } -> std::same_as<bool>;
+    };
+
+    bool RigLayoutTurnEnabled() {
+        if constexpr (kSessionSupportsRigLayoutTurn) {
+            return session_.SupportsRigLayoutTurn();
+        }
+        return false;
+    }
+
     void Log(const std::string& line) noexcept {
         try {
             if (log_) log_(line);
@@ -492,6 +523,13 @@ private:
             if constexpr (kSessionSupportsResultOriginals) {
                 if (ResultOriginalsEnabled()) {
                     return BuildWpdAgentV3ResultOriginalsResponse(request.request_id, session_.ResultOriginals(), aliases);
+                }
+            }
+            return reject(WpdAgentV3Rejection::UnsupportedOperation);
+        case WpdAgentV3Operation::RigLayout:
+            if constexpr (kSessionSupportsRigLayout) {
+                if (RigLayoutEnabled()) {
+                    return BuildWpdAgentV3RigLayoutResponse(request.request_id, session_.RigLayout(), aliases);
                 }
             }
             return reject(WpdAgentV3Rejection::UnsupportedOperation);

@@ -19,6 +19,7 @@
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 #include "live_hand_lane_reference.hpp"
 
 #include <map>
@@ -1023,6 +1024,62 @@ void PositionWordsFollowTheProfileOrder() {
 }
 }  // namespace
 
+// ---------------------------------------------------------------------------------------------------------------------
+// #463: a swapped placement. The window reads the placement through its one call of the boundary reader (ReadWindowRig); the Agent reads it with
+// the reader it is built on (ReadAgentRigRecord, ReadAgentCondition). From the same condition and the same record they give the same placement, the
+// same drawn condition and the same plan, and without a record both give today's placement, the condition file itself.
+// ---------------------------------------------------------------------------------------------------------------------
+void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
+    const auto folder = MakeSettings("rig-swapped", false, kRegion);
+    const m2::RigPlacement today{};
+    const m2::RigPlacement swapped = m2::SwapSides(today);
+    m2::RigLayoutRecord record;
+    record.sequence = 1;
+    record.placement = swapped;
+    const auto text = m2::FormatRigLayoutRecord(record) + "\n";
+    const std::vector<unsigned char> bytes(text.begin(), text.end());
+    const AgentRigLayoutReader with_record = [bytes] {
+        a0::phase0::record_store::RigLayoutFolder found;
+        found.state = a0::phase0::record_store::RigLayoutFolderState::read;
+        found.bytes = bytes;
+        found.newest_number = 1;
+        return found;
+    };
+
+    const auto window = ReadWindowRig(folder, kHash, with_record);
+    const auto agent = ReadAgentCondition(folder, kHash, ReadAgentRigRecord(with_record));
+    CHECK(window.condition.Read() && agent.Read());
+    CHECK(window.condition.rig.placement == swapped && agent.rig.placement == swapped && window.placement == swapped);
+    CHECK(window.Provisional() && agent.rig.provisional);
+    CHECK(window.condition.sha256 == agent.sha256 && window.condition.rig.drawing_sha256 == agent.rig.drawing_sha256);
+    CHECK(window.condition.rig.drawing_sha256 != window.condition.sha256);
+    CHECK(window.condition.camera_order == agent.camera_order);
+    CHECK(window.condition.camera_order.has_value() && *window.condition.camera_order == std::vector<std::string>({"CAM-B", "CAM-A"}));
+    if (window.condition.Read() && agent.Read()) {
+        const auto of_window = PlanFixedPreviewV3(*window.condition.source.loaded_v3, window.condition.mount, 400, 267);
+        const auto of_agent = PlanFixedPreviewV3(*agent.source.loaded_v3, agent.mount, 400, 267);
+        CHECK(!of_window.skip && !of_agent.skip);
+        CHECK(of_window.view_width == of_agent.view_width && of_window.view_height == of_agent.view_height);
+        CHECK(of_window.view.seam_column == of_agent.view.seam_column && of_window.capture_seam_column == of_agent.capture_seam_column);
+        CHECK(of_window.output_width == of_agent.output_width && of_window.output_height == of_agent.output_height);
+    }
+
+    // The words of the window follow the placement; for today's they are the words it has always had.
+    CHECK(WindowCameraHeading(swapped, 0) == "CAM-A（右）" && WindowCameraHeading(swapped, 1) == "CAM-B（左）");
+    CHECK(WindowCameraHeading(today, 0) == "CAM-A（左）" && WindowCameraHeading(today, 1) == "CAM-B（右）");
+
+    // No record, or no reader: today's placement, the condition file itself, and the same for both sides.
+    for (const auto& reader : {AgentRigLayoutReader{}, AgentRigLayoutReader([] { return a0::phase0::record_store::RigLayoutFolder{}; })}) {
+        const auto window_none = ReadWindowRig(folder, kHash, reader);
+        const auto agent_none = ReadAgentCondition(folder, kHash, ReadAgentRigRecord(reader));
+        CHECK(window_none.condition.Read() && agent_none.Read());
+        CHECK(window_none.placement == today && agent_none.rig.placement == today);
+        CHECK(!window_none.Provisional() && !agent_none.rig.provisional);
+        CHECK(window_none.condition.rig.drawing_sha256 == window_none.condition.sha256 && agent_none.rig.drawing_sha256 == agent_none.sha256);
+    }
+    RemoveAll(folder);
+}
+
 int main(int argc, char* argv[]) {
     try {
         if (argc != 3) throw std::invalid_argument("expected the repository root and the shared rig profile v2 fixture folder");
@@ -1054,6 +1111,8 @@ int main(int argc, char* argv[]) {
         PositionWordsFollowTheProfileOrder();
         step("nothing of the folder leaves");
         NothingOfTheFolderLeaves();
+        step("a swapped placement is the same for the window and the Agent");
+        SwappedLayoutIsTheSameForTheWindowAndTheAgent();
         step("names");
         NamesAreThePreviewsNames(root, normal);
         step("presses send nothing to a body");

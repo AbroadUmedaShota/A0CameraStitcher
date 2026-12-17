@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-9201",
+  "success": true,
+  "resultCode": "PressAccepted",
+  "payload": {
+    "press": "SwapSides",
+    "pressId": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+    "rigLayoutSerial": 3
+  }
+}

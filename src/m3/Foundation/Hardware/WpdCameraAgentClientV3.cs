@@ -305,7 +305,8 @@ public interface IWpdOneCameraClient
 public sealed class WpdCameraAgentClientV3 :
     IWpdCameraAgentClientV3, IWpdRecordingDestinationPreparationClient, IWpdCameraSettingsClient, IWpdSeamViewClient,
     IWpdCalibrationClient, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient, IWpdOneCameraClient,
-    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient, IWpdResultOriginalsClient
+    IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient, IWpdResultOriginalsClient,
+    IWpdRigLayoutClient
 {
     /// <summary>Longest wait for hello, state, a frame, a hand step and a return to the automatic position. A frame is already in the Agent's memory.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
@@ -802,6 +803,76 @@ public sealed class WpdCameraAgentClientV3 :
         var request = WpdCameraAgentProtocolV3Codec.CreateDismissResultPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.DismissResult, PressId = pressId, DismissResult = press };
         return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>
+    /// One request with no field and no press ID: it changes nothing in the Agent, sends nothing to a camera and is not a press (#463). The
+    /// answer is read against the cameras of <c>hello</c>; an answer that breaks the agreement is a violation and distrusts the Agent, as
+    /// for any other read. An Agent without the part refuses with <c>UnsupportedOperation</c>.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default)
+    {
+        var aliases = RequireTrustedHello().Cameras;
+        var requestId = _requestIdFactory();
+        var request = WpdCameraAgentProtocolV3Codec.CreateRigLayoutRequest(requestId);
+        return ExchangeAsync(
+            request,
+            _requestTimeout,
+            json => WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponse(json, requestId, aliases),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The press is checked before a press ID is made. The Agent answers when it has taken the press; the new placement is read from
+    /// <see cref="ReadRigLayoutAsync"/>. One call sends one request: nothing is sent again, and the press is sent only for a person's press.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(
+        WpdV3SwapSidesPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateSwapSidesPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateSwapSidesPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.SwapSides, PressId = pressId, SwapSides = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>
+    /// As <see cref="SwapSidesAsync"/>. In stage 1 of #463 the Agent offers no turn and refuses with <c>UnknownPress</c>, which is returned
+    /// as a refusal (the turn is "not supported"); nothing is sent again.
+    /// </summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(
+        WpdV3TurnCameraPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateTurnCameraPress(press);
+        if (!hello.Cameras.Contains(press.CameraAlias, StringComparer.Ordinal))
+        {
+            throw new ArgumentException("The camera of a TurnCamera press is not a camera of hello.", nameof(press));
+        }
+
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateTurnCameraPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.TurnCamera, PressId = pressId, TurnCamera = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+    }
+
+    /// <summary>As <see cref="TurnCameraAsync"/>.</summary>
+    public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(
+        WpdV3TurnBothPress press,
+        CancellationToken cancellationToken = default)
+    {
+        var hello = RequireTrustedHello();
+        WpdCameraAgentProtocolV3Codec.ValidateTurnBothPress(press);
+        var requestId = _requestIdFactory();
+        var pressId = NewUnusedPressId();
+        var request = WpdCameraAgentProtocolV3Codec.CreateTurnBothPressRequest(requestId, pressId, press);
+        var sent = new WpdV3PressResult { Press = WpdV3Press.TurnBoth, PressId = pressId, TurnBoth = press };
+        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>

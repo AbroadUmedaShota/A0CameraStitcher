@@ -60,6 +60,11 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     // the answer of afArea (hello order; 0 is the camera drawn at the left). Both are dropped with the picture. Nothing here judges the mark.
     private WpdV3AfAreaMarksCamera? _afMark;
     private int _afCameraIndex;
+
+    // The place of this camera in the layout the Agent answered (#463): the heading of its band and the side word of the screen reader's
+    // name of its AF frame. Both are the Agent's own words, kept as they came; empty without a layout (an Agent that has none).
+    private string _heading = string.Empty;
+    private string? _afSideWord;
     private int _pictureWidth;
     private int _pictureHeight;
 
@@ -179,7 +184,37 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     public string AfReportedStroke => WpdJoinedAfFrameLook.StrokeOf(AfReportedMark);
 
     /// <summary>The name of the reported frame for a screen reader, with the focus mark in words and the side of the camera. Empty when no frame is drawn.</summary>
-    public string AfReportedName => IsAfReportedVisible ? WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark) : string.Empty;
+    public string AfReportedName => IsAfReportedVisible
+        ? (_afSideWord is { } word ? WpdJoinedAfFrameLook.NameOf(word, AfReportedMark) : WpdJoinedAfFrameLook.NameOf(_afCameraIndex, AfReportedMark))
+        : string.Empty;
+
+    /// <summary>
+    /// The heading of this camera's band, in the Agent's words (for example the side and the camera). Empty for an Agent that answers no
+    /// layout, and then the band is not shown.
+    /// </summary>
+    public string HeadingText => _heading;
+
+    /// <summary>True when the Agent answered a layout, so the heading band is shown and may be grabbed.</summary>
+    public bool IsHeadingVisible => _heading.Length > 0;
+
+    /// <summary>
+    /// Takes this camera's place in the layout the Agent answered: the heading of its band and the side word of its AF frame's name. Both
+    /// null for an Agent without a layout, which gives back the position rule and no band.
+    /// </summary>
+    internal void ApplyPlacement(string? heading, string? afSideWord)
+    {
+        var text = heading ?? string.Empty;
+        if (text == _heading && afSideWord == _afSideWord)
+        {
+            return;
+        }
+
+        _heading = text;
+        _afSideWord = afSideWord;
+        OnPropertyChanged(nameof(HeadingText));
+        OnPropertyChanged(nameof(IsHeadingVisible));
+        OnPropertyChanged(nameof(AfReportedName));
+    }
 
     /// <summary>What the colour of the reported frame means, in words. Empty when no frame is drawn.</summary>
     public string AfReportedHelpText => IsAfReportedVisible ? WpdJoinedAfFrameLook.HelpOf(AfReportedMark) : string.Empty;

@@ -1,0 +1,172 @@
+#include "a0/m2/experimental/rig_placement.hpp"
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/m2/experimental/fixed_composite_creation.hpp"
+#include "a0/m2/experimental/fixed_composite_recalibration.hpp"
+#include "a0/m2/rig_profile_v2.hpp"
+#include <array>
+#include <cmath>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace a0::m2::experimental {
+namespace {
+
+ProvisionalOutcome Refused(ProvisionalRefusal refusal, std::string detail) {
+    ProvisionalOutcome outcome;
+    outcome.refusal = refusal;
+    outcome.detail = std::move(detail);
+    return outcome;
+}
+
+std::vector<unsigned char> Bytes(std::string_view text) { return std::vector<unsigned char>(text.begin(), text.end()); }
+
+render::Matrix3 Multiply(const render::Matrix3& a, const render::Matrix3& b) {
+    render::Matrix3 result{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            double sum = 0;
+            for (int k = 0; k < 3; ++k) sum += a[3 * i + k] * b[3 * k + j];
+            result[3 * i + j] = sum;
+        }
+    return result;
+}
+
+// K_new * inverse(K_old) for two pinhole intrinsics (upper triangular with the last row 0 0 1), written out so that no inverse is formed.
+render::Matrix3 IntrinsicsStep(const render::CameraIntrinsics& from, const render::CameraIntrinsics& to) {
+    const double sx = to.fx_pixels / from.fx_pixels, sy = to.fy_pixels / from.fy_pixels;
+    return {sx, 0, to.cx_pixels - sx * from.cx_pixels,
+            0, sy, to.cy_pixels - sy * from.cy_pixels,
+            0, 0, 1};
+}
+
+}  // namespace
+
+ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
+    const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash) {
+    if (!hash) throw std::invalid_argument("provisional condition: no SHA-256 provider");
+    if (!IsValidPlacement(placement)) throw std::invalid_argument("provisional condition: the placement names one camera on both sides");
+    const FixedCompositeConditionV3& n = in_force.condition;
+    const RigPlacement placed_in_n = PlacementOfCondition(n);
+    if (placement == placed_in_n) throw std::invalid_argument("provisional condition: the placement is the one of the revision in force");
+
+    // Stage 1 carries no change of a camera's turn: each side keeps the count it had in N (a swap carries the counts with the bodies, and both
+    // are alike, so nothing differs). Stage 2 replaces this with the turn of the camera about its principal point.
+    for (const RigSide side : {RigSide::left, RigSide::right})
+        if (TurnsAt(placement, side) != TurnsAt(placed_in_n, side)) return Refused(ProvisionalRefusal::turn_not_supported, "turn-not-supported");
+    const auto uniform = UniformMountOrientation(placement);
+    if (!uniform) return Refused(ProvisionalRefusal::turn_not_supported, "turn-not-supported");
+
+    // N's profile, bound again from the bytes the caller gives: what is carried over is what N's hash names.
+    std::optional<FixedCompositeProfileBinding> n_profile;
+    try {
+        n_profile = BindFixedCompositeProfileV3(n, std::string(in_force_profile_bytes), hash);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::invalid, "in-force-profile");
+    }
+    const render::DocumentRenderParameters& parent = n_profile->parameters;
+
+    // Per side of the new placement: the lens of the body that is there now, and N's matrix on that side (the target's with N's base pose baked
+    // in) carried to the new lens: H = K_new * inverse(K_old) * H_old, scaled so that h22 = 1.
+    const std::array<render::CameraProjection, 2> n_slots{parent.camera_a, parent.camera_b};
+    const auto n_by_alias = AliasValuesOfSlots(placed_in_n, n_slots);
+    std::array<render::Matrix3, 2> current;
+    try {
+        current = recalibration::CurrentMatricesOf(n, *n_profile);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::invalid, "in-force-matrices");
+    }
+    std::array<render::Matrix3, 2> carried{};
+    for (std::size_t slot = 0; slot < 2; ++slot) {
+        const RigSide side = SideOfSlot(slot);
+        const auto& lens = n_by_alias[RegisteredIndexAt(placement, side)].value;
+        render::Matrix3 h = Multiply(IntrinsicsStep(n_slots[slot].intrinsics, lens.intrinsics), current[slot]);
+        const double scale = h[8];
+        if (!std::isfinite(scale) || scale == 0) return Refused(ProvisionalRefusal::invalid, "carried-matrix");
+        for (double& v : h) v /= scale;
+        h[8] = 1.0;
+        for (const double v : h)
+            if (!std::isfinite(v)) return Refused(ProvisionalRefusal::invalid, "carried-matrix");
+        carried[slot] = h;
+    }
+    const std::array<render::CameraProjection, 2> new_slots{
+        render::CameraProjection(n_by_alias[RegisteredIndexAt(placement, RigSide::left)].value.intrinsics,
+            n_by_alias[RegisteredIndexAt(placement, RigSide::left)].value.distortion, carried[0]),
+        render::CameraProjection(n_by_alias[RegisteredIndexAt(placement, RigSide::right)].value.intrinsics,
+            n_by_alias[RegisteredIndexAt(placement, RigSide::right)].value.distortion, carried[1])};
+
+    // The raster, decided again for the two cameras with the calibration's own rules.
+    render::OutputRaster new_raster = n.raster;
+    try {
+        new_raster = recalibration::ProposeRasterForCameras(n, *n_profile, new_slots[0], new_slots[1], raster, seam);
+    } catch (const recalibration::RecalibrationRefused& refused) {
+        std::string detail = "raster-" + std::string(recalibration::RefusalCode(refused.GetReason()));
+        if (!refused.GetSubReason().empty()) detail += "-" + refused.GetSubReason();
+        return Refused(ProvisionalRefusal::uncovered, detail);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::uncovered, "raster");
+    }
+
+    // The profile text: N's text with the two matrices under their aliases and the placement's order and version.
+    std::string profile_text;
+    try {
+        profile_text = recalibration::ProvisionalProfileText(in_force_profile_bytes, ToRegistered(placement, carried), placement);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::invalid, "profile");
+    }
+    std::optional<render::DocumentRenderParameters> parameters;
+    std::string fingerprint;
+    try {
+        const auto parsed = RigProfileV2::Parse(profile_text);
+        fingerprint = parsed.FingerprintSha256();
+        parameters = parsed.ValidateCalibrationForEvaluationInSides(new_raster, render::Resampling::bilinear);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::invalid, "profile-over-raster");
+    }
+
+    // The seam: the middle of the new overlap band, or N's column on the same place of the drawing.
+    std::uint32_t seam_column = n.seam.column;
+    FixedSeamOrigin seam_origin = n.seam.origin;
+    if (seam == recalibration::SeamPlacement::keep_previous) {
+        if (seam_column >= new_raster.width_pixels) return Refused(ProvisionalRefusal::uncovered, "seam-outside-raster");
+    } else {
+        try {
+            seam_column = FixedCompositeProvisionalSeamColumn(*parameters);
+        } catch (const std::invalid_argument&) {
+            return Refused(ProvisionalRefusal::uncovered, "no-overlap-band");
+        }
+        seam_origin = FixedSeamOrigin::band_center_provisional;
+    }
+
+    // The record: N's own, with the profile, the raster, the seam, the base pose (zero: it is in the matrices) and the placement replaced.
+    FixedCompositeConditionV3 condition = n;
+    condition.source.profile_file_sha256 = hash(Bytes(profile_text));
+    condition.source.profile_file = FixedCompositeProfileFileName(condition.source.profile_file_sha256);
+    condition.source.profile_fingerprint_sha256 = fingerprint;
+    condition.orientation = *uniform;
+    condition.placement = IsMountOrientationPlacement(placement) ? std::nullopt : std::optional<RigPlacement>(placement);
+    condition.raster = new_raster;
+    condition.seam = {seam_column, seam_origin};
+    condition.base_pose = content_registration::PoseParameters{};
+
+    std::optional<FixedCompositeProfileBinding> binding;
+    std::string text;
+    try {
+        text = FormatFixedCompositeConditionV3(condition) + "\n";
+        binding = BindFixedCompositeProfileV3(condition, profile_text, hash);
+    } catch (const std::invalid_argument&) {
+        return Refused(ProvisionalRefusal::invalid, "record");
+    }
+
+    ProvisionalCondition result;
+    result.provisional_sha256 = hash(Bytes(text));
+    result.parent_sha256 = in_force.file_sha256;
+    result.profile_bytes = std::move(profile_text);
+    result.loaded = std::make_shared<const LoadedFixedCompositeConditionV3>(
+        LoadedFixedCompositeConditionV3{std::move(condition), result.provisional_sha256, std::move(*binding)});
+    ProvisionalOutcome outcome;
+    outcome.condition = std::move(result);
+    return outcome;
+}
+
+}  // namespace a0::m2::experimental

@@ -42,6 +42,11 @@ struct WpdAgentSettingsWriteConditions {
     bool capture_failed{};
     // The Agent is stopping.
     bool closing{};
+    // The words in the headers of the two columns of the panel (UTF-8), in the order of the cameras (CAM-A, then CAM-B): the place each camera
+    // stands in now. Both empty: the words of the header of today (the panel's own). The order of the columns and of the writes does not
+    // follow them.
+    std::string a_column_word;
+    std::string b_column_word;
 };
 
 // What the session does for the settings screen with the Live control of stage 2. Sent by the path of the Live buttons.

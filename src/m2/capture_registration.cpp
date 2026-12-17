@@ -2231,6 +2231,9 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     else if(schema=="a0.uncalibrated-still-review.v11"){format=RegistrationReportFormat::v11;g_report_name="report v11: ";}
     else if(schema=="a0.uncalibrated-still-review.v12"){format=RegistrationReportFormat::v12;g_report_name="report v12: ";}
     else if(schema=="a0.uncalibrated-still-review.v13"){format=RegistrationReportFormat::v13;g_report_name="report v13: ";}
+    // v14 (#463) differs from v13 only in the members of the report's root that say the placement (read by ReadReviewMetadata); what is
+    // inside fixedCompositeRegistration, the warnings and the assessment is v13's.
+    else if(schema=="a0.uncalibrated-still-review.v14"){format=RegistrationReportFormat::v13;g_report_name="report v14: ";}
     else Reject("schema");
     const auto& fcr=At(root,"fixedCompositeRegistration");const auto& warnings=At(root,"warnings");const auto& assessment=At(root,"assessment");
     auto r=ReadRecord(fcr,format);

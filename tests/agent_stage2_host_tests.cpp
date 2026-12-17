@@ -281,6 +281,17 @@ void ConditionRefused() {
     }
 }
 
+// A condition v3 decides the mount (#463): the mount file of the settings folder is read only when there is no condition, so a mount file that
+// cannot be read does not stop a condition that can be read, and the condition's own count is what is drawn.
+void ConditionDoesNotNeedTheMountFile() {
+    const auto root = MakeSettings("mount-file-with-condition", false, kRegion);
+    WriteAll(root / kMountOrientationSettingsName, "{\"schema\":1}");
+    const auto read = ReadAgentCondition(root, kHash);
+    CHECK(read.code == AgentConditionCode::read && read.Read() && read.mount == m2::MountOrientation::normal);
+    CHECK(read.rig.placement == m2::RigPlacement{} && !read.rig.provisional && read.rig.drawing_sha256 == read.sha256);
+    RemoveAll(root);
+}
+
 // The log line form: no SHA-256 in full, the tag of eight digits.
 void LogLines() {
     const std::string sha(64, 'a');
@@ -2367,6 +2378,8 @@ int main(int argc, char* argv[]) {
         PlacementGoesOn(normal);
         step("condition refused");
         ConditionRefused();
+        step("condition does not need the mount file");
+        ConditionDoesNotNeedTheMountFile();
         step("control ledger");
         ControlLedger(normal);
         step("hand steps");

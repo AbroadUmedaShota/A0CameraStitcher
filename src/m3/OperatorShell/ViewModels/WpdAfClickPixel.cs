@@ -60,11 +60,17 @@ internal static class WpdJoinedAfFrameLook
     public static string SideOf(int cameraIndex) => cameraIndex == 0 ? "左" : "右";
 
     /// <summary>The name of a camera's frame for a screen reader, with the focus mark in words. A screen gives it only to a frame that is drawn.</summary>
-    public static string NameOf(int cameraIndex, bool? focusMark) => focusMark switch
+    public static string NameOf(int cameraIndex, bool? focusMark) => NameOf(SideOf(cameraIndex), focusMark);
+
+    /// <summary>
+    /// The same name for a side word that is already known (#463): the side of the camera in the layout the Agent answered, which is not
+    /// its place in the Agent's list once the two are swapped. The wording is the same, so a layout of the old order gives the same names.
+    /// </summary>
+    public static string NameOf(string sideWord, bool? focusMark) => focusMark switch
     {
-        true => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: あり）",
-        false => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: なし）",
-        _ => $"{SideOf(cameraIndex)}のカメラの AF 枠（本体の合焦の印: 読み取れません）",
+        true => $"{sideWord}のカメラの AF 枠（本体の合焦の印: あり）",
+        false => $"{sideWord}のカメラの AF 枠（本体の合焦の印: なし）",
+        _ => $"{sideWord}のカメラの AF 枠（本体の合焦の印: 読み取れません）",
     };
 
     /// <summary>What the colour of the frame means, in words. A screen gives it only to a frame that is drawn.</summary>

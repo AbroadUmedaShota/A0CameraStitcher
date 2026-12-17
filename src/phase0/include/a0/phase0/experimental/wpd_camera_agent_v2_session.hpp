@@ -50,6 +50,30 @@ struct WpdAgentStage2Boundaries {
     LiveEstimatorEntrance live_estimate;
     // Runs the worker of the live registration at the host's priority (AgentWorkerRun). Empty: as started.
     AgentWorkerRun live_worker_run;
+    // The record of the placement of the two cameras (the reader and the writer of the record store behind a trusted root). The product's main
+    // gives them; empty: there is never a record, and a placement that was changed is not kept for the next start.
+    AgentRigLayoutReader rig_layout_reader;
+    AgentRigLayoutWriter rig_layout_writer;
+};
+
+// The placement of the two cameras as the session says it, for the answer to `rigLayout` and for the judgement of the press that changes it.
+struct AgentRigView {
+    a0::m2::experimental::RigPlacement placement;
+    // The placement is the one the condition in force was calibrated for (a provisional condition, or none that can be made, says no).
+    bool calibrated{true};
+    // No composite can be made for the placement (the condition for it cannot be made).
+    bool uncovered{false};
+    // The record of the placement could not be read when it was read (the placement of the condition is used).
+    bool record_unreadable{false};
+    // The serial of the placement (1 at the start; one more for every change that was taken).
+    std::uint64_t serial{1};
+};
+
+// What a change of the placement came to.
+struct AgentRigChange {
+    bool saved{false};
+    std::uint32_t number{0};
+    std::uint64_t serial{0};
 };
 
 // What the stage 2 session reads of a camera besides stage 1: the newest decoded pixels and the level of the newest frame with its history.
@@ -439,6 +463,53 @@ public:
     // A check runs, presses wait, or a position that a check accepted is not drawn yet.
     [[nodiscard]] bool HandBusy() const {return hand_->Busy() || hand_->queued_presses>0 || hand_->undrawn;}
     [[nodiscard]] std::optional<AgentCompositePicture> LastPicture() const {return lane_?lane_->Picture():std::nullopt;}
+
+    // ---- the placement of the two cameras (#463) ----
+    // The placement now, whether the condition in force was calibrated for it, and its serial. Reads the record once and, while no session has
+    // read the condition after the last change, the condition once more (no log line, no lane); sends nothing and writes nothing.
+    [[nodiscard]] AgentRigView RigView(){
+        EnsureRigRecord();
+        const AgentCondition& condition=(condition_ && condition_rig_serial_==rig_serial_)?*condition_:RigProbe();
+        AgentRigView view;
+        view.placement=condition.rig.placement;
+        view.uncovered=condition.code==AgentConditionCode::layout_uncovered;
+        view.calibrated=!condition.rig.provisional && !view.uncovered;
+        view.record_unreadable=rig_record_.state==a0::m2::experimental::RigLayoutRecordState::unreadable;
+        view.serial=rig_serial_;
+        return view;
+    }
+    // The press of the host that changes the placement is taken: the record is written first (once; a failure leaves the placement as it is
+    // here and the change is said as not kept), the serial moves, and when both cameras run the lanes are begun again for the new placement
+    // exactly as StartLive begins them (the lane is waited for, the hand stage is closed, the runtime of the session goes, the condition is
+    // read again with the placement given). The position machine is not carried by hand: the condition it draws with changed, so the machine
+    // puts P back to the condition's position and its serial goes on from the number it had (a press made against the picture before is stale).
+    // Nothing is sent to a camera. The caller has judged the press (wpd_agent_rig_layout_press.hpp).
+    AgentRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& next){
+        namespace m2=a0::m2::experimental;
+        EnsureRigRecord();
+        AgentRigChange change;
+        const std::uint32_t number=rig_record_.number+1;
+        if(boundaries_.rig_layout_writer && rig_record_.state!=m2::RigLayoutRecordState::unreadable && number<=m2::kMaximumRigLayoutRecordNumber){
+            try{
+                change.saved=boundaries_.rig_layout_writer(number,m2::FormatRigLayoutRecord(m2::RigLayoutRecord{number,next}));
+            }catch(...){
+                change.saved=false;
+            }
+        }
+        if(change.saved){
+            rig_record_.state=m2::RigLayoutRecordState::read;
+            rig_record_.number=number;
+            rig_record_.placement=next;
+        }
+        rig_specified_=next;
+        ++rig_serial_;
+        rig_probe_.reset();
+        change.number=rig_record_.number;
+        change.serial=rig_serial_;
+        if(lane_ && base_.LiveRunning() && !OneCameraSession())BeginLanes();
+        LaneLog("C rig_layout_changed "+m2::RigLayoutLogFields(next)+" number="+std::to_string(change.number)+" serial="+std::to_string(change.serial));
+        return change;
+    }
     // The loop of C and the bake run and were not asked to stop.
     [[nodiscard]] bool LanesRunning() const {return lane_ && lane_->Running();}
     // The newest level sample of each registered camera with its alias, in the order of the aliases (the host lock's thread). Empty for
@@ -563,10 +634,18 @@ private:
         (void)AgentHandSessionEnds(*hand_);
         if(runtime_)placement_carry_=runtime_->PlacementMachine();
         runtime_.reset();
-        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash);
+        EnsureRigRecord();
+        rig_probe_.reset();
+        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_);
+        condition_rig_serial_=rig_serial_;
         std::string line="C agent_condition result="+std::string(AgentConditionLogCode(condition_->code));
         if(condition_->Read())line+=" condition_tag="+AgentConditionTag(condition_->sha256);
         LaneLog(line+" quality_accepted=0");
+        // A line only when the placement is not the condition's own or the record could not be read: with today's placement the start says nothing more.
+        if(condition_->rig.provisional || !condition_->rig.refusal.empty() || condition_->rig.RecordUnreadable())
+            LaneLog("C rig_layout "+a0::m2::experimental::RigLayoutLogFields(condition_->rig.placement)+" provisional="+(condition_->rig.provisional?"1":"0")+
+                " refusal="+(condition_->rig.refusal.empty()?std::string("none"):condition_->rig.refusal)+" record="+
+                (condition_->rig.RecordUnreadable()?"unreadable":"ok")+" quality_accepted=0");
         if(!condition_->Read())return;
         const auto& loaded=*condition_->source.loaded_v3;
         // The configuration of the runtime is the development preview's (live_hand_lane.hpp, LiveRuntimeConfigFor): the condition's base pose and
@@ -605,15 +684,16 @@ private:
         AgentCompositeLane::Config lane;
         lane.source=condition_->source;
         lane.mount=condition_->mount;
+        lane.placement=condition_->rig.placement;
         lane.runtime=runtime_;
-        lane.frames=[this]{return ReadFrames();};
+        lane.frames=[this,placement=condition_->rig.placement]{return ReadFramesInSlots(placement);};
         lane.encoder=boundaries_.encoder;
         lane.view_maps=boundaries_.view_maps;
         lane.log=&WpdCameraAgentV2Session::LaneLog;
         lane.period=boundaries_.composite_period;
         // The estimate reaches the worker only in a session that can ask for one; otherwise the lane is the stage 2 lane as it was.
         if(runtime_->Enabled())lane.live_estimate=boundaries_.live_estimate;
-        lane.frame_times=[this]{return ReadFrameTimes();};
+        lane.frame_times=[this,placement=condition_->rig.placement]{return ReadFrameTimesInSlots(placement);};
         lane.worker_run=boundaries_.live_worker_run;
         lane.overlap_of=boundaries_.overlap_of;
         lane_=std::make_unique<AgentCompositeLane>(std::move(lane));
@@ -656,6 +736,24 @@ private:
             (index==0?times.time_a:times.time_b)=camera.last;
         });
         if(!running)return std::nullopt;
+        return times;
+    }
+
+    // The frames of ReadFrames in the order of the picture (the first the camera at the left): the one place that turns the order of the cameras
+    // into the order of the sides for C. With the camera A at the left it is ReadFrames itself.
+    std::optional<AgentFramePair> ReadFramesInSlots(const a0::m2::experimental::RigPlacement& placement){
+        auto pair=ReadFrames();
+        if(!pair || a0::m2::experimental::RegisteredIndexAt(placement,a0::m2::experimental::RigSide::left)==0)return pair;
+        std::swap(pair->a,pair->b);
+        std::swap(pair->number_a,pair->number_b);
+        std::swap(pair->time_a,pair->time_b);
+        return pair;
+    }
+    std::optional<AgentFrameTimes> ReadFrameTimesInSlots(const a0::m2::experimental::RigPlacement& placement){
+        auto times=ReadFrameTimes();
+        if(!times || a0::m2::experimental::RegisteredIndexAt(placement,a0::m2::experimental::RigSide::left)==0)return times;
+        std::swap(times->present_a,times->present_b);
+        std::swap(times->time_a,times->time_b);
         return times;
     }
 
@@ -716,10 +814,24 @@ private:
         throw std::invalid_argument("unknown direction");
     }
 
+    void EnsureRigRecord(){
+        if(rig_record_loaded_)return;
+        rig_record_loaded_=true;
+        rig_record_=ReadAgentRigRecord(boundaries_.rig_layout_reader);
+    }
+    const AgentCondition& RigProbe(){
+        if(!rig_probe_)rig_probe_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_);
+        return *rig_probe_;
+    }
+
     // The aliases from left to right when a condition was read, from its profile's camera order (none when the profile has no sides: the
     // words then say the place in the registered order).
     std::optional<std::vector<std::string>> ConditionOrder() const {
         if(!condition_ || !condition_->Read())return std::nullopt;
+        // The placement was changed after the condition was read (no session has read it again): the order says the placement now.
+        if(condition_rig_serial_!=rig_serial_ && rig_specified_ && condition_->camera_order)
+            return std::vector<std::string>{std::string(a0::m2::experimental::AliasAt(*rig_specified_,a0::m2::experimental::RigSide::left)),
+                std::string(a0::m2::experimental::AliasAt(*rig_specified_,a0::m2::experimental::RigSide::right))};
         return condition_->camera_order;
     }
 
@@ -822,6 +934,14 @@ private:
     // The machine that the next session's runtime starts from (P, its source and its serial), kept apart from the runtime as the development
     // preview keeps it: a session whose condition cannot be read has no runtime, and P waits here for the next session that has one.
     std::optional<LivePlacementMachine> placement_carry_;
+    // The placement of the two cameras. The record is read once, at the first need; the placement that a change took (or none: the record's, else
+    // the condition's) is kept here, so a record that could not be written does not undo a change. rig_serial_ is the serial of the placement.
+    AgentRigRecord rig_record_;
+    bool rig_record_loaded_{false};
+    std::optional<a0::m2::experimental::RigPlacement> rig_specified_;
+    std::uint64_t rig_serial_{1};
+    std::uint64_t condition_rig_serial_{1};
+    std::optional<AgentCondition> rig_probe_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};
     // Written by the host lock's thread, read by the worker of the estimate (ReadFrameTimes).

@@ -55,6 +55,9 @@ inline std::string RefusalSentence(const VerifiedStillPreflight& status){
 struct RefusalRow {std::string kind;std::string text;};
 inline constexpr std::array<std::string_view,2> kBodyWords{"左のカメラ","右のカメラ"};
 inline constexpr std::array<std::string_view,2> kRowKinds{"refusalLeft","refusalRight"};
+// The words and the kinds of the rows of the two bodies, in registered order, for a placement that is not today's: the word and the kind of
+// the side where each body sits now (made by rig_layout_text.hpp BodyCameraWords and RefusalRowKindOf; no alias, the pipe refuses one).
+struct BodyRowNames {std::array<std::string,2> words;std::array<std::string,2> kinds;};
 // Whether a refusal has a row of its own in the result. A refusal with no kind is a settings refusal (its rows say it); the recording
 // destination has its own row of the result.
 inline bool HasRowOfItsOwn(const VerifiedStillPreflight& status){
@@ -67,6 +70,16 @@ inline std::vector<RefusalRow> AgentRefusalRows(const std::array<const VerifiedS
     for(std::size_t i=0;i<refused.size();++i){
         if(!refused[i] || !HasRowOfItsOwn(*refused[i]))continue;
         rows.push_back({std::string(kRowKinds[i]),std::string(kBodyWords[i])+"："+RefusalSentence(*refused[i])});
+    }
+    return rows;
+}
+// The same rows with the word and the kind of each body taken from `names` (the placement now). With today's placement `names` holds
+// kBodyWords and kRowKinds and the rows are the same ones, byte for byte.
+inline std::vector<RefusalRow> AgentRefusalRows(const std::array<const VerifiedStillPreflight*,2>& refused,const BodyRowNames& names){
+    std::vector<RefusalRow> rows;
+    for(std::size_t i=0;i<refused.size();++i){
+        if(!refused[i] || !HasRowOfItsOwn(*refused[i]))continue;
+        rows.push_back({names.kinds[i],names.words[i]+"："+RefusalSentence(*refused[i])});
     }
     return rows;
 }

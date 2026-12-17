@@ -181,18 +181,55 @@ inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGran
     return ConfirmedPositionOfGrant(grant);
 }
 
+// The record of the placement of the two cameras, given to the stage 2 session's boundaries: the reader (the folder of the records as the store
+// reads it) and the writer (the one exclusive publish of a record, which never replaces and never skips a number). `records` is the root that the
+// product's records already use; the settings root is made from it by the store's one maker. When that fails nothing is given (the session then
+// has no record: today's placement from the condition, and a change that is not kept).
+template <class Stage2Boundaries>
+void InstallAgentRigLayout(Stage2Boundaries& boundaries, const record_store::TrustedRecordRoot& records) {
+    try {
+        const auto settings = record_store::TrustedSettingsRoot::ForSameKnownFolder(records);
+        boundaries.rig_layout_reader = [settings]() { return record_store::ReadRigLayout(settings); };
+        boundaries.rig_layout_writer = [settings](std::uint32_t number, const std::string& text) {
+            const auto checked = record_store::RigLayoutNumber::Check(number);
+            if (!checked) return false;
+            try {
+                (void)record_store::PublishRigLayoutExclusive(settings, *checked, std::vector<unsigned char>(text.begin(), text.end()));
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+    } catch (...) {
+        boundaries.rig_layout_reader = {};
+        boundaries.rig_layout_writer = {};
+    }
+}
+
 inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,
     const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant) {
     namespace review = a0::m2::experimental;
     WpdAgentStillCaptureSetup setup;
-    setup.geometry.orientation = condition.mount;
+    // The orientation of the pictures is the one of the placement (the uniform turn of the two cameras): UniformMountOrientation is the only
+    // place that says it.
+    const auto mount = review::UniformMountOrientation(condition.rig.placement).value_or(review::MountOrientation::normal);
+    setup.geometry.orientation = mount;
+    // The placement of the frozen view: the one the picture on the screen was drawn with when the button was pressed (the view carries its own
+    // copy of the condition), so a swap made afterwards changes nothing of this capture. It is set even when no composite can be made, so the
+    // words of the result name the cameras by the place they stood in.
+    review::CompositePlacement composite;
+    composite.placement = condition.rig.placement;
+    composite.provisional = condition.rig.provisional;
+    if (condition.rig.provisional) composite.parent_condition_sha256 = condition.sha256;
+    composite.layout_record_unreadable = condition.rig.RecordUnreadable();
+    setup.composite_placement = std::move(composite);
     if (!condition.Read()) return setup;
     if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
 
     // The report keeps the reduced source size and the nominal alignment fields
     // used by the development preview. The registered profile determines the render.
     setup.geometry = {drawn->view_width, drawn->view_height, drawn->view_width * 30U / 100U,
-        0, grant->serial, condition.mount};
+        0, grant->serial, mount};
     (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);
     setup.selection.loaded = *condition.source.loaded_v3;
     setup.position = Confirmed(*grant);

@@ -164,6 +164,13 @@ public static partial class WpdCameraAgentProtocolV3
         /// built without it refuses with <c>UnsupportedOperation</c>, and the app then offers no output of the originals.
         /// </summary>
         public const string ResultOriginals = "resultOriginals";
+
+        /// <summary>
+        /// Optional (#463): which body is on the left and which on the right, how each is turned, whether that placement was calibrated, and
+        /// whether it may be changed now. It takes no field and has no press of its own. An Agent built without it refuses with
+        /// <c>UnsupportedOperation</c>, and the app then shows the cameras in the order of <c>hello</c>.
+        /// </summary>
+        public const string RigLayout = "rigLayout";
     }
 
     public static class PressNames
@@ -230,6 +237,21 @@ public static partial class WpdCameraAgentProtocolV3
         /// </summary>
         public const string DismissResult = "DismissResult";
 
+        /// <summary>
+        /// Optional (#463) and not in <see cref="Required"/>: put the left body on the right and the right body on the left. It names the
+        /// <c>rigLayoutSerial</c> of the answer that was on the screen and nothing else.
+        /// </summary>
+        public const string SwapSides = "SwapSides";
+
+        /// <summary>
+        /// Optional (#463) and not in <see cref="Required"/>: turn one body by a quarter turn. It names the serial, the body and the direction.
+        /// An Agent of stage 1 of #463 has no turn and refuses it with <c>UnknownPress</c>.
+        /// </summary>
+        public const string TurnCamera = "TurnCamera";
+
+        /// <summary>Optional (#463) and not in <see cref="Required"/>: turn both bodies by a quarter turn. It names the serial and the direction.</summary>
+        public const string TurnBoth = "TurnBoth";
+
         /// <summary>The press table, in the order <c>hello</c> and <c>state</c> report it.</summary>
         public static IReadOnlyList<string> Required { get; } = Array.AsReadOnly(
         [
@@ -246,6 +268,18 @@ public static partial class WpdCameraAgentProtocolV3
             AutoAdjust,
         ]);
     }
+
+    /// <summary>The directions of a turn of TurnCamera and TurnBoth (#463), in their order. Case matters.</summary>
+    public static IReadOnlyList<string> TurnDirectionNames { get; } = Array.AsReadOnly(["clockwise", "counterclockwise"]);
+
+    /// <summary>The codes of the placement presses (#463): the same three for each, and no code is added to the table of <c>hello</c>.</summary>
+    public static IReadOnlyList<string> RigLayoutPressCodes { get; } =
+        Array.AsReadOnly(["captureRunning", "seenSerialChanged", "settingsWriteHold"]);
+
+    /// <summary>The words before the alias of a heading of the answer to <c>rigLayout</c>: the left body and the right body.</summary>
+    public const string LeftHeadingPrefix = "\u5DE6: ";
+
+    public const string RightHeadingPrefix = "\u53F3: ";
 
     /// <summary>The direction table of <c>hello</c>, in its fixed order. Case matters.</summary>
     public static IReadOnlyList<string> DirectionNames { get; } =
@@ -274,6 +308,7 @@ public static partial class WpdCameraAgentProtocolV3
         public const string ResultPreview = "ResultPreview";
         public const string SendsEnded = "SendsEnded";
         public const string ResultOriginals = "ResultOriginals";
+        public const string RigLayout = "RigLayout";
     }
 
     /// <summary>Refusal codes the document defines. Any other code in an answer is a violation.</summary>
@@ -415,6 +450,11 @@ public static partial class WpdCameraAgentProtocolV3
             [PressNames.AdjustResult] = Array.AsReadOnly(["captureRunning", "seenSerialChanged", "compositeNotReady"]),
 
             // The put-away of the result screen (#449) is never refused with PressNotAllowed, so it has no row here.
+
+            // The presses of the placement of the two bodies (#463) are refused with three of the codes that exist.
+            [PressNames.SwapSides] = RigLayoutPressCodes,
+            [PressNames.TurnCamera] = RigLayoutPressCodes,
+            [PressNames.TurnBoth] = RigLayoutPressCodes,
         };
 
     // ---- the camera settings (optional, #416) ----
@@ -629,8 +669,13 @@ public enum WpdV3Press
     // Optional (#445), not in the hello table either.
     AdjustResult,
 
-    // Optional (#449), not in the hello table either. Last, so that the numbers of the presses before it do not move.
+    // Optional (#449), not in the hello table either.
     DismissResult,
+
+    // Optional (#463), not in the hello table either. Last, so that the numbers of the presses before them do not move.
+    SwapSides,
+    TurnCamera,
+    TurnBoth,
 }
 
 public enum WpdV3CameraSettingsAction
@@ -1218,6 +1263,15 @@ public sealed record WpdV3PressResult
 
     /// <summary>DismissResult only: the run of the result that was put away.</summary>
     public WpdV3DismissResultPress? DismissResult { get; init; }
+
+    /// <summary>SwapSides only: the serial of the placement answer that was on the screen.</summary>
+    public WpdV3SwapSidesPress? SwapSides { get; init; }
+
+    /// <summary>TurnCamera only: the serial that was on the screen, the body and the direction.</summary>
+    public WpdV3TurnCameraPress? TurnCamera { get; init; }
+
+    /// <summary>TurnBoth only: the serial that was on the screen and the direction.</summary>
+    public WpdV3TurnBothPress? TurnBoth { get; init; }
 }
 
 /// <summary>
@@ -1712,6 +1766,35 @@ public static partial class WpdCameraAgentProtocolV3Codec
         .. AfAreaJoinedPressRefusalCodes,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
         WpdCameraAgentProtocolV3.RefusalCodes.UnknownStepSize,
+    ];
+
+    // The refusals of the operation rigLayout (#463): it takes no field, names no camera and has no press of its own.
+    private static readonly string[] RigLayoutRefusalCodes = [.. CommonRefusalCodes];
+
+    // The refusals of the presses of the placement (#463): the common ones and the four of a press; PressNotAllowed with one of the three
+    // codes of the press. SwapSides names no camera and no direction; TurnCamera names a camera (UnknownCameraAlias) and a direction
+    // (UnknownDirection); TurnBoth names a direction.
+    private static readonly string[] SwapSidesPressRefusalCodes =
+    [
+        .. CommonRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress,
+        WpdCameraAgentProtocolV3.RefusalCodes.InvalidPressId,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressAlreadySeen,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressIdTableFull,
+        WpdCameraAgentProtocolV3.RefusalCodes.PressNotAllowed,
+    ];
+
+    private static readonly string[] TurnCameraPressRefusalCodes =
+    [
+        .. SwapSidesPressRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownCameraAlias,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
+    ];
+
+    private static readonly string[] TurnBothPressRefusalCodes =
+    [
+        .. SwapSidesPressRefusalCodes,
+        WpdCameraAgentProtocolV3.RefusalCodes.UnknownDirection,
     ];
 
     // The refusals of the press DismissResult (#449): the common ones and the four of a press. No camera is named and the press is never
@@ -2931,6 +3014,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.MoveAfAreaJoined => AfAreaJoinedPressRefusalCodes,
                 WpdV3Press.AdjustResult => AdjustResultPressRefusalCodes,
                 WpdV3Press.DismissResult => DismissResultPressRefusalCodes,
+                WpdV3Press.SwapSides => SwapSidesPressRefusalCodes,
+                WpdV3Press.TurnCamera => TurnCameraPressRefusalCodes,
+                WpdV3Press.TurnBoth => TurnBothPressRefusalCodes,
                 _ => PressRefusalCodes,
             };
             return WpdV3Reply<WpdV3PressResult>.Refused(ReadRefusal(envelope, codes, sent.Press, hello));
@@ -2948,6 +3034,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 WpdV3Press.MoveAfAreaJoined => MoveAfAreaJoinedFieldNames(),
                 WpdV3Press.AdjustResult => AdjustResultFieldNames(sent.AdjustResult!),
                 WpdV3Press.DismissResult => DismissResultFieldNames(),
+                WpdV3Press.SwapSides => SwapSidesFieldNames(),
+                WpdV3Press.TurnCamera => TurnCameraFieldNames(),
+                WpdV3Press.TurnBoth => TurnBothFieldNames(),
                 _ => AcceptedFieldNames(sent.Press),
             }]);
         var mismatch = !string.Equals(ReadString(fields["press"], "press"), PressName(sent.Press), StringComparison.Ordinal) ||
@@ -2996,6 +3085,15 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 break;
             case WpdV3Press.DismissResult:
                 mismatch |= DismissResultAnswerDiffers(fields, sent.DismissResult!);
+                break;
+            case WpdV3Press.SwapSides:
+                mismatch |= SwapSidesAnswerDiffers(fields, sent.SwapSides!);
+                break;
+            case WpdV3Press.TurnCamera:
+                mismatch |= TurnCameraAnswerDiffers(fields, sent.TurnCamera!);
+                break;
+            case WpdV3Press.TurnBoth:
+                mismatch |= TurnBothAnswerDiffers(fields, sent.TurnBoth!);
                 break;
         }
 
@@ -3146,6 +3244,24 @@ public static partial class WpdCameraAgentProtocolV3Codec
                 sent.CameraSettings is null && sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null &&
                 sent.Size is null && sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
                 DismissResultShapeIsValid(sent.DismissResult),
+            WpdV3Press.SwapSides =>
+                sent.SwapSides is not null && sent.TurnCamera is null && sent.TurnBoth is null && sent.DismissResult is null &&
+                sent.AdjustResult is null && sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null &&
+                sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
+                sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
+                SwapSidesShapeIsValid(sent.SwapSides),
+            WpdV3Press.TurnCamera =>
+                sent.TurnCamera is not null && sent.SwapSides is null && sent.TurnBoth is null && sent.DismissResult is null &&
+                sent.AdjustResult is null && sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null &&
+                sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
+                sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
+                TurnCameraShapeIsValid(sent.TurnCamera),
+            WpdV3Press.TurnBoth =>
+                sent.TurnBoth is not null && sent.SwapSides is null && sent.TurnCamera is null && sent.DismissResult is null &&
+                sent.AdjustResult is null && sent.AfAreaJoined is null && sent.AfArea is null && sent.CameraSettings is null &&
+                sent.Recalibration is null && sent.CameraAlias is null && sent.Direction is null && sent.Size is null &&
+                sent.SeenSerial is null && sent.SeenHoldSerial is null && sent.SeenSettingsSerial is null &&
+                TurnBothShapeIsValid(sent.TurnBoth),
             WpdV3Press.StepPosition =>
                 sent.CameraAlias is not null && IsValidAlias(sent.CameraAlias) && sent.SeenSerial is >= 0 &&
                 sent.Direction is { } sentDirection && Enum.IsDefined(sentDirection) &&
@@ -4354,6 +4470,9 @@ public static partial class WpdCameraAgentProtocolV3Codec
         WpdV3Press.MoveAfAreaJoined => WpdCameraAgentProtocolV3.PressNames.MoveAfAreaJoined,
         WpdV3Press.AdjustResult => WpdCameraAgentProtocolV3.PressNames.AdjustResult,
         WpdV3Press.DismissResult => WpdCameraAgentProtocolV3.PressNames.DismissResult,
+        WpdV3Press.SwapSides => WpdCameraAgentProtocolV3.PressNames.SwapSides,
+        WpdV3Press.TurnCamera => WpdCameraAgentProtocolV3.PressNames.TurnCamera,
+        WpdV3Press.TurnBoth => WpdCameraAgentProtocolV3.PressNames.TurnBoth,
         _ when Enum.IsDefined(press) => WpdCameraAgentProtocolV3.PressNames.Required[(int)press],
         _ => throw Violation(WpdCameraAgentProtocolV3.RefusalCodes.UnknownPress, "The press is not in the stage 3 table."),
     };

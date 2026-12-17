@@ -5,6 +5,8 @@
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/d810_capture_block_reader.hpp"
 #include "a0/phase0/experimental/recording_destination_preparation.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
+#include "a0/phase0/experimental/wpd_agent_rig_layout_press.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_agent_settings_write.hpp"
@@ -16,6 +18,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_rig_layout.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1207,7 +1210,8 @@ public:
         using wpd_agent_v3_session_detail::PreparationResultText;
         if (preparation_worker_.valid())
             return {Status::Running, false, std::string(PreparationControlReason()),
-                {{"CAM-A", "右のカメラが閉じたことを確認してから準備します。"}, {"CAM-B", "右から順に準備しています。"}}};
+                {{"CAM-A", rig_layout_text::PreparationWaitSentence(RigPlacementNow())},
+                 {"CAM-B", rig_layout_text::PreparationOrderSentence(RigPlacementNow())}}};
         if (preparation_attempted_) {
             std::string_view reason = "2台分の準備が完了しませんでした。";
             if (preparation_close_unconfirmed_) reason = PreparationControlReason();
@@ -1281,6 +1285,8 @@ public:
         if (PreparationBlocksControls()) {
             if (request.press == Press::PrepareRecordingDestination && preparation_worker_.valid()) return Code::CaptureRunning;
             if (request.press == Press::StopLive) return Code::LiveNotRunning;
+            // The placement of the cameras is not changed while the cameras are being prepared: refused by its code, before the throw.
+            if (IsRigLayoutPress(request.press)) return Code::CaptureRunning;
             throw std::runtime_error("recording destination transaction still owns the camera boundary");
         }
         if (capture_) {
@@ -1297,6 +1303,7 @@ public:
         // The calibration, while it is open, may refuse the press in its kind (R0 §3.3). An Agent without it refuses nothing here.
         if (const auto refusal = CalibrationRefusalFor(CalibrationKindOf(request.press))) return refusal->code;
         if (SettingsBusy()) return SettingsBusyRefusal(request.press);
+        if (IsRigLayoutPress(request.press)) return PressRigLayout(request);
         if (request.press == Press::StartLive || request.press == Press::StopLive || request.press == Press::StepPosition) {
             if (LiveRestartBlocked() && request.press == Press::StartLive)
                 throw std::runtime_error("capture session close was not confirmed");
@@ -1882,6 +1889,15 @@ private:
         // (PressCameraSettings): the screen is told the same, so that the control that closes its panel is not offered while it would be refused.
         conditions.capture_running = capture_.has_value() || PreparationBlocksControls() || RemakeRunning();
         conditions.capture_failed = LiveRestartBlocked();
+        {
+            // The words of the two columns of the panel (CAM-A, CAM-B): the place each stands in now. Today's placement leaves them empty, so the
+            // panel keeps its own header.
+            const auto placement = RigPlacementNow();
+            if (!(placement == a0::m2::experimental::RigPlacement{})) {
+                conditions.a_column_word = rig_layout_text::BodyColumnWord(placement, a0::m2::experimental::RigBody::cam_a);
+                conditions.b_column_word = rig_layout_text::BodyColumnWord(placement, a0::m2::experimental::RigBody::cam_b);
+            }
+        }
         const auto base = stage2_.State();
         const auto* live = std::get_if<WpdAgentV2StatePayload>(&base);
         if (!live) return conditions;
@@ -1972,6 +1988,117 @@ private:
         return boundaries_.capture_ready && boundaries_.freeze_capture && boundaries_.capture_lifetime_permits;
     }
 
+    // ---- The placement of the two cameras (#463) ----
+    // The placement now, as the stage 2 session says it (today's when it cannot say). Only the words and the picture read it.
+    a0::m2::experimental::RigPlacement RigPlacementNow() {
+        if constexpr (requires(Stage2Session& stage) { stage.RigView(); }) {
+            try {
+                return stage2_.RigView().placement;
+            } catch (...) {}
+        }
+        return {};
+    }
+
+    // The words that name CAM-A and CAM-B in the sentences of the settings: the place each stands in now ("左" or "右"), with its alias when it
+    // is not the place of today. The order is the order of the cameras, not of the sides.
+    static std::array<std::string, 2> ColumnWords(const a0::m2::experimental::RigPlacement& placement) {
+        namespace m2 = a0::m2::experimental;
+        const auto notes = rig_layout_text::SideAliasNotes(placement);
+        std::array<std::string, 2> words;
+        for (std::size_t index = 0; index < words.size(); ++index) {
+            const auto side = m2::SideOf(placement, m2::RigBodyAtRegisteredIndex(index));
+            words[index] = std::string(rig_layout_text::SideInitial(side)) + notes[m2::SlotOf(side)];
+        }
+        return words;
+    }
+
+    // The facts that the press of the placement is judged by (wpd_agent_rig_layout_press.hpp). Reads only: nothing is sent or changed.
+    WpdAgentRigPressFacts RigPressFacts() {
+        WpdAgentRigPressFacts facts;
+        facts.preparing = PreparationBlocksControls();
+        facts.capturing = capture_.has_value() || capture_close_unconfirmed_;
+        facts.remake_running = RemakeRunning();
+        facts.calibration_open = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras).has_value();
+        facts.estimate_busy = EstimateAskedOrRunning();
+        if constexpr (requires(Stage2Session& stage) { stage.HandBusy(); }) facts.estimate_busy = facts.estimate_busy || stage2_.HandBusy();
+        facts.focus_busy = FocusBusy();
+        facts.result_open = capture_result_.has_value();
+        facts.settings_busy = SettingsBusy() || SettingsWriteBlocked();
+        facts.live_changing = LiveRestartBlocked();
+        const auto base = stage2_.State();
+        if (const auto* live = std::get_if<WpdAgentV2StatePayload>(&base)) {
+            facts.live_changing = facts.live_changing || std::ranges::any_of(live->cameras, [](const auto& camera) {
+                return camera.state == WpdAgentCameraState::Starting || camera.state == WpdAgentCameraState::Stopping;
+            });
+        }
+        return facts;
+    }
+
+public:
+    bool SupportsRigLayout() const noexcept {
+        if constexpr (requires(Stage2Session& stage) {
+                          stage.RigView();
+                          stage.ChangeRigLayout(std::declval<const a0::m2::experimental::RigPlacement&>());
+                      }) return true;
+        else return false;
+    }
+    // Stage 1 of the placement exchanges the two sides only: a turn is refused at the reader as an unknown press.
+    bool SupportsRigLayoutTurn() const noexcept { return false; }
+
+    WpdAgentV3RigLayout RigLayout() {
+        if (!SupportsRigLayout()) throw std::runtime_error("the placement of the cameras is unavailable");
+        WpdAgentV3RigLayout layout;
+        if constexpr (requires(Stage2Session& stage) { stage.RigView(); }) {
+            namespace m2 = a0::m2::experimental;
+            const auto view = stage2_.RigView();
+            layout.rig_layout_serial = static_cast<std::uint32_t>(std::min<std::uint64_t>(view.serial, kWpdAgentV3MaxCounter));
+            const auto fill = [&](WpdAgentV3RigLayoutSide& side, m2::RigSide place) {
+                side.camera = std::string(m2::AliasAt(view.placement, place));
+                side.quarter_turns = static_cast<std::uint32_t>(m2::TurnsAt(view.placement, place).Count());
+                side.heading = rig_layout_text::HeadingOf(place, side.camera);
+            };
+            fill(layout.left, m2::RigSide::left);
+            fill(layout.right, m2::RigSide::right);
+            layout.calibrated = view.calibrated;
+            if (!view.calibrated)
+                layout.line = std::string(view.uncovered ? rig_layout_text::kCannotDrawLine : rig_layout_text::kNotCalibratedLine);
+            if (view.record_unreadable) layout.record_note = std::string(rig_layout_text::kRecordUnreadableNote);
+            else layout.record_note = rig_record_note_;
+            const bool allowed = RigLayoutChangeAllowed(RigPressFacts());
+            layout.swap_sides.allowed = allowed;
+            if (!allowed) layout.swap_sides.reason = std::string(rig_layout_text::kChangeRefusedReason);
+        }
+        return layout;
+    }
+
+private:
+    // The press that exchanges the two sides, judged by wpd_agent_rig_layout_press.hpp: a refusal is a code, never an exception. A press that
+    // is taken changes the placement in the stage 2 session (the record, the serial, the lanes) and sends nothing to a camera.
+    std::optional<Code> PressRigLayout(const WpdAgentV3Request& request) {
+        if constexpr (requires(Stage2Session& stage) {
+                          stage.RigView();
+                          stage.ChangeRigLayout(std::declval<const a0::m2::experimental::RigPlacement&>());
+                      }) {
+            if (request.press != WpdAgentV3Press::SwapSides) return Code::CaptureRunning;   // a turn never reaches here (stage 1)
+            auto facts = RigPressFacts();
+            const auto view = stage2_.RigView();
+            facts.seen_serial = request.seen_rig_layout_serial;
+            facts.serial = view.serial;
+            switch (DecideRigLayoutPress(facts)) {
+            case WpdAgentRigPressDecision::CaptureRunning: return Code::CaptureRunning;
+            case WpdAgentRigPressDecision::SettingsWriteHold: return Code::SettingsWriteHold;
+            case WpdAgentRigPressDecision::SeenSerialChanged: return Code::SeenSerialChanged;
+            case WpdAgentRigPressDecision::Accept: break;
+            }
+            const auto change = stage2_.ChangeRigLayout(a0::m2::experimental::SwapSides(view.placement));
+            if (!change.saved) rig_record_note_ = std::string(rig_layout_text::kRecordWriteFailedDraft);
+            else rig_record_note_.clear();
+            return std::nullopt;
+        } else {
+            return Code::CaptureRunning;
+        }
+    }
+
     // ---- The one-button recalibration (#351, #439). Every path below is closed in an Agent whose boundary is empty. ----
     bool CalibrationConnected() const noexcept { return boundaries_.recalibration.supported(); }
 
@@ -1981,7 +2108,11 @@ private:
         switch (press) {
         case WpdAgentV3Press::StopLive: return Kind::stop_live;
         case WpdAgentV3Press::CameraSettings:
-        case WpdAgentV3Press::PrepareRecordingDestination: return Kind::holds_cameras;
+        case WpdAgentV3Press::PrepareRecordingDestination:
+        // The placement of the cameras is changed in no phase of a calibration: the kind that an open calibration always refuses.
+        case WpdAgentV3Press::SwapSides:
+        case WpdAgentV3Press::TurnCamera:
+        case WpdAgentV3Press::TurnBoth: return Kind::holds_cameras;
         case WpdAgentV3Press::StartLive:
         case WpdAgentV3Press::StepPosition:
         case WpdAgentV3Press::CapturePair:
@@ -2050,7 +2181,10 @@ private:
             try {
                 const auto condition = stage2_.ConditionInForce();
                 if (condition && condition->Read()) {
-                    facts.condition_sha256 = condition->sha256;
+                    // The condition that the session draws with (a provisional one when the placement is not the condition's): the shots of a
+                    // calibration name the same SHA-256 (the frozen view's), and the flow compares the two. N's own SHA-256 when the placement
+                    // is N's.
+                    facts.condition_sha256 = condition->source.loaded_v3 ? condition->source.loaded_v3->file_sha256 : condition->sha256;
                     if (condition->source.loaded_v3) {
                         const auto sequence = condition->source.loaded_v3->condition.revision.sequence;
                         if (sequence >= 1 && sequence <= kWpdAgentV3MaxSequence) facts.sequence_in_force = static_cast<std::uint32_t>(sequence);
@@ -2077,7 +2211,9 @@ private:
         if constexpr (requires(Stage2Session& stage) { stage.ConditionInForce(); }) {
             try {
                 const auto condition = stage2_.ConditionInForce();
-                if (condition && condition->Read()) return condition->sha256;
+                // The condition that is drawn (the provisional one when the placement is not the condition's), which is what a mark, a
+                // result and a calibration shot of this session name: N's own SHA-256 only when the placement is N's.
+                if (condition && condition->Read() && condition->source.loaded_v3) return condition->source.loaded_v3->file_sha256;
             } catch (...) {}
         }
         return {};
@@ -2749,9 +2885,11 @@ private:
         if (settings_.map_digest != digest) settings_ = {};
         if (settings_.status == WpdAgentV3SettingsStatus::Approved && !MatchesApprovedRecord())
             settings_.status = WpdAgentV3SettingsStatus::NotApproved;
+        // The words of the two summaries are the place each camera stands in now (CAM-A, CAM-B): with today's placement "左" and "右".
+        const auto words = ColumnWords(RigPlacementNow());
         const auto described = capture_stage_text::DescribeSettings(
             static_cast<capture_stage_text::SettingsStatus>(settings_.status), settings_.summary, settings_.difference,
-            settings_.pair ? &*settings_.pair : nullptr);
+            settings_.pair ? &*settings_.pair : nullptr, words[0], words[1]);
         if (!described) throw std::logic_error("capture settings have no display text");
         return {settings_.status, settings_.serial, session::Rows(described->rows), std::string(described->action),
             session::Confirm(described->confirm)};
@@ -3493,6 +3631,8 @@ private:
     std::optional<WpdAgentV3SeamView> seam_view_;
     bool capture_close_unconfirmed_{false};
     bool preparation_attempted_{};
+    // The note under the placement when the last change could not be kept (a draft sentence); empty otherwise.
+    std::string rig_record_note_;
     bool preparation_close_unconfirmed_{};
     // The session is stopping (set by RequestStop); the settings screen stops its worker and offers nothing.
     bool settings_stopping_{};

@@ -861,6 +861,10 @@ private:
         request.sha_b = drawing.originals[1].sha256;
         request.pair_id = pair_id;
         request.measured_at_utc = drawing_measured_utc_;
+        // The placement of the two cameras that each pair was taken with (fixed when its view froze): the job refuses a pair on the mat that
+        // was taken with another placement than the drawing's, and makes the provisional parent from the drawing's.
+        if (drawing.setup.composite_placement) request.rig_layout = drawing.setup.composite_placement->placement;
+        if (mat && mat->setup.composite_placement) request.rig_layout_at_mat = mat->setup.composite_placement->placement;
         if (mat) {
             RecalibrationMatPair pair;
             pair.original_a = mat->originals[0].path;
@@ -952,10 +956,15 @@ private:
             return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::Committed(false), facts.flow), facts, nullptr);
         }
         // The outcome stays as it is while the worker reads it: nothing changes it in the stage committing.
-        StartWorker(WorkKind::commit, [outcome = &*outcome_, hash = boundaries_.hash, acknowledge_unverified,
+        // The placement cannot change while a calibration is open (the press that changes it is refused in every phase), so the placement of
+        // the drawing's shot is the placement now.
+        std::optional<a0::m2::experimental::RigPlacement> rig_now;
+        if (drawing_shot_ && drawing_shot_->setup.composite_placement) rig_now = drawing_shot_->setup.composite_placement->placement;
+        StartWorker(WorkKind::commit, [outcome = &*outcome_, hash = boundaries_.hash, acknowledge_unverified, rig_now,
             sink = std::shared_ptr<RecalibrationConfirmSink>(std::move(sink))](Work& work) {
             RecalibrationConfirmOptions options;
             options.acknowledge_unverified = acknowledge_unverified;
+            options.rig_layout_now = rig_now;
             work.confirm = RunRecalibrationConfirmCore(*outcome, hash, options, RecalibrationMarkWrite::keep, *sink);
         });
         return false;

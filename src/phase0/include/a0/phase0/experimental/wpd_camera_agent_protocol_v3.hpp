@@ -111,10 +111,15 @@ inline constexpr std::size_t kWpdAgentV3SettingsLedgerCapacity = 65'536;
 // the others. The operation `resultOriginals` (#458: whether the saved originals of the result on the screen may be output, and which they
 // are, for a result that has no composite) is the last of the table; it takes no field, has no press and no refusal code of its own, and its
 // answer is written by wpd_camera_agent_v3_result_originals.hpp. It is not a choice of the result: it changes no field, no press, no answer
-// and no refusal code of the others, and an old screen that does not read it is not told of it.
+// and no refusal code of the others, and an old screen that does not read it is not told of it. The operation `rigLayout` (#463: which
+// body is on the left and which on the right, with the quarter turns of each, and whether that placement was calibrated) is the last of
+// the table; it takes no field and has no refusal code of its own, and its answer is written by wpd_camera_agent_v3_rig_layout.hpp. The
+// presses SwapSides, TurnCamera and TurnBoth follow DismissResult; they carry the serial of that answer, and they change no field, no
+// answer and no refusal code of the others (the 17 codes are not added to).
 enum class WpdAgentV3Operation {
     Hello, State, Press, Frame, CompositeFrame, RecordingDestinationPreparation, CameraSettings, SeamView, AfArea, Calibration,
-    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview, ReadSendsEnded, CompositeOverlap, ResultOriginals };
+    OneCameraCapture, AfAreaJoined, AfAreaMarks, ResultAdjust, ResultPreview, ReadSendsEnded, CompositeOverlap, ResultOriginals,
+    RigLayout };
 // The 21 refusal codes are the ones of v2, in the same order; only the sentence
 // of WpdDualProtocolRequired is the one of v3.
 using WpdAgentV3Rejection = WpdAgentV2Rejection;
@@ -162,7 +167,17 @@ enum class WpdAgentV3Press {
     // of that result and nothing else; the Agent alone decides whether Live View starts after it. It is never refused with
     // PressNotAllowed.
     DismissResult,
+    // Optional (#463), not in the hello table either: the placement of the two bodies on the screen. SwapSides puts the left body on the
+    // right and the right on the left; TurnCamera turns one body by a quarter turn; TurnBoth turns both. Each names the rigLayoutSerial of
+    // the rigLayout answer that the operator saw; none carries a value of a setting, a path or a count of turns (the Agent works the new
+    // placement out). TurnCamera and TurnBoth are offered only when the Agent offers turning (rig_layout_turn).
+    SwapSides,
+    TurnCamera,
+    TurnBoth,
 };
+
+// The direction of a turn of TurnCamera and TurnBoth (#463): a quarter turn clockwise or counterclockwise as seen on the screen.
+enum class WpdAgentV3TurnDirection { Clockwise, Counterclockwise };
 
 // The codes of PressNotAllowed, in the order of the refusal table of `hello`.
 enum class WpdAgentV3PressCode {
@@ -312,10 +327,10 @@ enum class WpdAgentV3PhotoTiltFigure {
 // Names (the order of each table is the order of its enum)
 // ---------------------------------------------------------------------------
 
-inline constexpr std::array<std::string_view, 18> kWpdAgentV3OperationNames{
+inline constexpr std::array<std::string_view, 19> kWpdAgentV3OperationNames{
     "hello", "state", "press", "frame", "compositeFrame", "recordingDestinationPreparation", "cameraSettings", "seamView",
     "afArea", "calibration", "oneCameraCapture", "afAreaJoined", "afAreaMarks", "resultAdjust", "resultPreview", "readSendsEnded",
-    "compositeOverlap", "resultOriginals"};
+    "compositeOverlap", "resultOriginals", "rigLayout"};
 // The one-button recalibration (optional, #351, #439): the name of the answer to `calibration`, written by
 // wpd_camera_agent_v3_calibration.hpp. It is here because the success code of every operation is.
 inline constexpr std::string_view kWpdAgentV3ResultCalibration = "Calibration";
@@ -345,6 +360,9 @@ inline constexpr std::string_view kWpdAgentV3ResultCompositeOverlap = "Composite
 // The saved originals of the result on the screen (optional, #458): the name of the answer to `resultOriginals`, written by
 // wpd_camera_agent_v3_result_originals.hpp. The operation has no press.
 inline constexpr std::string_view kWpdAgentV3ResultResultOriginals = "ResultOriginals";
+// The placement of the two bodies (optional, #463): the name of the answer to `rigLayout`, written by
+// wpd_camera_agent_v3_rig_layout.hpp. The presses SwapSides, TurnCamera and TurnBoth are answered with the ordinary answer of a press.
+inline constexpr std::string_view kWpdAgentV3ResultRigLayout = "RigLayout";
 // The press names of the optional AF area move, recalibration and one-camera capture (outside the fixed press table).
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaPressName = "MoveAfArea";
 inline constexpr std::string_view kWpdAgentV3RecalibrationPressName = "Recalibration";
@@ -352,6 +370,10 @@ inline constexpr std::string_view kWpdAgentV3CaptureOnePressName = "CaptureOne";
 inline constexpr std::string_view kWpdAgentV3MoveAfAreaJoinedPressName = "MoveAfAreaJoined";
 inline constexpr std::string_view kWpdAgentV3AdjustResultPressName = "AdjustResult";
 inline constexpr std::string_view kWpdAgentV3DismissResultPressName = "DismissResult";
+inline constexpr std::string_view kWpdAgentV3SwapSidesPressName = "SwapSides";
+inline constexpr std::string_view kWpdAgentV3TurnCameraPressName = "TurnCamera";
+inline constexpr std::string_view kWpdAgentV3TurnBothPressName = "TurnBoth";
+inline constexpr std::array<std::string_view, 2> kWpdAgentV3TurnDirectionNames{"clockwise", "counterclockwise"};
 // The seam view (optional, #351, #418): the saved composite looked at in whole, at native size, with its seam and its three crops.
 inline constexpr std::string_view kWpdAgentV3ResultSeamView = "SeamView";
 // The slots of the three crops, in the order of the crops of the answer (the order of the shared SeamCropSlot).
@@ -494,6 +516,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3CameraSettingsControl, kWpdAgentV3CameraSettings
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3SeamCropSlot, kWpdAgentV3SeamCropSlotNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3RecalibrationAction, kWpdAgentV3RecalibrationActionNames)
 A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActionNames)
+A0_WPD_AGENT_V3_NAMES(WpdAgentV3TurnDirection, kWpdAgentV3TurnDirectionNames)
 
 #undef A0_WPD_AGENT_V3_NAMES
 
@@ -506,6 +529,9 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (press == WpdAgentV3Press::MoveAfAreaJoined) return kWpdAgentV3MoveAfAreaJoinedPressName;
     if (press == WpdAgentV3Press::AdjustResult) return kWpdAgentV3AdjustResultPressName;
     if (press == WpdAgentV3Press::DismissResult) return kWpdAgentV3DismissResultPressName;
+    if (press == WpdAgentV3Press::SwapSides) return kWpdAgentV3SwapSidesPressName;
+    if (press == WpdAgentV3Press::TurnCamera) return kWpdAgentV3TurnCameraPressName;
+    if (press == WpdAgentV3Press::TurnBoth) return kWpdAgentV3TurnBothPressName;
     return wpd_agent_v3_detail::NameIn(kWpdAgentV3PressNames, press);
 }
 
@@ -518,6 +544,9 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     if (name == kWpdAgentV3MoveAfAreaJoinedPressName) return WpdAgentV3Press::MoveAfAreaJoined;
     if (name == kWpdAgentV3AdjustResultPressName) return WpdAgentV3Press::AdjustResult;
     if (name == kWpdAgentV3DismissResultPressName) return WpdAgentV3Press::DismissResult;
+    if (name == kWpdAgentV3SwapSidesPressName) return WpdAgentV3Press::SwapSides;
+    if (name == kWpdAgentV3TurnCameraPressName) return WpdAgentV3Press::TurnCamera;
+    if (name == kWpdAgentV3TurnBothPressName) return WpdAgentV3Press::TurnBoth;
     return wpd_agent_v3_detail::FromNameIn<WpdAgentV3Press>(kWpdAgentV3PressNames, name);
 }
 
@@ -573,6 +602,7 @@ A0_WPD_AGENT_V3_NAMES(WpdAgentV3ResultAdjustAction, kWpdAgentV3ResultAdjustActio
     case WpdAgentV3Operation::ReadSendsEnded: return kWpdAgentV3ResultSendsEnded;
     case WpdAgentV3Operation::CompositeOverlap: return kWpdAgentV3ResultCompositeOverlap;
     case WpdAgentV3Operation::ResultOriginals: return kWpdAgentV3ResultResultOriginals;
+    case WpdAgentV3Operation::RigLayout: return kWpdAgentV3ResultRigLayout;
     }
     return {};
 }
@@ -595,12 +625,16 @@ static_assert(static_cast<std::size_t>(WpdAgentV3Press::CaptureOne) == kWpdAgent
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::MoveAfAreaJoined) == kWpdAgentV3Presses.size() + 5U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::AdjustResult) == kWpdAgentV3Presses.size() + 6U);
 static_assert(static_cast<std::size_t>(WpdAgentV3Press::DismissResult) == kWpdAgentV3Presses.size() + 7U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::SwapSides) == kWpdAgentV3Presses.size() + 8U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::TurnCamera) == kWpdAgentV3Presses.size() + 9U);
+static_assert(static_cast<std::size_t>(WpdAgentV3Press::TurnBoth) == kWpdAgentV3Presses.size() + 10U);
 // The operation names are the operations of the enum, in its order, and the last of them is the last name.
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 5U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 4U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ReadSendsEnded) + 3U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::CompositeOverlap) + 2U == kWpdAgentV3OperationNames.size());
-static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultOriginals) + 1U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultAdjust) + 6U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultPreview) + 5U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ReadSendsEnded) + 4U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::CompositeOverlap) + 3U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::ResultOriginals) + 2U == kWpdAgentV3OperationNames.size());
+static_assert(static_cast<std::size_t>(WpdAgentV3Operation::RigLayout) + 1U == kWpdAgentV3OperationNames.size());
 // A control of the settings screen sends the action of its own name.
 static_assert(kWpdAgentV3CameraSettingsControlNames[0] == kWpdAgentV3CameraSettingsActionNames[0] &&
               kWpdAgentV3CameraSettingsControlNames[1] == kWpdAgentV3CameraSettingsActionNames[1] &&
@@ -653,6 +687,9 @@ inline constexpr std::array<C, 4> kCameraSettingsCodes{
 // is not the one now, or the result cannot be adjusted (no composite on the screen, a different run, not offered, or no version number
 // is left). No code of its own is added.
 inline constexpr std::array<C, 3> kAdjustResultCodes{C::CaptureRunning, C::SeenSerialChanged, C::CompositeNotReady};
+// The placement presses (#463): a capture runs, the rigLayout answer the operator saw is not the one now, or the settings are being read
+// or written. No code of its own is added: the screen shows the reason of the rigLayout answer.
+inline constexpr std::array<C, 3> kRigLayoutCodes{C::CaptureRunning, C::SeenSerialChanged, C::SettingsWriteHold};
 
 } // namespace wpd_agent_v3_detail
 
@@ -685,6 +722,9 @@ inline constexpr std::array<C, 3> kAdjustResultCodes{C::CaptureRunning, C::SeenS
     // The put-away of the result (#449) is never refused with PressNotAllowed: the Agent takes it and does nothing when it has no use
     // for it. No code of its own either.
     case WpdAgentV3Press::DismissResult: return {};
+    case WpdAgentV3Press::SwapSides:
+    case WpdAgentV3Press::TurnCamera:
+    case WpdAgentV3Press::TurnBoth: return kRigLayoutCodes;
     }
     return {};
 }
@@ -885,6 +925,11 @@ inline void RequireBuild(bool allowed) {
            press == WpdAgentV3Press::CaptureOne;
 }
 
+// The presses that carry the rigLayoutSerial of the answer on the screen (1 to kWpdAgentV3MaxCounter).
+[[nodiscard]] constexpr bool PressHasRigLayoutSerial(WpdAgentV3Press press) noexcept {
+    return press == WpdAgentV3Press::SwapSides || press == WpdAgentV3Press::TurnCamera || press == WpdAgentV3Press::TurnBoth;
+}
+
 } // namespace wpd_agent_v3_detail
 
 // ---------------------------------------------------------------------------
@@ -950,6 +995,10 @@ struct WpdAgentV3Request {
     std::uint32_t preview_serial{0};
     // DismissResult only (#449): the run of the result that was on the screen when it was put away.
     std::string dismiss_run_id;
+    // SwapSides, TurnCamera and TurnBoth only (#463): the rigLayoutSerial of the answer on the screen (1 to 2,147,483,647). TurnCamera
+    // names its body in `camera_alias` (above); TurnCamera and TurnBoth give the direction of the quarter turn.
+    std::uint32_t seen_rig_layout_serial{0};
+    WpdAgentV3TurnDirection turn_direction{WpdAgentV3TurnDirection::Clockwise};
 };
 
 // The fields of a MoveAfAreaJoined press, as the Agent's session takes them (#442). Made from the request by
@@ -1008,6 +1057,11 @@ struct WpdAgentV3OptionalParts {
     bool sends_ended{false};
     bool composite_overlap{false};
     bool result_originals{false};
+    // (#463) `rig_layout` offers the operation `rigLayout` and the press SwapSides. `rig_layout_turn` offers the presses TurnCamera and
+    // TurnBoth; it has no operation, and an Agent offers it with `rig_layout` (the caller's rule). Both are off in stage 1 of #463 for
+    // the turns, so those presses are refused as a press that is not known, as an Agent without them answers.
+    bool rig_layout{false};
+    bool rig_layout_turn{false};
 };
 
 struct WpdAgentV3RequestParse {
@@ -1084,6 +1138,13 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Press::DismissResult:
         // The run of the result that was put away, and nothing else: no camera, no serial, no value.
         return HasExactKeys(payload, {"press", "pressId", "runId"});
+    case WpdAgentV3Press::SwapSides:
+        // The serial of the placement answer the operator saw, and nothing else: no body, no count of turns, no path.
+        return HasExactKeys(payload, {"press", "pressId", "rigLayoutSerial"});
+    case WpdAgentV3Press::TurnCamera:
+        return HasExactKeys(payload, {"press", "pressId", "rigLayoutSerial", "cameraAlias", "direction"});
+    case WpdAgentV3Press::TurnBoth:
+        return HasExactKeys(payload, {"press", "pressId", "rigLayoutSerial", "direction"});
     }
     return false;
 }
@@ -1347,7 +1408,8 @@ namespace wpd_agent_v3_detail {
         (*known_operation == WpdAgentV3Operation::ResultPreview && !optional_parts.result_preview) ||
         (*known_operation == WpdAgentV3Operation::ReadSendsEnded && !optional_parts.sends_ended) ||
         (*known_operation == WpdAgentV3Operation::CompositeOverlap && !optional_parts.composite_overlap) ||
-        (*known_operation == WpdAgentV3Operation::ResultOriginals && !optional_parts.result_originals)) {
+        (*known_operation == WpdAgentV3Operation::ResultOriginals && !optional_parts.result_originals) ||
+        (*known_operation == WpdAgentV3Operation::RigLayout && !optional_parts.rig_layout)) {
         return RefuseRequest(WpdAgentV3Rejection::UnsupportedOperation, request_id->string);
     }
 
@@ -1379,6 +1441,8 @@ namespace wpd_agent_v3_detail {
     case WpdAgentV3Operation::CompositeOverlap:
     // The saved originals of the result on the screen (#458) are read without a field too: the run they speak of is in its answer.
     case WpdAgentV3Operation::ResultOriginals:
+    // The placement of the two bodies (#463) is read without a field too: the serial it carries is in its answer.
+    case WpdAgentV3Operation::RigLayout:
         if (!payload->object.empty()) return RefuseRequest(WpdAgentV3Rejection::UnexpectedField, id);
         break;
     case WpdAgentV3Operation::Frame: {
@@ -1423,7 +1487,10 @@ namespace wpd_agent_v3_detail {
             (*known_press == WpdAgentV3Press::CaptureOne && !optional_parts.one_camera_capture) ||
             (*known_press == WpdAgentV3Press::MoveAfAreaJoined && !optional_parts.af_area_joined) ||
             (*known_press == WpdAgentV3Press::AdjustResult && !optional_parts.result_adjust) ||
-            (*known_press == WpdAgentV3Press::DismissResult && !optional_parts.result_dismiss)) {
+            (*known_press == WpdAgentV3Press::DismissResult && !optional_parts.result_dismiss) ||
+            (*known_press == WpdAgentV3Press::SwapSides && !optional_parts.rig_layout) ||
+            (*known_press == WpdAgentV3Press::TurnCamera && !(optional_parts.rig_layout && optional_parts.rig_layout_turn)) ||
+            (*known_press == WpdAgentV3Press::TurnBoth && !(optional_parts.rig_layout && optional_parts.rig_layout_turn))) {
             return RefuseRequest(WpdAgentV3Rejection::UnknownPress, id);
         }
         if (*known_press == WpdAgentV3Press::CameraSettings) {
@@ -1448,12 +1515,23 @@ namespace wpd_agent_v3_detail {
             }
             request.dismiss_run_id = run_id->string;
         }
+        const JsonValue* turn_direction = nullptr;
+        if (PressHasRigLayoutSerial(*known_press)) {
+            // The serial is counted from 1 as the answer's is (a number out of range or that is not whole is the wrong type).
+            const auto seen = ReadCount(payload->object.at("rigLayoutSerial"), 1U, kWpdAgentV3MaxCounter);
+            if (!seen.has_value()) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            request.seen_rig_layout_serial = *seen;
+            if (*known_press != WpdAgentV3Press::SwapSides) {
+                turn_direction = Member(*payload, "direction", JsonKind::string);
+                if (turn_direction == nullptr) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
+            }
+        }
         const bool step = *known_press == WpdAgentV3Press::StepPosition;
         const JsonValue* alias = nullptr;
         const JsonValue* direction = nullptr;
         const JsonValue* size = nullptr;
         if (step || IsFocusPress(*known_press) || *known_press == WpdAgentV3Press::MoveAfArea ||
-            *known_press == WpdAgentV3Press::CaptureOne) {
+            *known_press == WpdAgentV3Press::CaptureOne || *known_press == WpdAgentV3Press::TurnCamera) {
             alias = Member(*payload, "cameraAlias", JsonKind::string);
             if (!alias) return RefuseRequest(WpdAgentV3Rejection::InvalidFieldType, id);
         }
@@ -1535,6 +1613,12 @@ namespace wpd_agent_v3_detail {
             if (!known_size.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownStepSize, id);
             request.direction = *known_direction;
             request.size = *known_size;
+        }
+        if (turn_direction != nullptr) {
+            // A name that is not a direction of a turn is refused with UnknownDirection, the refusal of an unknown direction of a step.
+            const auto known_turn = WpdAgentV3TurnDirectionFromName(turn_direction->string);
+            if (!known_turn.has_value()) return RefuseRequest(WpdAgentV3Rejection::UnknownDirection, id);
+            request.turn_direction = *known_turn;
         }
         break;
     }
@@ -2176,6 +2260,10 @@ struct WpdAgentV3PressPayload {
     std::uint32_t seen_adjust_serial{0};
     // DismissResult only (#449): the run of the result that was put away. The acceptance repeats it.
     std::string dismiss_run_id;
+    // SwapSides, TurnCamera and TurnBoth only (#463): the rigLayoutSerial the operator saw, and the direction of the turn (the body of a
+    // TurnCamera is `camera_alias`). The acceptance repeats them.
+    std::uint32_t seen_rig_layout_serial{0};
+    WpdAgentV3TurnDirection turn_direction{WpdAgentV3TurnDirection::Clockwise};
 };
 
 [[nodiscard]] inline WpdAgentV3PressPayload WpdAgentV3PressPayloadOf(const WpdAgentV3Request& request) {
@@ -2206,6 +2294,8 @@ struct WpdAgentV3PressPayload {
     press.adjust_run_id = request.adjust_run_id;
     press.seen_adjust_serial = request.seen_adjust_serial;
     press.dismiss_run_id = request.dismiss_run_id;
+    press.seen_rig_layout_serial = request.seen_rig_layout_serial;
+    press.turn_direction = request.turn_direction;
     return press;
 }
 
@@ -2826,6 +2916,23 @@ inline void AppendDismissResultPressFields(std::string& payload, std::string_vie
     payload += ",\"runId\":" + Quote(run_id);
 }
 
+// The fields of a SwapSides, TurnCamera or TurnBoth press after `press` and `pressId` (#463), in the order of the reader's table:
+// rigLayoutSerial, then for a TurnCamera the body, then for a turn the direction.
+inline void AppendRigLayoutPressFields(std::string& payload, WpdAgentV3Press press, std::uint32_t seen_serial,
+                                       const std::string& camera_alias, WpdAgentV3TurnDirection direction) {
+    RequireBuild(seen_serial >= 1U && seen_serial <= kWpdAgentV3MaxCounter);
+    payload += ",\"rigLayoutSerial\":" + Number(seen_serial);
+    if (press == WpdAgentV3Press::TurnCamera) {
+        RequireBuild(IsWpdAgentCameraAlias(camera_alias));
+        payload += ",\"cameraAlias\":" + Quote(camera_alias);
+    }
+    if (press != WpdAgentV3Press::SwapSides) {
+        const std::string_view name = WpdAgentV3TurnDirectionName(direction);
+        RequireBuild(!name.empty());
+        payload += ",\"direction\":" + Quote(name);
+    }
+}
+
 } // namespace wpd_agent_v3_detail
 
 [[nodiscard]] inline std::string BuildWpdAgentV3Request(const WpdAgentV3Request& request) {
@@ -2848,6 +2955,7 @@ inline void AppendDismissResultPressFields(std::string& payload, std::string_vie
     case WpdAgentV3Operation::ReadSendsEnded:
     case WpdAgentV3Operation::CompositeOverlap:
     case WpdAgentV3Operation::ResultOriginals:
+    case WpdAgentV3Operation::RigLayout:
         payload = "{}";
         break;
     case WpdAgentV3Operation::Press:
@@ -2875,6 +2983,10 @@ inline void AppendDismissResultPressFields(std::string& payload, std::string_vie
         }
         if (request.press == WpdAgentV3Press::DismissResult) {
             AppendDismissResultPressFields(payload, request.dismiss_run_id);
+        }
+        if (PressHasRigLayoutSerial(request.press)) {
+            AppendRigLayoutPressFields(payload, request.press, request.seen_rig_layout_serial, request.camera_alias,
+                request.turn_direction);
         }
         if (request.press == WpdAgentV3Press::StepPosition || IsFocusPress(request.press) ||
             request.press == WpdAgentV3Press::CaptureOne) {
@@ -3383,6 +3495,9 @@ inline void AppendStrings(std::string& output, const std::vector<std::string>& v
     }
     if (press.press == WpdAgentV3Press::DismissResult) {
         AppendDismissResultPressFields(output, press.dismiss_run_id);
+    }
+    if (PressHasRigLayoutSerial(press.press)) {
+        AppendRigLayoutPressFields(output, press.press, press.seen_rig_layout_serial, press.camera_alias, press.turn_direction);
     }
     if (press.press == WpdAgentV3Press::StepPosition || IsFocusPress(press.press) ||
         press.press == WpdAgentV3Press::CaptureOne) {

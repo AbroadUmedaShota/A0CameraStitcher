@@ -4,6 +4,7 @@
 #include "a0/m2/experimental/fixed_composite_condition.hpp"
 #include "a0/m2/experimental/fixed_composite_profile_common.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,10 @@ namespace a0::m2::experimental {
 // form of fixed_composite_creation_v3.hpp.
 
 inline constexpr std::string_view kFixedCompositeConditionSchemaV3="a0.fixed-composite-condition.v3";
+// v4 (#463) is v3 with the placement of the two cameras written in the place of "mountOrientation": referenceCamera and targetCamera
+// (the aliases of the bodies on the left and on the right) and mountQuarterTurns (the count of each body, by alias). It is written only
+// for a placement that v3 cannot say (rig_placement.hpp: not IsMountOrientationPlacement); every other record stays v3.
+inline constexpr std::string_view kFixedCompositeConditionSchemaV4="a0.fixed-composite-condition.v4";
 // v3's own ceiling (not v2's 4096): the revision, the ranges and the lines are in the file. A proposal.
 inline constexpr std::size_t kMaximumFixedCompositeConditionV3Bytes=16*1024;
 // The folder (beside the settings) that holds the revisions, and the file name of revision n.
@@ -113,6 +118,10 @@ struct FixedCompositeConditionV3 {
         std::string policy_sha256;
     } source;
     MountOrientation orientation{MountOrientation::normal};
+    // The placement of the two bodies when it is not one that `orientation` can say (rig_placement.hpp). nullopt: the placement is
+    // PlacementOfMountOrientation(orientation) and the record is v3. Set: the record is v4, and `orientation` equals
+    // UniformMountOrientation(*placement) until stage 2.
+    std::optional<RigPlacement> placement;
     render::OutputRaster raster{render::DocumentRegionUm{0,0,0,0},0,0,0};
     struct Seam {
         std::uint32_t column{};
@@ -214,6 +223,7 @@ struct FixedCompositeV3Request {
     std::optional<std::string> parent_sha256;
     FixedCompositeRevisionChangeV3 change;
     MountOrientation orientation{MountOrientation::normal};
+    std::optional<RigPlacement> placement;           // as FixedCompositeConditionV3::placement
     render::OutputRaster raster{render::DocumentRegionUm{0,0,0,0},0,0,0};
     std::uint32_t seam_column{};
     FixedSeamOrigin seam_origin{FixedSeamOrigin::band_center_provisional};

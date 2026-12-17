@@ -1,6 +1,7 @@
 #pragma once
 
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/camera_hold.hpp"
 #include "a0/phase0/experimental/mat_tilt_board.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
@@ -120,6 +121,10 @@ struct WpdAgentStillCaptureSetup {
     // #445: the base of the hand steps of a manual position (the live placement machine's hand base when the shot froze the view).
     // Empty for every other position. The result screen solves its hand amount on this base, as the live hand does.
     std::optional<a0::m2::experimental::RegisteredMapping> hand_base;
+    // The placement of the two cameras that the composite is made with, fixed when the view froze: the placement itself, whether the condition
+    // drawn is the provisional one (and N's SHA-256 then), and whether the record of the placement could not be read. Empty only for a setup that was
+    // not made from a frozen view. The report of the capture carries it (NeedsPlacementInReport); every later step reads it from here, never from the session.
+    std::optional<a0::m2::experimental::CompositePlacement> composite_placement;
 };
 
 // What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,

@@ -19,6 +19,7 @@
 // Overlap (#454): the columns of the picture that both sources show, row by row (LiveCompositeOverlapOf). It is the same search that the
 // renderer makes for the run of each row (MappedFixedSeamBand on the plan's coordinate tables), run once on blank frames of the plan's size, so
 // it measures nothing of its own and reads no live pixel.
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/render.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
@@ -54,11 +55,15 @@ struct LiveCompositeGeometry {
     std::uint32_t seam_column{};
     bool turned{};
     std::shared_ptr<const a0::m2::experimental::MappedFixedSeamInput> tables;
+    // The placement of the two cameras that the picture was drawn with: the first source is the camera at the left of it, the second the one at
+    // the right. A camera's alias is AliasAt(placement, side), the one place that says which camera a side is.
+    a0::m2::experimental::RigPlacement placement{};
 };
 
 // The geometry of a plan that a picture was drawn with. Nothing for a plan that draws no picture, that has no tables, or that is not a
 // registered one (only the registered plan says whether the frames were turned).
-[[nodiscard]] inline std::optional<LiveCompositeGeometry> LiveCompositeGeometryOf(const FixedPreviewPlan& plan){
+[[nodiscard]] inline std::optional<LiveCompositeGeometry> LiveCompositeGeometryOf(const FixedPreviewPlan& plan,
+    const a0::m2::experimental::RigPlacement& placement={}){
     if(plan.skip || !plan.mapped || !plan.live || !plan.output_width || !plan.output_height || !plan.view_width || !plan.view_height)
         return std::nullopt;
     if(plan.mapped->width!=plan.output_width || plan.mapped->height!=plan.output_height)return std::nullopt;
@@ -68,11 +73,18 @@ struct LiveCompositeGeometry {
     geometry.seam_column=plan.view.seam_column;
     geometry.turned=plan.live->turned;
     geometry.tables=plan.mapped;
+    geometry.placement=placement;
     return geometry;
 }
 
-// Which of the two sources: the one drawn at the left (A) or the one at the right (B).
+// Which of the two sources: the one drawn at the left or the one at the right.
 enum class LiveCompositeSide { First, Second };
+
+// The alias of the camera whose source is `side` of the picture that `geometry` describes.
+[[nodiscard]] inline std::string_view LiveCompositeAliasAt(const LiveCompositeGeometry& geometry,LiveCompositeSide side){
+    return a0::m2::experimental::AliasAt(geometry.placement,side==LiveCompositeSide::First?a0::m2::experimental::RigSide::left:
+        a0::m2::experimental::RigSide::right);
+}
 
 enum class LiveCompositePointKind {
     Shown,          // the source shows this very pixel

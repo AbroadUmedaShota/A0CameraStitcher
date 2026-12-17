@@ -199,7 +199,18 @@ struct MatProvenance {
 // pair's for both cameras, and baselineMm, overlapMm and cameraToDocumentMm of both cameras are null (they were measured by hand). Every other value (the
 // intrinsics, the lens, the conventions, the sheet, calibration.method and chartId) is the parent's, byte for byte. Throws std::invalid_argument when the
 // parent is not a calibrated draft or the result does not pass RigProfileV2::Parse.
-[[nodiscard]] std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance);
+// #463: `document_to_image`, `provenance.input_sha256` and `provenance.fit` are in slots (the reference first, the target second) and each is written under
+// the alias of the body that `placement` puts in that slot; for the default placement (A on the left) that is CAM-A, CAM-B as before. The profile's
+// cameraOrder and schemaVersion are set to the placement's (2.0.0 / CAM-A-left-CAM-B-right, 2.1.0 / CAM-B-left-CAM-A-right) when the parent's order names the
+// other body on the left; a top/bottom order is kept.
+[[nodiscard]] std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance,
+    const RigPlacement& placement=RigPlacement{});
+
+// The profile of a provisional condition (rig_placement.hpp, MakeProvisionalCondition): the parent's text with the two documentToImage matrices (in alias
+// order: [0] CAM-A, [1] CAM-B) and the order and the version of the placement, and nothing else changed (no provenance, no tool, no profileId). Deterministic.
+// Throws std::invalid_argument when the parent is not a calibrated draft, a matrix is not finite or not normalised, or the result does not pass RigProfileV2::Parse.
+[[nodiscard]] std::string ProvisionalProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image_by_alias,
+    const RigPlacement& placement);
 
 // The shift that the paper's content gives camera B on the drawing, measured with the estimator that the capture path runs (see MeasurePaperShift).
 //  measured      the estimator's uniform shift was determined: `pose` holds its two translations (tx_mm, ty_mm; the other parameters are 0).

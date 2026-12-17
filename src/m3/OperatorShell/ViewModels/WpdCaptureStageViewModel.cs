@@ -133,6 +133,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private readonly AsyncRelayCommand<WpdAfClick> _afClick;
     private readonly AsyncRelayCommand<WpdJoinedAfClick> _joinedMove;
     private readonly AsyncRelayCommand<string> _oneCamera;
+    private readonly AsyncRelayCommand _swapSides;
+    private readonly AsyncRelayCommand<WpdBandDrop> _swapSidesByDrop;
     private readonly AsyncRelayCommand<string> _adjustStep;
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
@@ -201,6 +203,17 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // read and is not asked again. The picture is the one original of a one-camera result, held while that result is on the screen.
     private WpdV3OneCameraCapture? _oneCameraAnswer;
     private bool? _supportsOneCamera;
+
+    // The place of the two cameras in the joined picture (#463, optional): the Agent's answer as it came, taken by one reader
+    // (<see cref="WpdRigLayoutView"/>). An Agent without it answers UnsupportedOperation to the first read and is not asked again; then the
+    // screen is the one it was before the layout existed: the cameras in the order of the state, no band, no button. The screen arranges what
+    // it draws by this answer and sends nothing about the layout but the one press a person made; it decides no sentence of it.
+    private WpdRigLayoutView? _rigLayout;
+    private bool? _supportsRigLayout;
+    private IReadOnlyList<WpdLivePaneViewModel>? _placedPanes;
+    private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
+    private WpdRigLayoutView? _placedPanesFor;
+    private bool _swapRefused;
     private ImageSource? _oneCameraImage;
 
     // The hand adjustment of the result on the screen (#445, optional): the Agent's answer as it came. An Agent without it answers
@@ -361,6 +374,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _afClick = new AsyncRelayCommand<WpdAfClick>(AfClickAsync, click => !_busy && AfClickAllowed(click.Alias));
         _joinedMove = new AsyncRelayCommand<WpdJoinedAfClick>(JoinedMoveAsync, _ => !_busy && JoinedMoveAllowed());
         _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
+        _swapSides = new AsyncRelayCommand(() => SwapSidesAsync(null), () => CanSwapSides);
+        _swapSidesByDrop = new AsyncRelayCommand<WpdBandDrop>(drop => SwapSidesAsync(drop), drop => CanSwapSidesByDrop(drop));
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
@@ -570,8 +585,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         !_closing && TrustedStage && _state is not null && _screenAllowsActions && !RecordingDestinationPreparationActive &&
         !_calibrationPage.IsPressing && IsPreparationVisible && !CaptureUnderWay && FocusPressOf(alias) is { Allowed: true };
 
+    // The cameras Ctrl+F sends to, left first and right next as the layout of the joined picture has them (the order of the state without a layout).
     private string[] FocusTargets() =>
-        _state is null ? [] : _state.Focus.Where(row => FocusAllowedFor(row.Alias)).Select(row => row.Alias).ToArray();
+        _state is null ? [] : WpdRigPlacement.InPlacedOrder(_state.Focus, row => row.Alias, _rigLayout)
+            .Where(row => FocusAllowedFor(row.Alias)).Select(row => row.Alias).ToArray();
 
     private bool CanFocusAtFrames => _focusRun is null && !_busy && _sentAgainst is null && FocusTargets().Length > 0;
 
@@ -710,11 +727,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     internal static string AfOneNameText(string side, string alias) =>
         $"{(side == AfSideLeft ? "左" : "右")}のカメラ（{alias}）だけ AF";
 
+    // The row of the camera at a side of the joined picture: found by its alias in the layout the Agent answered, so a swap sends the AF of a
+    // button to the camera that is shown at its side (#463). Without a layout the first row is the left one and the second the right one.
     private WpdV3FocusRow? AfOneRow(string? side) => _state?.Focus is { } rows
         ? side switch
         {
-            AfSideLeft => rows.Count > 0 ? rows[0] : null,
-            AfSideRight => rows.Count > 1 ? rows[1] : null,
+            AfSideLeft => WpdRigPlacement.ItemAt(rows, row => row.Alias, _rigLayout, WpdRigSide.Left),
+            AfSideRight => WpdRigPlacement.ItemAt(rows, row => row.Alias, _rigLayout, WpdRigSide.Right),
             _ => null,
         }
         : null;
@@ -869,6 +888,109 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         return SendAsync((client, token) => ((IWpdOneCameraClient)client).CaptureOneAsync(alias, seenSerial, token), capture: true);
     }
 
+    // ---- the place of the two cameras in the joined picture (#463) ----
+    // The Agent answers which camera is at the left and which at the right, the heading of each side, the sentences about the layout and
+    // whether the two may be swapped now. The screen arranges its panes by that answer, shows the sentences as they came and sends the one
+    // press a person made (the button, or a heading band dragged onto the other). A press names the layout serial of the answer that was on the
+    // screen; the Agent checks it. Nothing is sent without a person's press, nothing is sent again, and no timer is involved.
+
+    /// <summary>True when the Agent answered a layout, so the heading bands and the swap button are shown.</summary>
+    public bool IsRigLayoutAvailable => _rigLayout is not null && IsPreparationVisible;
+
+    /// <summary>The sentence of the Agent about the layout (what the picture shows). Empty when there is none.</summary>
+    public string RigLayoutLine => IsRigLayoutAvailable ? _rigLayout!.Line : string.Empty;
+
+    /// <summary>The sentence of the Agent about the record the layout belongs to. Empty when there is none.</summary>
+    public string RigLayoutRecordNote => IsRigLayoutAvailable ? _rigLayout!.RecordNote : string.Empty;
+
+    public bool IsRigLayoutLineVisible => RigLayoutLine.Length > 0;
+
+    public bool IsRigLayoutRecordNoteVisible => RigLayoutRecordNote.Length > 0;
+
+    /// <summary>The reason the Agent gives while the swap is not allowed. Empty while it is allowed.</summary>
+    public string SwapSidesReason => IsRigLayoutAvailable && !_rigLayout!.SwapAllowed ? _rigLayout.SwapReason : string.Empty;
+
+    /// <summary>The press of the swap button: the same as the drop of one heading band onto the other.</summary>
+    public ICommand SwapSidesCommand => _swapSides;
+
+    /// <summary>The press made by dropping the heading band of one camera onto the band of the other. It takes a <see cref="WpdBandDrop"/>.</summary>
+    public ICommand SwapSidesByDropCommand => _swapSidesByDrop;
+
+    // The one place that says whether the two cameras can be swapped now: the Agent's own answer (swapSides.allowed) and the screen's
+    // conditions every press has. The Agent's reason is shown as it came while it does not allow.
+    private bool CanSwapSides =>
+        IsRigLayoutAvailable && _rigLayout!.SwapAllowed && _client is IWpdRigLayoutClient && ReadyForAgentPress && !CaptureUnderWay;
+
+    // A drop counts only when it names the two cameras of the layout the screen shows, one on the other.
+    private bool CanSwapSidesByDrop(WpdBandDrop drop) =>
+        CanSwapSides && _rigLayout is { } layout && layout.SideOf(drop.FromAlias) is { } from && layout.SideOf(drop.OnAlias) is { } on && from != on;
+
+    // One press sends one SwapSides against the layout serial that was on the screen. The layout is read again in the same hold, so the
+    // screen shows the order the Agent holds now whether the press was taken or refused; a refusal is told in the Agent's sentence read
+    // again (swapSides.reason), and in the sentence of the refusal only when the Agent gives no reason.
+    private async Task SwapSidesAsync(WpdBandDrop? drop)
+    {
+        if (drop is null ? !CanSwapSides : !CanSwapSidesByDrop(drop))
+            return;
+        if (_rigLayout is not { } shown)
+            return;
+        var seenSerial = shown.RigLayoutSerial;
+        _swapRefused = false;
+        await SendAsync(async (client, token) =>
+            {
+                var reply = await ((IWpdRigLayoutClient)client).SwapSidesAsync(seenSerial, token).ConfigureAwait(true);
+                await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
+                _swapRefused = reply.Refusal is not null;
+                return reply;
+            },
+            canSend: () => CanSwapSides && _rigLayout?.RigLayoutSerial == seenSerial,
+            namesOwnSerial: true).ConfigureAwait(true);
+        if (_swapRefused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
+        {
+            _notice = reread.SwapReason;
+        }
+
+        _swapRefused = false;
+        NotifyControls();
+    }
+
+    // The layout is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again. A read that is
+    // refused for another reason leaves no layout, and is made again at the next pass. Nothing is sent here but the read.
+    private async Task ReadRigLayoutAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
+    {
+        if (_supportsRigLayout == false || _closing || client is not IWpdRigLayoutClient layoutClient)
+            return;
+
+        var reply = await layoutClient.ReadRigLayoutAsync(token).ConfigureAwait(true);
+        if (reply.Value is not { } answer)
+        {
+            if (_supportsRigLayout != true && reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation)
+                _supportsRigLayout = false;
+            _rigLayout = null;
+            ApplyRigLayoutToPanes();
+            return;
+        }
+
+        _supportsRigLayout = true;
+        _rigLayout = WpdRigLayoutView.From(answer);
+        ApplyRigLayoutToPanes();
+    }
+
+    // The headings and the side words go to the panes as the Agent worded them; an Agent without a layout gives the panes none.
+    private void ApplyRigLayoutToPanes()
+    {
+        var layout = IsRigLayoutAvailable ? _rigLayout : null;
+        foreach (var pane in _panes)
+        {
+            if (layout is null)
+                pane.ApplyPlacement(null, null);
+            else if (layout.SideOf(pane.Alias) is { } side)
+                pane.ApplyPlacement(layout.HeadingOf(pane.Alias), side == WpdRigSide.Left ? "左" : "右");
+            else
+                pane.ApplyPlacement(null, null);
+        }
+    }
+
     private void ApplyOneCameraToPanes()
     {
         foreach (var pane in _panes)
@@ -932,7 +1054,9 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     // The name and the help of a camera whose frame is drawn on the joined picture, with the camera's place in the answer saying its side. Empty otherwise.
     private string JoinedAfNameOf(int index) =>
-        JoinedAfDrawnCameraOf(index) is { } camera ? WpdJoinedAfFrameLook.NameOf(index, camera.FocusMark) : string.Empty;
+        JoinedAfDrawnCameraOf(index) is { } camera
+            ? WpdJoinedAfFrameLook.NameOf(WpdRigPlacement.SideWordOf(camera.Alias, index, _rigLayout), camera.FocusMark)
+            : string.Empty;
 
     private string JoinedAfHelpOf(int index) =>
         JoinedAfDrawnCameraOf(index) is { } camera ? WpdJoinedAfFrameLook.HelpOf(camera.FocusMark) : string.Empty;
@@ -1729,7 +1853,27 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     }
     public bool IsJoinedView => _viewMode == WpdCompositeViewMode.Joined;
     public bool IsPerCameraView => _viewMode == WpdCompositeViewMode.PerCamera;
-    public IReadOnlyList<WpdLivePaneViewModel> Panes => _panes;
+    /// <summary>
+    /// The cameras' panes, left to right as the layout the Agent answered has them (#463); in the order of the state without a layout. The
+    /// same list instance is given while neither the panes nor the layout changed, so the screen rebuilds its panes only when the order does.
+    /// </summary>
+    public IReadOnlyList<WpdLivePaneViewModel> Panes
+    {
+        get
+        {
+            if (_placedPanes is null || !ReferenceEquals(_placedPanesFrom, _panes) || !Equals(_placedPanesFor, _rigLayout))
+            {
+                var ordered = WpdRigPlacement.InPlacedOrder(_panes, pane => pane.Alias, _rigLayout);
+                // A layout that keeps the order the panes have must not rebuild them: the previous instance is kept when it holds the same panes in the same order.
+                _placedPanes = _placedPanes is not null && ReferenceEquals(_placedPanesFrom, _panes) && _placedPanes.SequenceEqual(ordered)
+                    ? _placedPanes : ordered;
+                _placedPanesFrom = _panes;
+                _placedPanesFor = _rigLayout;
+            }
+
+            return _placedPanes;
+        }
+    }
     public IReadOnlyList<WpdV3LevelEntry> LevelRows => _state?.Level ?? [];
     public IReadOnlyList<WpdV3StepCamera> MovableCameras => _state?.StepCameras ?? [];
     public IReadOnlyList<WpdV3StepSizeText> StepSizes => TrustedStage && _client?.AcceptedHello is { } hello ? hello.Sizes : [];
@@ -2009,6 +2153,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         ClearLiveImages();
         _afAnswer = null;
         _oneCameraAnswer = null;
+        _rigLayout = null;
         _recordingDestinationPreparation = null;
         _recordingDestinationPreparationRequested = false;
         _waitingForRecordingDestinationPreparation = false;
@@ -2029,6 +2174,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         SetOverlapAnswer(null);
         _supportsAfAreaJoined = null;
         _supportsOneCamera = null;
+        _supportsRigLayout = null;
         _supportsResultAdjust = null;
         _supportsResultOriginals = null;
         _supportsResultPreview = null;
@@ -2155,6 +2301,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             {
                 checkpoint = "read calibration";
                 await _calibrationPage.ReadAsync(requests).ConfigureAwait(true);
+            }
+            // The layout of the two cameras is read before the pictures, at every pass: the panes are arranged by it, and what a swap may do
+            // (swapSides) changes with the capture and the settings. It is read again after a press of the swap, in the same hold.
+            if (state is not null && IsPreparationVisible && !_trustLost && !_closing)
+            {
+                checkpoint = "read rig layout";
+                await ReadRigLayoutAsync(client, requests).ConfigureAwait(true);
             }
             WpdV3CompositeFrameResult? frame = null;
             if (state is not null && IsPreparationVisible)
@@ -2363,6 +2516,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         {
             _panes = state.Cameras.Select(camera => new WpdLivePaneViewModel(camera.Alias, _options.UtcNow)).ToArray();
             ApplyOneCameraToPanes();
+            ApplyRigLayoutToPanes();
         }
         foreach (var pane in _panes)
         {
@@ -2617,6 +2771,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             // The one-camera answer goes with the state it was read beside: no button is left that cannot be pressed.
             _oneCameraAnswer = null;
             ApplyOneCameraToPanes();
+            // The layout goes with the state it was read beside: no swap is offered that cannot be pressed.
+            _rigLayout = null;
             _recordingDestinationPreparation = null;
             _settingsPanel.Reset();
             // The adjustment's answer goes with the state it was read beside, and is read again when a state is back.
@@ -3545,11 +3701,14 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _afOne.NotifyCanExecuteChanged();
         _capture.NotifyCanExecuteChanged();
         _oneCamera.NotifyCanExecuteChanged();
+        _swapSides.NotifyCanExecuteChanged();
+        _swapSidesByDrop.NotifyCanExecuteChanged();
         _adjustStep.NotifyCanExecuteChanged();
         _adjustReset.NotifyCanExecuteChanged();
         _adjustRemake.NotifyCanExecuteChanged();
         _joinedMove.NotifyCanExecuteChanged();
         ApplyOneCameraToPanes();
+        ApplyRigLayoutToPanes();
         _retake.NotifyCanExecuteChanged();
         _recheckReview.NotifyCanExecuteChanged();
         _restartAgent.NotifyCanExecuteChanged();

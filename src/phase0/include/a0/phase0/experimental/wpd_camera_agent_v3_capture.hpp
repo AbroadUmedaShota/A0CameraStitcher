@@ -2,6 +2,7 @@
 
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/pair_review_registration.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
 #include "a0/phase0/experimental/seam_view.hpp"
 #include "a0/phase0/experimental/still_preflight_text.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -831,6 +832,29 @@ struct RemakePreviewCall {
     return outcome;
 }
 
+// The placement that a report of this capture carries: the composite placement of the setup when the report must say it (a placement that
+// is not today's, a provisional condition, or a record that could not be read), else nothing, as a report always was.
+[[nodiscard]] inline std::optional<m2::CompositePlacement> ReportedPlacementOf(const std::optional<m2::CompositePlacement>& composite) {
+    return m2::NeedsPlacementInReport(composite) ? composite : std::nullopt;
+}
+
+// The condition and the photographs in the order of the two cameras (CAM-A first), for the code that reads them by alias (the tilt against
+// the mat): the selection's condition holds its two projections in the order of the picture (the left frame first), so with a placement that
+// has the camera B at the left the two are exchanged back through ToRegistered. With today's placement it is the selection itself.
+[[nodiscard]] inline m2::FixedCompositeSelection AliasOrderSelectionOf(const m2::FixedCompositeSelection& selection,
+    const std::optional<m2::CompositePlacement>& composite) {
+    m2::FixedCompositeSelection copy = selection;
+    if (!composite || !copy.loaded || m2::RegisteredIndexAt(composite->placement, m2::RigSide::left) == 0) return copy;
+    if (auto* v3 = std::get_if<m2::LoadedFixedCompositeConditionV3>(&*copy.loaded)) {
+        using Projection = std::remove_cvref_t<decltype(v3->profile.parameters.camera_a)>;
+        const auto in_order = m2::ToRegistered(composite->placement,
+            std::array<Projection, 2>{v3->profile.parameters.camera_a, v3->profile.parameters.camera_b});
+        v3->profile.parameters.camera_a = in_order[0];
+        v3->profile.parameters.camera_b = in_order[1];
+    }
+    return copy;
+}
+
 // What the remake needs of a pair capture whose composite was saved and verified: made at the end of Compose, from the request and the writer's
 // parameters that the capture used, its run, its result before the composite and the verified report. Empty when it cannot be made (the hand
 // adjustment is then not offered for the result); never throws.
@@ -842,6 +866,13 @@ struct RemakePreviewCall {
             !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded))
             return std::nullopt;
         const auto& record = *saved.fixed_composite_registration;
+        // The remake draws with the placement and the condition of the capture: the saved report must say the placement of the setup and the
+        // condition that the setup holds. When they differ nothing is remade (the originals stay available), and nothing is written.
+        const auto& loaded = std::get<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded);
+        if (!(saved.placement == ReportedPlacementOf(request.setup.composite_placement)) || record.condition_sha256 != loaded.file_sha256) {
+            if (log) log("remake_basis refused reason=placement_differs");
+            return std::nullopt;
+        }
         auto first = std::make_shared<const RemakeFirst>(RemakeFirst{request, parameters, run, before_composite, saved.camera_a_bytes,
             saved.camera_b_bytes, m2::PriorCaptureStages{parameters.output_directory / "uncalibrated-review.json", saved.report_sha256}, log});
         WpdAgentRemakeBasis basis;
@@ -907,6 +938,8 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     parameters.pair_id = request.id.Str();
     parameters.geometry = request.setup.geometry;
     parameters.deadline = request.deadline;
+    // The placement of the cameras of this capture (fixed when the view froze). The originals stay in the order of the cameras.
+    parameters.placement = request.setup.composite_placement;
     try {
         const auto review = ComposeAgentPair(request, parameters);
         if (!review.review) {
@@ -930,6 +963,9 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         }
         auto next = result;
         AddComposite(next, saved, request.setup.estimate_button);
+        // A composite made with a condition that was not calibrated for the placement says so, in a row after the others.
+        if (request.setup.composite_placement && request.setup.composite_placement->provisional)
+            AddRow(next, "uncalibratedLayout", std::string(rig_layout_text::kResultNotCalibratedRow));
         if (remake) *remake = RemakeBasisOf(request, run, parameters, result, saved, io.log);
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
@@ -1035,7 +1071,8 @@ inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
 // say what the other body answered), and only when no shutter was handed to the transport, so a capture that was exposed never gets one. The
 // sentences are the shared ones of the development window (still_preflight_text.hpp); a body whose refusal has no row of its own (a
 // settings refusal, the recording destination) gets none. A sentence that the pipe's rules refuse is left out by AddRow.
-inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPair& pair, ResultReason reason) {
+inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPair& pair, ResultReason reason,
+    const std::optional<m2::CompositePlacement>& composite = std::nullopt) {
     if (reason != ResultReason::StoppedBeforeCapture && reason != ResultReason::RecordingDestination) return;
     if (pair.complete || pair.published || pair.shutter_dispatched[0] || pair.shutter_dispatched[1] ||
         pair.holds[0].shutter_uncertain || pair.holds[1].shutter_uncertain) return;
@@ -1046,7 +1083,12 @@ inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPai
         if (pair.preflight_checked[i] && !(pair.preflight[i].ready && pair.preflight[i].closed)) refused[i] = &pair.preflight[i];
         else if (pair.recheck_refused[i]) refused[i] = &pair.recheck[i];
     }
-    for (auto& row : still_preflight_text::AgentRefusalRows(refused)) AddRow(result, row.kind, std::move(row.text));
+    // The words and the kinds of the rows follow the place each body stands in now (with today's placement they are the words of always).
+    const auto placement = composite ? composite->placement : m2::RigPlacement{};
+    still_preflight_text::BodyRowNames names;
+    names.words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::with_alias_when_moved);
+    for (std::size_t i = 0; i < names.kinds.size(); ++i) names.kinds[i] = std::string(rig_layout_text::RefusalRowKindOf(placement, i));
+    for (auto& row : still_preflight_text::AgentRefusalRows(refused, names)) AddRow(result, row.kind, std::move(row.text));
 }
 
 } // namespace wpd_agent_still_capture_detail
@@ -1125,7 +1167,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         if (ShouldMeasureTilt(request.purpose) && pair.complete && pair.published) {
             // For the tilt against the mat, which is shown and never decides: a failure here changes nothing of the capture.
             try {
-                completion.mat_tilt_sources = MatTiltSourcesOf(request.setup.selection,
+                completion.mat_tilt_sources = MatTiltSourcesOf(AliasOrderSelectionOf(request.setup.selection, request.setup.composite_placement),
                     {pair.originals[0].path, pair.originals[1].path}, a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::now());
                 for (std::size_t i = 0; i < completion.mat_tilt_sources.size(); ++i) {
                     completion.mat_tilt_sources[i].sha256 = pair.originals[i].sha256;
@@ -1146,7 +1188,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
             AppendRows(result, reason);
-            AddCheckRefusalRows(result, pair, reason);
+            AddCheckRefusalRows(result, pair, reason, request.setup.composite_placement);
         }
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
@@ -1317,6 +1359,17 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         ? std::get_if<a0::m2::experimental::LoadedFixedCompositeConditionV3>(&*at_shot.selection.loaded) : nullptr;
     const std::string_view shot_condition_sha256 = shot_condition ? std::string_view(shot_condition->file_sha256) : std::string_view{};
     auto setup = at_shot;
+    if (at_shot.composite_placement) {
+        const auto& shot_placement = *at_shot.composite_placement;
+        // A shot taken under a provisional condition whose calibration was not used (quit, nothing written): the composite is made with what the
+        // shot was taken with. The same when the condition in force is for another placement than the one the shot was taken with.
+        if (shot_placement.provisional && shot_placement.parent_condition_sha256 &&
+            used_condition->file_sha256 == *shot_placement.parent_condition_sha256)
+            return at_shot;
+        if (!(a0::m2::experimental::PlacementOfCondition(used_condition->condition) == shot_placement.placement)) return at_shot;
+        setup.composite_placement = a0::m2::experimental::CompositePlacement{shot_placement.placement, false, std::nullopt,
+            shot_placement.layout_record_unreadable};
+    }
     setup.selection.loaded = *used_condition;
     setup.position = DecidedPairPosition(shot_condition_sha256, at_shot.position, &*used_condition);
     return setup;

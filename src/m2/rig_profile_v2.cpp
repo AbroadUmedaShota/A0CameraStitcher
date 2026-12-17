@@ -215,6 +215,9 @@ struct State {
     std::optional<std::string> id;
     double sheet_width = 0, sheet_height = 0;
     std::optional<StitchLayout> layout;
+    // cameraOrder CAM-B-left-CAM-A-right (schemaVersion 2.1.0, #463). `layout` is then camera_a_left_camera_b_right, read in slots (the left
+    // camera is the reference); only ValidateCalibrationForEvaluationInSides accepts such a profile.
+    bool camera_b_left = false;
     std::optional<CameraProjection> camera_a, camera_b;
     std::optional<OutputRaster> raster;
     std::string measured_at, approved_at, valid_until, canonical;
@@ -294,7 +297,10 @@ void Kernel(const Resampling kernel) {
 State ParseState(const JsonValue& root) {
     Reader reader; State state;
     Fields(root, "/", {"schemaVersion", "status", "profileId", "conventions", "cameraModel", "documentPlane", "cameras", "calibration", "outputRaster", "correctionEnvelope", "qualityContract", "approval"});
-    reader.Constant(At(root, "schemaVersion"), "/schemaVersion", "2.0.0");
+    // 2.0.0 keeps the two orders it had; 2.1.0 is 2.0.0 with the order CAM-B-left-CAM-A-right and is written only for it (one placement,
+    // one fingerprint). The canonical line of a 2.0.0 profile is the same as before.
+    const auto schema_version = reader.String(At(root, "schemaVersion"), "/schemaVersion");
+    if (schema_version != "2.0.0" && schema_version != "2.1.0") Reject("/schemaVersion constant");
     const auto status = reader.String(At(root, "status"), "/status");
     if (status != "draft" && status != "approved") Reject("status");
     state.approved = status == "approved";
@@ -323,8 +329,11 @@ State ParseState(const JsonValue& root) {
         const auto order = reader.String(At(plane, "cameraOrder"), "/documentPlane/cameraOrder");
         if (order == "CAM-A-left-CAM-B-right") state.layout = StitchLayout::camera_a_left_camera_b_right;
         else if (order == "CAM-A-top-CAM-B-bottom") state.layout = StitchLayout::camera_a_top_camera_b_bottom;
+        else if (order == "CAM-B-left-CAM-A-right") { state.layout = StitchLayout::camera_a_left_camera_b_right; state.camera_b_left = true; }
         else Reject("camera order");
-    }
+        // The version and the order pair one to one.
+        if (state.camera_b_left != (schema_version == "2.1.0")) Reject("schema version does not fit the camera order");
+    } else if (schema_version != "2.0.0") Reject("schema version 2.1.0 needs a document plane");
     const auto& cameras = At(root, "cameras"); Fields(cameras, "/cameras", {"CAM-A", "CAM-B"});
     for (const auto* alias : {"CAM-A", "CAM-B"}) {
         const auto& camera = At(cameras, alias); const std::string path = std::string("/cameras/") + alias;
@@ -425,6 +434,7 @@ const std::optional<std::string>& RigProfileV2::ProfileId() const noexcept { ret
 DocumentRenderParameters RigProfileV2::ValidateApprovedForUse(const std::string_view assessed_at_utc, const Resampling kernel) const {
     const auto& state = data_->state;
     if (!state.approved || !state.calibrated || !state.raster) Reject("approved calibrated profile required for use");
+    if (state.camera_b_left) Reject("a profile that puts camera B on the left is not for product use");
     Utc(assessed_at_utc);
     if (assessed_at_utc < state.approved_at || assessed_at_utc >= state.valid_until) Reject("profile approval does not cover assessment");
     Kernel(kernel); Geometry(state, *state.raster);
@@ -434,7 +444,19 @@ DocumentRenderParameters RigProfileV2::ValidateApprovedForUse(const std::string_
 DocumentRenderParameters RigProfileV2::ValidateCalibrationForEvaluation(const OutputRaster& raster, const Resampling kernel) const {
     const auto& state = data_->state;
     if (state.approved || !state.calibrated) Reject("calibrated draft required for evaluation");
+    // The tools that read camera_a as CAM-A (the offline stitcher and the evaluation tools) stay on the order they know.
+    if (state.camera_b_left) Reject("a profile that puts camera B on the left is read in sides only");
     Kernel(kernel); Geometry(state, raster);
+    return {raster, *state.camera_a, *state.camera_b, *state.layout, kernel};
+}
+
+bool RigProfileV2::CameraBLeft() const noexcept { return data_->state.camera_b_left; }
+
+DocumentRenderParameters RigProfileV2::ValidateCalibrationForEvaluationInSides(const OutputRaster& raster, const Resampling kernel) const {
+    const auto& state = data_->state;
+    if (state.approved || !state.calibrated) Reject("calibrated draft required for evaluation");
+    Kernel(kernel); Geometry(state, raster);
+    if (state.camera_b_left) return {raster, *state.camera_b, *state.camera_a, *state.layout, kernel};
     return {raster, *state.camera_a, *state.camera_b, *state.layout, kernel};
 }
 

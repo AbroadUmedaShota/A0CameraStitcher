@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "a0.camera-agent.wpd-dual.v3",
+  "simulation": false,
+  "marker": "WpdDual",
+  "requestId": "wd-9117",
+  "success": true,
+  "resultCode": "RigLayout",
+  "payload": {
+    "rigLayoutSerial": 3,
+    "left": {
+      "camera": "CAM-B",
+      "quarterTurns": 0,
+      "heading": "左: CAM-B"
+    },
+    "right": {
+      "camera": "CAM-A",
+      "quarterTurns": 0,
+      "heading": "右: CAM-A"
+    },
+    "calibrated": false,
+    "line": "CAM-A をまだ校正していません",
+    "recordNote": "",
+    "swapSides": {
+      "allowed": true,
+      "reason": ""
+    },
+    "turn": null
+  }
+}

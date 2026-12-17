@@ -279,9 +279,13 @@ struct RecalibrationSentence {std::string reason,remedy;};
 }
 
 namespace recalibration_text_detail {
-inline std::string CameraWord(int camera){return camera==0?"左のカメラ":camera==1?"右のカメラ":"左右どちらかのカメラ";}
+// `camera` is the side (0 left, 1 right). `note` is put right after the word (for a placement that is not today's: the alias of the body on
+// that side in brackets, from rig_layout_text.hpp SideAliasNotes); empty gives today's word, byte for byte.
+inline std::string CameraWord(int camera,std::string_view note={}){return std::string(camera==0?"左のカメラ":camera==1?"右のカメラ":"左右どちらかのカメラ")+std::string(note);}
 // The cameras whose tilt is in the given state, as "左のカメラは 3.9°、右のカメラは 4.1°"; empty when the screen has no numbers for it.
-inline std::string TiltParts(const a0::m2::experimental::recalibration::Display& d,a0::m2::experimental::recalibration::MatLineShown wanted){
+// `notes` are the notes after the words of the two sides (see CameraWord); the default gives today's sentence.
+inline std::string TiltParts(const a0::m2::experimental::recalibration::Display& d,a0::m2::experimental::recalibration::MatLineShown wanted,
+    const std::array<std::string_view,2>& notes={}){
     using registration_text_detail::Q;
     using registration_text_detail::Unit;
     std::string text;
@@ -289,7 +293,7 @@ inline std::string TiltParts(const a0::m2::experimental::recalibration::Display&
     for(int c=0;c<2;++c){
         const auto i=static_cast<std::size_t>(c);
         if(d.mat_lines.tilt_state[i]!=wanted || !std::isfinite(d.mat_lines.tilt_deg[i]))continue;
-        text+=(text.empty()?"":"、")+CameraWord(c)+"は "+Q(d.mat_lines.tilt_deg[i],Unit::deg);
+        text+=(text.empty()?"":"、")+CameraWord(c,notes[i])+"は "+Q(d.mat_lines.tilt_deg[i],Unit::deg);
     }
     return text;
 }

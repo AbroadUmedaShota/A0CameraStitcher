@@ -112,6 +112,34 @@ struct MergeView {
 // thread while no merge worker exists; the merge worker and the UI only read it.
 FixedPreviewSource fixed_source;
 bool FixedConditionPresent(){return fixed_source.Present();}
+// The placement of the two cameras (#463), read at every session start beside the condition and only read: the window writes no record of it and sends no
+// press of it. Written only by LoadFixedSource on the UI thread; Paint and the heading words only read it. Empty: the placement is today's (CAM-A left).
+std::optional<a0::phase0::experimental::WindowRigRead> window_rig;
+// The name of a camera in a heading: the alias and the side it is shown at (registered_index 0 is CAM-A, 1 is CAM-B).
+std::wstring CameraHeadingText(std::size_t registered_index){
+    return a0::phase0::experimental::WidenUtf8(a0::phase0::experimental::WindowCameraHeading(window_rig?window_rig->placement:a0::m2::experimental::RigPlacement{},registered_index));
+}
+// The SHA-256 of the condition file that was read (the condition of the settings folder, not the one made in memory for a placement); empty without one.
+std::string ConditionFileSha256(){
+    if(window_rig && window_rig->condition.Read())return window_rig->condition.sha256;
+    return fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
+}
+// The one place the window calls the boundary reader of the placement. The records are read through the known folder of the user, which is the folder the
+// Agent reads; a settings folder that a smoke replaces has no record.
+void ReadWindowPlacement(const std::filesystem::path& folder,bool known_folder){
+    window_rig.reset();
+    a0::phase0::experimental::AgentRigLayoutReader reader;
+    if(known_folder)reader=[]{
+        return a0::phase0::record_store::ReadRigLayout(a0::phase0::record_store::TrustedSettingsRoot::ForSameKnownFolder(a0::phase0::record_store::TrustedRecordRoot::ForKnownFolder()));
+    };
+    window_rig=a0::phase0::experimental::ReadWindowRig(folder,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},reader);
+    std::ostringstream line;line.imbue(std::locale::classic());
+    const auto& agent=window_rig->condition;
+    line<<"C rig_layout code="<<a0::phase0::experimental::AgentConditionLogCode(agent.code)<<" provisional="<<(window_rig->Provisional()?1:0)
+        <<" record_state="<<static_cast<int>(agent.rig.record_state)<<" record_number="<<agent.rig.record_number;
+    if(!agent.rig.refusal.empty())line<<" refusal="<<agent.rig.refusal;
+    Log(line.str());
+}
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
 // The recalibration button (#434, wpd_recalibration_ui.hpp, included below). Only --recalibration-ui-smoke replaces the settings folder
 // (a temporary one); every other run reads the folder beside the identity map.
@@ -152,12 +180,19 @@ LivePlacementMachine live_placement_carry;
 void LoadFixedSource(){
     try{
         auto file=WpdPhase0Folder()/a0::m2::experimental::kFixedCompositeConditionName;
+        bool known_folder=true;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
-        if(recalibration_settings_override)file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;
+        if(recalibration_settings_override){file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;known_folder=false;}
 #endif
         fixed_source=LoadFixedPreviewSource(file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
+        // #463: the placement of the two cameras is read once here, with the same reader as the Agent. When it is not the condition's own, the live view
+        // is drawn with the condition made in memory for it (never written); a placement that no composite can be made for leaves the condition as read.
+        // The capture below still composes with the condition file, so what it saves is the file's.
+        ReadWindowPlacement(file.parent_path(),known_folder);
+        if(window_rig && window_rig->Provisional() && fixed_source.loaded_v3)fixed_source.loaded_v3=window_rig->condition.source.loaded_v3;
     }catch(const std::exception& error){
         fixed_source={};fixed_source.reason=a0::m2::experimental::FixedCompositeSkip::condition_invalid;fixed_source.detail=error.what();
+        window_rig.reset();
     }
     std::ostringstream line;line.imbue(std::locale::classic());
     line<<"C fixed_composite_condition="<<(fixed_source.loaded || fixed_source.loaded_v2 || fixed_source.loaded_v3?"present":fixed_source.reason==a0::m2::experimental::FixedCompositeSkip::condition_absent?"absent":"invalid");
@@ -1533,7 +1568,7 @@ bool DrawSettingsView(HDC dc,RECT client){
     };
     for(int block=0;block<layout.blocks;++block){
         const int x0=left+block*block_width;
-        cell(x0,head_y,L"項目",label_width);cell(x0+label_width,head_y,L"CAM-A（左）",column);cell(x0+label_width+column,head_y,L"CAM-B（右）",column);cell(x0+label_width+2*column,head_y,L"差",column);
+        cell(x0,head_y,L"項目",label_width);cell(x0+label_width,head_y,CameraHeadingText(0),column);cell(x0+label_width+column,head_y,CameraHeadingText(1),column);cell(x0+label_width+2*column,head_y,L"差",column);
     }
     for(std::size_t i=0;i<layout.shown;++i){
         const auto& row=settings_view->rows[i];
@@ -1672,7 +1707,7 @@ std::array<std::uint64_t,6> Paint(HDC dc,RECT client){
         // other pane is drawn can never be newer than this time. The level text of this camera is renewed against it.
         const auto paint_time=level_paint_clock?level_paint_clock():Clock::now();
         const int pane=client.right/2,left=i*pane+12,top_shift=PreviewTopShift(client.right),top=174+top_shift;
-        std::wstring title=i==0?L"CAM-A（左）":L"CAM-B（右）";title+=L"   frames: "+std::to_wstring(c.frames);
+        std::wstring title=CameraHeadingText(static_cast<std::size_t>(i));title+=L"   frames: "+std::to_wstring(c.frames);
         if(c.failed)title+=L"   FAILED";else if(stopping)title+=L"   STOPPED / STOPPING";else if(c.frames)title+=L"   LIVE";else title+=L"   STARTING";
         TextOutW(dc,left,16,title.c_str(),static_cast<int>(title.size()));TextOutW(dc,left,82+top_shift,c.focus_status.c_str(),static_cast<int>(c.focus_status.size()));
         if(!panel_over_live && DrawLevel(dc,left,pane-24,c,top_shift,paint_time))drawn[4+i]=c.frames;
@@ -1832,7 +1867,7 @@ void RequestCapture(int index,std::wstring* hold_refusal=nullptr){
         const bool no_picture_by_condition=merged.decided && merged.mode==PreviewCMode::unavailable;
         if((merged.pixels.bytes.empty() && !no_picture_by_condition) || merged.rendered_revision!=merged.revision || !PreviewPairFresh(Clock::now(),merged.source_a,merged.source_b))return;
         pending_geometry={merged.source_width,merged.source_height,merged.overlap_pixels,merged.vertical_pixels,merged.revision,mount_orientation};
-        pending_condition_sha256=fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
+        pending_condition_sha256=ConditionFileSha256();   // the capture composes with the condition file, whatever the live view is drawn with (#463)
         // The position that C is drawn with goes to the capture (#437): it is taken here, under the same lock that the picture's plan is read under, and
         // only when the screen is drawn with it. A screen that is not drawn with it yet starts nothing and says what to do. A condition that C cannot be
         // drawn with (no picture) has no position to give.

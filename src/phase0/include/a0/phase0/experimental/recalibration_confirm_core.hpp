@@ -41,6 +41,10 @@ namespace a0::phase0::experimental {
 struct RecalibrationConfirmOptions {
     // The person saw the warning of an unchecked calibration and decided to use it. Required for `usable_unverified`.
     bool acknowledge_unverified{false};
+    // The placement in force now (#463), when the caller knows it. Set and not the placement of the candidate: the cameras were moved on the screen
+    // since the job began, so the candidate was made for another placement, and the confirmation stops with kPlacementChangedCode (nothing is written,
+    // and the revision in force stays). Absent: not checked here (the placement of today's window, which has no way to change it).
+    std::optional<a0::m2::experimental::RigPlacement> rig_layout_now;
 };
 struct RecalibrationConfirmResult {
     bool written{};
@@ -111,6 +115,9 @@ public:
     const auto& candidate=*outcome.candidate;
     const auto& parent=candidate.condition.revision.parent_sha256;
     if(!parent || *parent!=outcome.parent_sha256)return stopped("not-usable");
+    // The cameras of the candidate are the ones that are placed now (a swap or a turn since the job began makes the candidate wrong for the screen).
+    const auto candidate_placement=m2e::PlacementOfCondition(candidate.condition);
+    if(options.rig_layout_now && *options.rig_layout_now!=candidate_placement)return stopped(m2e::kPlacementChangedCode.data());
 
     // (1) The revision in force is the one the candidate was made from.
     try{
@@ -162,7 +169,7 @@ public:
     // undo the confirmation: the log says so.
     try{
         std::ostringstream s;
-        s<<"{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":"<<Esc(outcome.pair_id)<<",\"referenceCamera\":"<<Esc(rc::kReferenceCamera)<<",\"targetCamera\":"<<Esc(rc::kTargetCamera)
+        s<<"{\"schema\":\"a0.pair-recalibration-confirmation.v1\",\"pairId\":"<<Esc(outcome.pair_id)<<",\"referenceCamera\":"<<Esc(m2e::AliasAt(candidate_placement,m2e::RigSide::left))<<",\"targetCamera\":"<<Esc(m2e::AliasAt(candidate_placement,m2e::RigSide::right))
          <<",\"sequence\":"<<result.sequence
          <<",\"revisionSha256\":"<<Esc(result.revision_sha256)<<",\"parentSha256\":"<<Esc(*parent)<<",\"verdict\":"<<Esc(RecalibrationVerdictCode(outcome.verdict))
          <<",\"unverified\":"<<Bool(result.unverified)<<",\"unverifiedKind\":"<<Esc(RecalibrationUnverifiedKindCode(kind));

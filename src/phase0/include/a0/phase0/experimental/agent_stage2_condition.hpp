@@ -12,14 +12,21 @@
 // This header holds no window, no lock, no thread, no clock and no environment variable. It does not write anything.
 #include "a0/m2/experimental/fixed_composite_condition.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/preview_mount_settings.hpp"
+#include "a0/phase0/experimental/recalibration_job_core.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
+#include "a0/phase0/record_store/agent_settings.hpp"
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,13 +48,16 @@ enum class AgentConditionCode {
     not_v3,
     mount_unreadable,
     unreadable,
+    // The placement in force (a record, or a swap) has no composite that can be made for it (no overlap, or a condition that does not
+    // pass the checks). The cameras are not stopped: only the composite is not drawn.
+    layout_uncovered,
 };
 
 struct AgentConditionCodeName {
     AgentConditionCode code;
     std::string_view log_code;
 };
-inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
+inline constexpr std::array<AgentConditionCodeName, 13> kAgentConditionCodes{{
     {AgentConditionCode::read, "read"},
     {AgentConditionCode::absent, "absent"},
     {AgentConditionCode::invalid, "invalid"},
@@ -60,6 +70,7 @@ inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
     {AgentConditionCode::not_v3, "not-v3"},
     {AgentConditionCode::mount_unreadable, "mount-unreadable"},
     {AgentConditionCode::unreadable, "unreadable"},
+    {AgentConditionCode::layout_uncovered, "layout-uncovered"},
 }};
 
 // The code of a log line (ASCII, fixed).
@@ -91,6 +102,7 @@ inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
         return "取り付けの向きの設定を読めません。つないだ映像は出しません。設置の時に作り直してください";
     case AgentConditionCode::unreadable:
         return "固定の合成条件を読めませんでした。つないだ映像は出しません";
+    case AgentConditionCode::layout_uncovered: return std::string(rig_layout_text::kCannotDrawLine);
     }
     return "固定の合成条件を読めませんでした。つないだ映像は出しません";
 }
@@ -146,6 +158,60 @@ inline constexpr std::array<AgentConditionCodeName, 12> kAgentConditionCodes{{
     return out;
 }
 
+// What the layout record of the settings folder gave (read once by the host, at the first need).
+struct AgentRigRecord {
+    a0::m2::experimental::RigLayoutRecordState state{a0::m2::experimental::RigLayoutRecordState::none};
+    std::uint32_t number{0};   // the number of the highest record that was read (0 when none)
+    std::optional<a0::m2::experimental::RigPlacement> placement;   // set exactly when state is read
+};
+
+// The one reader of the layout record. `reader` is the host's boundary to the record store (ReadRigLayout behind a trusted root); an empty one
+// means "no record". Never throws: a record that cannot be parsed, whose sequence is not its number or whose placement the stage does not
+// support is `unreadable`.
+using AgentRigLayoutReader = std::function<a0::phase0::record_store::RigLayoutFolder()>;
+// The one writer of the layout record: the host's boundary to the record store (PublishRigLayoutExclusive behind a trusted root). It takes the
+// number of the record and the text of the record, and says whether the record was placed. An empty one places nothing.
+using AgentRigLayoutWriter = std::function<bool(std::uint32_t number, const std::string& record_text)>;
+[[nodiscard]] inline AgentRigRecord ReadAgentRigRecord(const AgentRigLayoutReader& reader) noexcept {
+    using State = a0::m2::experimental::RigLayoutRecordState;
+    AgentRigRecord record;
+    if (!reader) return record;
+    try {
+        const auto folder = reader();
+        using Folder = a0::phase0::record_store::RigLayoutFolderState;
+        if (folder.state == Folder::none) return record;
+        record.number = folder.newest_number;
+        record.state = State::unreadable;
+        if (folder.state != Folder::read) return record;
+        const std::string text(folder.bytes.begin(), folder.bytes.end());
+        const auto parsed = a0::m2::experimental::ParseRigLayoutRecord(text);
+        if (parsed.sequence != folder.newest_number || !a0::m2::experimental::IsSupportedPlacement(parsed.placement)) return record;
+        record.state = State::read;
+        record.placement = parsed.placement;
+    } catch (...) {
+        record.state = State::unreadable;
+        record.placement.reset();
+    }
+    return record;
+}
+
+// The placement of the two cameras that a reading was made with, and the condition it draws with.
+struct AgentRigState {
+    a0::m2::experimental::RigPlacement placement;   // in force
+    // True when the condition drawn is the one made in memory for `placement` (never written, never a parent); false when it is N.
+    bool provisional{false};
+    // The SHA-256 of the condition that is drawn (N's file SHA, or the provisional condition's identity). For comparison only.
+    std::string drawing_sha256;
+    a0::m2::experimental::RigLayoutRecordState record_state{a0::m2::experimental::RigLayoutRecordState::none};
+    std::uint32_t record_number{0};
+    // The code of the refusal when no composite can be made for the placement (empty otherwise).
+    std::string refusal;
+
+    [[nodiscard]] bool RecordUnreadable() const noexcept {
+        return record_state == a0::m2::experimental::RigLayoutRecordState::unreadable;
+    }
+};
+
 // What one reading gave.
 struct AgentCondition {
     AgentConditionCode code{AgentConditionCode::absent};
@@ -158,6 +224,9 @@ struct AgentCondition {
     // The aliases of the profile's cameras from left to right, from the profile's camera order (empty unless read, and empty when the profile
     // does not put the cameras side by side).
     std::optional<std::vector<std::string>> camera_order;
+    // The placement in force and the condition that is drawn. `sha256` stays the SHA-256 of the condition file on disk (N); the condition that
+    // is drawn is source.loaded_v3, whose file_sha256 is rig.drawing_sha256 (N's own when the placement is the condition's).
+    AgentRigState rig;
 
     [[nodiscard]] bool Read() const noexcept { return code == AgentConditionCode::read && source.loaded_v3.has_value(); }
 };
@@ -177,28 +246,86 @@ struct AgentCondition {
     return folder / a0::m2::experimental::kFixedCompositeConditionName;
 }
 
-// Reads the condition and the mount orientation of `folder`. Never throws: anything that was not foreseen is `unreadable`.
+// Reads the condition of `folder` and fixes the placement of the two cameras it is drawn with. Never throws: anything that was not foreseen is
+// `unreadable`.
+// The order (the one boundary of the placement): the condition N first; then the placement that is in force: `specified` (the host's own
+// memory: a placement that was swapped or read before), else the layout `record`, else the placement of N itself. A record that could not be
+// read is not used and is said (rig.record_state). The mount orientation file is read only when there is no condition v3 and no record, so
+// that a folder with neither says mount_unreadable as before.
+// When the placement is not N's, the condition that is drawn is the provisional condition made in memory for it (never written): it is in
+// source.loaded_v3, and `sha256` stays N's. When none can be made, the code is layout_uncovered and nothing is drawn.
 [[nodiscard]] inline AgentCondition ReadAgentCondition(const std::filesystem::path& folder,
-    const a0::m2::experimental::FixedCompositeSha256& hash = a0::m2::experimental::FixedCompositeBytesSha256) noexcept {
+    const a0::m2::experimental::FixedCompositeSha256& hash = a0::m2::experimental::FixedCompositeBytesSha256,
+    const AgentRigRecord& record = {}, const std::optional<a0::m2::experimental::RigPlacement>& specified = std::nullopt) noexcept {
+    namespace m2 = a0::m2::experimental;
     AgentCondition result;
+    result.rig.record_state = record.state;
+    result.rig.record_number = record.number;
+    // The placement that is in force when the condition does not say it: the host's own, else the record's.
+    std::optional<m2::RigPlacement> chosen;
+    if (specified && m2::IsSupportedPlacement(*specified)) chosen = *specified;
+    else if (record.state == m2::RigLayoutRecordState::read && record.placement && m2::IsSupportedPlacement(*record.placement))
+        chosen = *record.placement;
+    if (chosen) result.rig.placement = *chosen;
     // A folder that is not given, or not absolute, would be read from the current folder: it is not read, and nothing is opened.
     if (folder.empty() || !folder.is_absolute()) {
         result.code = AgentConditionCode::unreadable;
         return result;
     }
     try {
-        try {
-            const auto mount = LoadMountOrientationSettings(folder / kMountOrientationSettingsName);
-            if (mount) result.mount = *mount;
-        } catch (...) {
-            result.code = AgentConditionCode::mount_unreadable;
-            return result;
-        }
         result.source = LoadFixedPreviewSource(AgentConditionFile(folder), hash);
+        if (!result.source.loaded_v3 && record.state != m2::RigLayoutRecordState::read) {
+            try {
+                const auto mount = LoadMountOrientationSettings(folder / kMountOrientationSettingsName);
+                if (mount) result.mount = *mount;
+            } catch (...) {
+                result = AgentCondition{};
+                result.rig.record_state = record.state;
+                result.rig.record_number = record.number;
+                result.code = AgentConditionCode::mount_unreadable;
+                return result;
+            }
+        }
         if (result.source.loaded_v3) {
             result.code = AgentConditionCode::read;
             result.sha256 = result.source.loaded_v3->file_sha256;
-            result.camera_order = AgentCameraOrderOf(result.source.loaded_v3->profile.parameters.layout);
+            const m2::RigPlacement of_condition = m2::PlacementOfCondition(result.source.loaded_v3->condition);
+            const m2::RigPlacement placement = chosen.value_or(of_condition);
+            result.rig.placement = placement;
+            result.rig.drawing_sha256 = result.sha256;
+            if (!(placement == of_condition)) {
+                // The condition of the placement that is in force is made in memory from N and the profile it uses.
+                std::string refusal;
+                try {
+                    const auto profile = m2::ReadFixedCompositeProfileBytesV3(folder, result.source.loaded_v3->condition, hash);
+                    auto outcome = m2::MakeProvisionalCondition(*result.source.loaded_v3, profile, placement, kRecalibrationRasterPlacement,
+                        kRecalibrationSeamPlacement, hash);
+                    if (outcome.condition && outcome.condition->loaded) {
+                        auto drawn = *outcome.condition->loaded;
+                        drawn.file_sha256 = outcome.condition->provisional_sha256;
+                        result.source.loaded_v3 = std::move(drawn);
+                        result.rig.provisional = true;
+                        result.rig.drawing_sha256 = outcome.condition->provisional_sha256;
+                    } else {
+                        refusal = outcome.refusal ? std::string(m2::ProvisionalRefusalCode(*outcome.refusal)) : std::string("invalid");
+                    }
+                } catch (...) {
+                    refusal = "invalid";
+                }
+                if (!refusal.empty()) {
+                    // The cameras go on: only the composite is not drawn. The detail never leaves (no path, no exception text).
+                    result.code = AgentConditionCode::layout_uncovered;
+                    result.source = FixedPreviewSource{};
+                    result.rig.refusal = std::move(refusal);
+                    result.rig.drawing_sha256.clear();
+                    result.mount = m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal);
+                    return result;
+                }
+            }
+            result.mount = m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal);
+            if (result.source.loaded_v3->profile.parameters.layout == a0::m2::StitchLayout::camera_a_left_camera_b_right)
+                result.camera_order = std::vector<std::string>{std::string(m2::AliasAt(placement, m2::RigSide::left)),
+                    std::string(m2::AliasAt(placement, m2::RigSide::right))};
         } else if (result.source.loaded || result.source.loaded_v2) {
             result.code = AgentConditionCode::not_v3;
         } else {

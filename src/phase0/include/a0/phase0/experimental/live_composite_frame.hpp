@@ -9,6 +9,7 @@
 // the reduction is the one that the preview had (the longer side to 640 pixels at most, by whole-pixel steps), and the drawing is RenderFixedPreview
 // of the plan that was chosen.
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/render.hpp"
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/live_composite_point.hpp"
@@ -110,6 +111,17 @@ inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a
     return choice;
 }
 
+// S of the two frames of C in the order of the picture (the first the left frame, the second the right one), as the plan takes it: the S of
+// the camera that took each frame, whichever side it stands on. `given` is S of the registered cameras (a test's synthetic S); without it S
+// is LiveViewMapsFor. With the placement that has the camera A at the left this is S as it is; otherwise the two are exchanged.
+[[nodiscard]] inline LiveViewMaps LiveViewMapsInSlots(const a0::m2::experimental::RigPlacement& placement,unsigned view_width,
+    unsigned view_height,const LiveViewMaps* given){
+    LiveViewMaps maps=given?*given:LiveViewMapsFor(view_width,view_height);
+    if(a0::m2::experimental::BodyAt(placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b)
+        std::swap(maps.camera_a,maps.camera_b);
+    return maps;
+}
+
 // How C is drawn depends on the condition and on the size of the reduced frames, not on what the frames show, so it is chosen when the size
 // is first seen or changes and kept while it stays. `maps` (see ChooseLiveComposite) must be the same for every call of one object.
 struct LiveCompositeChoice {
@@ -118,9 +130,14 @@ struct LiveCompositeChoice {
     // Chooses again when nothing was chosen or the size differs. True when a choice was made now (the caller logs it and tells whoever bakes
     // plans). When ChoosePreviewC throws, the earlier choice and size are kept.
     bool Refresh(const FixedPreviewSource& source,a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,
-        const LiveViewMaps* maps=nullptr){
+        const LiveViewMaps* maps=nullptr,const a0::m2::experimental::RigPlacement* placement=nullptr){
         if(choice && width==view_width && height==view_height)return false;
-        choice=ChooseLiveComposite(source,orientation,view_width,view_height,maps);
+        if(placement && a0::m2::experimental::BodyAt(*placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b){
+            const LiveViewMaps in_slots=LiveViewMapsInSlots(*placement,view_width,view_height,maps);
+            choice=ChooseLiveComposite(source,orientation,view_width,view_height,&in_slots);
+        }else{
+            choice=ChooseLiveComposite(source,orientation,view_width,view_height,maps);
+        }
         width=view_width;height=view_height;
         return true;
     }

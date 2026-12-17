@@ -32,6 +32,15 @@ public:
     [[nodiscard]] render::DocumentRenderParameters ValidateCalibrationForEvaluation(
         const render::OutputRaster& raster, render::Resampling kernel) const;
 
+    // Rig profile 2.1.0 (#463): the order CAM-B-left-CAM-A-right. ValidateApprovedForUse and ValidateCalibrationForEvaluation refuse such
+    // a profile (their members read camera_a as CAM-A); the one below reads it in sides.
+    [[nodiscard]] bool CameraBLeft() const noexcept;
+    // ValidateCalibrationForEvaluation with the cameras in slots: camera_a is the camera on the left (the reference) and camera_b the one
+    // on the right. For an A-left profile this is exactly ValidateCalibrationForEvaluation; for a B-left profile the two cameras are
+    // exchanged and the layout is camera_a_left_camera_b_right.
+    [[nodiscard]] render::DocumentRenderParameters ValidateCalibrationForEvaluationInSides(
+        const render::OutputRaster& raster, render::Resampling kernel) const;
+
 private:
     struct Data;
     explicit RigProfileV2(std::shared_ptr<const Data> data);

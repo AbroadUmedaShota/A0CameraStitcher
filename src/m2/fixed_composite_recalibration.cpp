@@ -201,6 +201,13 @@ void ValidateInputs(const Inputs& in,bool images){
         if(in.camera_a->width!=in.camera_b->width || in.camera_a->height!=in.camera_b->height)Reject("the two originals differ in size");
     }
 }
+// The path of one pair rewrites the target's block alone and keeps the reference's, so it can only carry a placement that the older formats say
+// (A on the left, both bodies turned alike). A caller that has another placement is the caller's mistake: the entrances refuse it first with
+// kPlacementChangedCode (OnePairRecalibrationAllowed), and only the path of the mat writes a revision whose placement differs from its parent's.
+void RequireOnePairPlacement(const Inputs& in){
+    if(!IsMountOrientationPlacement(PlacementOfCondition(in.active)))
+        Reject(std::string("the path of one pair does not serve this placement (")+std::string(kPlacementChangedCode)+")");
+}
 bool Stopped(const Inputs& in){return in.control.stop && in.control.stop();}
 void Announce(const Inputs& in,Stage stage){if(in.progress)in.progress(stage);}
 
@@ -900,10 +907,13 @@ std::string EstimateRecord(const Inputs& in,const ParentFacts& facts,const WideS
     // The prior that pulls the directions the band cannot see towards the base pose: factor x the envelope of each component.
     const double f=in.design.prior_sigma_factor;
     const PoseParameters prior{f*env.tilt_deg,f*env.tilt_deg,f*env.rotation_deg,f*env.position_mm,f*env.position_mm,f*env.height_percent};
+    // The roles are the aliases of the bodies on the left and on the right; each original's hash is written under its own body's alias, in alias order.
+    const auto placement=PlacementOfCondition(c);
+    const auto originals=AliasValuesOfSlots(placement,std::array<std::string,2>{in.original_a_sha256,in.original_b_sha256});
     std::string s="{\"schema\":"+Quoted(std::string(kEstimateRecordSchema))+",\"pairId\":"+Quoted(in.pair_id)+",\"measuredAt\":"+Quoted(in.measured_at_utc)+
-        ",\"referenceCamera\":"+Quoted(std::string(kReferenceCamera))+",\"targetCamera\":"+Quoted(std::string(kTargetCamera))+
-        ",\"originalSha256\":{"+Quoted(std::string(kReferenceCamera))+":"+Quoted(in.original_a_sha256)+","+
-        Quoted(std::string(kTargetCamera))+":"+Quoted(in.original_b_sha256)+"}"
+        ",\"referenceCamera\":"+Quoted(std::string(AliasAt(placement,RigSide::left)))+",\"targetCamera\":"+Quoted(std::string(AliasAt(placement,RigSide::right)))+
+        ",\"originalSha256\":{"+Quoted(std::string(RigBodyAlias(originals[0].body)))+":"+Quoted(originals[0].value)+","+
+        Quoted(std::string(RigBodyAlias(originals[1].body)))+":"+Quoted(originals[1].value)+"}"
         ",\"parent\":{\"revisionSequence\":"+std::to_string(c.revision.sequence)+",\"revisionSha256\":"+Quoted(in.active_sha256)+
         ",\"profileFileSha256\":"+Quoted(c.source.profile_file_sha256)+",\"profileFingerprintSha256\":"+Quoted(profile_fingerprint)+
         ",\"profileProvenanceId\":"+Quoted(facts.provenance_id)+",\"profileToolId\":"+Quoted(facts.tool_id)+
@@ -1032,7 +1042,7 @@ Plan MakePlan(const Inputs& in,const FixedCompositeProfileBinding& parent,const 
     try{profile=ReanchoredProfileText(in.profile_bytes,p_hat,provenance);}
     catch(const std::invalid_argument& e){throw RecalibrationRefused(Refusal::profile_invalid,e.what());}
     std::optional<render::DocumentRenderParameters> parameters;
-    try{parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluation(raster,render::Resampling::bilinear);}
+    try{parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluationInSides(raster,render::Resampling::bilinear);}
     catch(const std::invalid_argument& e){throw RecalibrationRefused(Refusal::profile_invalid,std::string("the new profile cannot be used over the new raster: ")+e.what());}
     std::uint32_t column;FixedSeamOrigin origin;
     if(in.seam==SeamPlacement::keep_previous){
@@ -1071,7 +1081,7 @@ void BuildFromPose(const Inputs& in,Proposal& out,const PoseParameters& p_hat,co
     request.profile_file=plan->profile_name;request.profile_bytes=plan->profile_bytes;request.policy_sha256=in.active.source.policy_sha256;
     request.sequence=in.active.revision.sequence+1;request.parent_sha256=in.active_sha256;
     request.change.kind=FixedCompositeRevisionKind::recalibrated;request.change.report_sha256=out.estimate_record_sha256;request.change.pair_id=in.pair_id;
-    request.orientation=in.active.orientation;request.raster=plan->raster;
+    request.orientation=in.active.orientation;request.placement=in.active.placement;request.raster=plan->raster;
     request.seam_column=plan->seam_column;request.seam_origin=plan->seam_origin;
     request.registration=in.active.registration;request.seam_gate=in.active.seam_gate;request.revision_rules=in.active.revision_rules;
     CreationCheckDetailsV3 details;
@@ -1095,6 +1105,7 @@ void BuildFromPose(const Inputs& in,Proposal& out,const PoseParameters& p_hat,co
 
 Proposal ProposeFromPose(const Inputs& in,const PoseParameters& p_hat,const ProfileFit& fit,std::string estimate_record_text){
     ValidateInputs(in,false);
+    RequireOnePairPlacement(in);
     Proposal out;
     BuildFromPose(in,out,p_hat,fit,estimate_record_text);
     return out;
@@ -1118,9 +1129,21 @@ JsonValue FitValue(const ProfileFit& fit){
     v.object["rms"]=NumberValue(fit.rms_px);v.object["max"]=NumberValue(fit.max_px);
     return v;
 }
+// The order that the profile names is the placement's (2.0.0 for A on the left, 2.1.0 for B on the left). A profile whose order is the top/bottom
+// one, which no placement says, keeps it, and so does a profile whose order already names the placement's left body.
+void SetCameraOrderFor(JsonValue& tree,const RigPlacement& placement){
+    auto& plane=Member(tree,"documentPlane");
+    const auto order=StringOf(Member(plane,"cameraOrder"));
+    const auto left=LeftBodyOfProfileCameraOrder(order);
+    if(!left || *left==BodyAt(placement,RigSide::left))return;
+    const auto wanted=ProfileCameraOrderFor(placement);
+    Member(plane,"cameraOrder")=StringValue(std::string(wanted));
+    Member(tree,"schemaVersion")=StringValue(std::string(*ProfileSchemaVersionFor(wanted)));
+}
 }
 
-std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance){
+std::string MatProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image,const MatProvenance& provenance,
+    const RigPlacement& placement){
     using namespace fixed_composite_detail;
     for(const auto& h:document_to_image){
         for(const double v:h)if(!std::isfinite(v))Reject("a matrix of the mat is not finite");
@@ -1135,12 +1158,16 @@ std::string MatProfileText(std::string_view parent_profile_bytes,const std::arra
     if(StringOf(Member(tree,"status"))!="draft")Reject("only a draft profile is re-anchored");
     auto& calibration=Member(tree,"calibration");
     if(calibration.kind!=JsonKind::object)Reject("the parent profile is not calibrated");
-    const std::array<std::string,2> names{std::string(kReferenceCamera),std::string(kTargetCamera)};
+    // The matrices, the hashes and the residuals come in slots (the reference, then the target) and are written under the alias of the body in
+    // that slot. For A on the left this is the keys CAM-A, CAM-B in that order, as before.
+    if(!IsValidPlacement(placement))Reject("the placement names one camera on both sides");
+    const std::array<std::string,2> names{std::string(AliasAt(placement,RigSide::left)),std::string(AliasAt(placement,RigSide::right))};
     for(std::size_t c=0;c<2;++c){
         auto& projection=Member(Member(Member(tree,"cameras"),names[c].c_str()),"projection");
         if(projection.kind!=JsonKind::object)Reject("the parent profile has no camera "+names[c]);
         Member(projection,"documentToImage")=MatrixValue(document_to_image[c]);
     }
+    SetCameraOrderFor(tree,placement);
     Member(tree,"profileId")=NullValue();
     Member(Member(calibration,"tool"),"toolId")=StringValue(std::string(kToolId));
     Member(Member(calibration,"tool"),"version")=StringValue(std::string(kMatToolVersion));
@@ -1162,6 +1189,35 @@ std::string MatProfileText(std::string_view parent_profile_bytes,const std::arra
     }catch(const std::invalid_argument& e){
         if(std::string_view(e.what()).starts_with(kPrefix))throw;
         Reject(std::string("the new profile does not pass the rig profile reader: ")+e.what());
+    }
+    return text;
+}
+
+std::string ProvisionalProfileText(std::string_view parent_profile_bytes,const std::array<render::Matrix3,2>& document_to_image_by_alias,const RigPlacement& placement){
+    for(const auto& h:document_to_image_by_alias){
+        for(const double v:h)if(!std::isfinite(v))Reject("a matrix of the provisional profile is not finite");
+        if(h[8]!=1.0)Reject("a matrix of the provisional profile is not normalised to [2][2] = 1");
+    }
+    if(!IsValidPlacement(placement))Reject("the placement names one camera on both sides");
+    auto tree=ParseProfileTree(parent_profile_bytes);
+    if(StringOf(Member(tree,"status"))!="draft")Reject("only a draft profile is carried to another placement");
+    if(Member(tree,"calibration").kind!=JsonKind::object)Reject("the profile is not calibrated");
+    for(std::size_t c=0;c<2;++c){
+        const std::string alias(RigBodyAlias(RigBodyAtRegisteredIndex(c)));
+        auto& projection=Member(Member(Member(tree,"cameras"),alias.c_str()),"projection");
+        if(projection.kind!=JsonKind::object)Reject("the profile has no camera "+alias);
+        Member(projection,"documentToImage")=MatrixValue(document_to_image_by_alias[c]);
+    }
+    SetCameraOrderFor(tree,placement);
+    auto text=Dump(tree);
+    if(text.size()>kMaximumFixedCompositeProfileBytes)Reject("the provisional profile is too large");
+    try{
+        const auto parsed=RigProfileV2::Parse(text);
+        if(parsed.IsApproved() || !parsed.IsCalibrated())Reject("the provisional profile is not a calibrated draft");
+        if(parsed.CameraBLeft()!=(BodyAt(placement,RigSide::left)==RigBody::cam_b))Reject("the provisional profile does not name the placement's order");
+    }catch(const std::invalid_argument& e){
+        if(std::string_view(e.what()).starts_with(kPrefix))throw;
+        Reject(std::string("the provisional profile does not pass the rig profile reader: ")+e.what());
     }
     return text;
 }
@@ -1463,10 +1519,10 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     const bool own_inputs=mi.original_sha256[0].empty() && mi.original_sha256[1].empty();
     const MatProvenance provenance{"pair-mat-"+out.estimate_record_sha256.substr(0,16),in.measured_at_utc,own_inputs?std::array<std::string,2>{in.original_a_sha256,in.original_b_sha256}:mi.original_sha256,mi.fit};
     std::string profile;
-    try{profile=MatProfileText(in.profile_bytes,matrices.document_to_image,provenance);}
+    try{profile=MatProfileText(in.profile_bytes,matrices.document_to_image,provenance,PlacementOfCondition(in.active));}
     catch(const std::invalid_argument& e){Refuse(out,Refusal::profile_invalid,e.what());return;}
     std::optional<render::DocumentRenderParameters> parameters;
-    try{parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluation(raster,render::Resampling::bilinear);}
+    try{parameters=RigProfileV2::Parse(profile).ValidateCalibrationForEvaluationInSides(raster,render::Resampling::bilinear);}
     catch(const std::invalid_argument& e){Refuse(out,Refusal::profile_invalid,std::string("the new profile cannot be used over the new raster: ")+e.what());return;}
     report.profile_looked=true;
 
@@ -1501,7 +1557,7 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     request.profile_file=plan.profile_name;request.profile_bytes=plan.profile_bytes;request.policy_sha256=in.active.source.policy_sha256;
     request.sequence=in.active.revision.sequence+1;request.parent_sha256=in.active_sha256;
     request.change.kind=FixedCompositeRevisionKind::recalibrated;request.change.report_sha256=out.estimate_record_sha256;request.change.pair_id=in.pair_id;
-    request.orientation=in.active.orientation;request.raster=plan.raster;
+    request.orientation=in.active.orientation;request.placement=in.active.placement;request.raster=plan.raster;
     request.seam_column=plan.seam_column;request.seam_origin=plan.seam_origin;
     request.registration=in.active.registration;request.seam_gate=in.active.seam_gate;request.revision_rules=in.active.revision_rules;
     CreationCheckDetailsV3 details;
@@ -1691,12 +1747,18 @@ std::string MatEstimateRecordText(const Inputs& in,const std::array<MatGridReadi
         }
         return t+"]}";
     };
-    s<<"{\"schema\":\""<<kMatEstimateRecordSchema<<"\",\"pairId\":\""<<in.pair_id<<"\",\"referenceCamera\":\""<<kReferenceCamera<<"\",\"targetCamera\":\""<<kTargetCamera
-     <<"\",\"originalSha256\":{\""<<kReferenceCamera<<"\":\""<<in.original_a_sha256<<"\",\""<<kTargetCamera<<"\":\""<<in.original_b_sha256<<"\"}"
-     <<",\"matOriginalSha256\":{\""<<kReferenceCamera<<"\":\""<<mat_original_sha256[0]<<"\",\""<<kTargetCamera<<"\":\""<<mat_original_sha256[1]<<"\"},\"grid\":{";
+    // Everything that belongs to a camera is written under that camera's alias, in alias order, whichever side it is on; the roles name the aliases of the
+    // bodies on the left (the reference) and on the right (the target). The inputs and the readings come in slots.
+    const auto placement=PlacementOfCondition(in.active);
+    const auto originals=AliasValuesOfSlots(placement,std::array<std::string,2>{in.original_a_sha256,in.original_b_sha256});
+    const auto mat_originals=AliasValuesOfSlots(placement,mat_original_sha256);
+    const auto grid_readings=AliasValuesOfSlots(placement,std::array<const MatGridReading*,2>{&readings[0],&readings[1]});
+    s<<"{\"schema\":\""<<kMatEstimateRecordSchema<<"\",\"pairId\":\""<<in.pair_id<<"\",\"referenceCamera\":\""<<AliasAt(placement,RigSide::left)<<"\",\"targetCamera\":\""<<AliasAt(placement,RigSide::right)
+     <<"\",\"originalSha256\":{\""<<RigBodyAlias(originals[0].body)<<"\":\""<<originals[0].value<<"\",\""<<RigBodyAlias(originals[1].body)<<"\":\""<<originals[1].value<<"\"}"
+     <<",\"matOriginalSha256\":{\""<<RigBodyAlias(mat_originals[0].body)<<"\":\""<<mat_originals[0].value<<"\",\""<<RigBodyAlias(mat_originals[1].body)<<"\":\""<<mat_originals[1].value<<"\"},\"grid\":{";
     for(std::size_t c=0;c<2;++c){
-        const auto& r=readings[c];
-        s<<(c?",":"")<<"\""<<(c?kTargetCamera:kReferenceCamera)<<"\":{\"tiltDeg\":"<<num(r.tilt_deg)<<",\"methodSpreadDeg\":"<<num(r.method_spread_deg)<<",\"fitRmsPx\":"<<num(r.fit.rms_px)
+        const auto& r=*grid_readings[c].value;
+        s<<(c?",":"")<<"\""<<RigBodyAlias(grid_readings[c].body)<<"\":{\"tiltDeg\":"<<num(r.tilt_deg)<<",\"methodSpreadDeg\":"<<num(r.method_spread_deg)<<",\"fitRmsPx\":"<<num(r.fit.rms_px)
          <<",\"fitMaxPx\":"<<num(r.fit.max_px)<<",\"fitPoints\":"<<r.fit.points<<",\"visibleFraction\":"<<num(r.visible_fraction)<<",\"nodes\":"<<r.nodes.size()<<",\"latticeToPlane\":[";
         for(std::size_t i=0;i<r.lattice_to_plane.size();++i)s<<(i?",":"")<<num(r.lattice_to_plane[i]);
         s<<"]}";
@@ -1857,6 +1919,7 @@ Verification VerifyCandidate(const Inputs& in,const Candidate& candidate){
 // ===== The whole =============================================================================================================
 Proposal ProposeRecalibration(const Inputs& in){
     ValidateInputs(in,true);
+    RequireOnePairPlacement(in);
     Proposal out;
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
     const auto facts=FactsOf(in.profile_bytes);

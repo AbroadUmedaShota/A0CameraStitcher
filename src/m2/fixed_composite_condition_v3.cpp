@@ -102,6 +102,21 @@ std::string OptionalQuoted(const std::optional<std::string>& s){return s?Quoted(
 
 bool Positive(double v){return std::isfinite(v) && v>0;}
 
+// The member(s) that say how the cameras are placed, as they sit between "source" and "outputRaster": v3's mountOrientation, or v4's
+// referenceCamera, targetCamera and mountQuarterTurns (by alias). The text ends with the closing quote or brace of its last value.
+std::string PlacementMembers(const FixedCompositeConditionV3& c){
+    if(!c.placement)return "\"mountOrientation\":\""+std::string(MountOrientationName(c.orientation))+"\"";
+    const auto& p=*c.placement;
+    return "\"referenceCamera\":\""+std::string(AliasAt(p,RigSide::left))+"\",\"targetCamera\":\""+std::string(AliasAt(p,RigSide::right))+
+        "\",\"mountQuarterTurns\":{\""+std::string(kRigCameraA)+"\":"+std::to_string(TurnsOf(p,RigBody::cam_a).Count())+",\""+
+        std::string(kRigCameraB)+"\":"+std::to_string(TurnsOf(p,RigBody::cam_b).Count())+"}";
+}
+// A count of quarter turns as written in a v4 record: the lexeme "0".."3" and nothing else ("2.0", "02", "2e0" and "-0" are refused).
+QuarterTurns ParseQuarterTurnCount(const JsonValue& v,const char* what){
+    if(v.kind!=JsonKind::number || v.string.size()!=1 || v.string[0]<'0' || v.string[0]>'3')Reject(std::string(what)+" is not 0, 1, 2 or 3");
+    return QuarterTurns::Check(v.string[0]-'0');
+}
+
 // ---- Validation pieces ----
 void ValidateEnvelope(const RegistrationEnvelope& e){
     if(!(Positive(e.position_mm) && Positive(e.rotation_deg) && Positive(e.tilt_deg) && Positive(e.height_percent)))
@@ -261,8 +276,12 @@ FixedCompositeProfileBinding BindParsed(const FixedCompositeConditionV3& c,const
     const auto fingerprint=profile.FingerprintSha256();
     if(fingerprint!=c.source.profile_fingerprint_sha256)Reject("the profile fingerprint differs from the record");
     // Calibrated draft only (an approved profile belongs to the product path, never to a development condition), valid over the raster.
-    auto parameters=profile.ValidateCalibrationForEvaluation(c.raster,render::Resampling::bilinear);
-    if(parameters.layout!=StitchLayout::camera_a_left_camera_b_right)Reject("the profile does not put camera A on the left and B on the right");
+    // The profile's parameters are read in slots (the left camera is the reference, camera_a); a profile that puts camera B on the left is
+    // read with its two cameras exchanged, and it must be the order that the condition's placement names (#463).
+    auto parameters=profile.ValidateCalibrationForEvaluationInSides(c.raster,render::Resampling::bilinear);
+    if(parameters.layout!=StitchLayout::camera_a_left_camera_b_right)Reject("the profile does not put the reference camera on the left and the target on the right");
+    if(profile.CameraBLeft()!=(BodyAt(PlacementOfCondition(c),RigSide::left)==RigBody::cam_b))
+        Reject("the profile's camera order is not the condition's placement");
     return {std::move(parameters),profile.ProfileId(),file_sha256,fingerprint};
 }
 
@@ -393,6 +412,15 @@ void ValidateFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
     if(!IsLowerHex64(c.source.profile_file_sha256) || !IsLowerHex64(c.source.profile_fingerprint_sha256))Reject("profile hashes are not 64 lower-case hex digits");
     if(!IsLowerHex64(c.source.policy_sha256))Reject("source.policySha256 is not 64 lower-case hex digits");
     (void)MountOrientationName(c.orientation);(void)FixedSeamOriginName(c.seam.origin);
+    if(c.placement){
+        // One form per placement: a placement that mountOrientation can say is written as v3, so a set placement never is one of them.
+        const auto& p=*c.placement;
+        if(!IsValidPlacement(p))Reject("placement names one camera on both sides");
+        if(IsMountOrientationPlacement(p))Reject("placement is one that mountOrientation says (it is written as v3)");
+        if(!IsSupportedPlacement(p))Reject("placement is not supported yet");
+        const auto uniform=UniformMountOrientation(p);
+        if(!uniform || *uniform!=c.orientation)Reject("orientation is not the placement's quarter turns");
+    }
     // Exact micrometre/DPI/pixel arithmetic and the decoded-pixel ceiling.
     render::ValidateOutputRaster(c.raster);
     if(c.seam.column>=c.raster.width_pixels)Reject("seam column is outside the output raster");
@@ -407,13 +435,13 @@ void ValidateFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
 std::string FormatFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
     ValidateFixedCompositeConditionV3(c);
     const auto& r=c.raster;const auto& g=r.region_um;const auto& p=c.base_pose;const auto& reg=c.registration;const auto& e=reg.envelope;
-    std::string s="{\"schema\":\"";s+=kFixedCompositeConditionSchemaV3;
+    std::string s="{\"schema\":\"";s+=c.placement?kFixedCompositeConditionSchemaV4:kFixedCompositeConditionSchemaV3;
     s+="\",\"approval\":\"unapproved\",\"createdUtc\":\""+c.created_utc+"\",\"revision\":{\"sequence\":"+std::to_string(c.revision.sequence)+
         ",\"parentSha256\":"+OptionalQuoted(c.revision.parent_sha256)+",\"change\":"+FormatChange(c.revision.change)+
         "},\"source\":{\"profileFile\":\""+c.source.profile_file+"\",\"profileFileSha256\":\""+c.source.profile_file_sha256+
         "\",\"profileFingerprintSha256\":\""+c.source.profile_fingerprint_sha256+"\",\"policySha256\":\""+c.source.policy_sha256+
-        "\"},\"mountOrientation\":\""+std::string(MountOrientationName(c.orientation))+
-        "\",\"outputRaster\":{\"regionUm\":{\"left\":"+std::to_string(g.left)+",\"top\":"+std::to_string(g.top)+",\"right\":"+std::to_string(g.right)+
+        "\"},"+PlacementMembers(c)+
+        ",\"outputRaster\":{\"regionUm\":{\"left\":"+std::to_string(g.left)+",\"top\":"+std::to_string(g.top)+",\"right\":"+std::to_string(g.right)+
         ",\"bottom\":"+std::to_string(g.bottom)+"},\"dpi\":"+std::to_string(r.dpi)+",\"widthPixels\":"+std::to_string(r.width_pixels)+
         ",\"heightPixels\":"+std::to_string(r.height_pixels)+"},\"seam\":{\"column\":"+std::to_string(c.seam.column)+",\"origin\":\""+
         std::string(FixedSeamOriginName(c.seam.origin))+"\"},\"basePose\":{\"rxDeg\":"+Num(p.rx_deg)+",\"ryDeg\":"+Num(p.ry_deg)+",\"rzDeg\":"+Num(p.rz_deg)+
@@ -435,9 +463,13 @@ std::string FormatFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
 
 FixedCompositeConditionV3 ParseFixedCompositeConditionV3(std::string_view text){
     const auto root=ParseJson(text);
-    Object(root,"condition",{"schema","approval","createdUtc","revision","source","mountOrientation","outputRaster","seam","basePose","registration","seamGate","revisionRules"});
+    // v3 says the placement with mountOrientation; v4 says it with referenceCamera, targetCamera and mountQuarterTurns in its place.
+    const bool v4=root.kind==JsonKind::object && root.object.contains("schema") && root.object.at("schema").kind==JsonKind::string &&
+        root.object.at("schema").string==kFixedCompositeConditionSchemaV4;
+    if(v4)Object(root,"condition",{"schema","approval","createdUtc","revision","source","referenceCamera","targetCamera","mountQuarterTurns","outputRaster","seam","basePose","registration","seamGate","revisionRules"});
+    else Object(root,"condition",{"schema","approval","createdUtc","revision","source","mountOrientation","outputRaster","seam","basePose","registration","seamGate","revisionRules"});
     // The only state a condition can be in; "approved" and anything else is refused.
-    if(Str(At(root,"schema"),"schema")!=kFixedCompositeConditionSchemaV3 || Str(At(root,"approval"),"approval")!="unapproved")Reject("schema or approval is not accepted");
+    if((!v4 && Str(At(root,"schema"),"schema")!=kFixedCompositeConditionSchemaV3) || Str(At(root,"approval"),"approval")!="unapproved")Reject("schema or approval is not accepted");
     FixedCompositeConditionV3 c;
     c.created_utc=Str(At(root,"createdUtc"),"createdUtc");
     const auto& revision=Object(At(root,"revision"),"revision",{"sequence","parentSha256","change"});
@@ -449,9 +481,25 @@ FixedCompositeConditionV3 ParseFixedCompositeConditionV3(std::string_view text){
     c.source.profile_file_sha256=Str(At(source,"profileFileSha256"),"profileFileSha256");
     c.source.profile_fingerprint_sha256=Str(At(source,"profileFingerprintSha256"),"profileFingerprintSha256");
     c.source.policy_sha256=Str(At(source,"policySha256"),"policySha256");
-    const auto orientation=ParseMountOrientation(Str(At(root,"mountOrientation"),"mountOrientation"));
-    if(!orientation)Reject("mountOrientation is unknown");
-    c.orientation=*orientation;
+    if(v4){
+        const auto reference=RigBodyOfAlias(Str(At(root,"referenceCamera"),"referenceCamera"));
+        const auto target=RigBodyOfAlias(Str(At(root,"targetCamera"),"targetCamera"));
+        if(!reference || !target || *reference==*target)Reject("referenceCamera and targetCamera are not the two cameras");
+        const auto& turns=Object(At(root,"mountQuarterTurns"),"mountQuarterTurns",{"CAM-A","CAM-B"});
+        const auto count_a=ParseQuarterTurnCount(At(turns,"CAM-A"),"mountQuarterTurns.CAM-A");
+        const auto count_b=ParseQuarterTurnCount(At(turns,"CAM-B"),"mountQuarterTurns.CAM-B");
+        RigPlacement placement{PlacedCamera{*reference,*reference==RigBody::cam_a?count_a:count_b},
+            PlacedCamera{*target,*target==RigBody::cam_a?count_a:count_b}};
+        // Until stage 2 the two bodies are turned alike, so the older orientation member still says what the turns are.
+        const auto uniform=UniformMountOrientation(placement);
+        if(!uniform)Reject("the two cameras are turned differently");
+        c.orientation=*uniform;
+        c.placement=placement;
+    }else{
+        const auto orientation=ParseMountOrientation(Str(At(root,"mountOrientation"),"mountOrientation"));
+        if(!orientation)Reject("mountOrientation is unknown");
+        c.orientation=*orientation;
+    }
     const auto& raster=Object(At(root,"outputRaster"),"outputRaster",{"regionUm","dpi","widthPixels","heightPixels"});
     const auto& region=Object(At(raster,"regionUm"),"regionUm",{"left","top","right","bottom"});
     const auto um=[&](const char* f){return static_cast<std::int64_t>(Whole(At(region,f),f,0,kMaximumRegionUm));};
@@ -511,6 +559,7 @@ FixedCompositeConditionV3 MakeFixedCompositeConditionV3(const FixedCompositeV3Re
     c.source.profile_file_sha256=hash(Bytes(request.profile_bytes));
     c.source.policy_sha256=request.policy_sha256;
     c.orientation=request.orientation;
+    c.placement=request.placement;
     c.raster=request.raster;
     c.seam={request.seam_column,request.seam_origin};
     c.base_pose=request.base_pose;

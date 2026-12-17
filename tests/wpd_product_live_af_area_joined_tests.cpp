@@ -517,6 +517,40 @@ void AnswerOfTheJoinedMove(){
         check(!ProductLiveAfAreaSentence(text).empty(),"a sentence of the merged picture passes the pipe's rules");
     check(!ProductLiveAfAreaJoinedMergedHint().empty(),"the hint");
 }
+
+// The picture with B on the left (#463): the rows come in the order of hello (CAM-A, CAM-B), and each camera's own frame is written back on the
+// side where that camera stands, not on the side of its row.
+void BLeftPicture(){
+    const m2::RigPlacement today;
+    const auto b_left=m2::SwapSides(today);
+    check(ProductLiveAfAreaJoinedSideIndex(today,"CAM-A",0)==0 && ProductLiveAfAreaJoinedSideIndex(today,"CAM-B",1)==1,"today: A is the left, B the right");
+    check(ProductLiveAfAreaJoinedSideIndex(b_left,"CAM-A",0)==1 && ProductLiveAfAreaJoinedSideIndex(b_left,"CAM-B",1)==0,"B left: the sides are exchanged");
+    check(ProductLiveAfAreaJoinedSideIndex(b_left,"first",0)==0 && ProductLiveAfAreaJoinedSideIndex(b_left,"second",1)==1,"a name that is not a rig camera keeps its row");
+    auto shown=MakeShown();
+    shown.geometry.placement=b_left;
+    const auto left_point=LiveCompositeToJpeg(shown.geometry,LiveCompositeSide::First,50,10,kJpegW,kJpegH);
+    const auto right_point=LiveCompositeToJpeg(shown.geometry,LiveCompositeSide::Second,250,10,kJpegW,kJpegH);
+    // CAM-A (row 0) stands on the right, CAM-B (row 1) on the left.
+    const std::vector<WpdAgentV3AfAreaCamera> rows{
+        RowOf("CAM-A",WpdAgentV3AfRect{right_point.x-20,right_point.y-10,41,21},true,{}),
+        RowOf("CAM-B",WpdAgentV3AfRect{left_point.x-20,left_point.y-10,41,21},true,{})};
+    const std::vector<std::optional<bool>> marks{true,true};
+    ProductLiveAfAreaJoinedRecord record;
+    const auto answer=BuildProductLiveAfAreaJoinedAnswer(rows,marks,shown,{},record,Clock::now());
+    check(answer.cameras.size()==2 && answer.cameras[0].alias=="CAM-A" && answer.cameras[1].alias=="CAM-B","the rows keep the order of hello");
+    check(answer.cameras[0].reported.has_value() && answer.cameras[1].reported.has_value(),"both outlines are written back");
+    if(answer.cameras[0].reported && answer.cameras[1].reported){
+        const auto& a=*answer.cameras[0].reported;
+        const auto& b=*answer.cameras[1].reported;
+        check(a.x<=250 && 250<a.x+a.width,"CAM-A's frame lies around the pixel of the right side");
+        check(b.x<=50 && 50<b.x+b.width,"CAM-B's frame lies around the pixel of the left side");
+    }
+    // The same rows with today's placement: A is the left, so its frame (taken at the right side's pixel) cannot be written back on the left.
+    auto today_shown=MakeShown();
+    today_shown.geometry.placement=today;
+    const auto mixed=BuildProductLiveAfAreaJoinedAnswer(rows,marks,today_shown,{},record,Clock::now());
+    check(!mixed.cameras[0].reported.has_value(),"with A on the left, a frame at the right side's pixel is not written back on the left");
+}
 }
 
 int main(){
@@ -532,6 +566,7 @@ int main(){
     FocusMarkOfHeader();
     MarksOfTheCameras();
     AnswerOfTheJoinedMove();
+    BLeftPicture();
     std::cout<<"live af area joined: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures==0?0:1;
 }
