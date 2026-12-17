@@ -551,6 +551,96 @@ void BLeftPicture(){
     const auto mixed=BuildProductLiveAfAreaJoinedAnswer(rows,marks,today_shown,{},record,Clock::now());
     check(!mixed.cameras[0].reported.has_value(),"with A on the left, a frame at the right side's pixel is not written back on the left");
 }
+
+// The press on the merged picture with B on the left (#463, M2): the camera of each side comes from the placement of the picture, so a click on
+// the left half goes to CAM-B (the second row of hello) and a click on the right half to CAM-A, and each is given the place of the side it stands on.
+// The same click gives the same place to the camera that stands on that side, whichever body that is, and a press on a picture that is no longer
+// the one shown reserves nothing for either body.
+struct JoinedPressOfBodies{
+    ProductLiveAfAreaPress press{};
+    ProductLiveAfAreaJoinedRecord record;
+    std::array<bool,2> reserved{};                       // by body (the order of hello: CAM-A, CAM-B)
+    std::array<ProductLiveAfAreaSpot,2> spot{};          // by body
+};
+
+// A stage 2 that runs the two cameras of the registration, in the order of hello.
+struct JoinedStage{
+    std::array<std::unique_ptr<Cam>,2>& cams;
+    template<class Fn> bool VisitRunningCameras(Fn&& fn){
+        for(std::size_t i=0;i<cams.size();++i)fn(i,*cams[i]);
+        return true;
+    }
+};
+
+JoinedPressOfBodies JoinedPressOn(const m2::RigPlacement& placement,std::uint32_t x,std::uint32_t y,std::uint64_t serial=42){
+    const std::vector<std::string> aliases{"CAM-A","CAM-B"};
+    std::array<std::unique_ptr<Cam>,2> cams{std::make_unique<Cam>("CAM-A"),std::make_unique<Cam>("CAM-B")};
+    JoinedStage stage{cams};
+    auto shown=MakeShown();
+    shown.geometry.placement=placement;
+    JoinedPressOfBodies out;
+    out.press=ReserveProductLiveAfAreaJoinedCore(ProductLiveAfAreaJoinedVisitor(stage,aliases,placement),shown,ClickAt(x,y,serial),true,Clock::now(),out.record);
+    for(std::size_t body=0;body<2;++body){
+        out.reserved[body]=cams[body]->turn.View(Clock::now()).af_area;
+        if(out.reserved[body])(void)RunMove(*cams[body],ProductLiveAfAreaEnd::Placed,&out.spot[body]);
+    }
+    return out;
+}
+
+bool SameSpot(const ProductLiveAfAreaSpot& a,const ProductLiveAfAreaSpot& b){
+    return a.x==b.x && a.y==b.y && a.width==b.width && a.height==b.height;
+}
+
+void BLeftPressGoesToTheCameraOfThatSide(){
+    const m2::RigPlacement today;
+    const auto b_left=m2::SwapSides(today);
+    const struct{std::uint32_t x,y;}places[]{{20,20},{50,10},{100,10},{120,60},{150,30},{199,94},{250,20}};
+    for(const auto& place:places){
+        const auto a_press=JoinedPressOn(today,place.x,place.y);
+        const auto b_press=JoinedPressOn(b_left,place.x,place.y);
+        check(a_press.press==ProductLiveAfAreaPress::Reserved && b_press.press==ProductLiveAfAreaPress::Reserved,"the press is reserved in both placements");
+        // The side that shows the pixel itself (a click at the left half is the left picture's pixel; at the right half the right picture's).
+        const auto side_shown=[&](const JoinedPressOfBodies& press,std::size_t side){
+            return press.record.cameras[side].point==LiveCompositePointKind::Shown;
+        };
+        const std::size_t left_body_today=0,left_body_b_left=1;   // the body at the left of the picture
+        if(place.x<100){
+            // Only the left picture shows the pixel: the camera at the left is moved, whichever body it is.
+            check(side_shown(a_press,0) && side_shown(b_press,0) && a_press.reserved[left_body_today] && b_press.reserved[left_body_b_left],
+                "a click on the left half moves the camera that stands at the left");
+            check(!side_shown(a_press,1) && !side_shown(b_press,1),"and the right picture does not show the pixel itself");
+            check(SameSpot(a_press.spot[left_body_today],b_press.spot[left_body_b_left]),"the camera at the left is given the same place whichever body it is");
+        } else if(place.x>=200){
+            // Only the right picture shows the pixel.
+            check(side_shown(a_press,1) && side_shown(b_press,1) && a_press.reserved[1] && b_press.reserved[0],
+                "a click on the right half moves the camera that stands at the right");
+            check(!side_shown(a_press,0) && !side_shown(b_press,0),"and the left picture does not show the pixel itself");
+            check(SameSpot(a_press.spot[1],b_press.spot[0]),"the camera at the right is given the same place whichever body it is");
+        } else {
+            // Both show it: each body is given the place of the side it stands on.
+            check(a_press.reserved[0] && a_press.reserved[1] && b_press.reserved[0] && b_press.reserved[1] &&
+                side_shown(a_press,0) && side_shown(a_press,1) && side_shown(b_press,0) && side_shown(b_press,1),"both cameras show the pixel and both are moved");
+            check(SameSpot(a_press.spot[0],b_press.spot[1]) && SameSpot(a_press.spot[1],b_press.spot[0]),
+                "with B at the left, CAM-B is given the place that CAM-A had at the left, and CAM-A the place that CAM-B had");
+        }
+        // What the frames of each body are: the body at a side is the one that its own click on that side's picture would move.
+        const auto left_point=LiveCompositeToJpeg(MakeShown().geometry,LiveCompositeSide::First,place.x,place.y,kJpegW,kJpegH);
+        if(left_point.kind==LiveCompositePointKind::Shown){
+            Cam own("own");
+            check(ReserveProductLiveAfAreaOn(own,0,ProductLiveAfAreaClick{5,kJpegW,kJpegH,left_point.x,left_point.y},true,Clock::now())==ProductLiveAfAreaPress::Reserved,
+                "the camera's own click on the left picture is reserved");
+            ProductLiveAfAreaSpot own_spot;
+            (void)RunMove(own,ProductLiveAfAreaEnd::Placed,&own_spot);
+            check(SameSpot(b_press.spot[1],own_spot),"CAM-B, at the left, is given the place of its own click on the left picture");
+        }
+    }
+    // A press on a picture that is not the one shown (another serial) reserves nothing for either body, in either placement.
+    for(const auto& placement:{today,b_left}){
+        const auto stale=JoinedPressOn(placement,50,10,41);
+        check(stale.press==ProductLiveAfAreaPress::NotSent && stale.record.moved && !stale.reserved[0] && !stale.reserved[1],
+            "a press on another picture is taken, reserves no move for any body and sends nothing");
+    }
+}
 }
 
 int main(){
@@ -567,6 +657,7 @@ int main(){
     MarksOfTheCameras();
     AnswerOfTheJoinedMove();
     BLeftPicture();
+    BLeftPressGoesToTheCameraOfThatSide();
     std::cout<<"live af area joined: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures==0?0:1;
 }

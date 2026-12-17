@@ -18,10 +18,16 @@
 //                    connected and never opens, and the log says so once
 //  measure_grid      the mat grid reading of the library
 //  lifetime          the Agent must still live for two shots, the sample and the decided composite
+//  placement record  (#463) the record of the placement of the two cameras is read and written under the same root that the job's folder is
+//                    taken from (the one made when the boundaries are made; no other root is made for it). No root then: no record
+//  provisional       (#463) the condition of a placement that is not the condition's own, made in memory with the raster and the seam
+//                    that the job makes its revisions with
 #include "a0/m2/experimental/fixed_composite_condition_v2.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/recalibration_grid_reading.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_product_still_host.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
@@ -88,10 +94,11 @@ inline void RunBelowNormal(const std::function<void()>& body) {
 }
 
 // The places that the desk reads: the settings root itself, and the development window's earlier records, wpd-pair-reviews, beside it in
-// the application data folder that holds both roots.
+// the application data folder that holds both roots. `root` is that same root, for the record of the placement (#463).
 struct ReadPlaces {
     std::filesystem::path settings;
     std::filesystem::path earlier_records;
+    std::optional<record_store::TrustedSettingsRoot> root;
 };
 
 // The places to read, from the root that SettingsRootOf makes. nullopt when that root cannot be made (the settings folder is not there or is
@@ -103,10 +110,51 @@ struct ReadPlaces {
         ReadPlaces places;
         places.settings = root.Path();
         places.earlier_records = root.Path().parent_path() / L"wpd-pair-reviews";
+        places.root.emplace(root);
         return places;
     } catch (...) {
         return std::nullopt;
     }
+}
+
+// The three boundaries of the placement of the two cameras (#463). The reader and the writer work under `root` (the root of ReadPlacesOf, made
+// once when the boundaries are made); without it there is no record. The writer parses its own text again before it publishes (the number in
+// it is the number of the file, and the placement is one the stage supports), and writes the record's text with its one newline; it never
+// replaces and never skips a number (PublishRigLayoutExclusive). It is called only by the stage 2 session's change of the placement.
+[[nodiscard]] inline AgentRigLayoutParts RigLayoutPartsOf(const std::optional<record_store::TrustedSettingsRoot>& root,
+    const a0::m2::experimental::FixedCompositeSha256& hash) {
+    namespace m2e = a0::m2::experimental;
+    AgentRigLayoutParts parts;
+    if (root) {
+        parts.reader = [settings = *root]() -> AgentRigLayoutFolder {
+            const auto found = record_store::ReadRigLayout(settings);
+            AgentRigLayoutFolder folder;
+            folder.state = found.state == record_store::RigLayoutFolderState::read ? m2e::RigLayoutRecordState::read
+                : found.state == record_store::RigLayoutFolderState::none        ? m2e::RigLayoutRecordState::none
+                                                                                  : m2e::RigLayoutRecordState::unreadable;
+            folder.bytes = found.bytes;
+            folder.newest_number = found.newest_number;
+            return folder;
+        };
+        parts.writer = [settings = *root](std::uint32_t number, const std::string& text) -> bool {
+            const auto checked = record_store::RigLayoutNumber::Check(number);
+            if (!checked) return false;
+            try {
+                const auto parsed = m2e::ParseRigLayoutRecord(text);
+                if (parsed.sequence != number || !m2e::IsSupportedPlacement(parsed.placement)) return false;
+                const std::string line = text + "\n";
+                (void)record_store::PublishRigLayoutExclusive(settings, *checked, std::vector<unsigned char>(line.begin(), line.end()));
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+    }
+    parts.provisional = [hash](const m2e::LoadedFixedCompositeConditionV3& in_force, std::string_view profile_bytes,
+                            const m2e::RigPlacement& placement) {
+        return m2e::MakeProvisionalCondition(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, hash);
+    };
+    return parts;
 }
 
 }   // namespace wpd_agent_product_recalibration_detail
@@ -142,11 +190,15 @@ struct ReadPlaces {
         if (!places) return std::nullopt;
         return ReadConditionV3InForce(places->settings, hash);
     };
+    std::optional<record_store::TrustedSettingsRoot> rig_layout_root;
     if (const auto places = product::ReadPlacesOf(records)) {
         boundaries.settings_read_folder = places->settings;
+        rig_layout_root = places->root;
     } else if (log) {
         log("recalibration_connected=0 reason=settings-root");
     }
+    // The placement of the two cameras (#463): under the root just made, the one the job's folder is taken from.
+    boundaries.rig_layout = product::RigLayoutPartsOf(rig_layout_root, hash);
     boundaries.hash = hash;
     boundaries.computation.measure_grid = m2e::recalibration::ReadMatGrid;
     boundaries.lifetime_permits = [expires]() { return expires - WpdAgentStillClock::now() > kWpdAgentRecalibrationLifetimeNeed; };

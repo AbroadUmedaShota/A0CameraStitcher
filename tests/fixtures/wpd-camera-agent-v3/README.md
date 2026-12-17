@@ -443,3 +443,36 @@
 
 - 要求は `sends-ended.request.json` の 1 つだけ。値は作り物
 - 一度真になった答えは偽に戻らない
+
+## 2 台の並び（左右の入れ替え。任意。#463）
+
+読みの操作 `rigLayout` と、押下 `SwapSides`・`TurnCamera`・`TurnBoth` の見本。`rigLayout` の答えは、画面の左と右にどの本体（alias）があるか、それぞれの 90° の回数（`quarterTurns` 0〜3）、見出し（「左: 」「右: 」＋alias）、その並びで校正したか（`calibrated`）、校正していない時の帯の文（`line`）、前の並びの記録が読めなかった時の文（`recordNote`）、入れ替えと回転を今押せるか（`swapSides`・`turn`。`allowed` が偽の時だけ `reason` が空でない）。読みはカメラへ何も送らず、何も変えない。押下は、画面で見た答えの `rigLayoutSerial` を名指す。`TurnCamera` は `cameraAlias` と `direction`、`TurnBoth` は `direction` も名指す（`clockwise`・`counterclockwise`）。
+
+`index.json` の `cases` には入れず（数と固定の表は変えない）、一覧と表は別のファイル `rig-layout-index.json` に置く（`operations`・`presses`・`turnDirections`・`pressCodes`・`cases`）。名は `rig-layout`・`swap-sides`・`turn-camera`・`turn-both` で始める。事例の `kind` は `accept`（読み手が受ける）・`refuse`（断り）・`invalid`（答えの中で決まる決まりを 1 つ破った答え。読み手が違反にする。`why` に破った決まり）。`rigLayoutOffered` が偽の事例は、この部品を組み込んでいない Agent の答え。`turnOffered` は回転の押下を受ける Agent の答えか（段 1 の Agent は回転を受けず、`UnknownPress` で断る）。C++ の codec の試験（`wpd_camera_agent_rig_layout_protocol_tests.cpp`）と C# の codec の試験（`WpdCameraAgentProtocolV3Tests.RigLayout.cs`）が、このファイルを同じように読み、`rig-layout-index.json` に無いファイルが同じ頭で置かれていないかも確かめる。
+
+| 見本 | 本数 | 状態 |
+| --- | --- | --- |
+| `rig-layout` | 1 | 受け入れ。B が左・A が右、どちらも 0 回、校正していない（`line` は承認済みの文 1）、回転は出さない（`turn` は null）。`rigLayoutSerial` 3 |
+| `rig-layout-calibrated` | 1 | 受け入れ。A が左・B が右で校正済み（`line` は空）。記録が読めなかった文あり、入れ替えと回転は今は押せない（理由は承認済みの文 4） |
+| `rig-layout-turned` | 1 | 受け入れ。B が左・A が右、どちらも 3 回。番号は上限の 2,147,483,647 |
+| `rig-layout-unsupported` | 1 | 組み込んでいない Agent の `UnsupportedOperation` |
+| `rig-layout-extra-field` | 1 | 頼みに欄を足した時の `UnexpectedField`（操作は中身を持たない） |
+| `rig-layout-invalid-*` | 11 | 同じ本体が両側にある・見出しが反対の側を言う・回数が 4・押せるのに理由がある・押せないのに理由が無い・hello に無い本体・帯の文が alias を書く・校正済みなのに帯の文がある・校正していないのに帯の文が無い・番号が 0・欄が欠ける |
+| `swap-sides-press` | 1 | 受け入れ。見た番号 3 |
+| `swap-sides-press-unsupported` | 1 | 組み込んでいない Agent の `UnknownPress` |
+| `swap-sides-refuse-capture-running`・`-seen-serial-changed`・`-settings-write-hold` | 3 | `PressNotAllowed`。符号は 3 つだけ（新しい符号は足さない。断りの文の表は 17 のまま） |
+| `swap-sides-refuse-unexpected-field-extra`・`-missing-serial` | 2 | 欄が余る・番号が無い時の `UnexpectedField` |
+| `swap-sides-refuse-invalid-field-type-serial`・`-serial-zero` | 2 | 番号が数でない・0 の時の `InvalidFieldType` |
+| `turn-camera-press`・`turn-both-press` | 2 | 受け入れ（回転を受ける Agent の答え。段 1 には無い） |
+| `turn-camera-press-unsupported`・`turn-both-press-unsupported` | 2 | 段 1 の Agent の `UnknownPress`（画面は「未対応」として扱う） |
+| `turn-camera-refuse-unknown-direction`・`turn-both-refuse-unknown-direction` | 2 | 向きの名前が違う時の `UnknownDirection` |
+| `turn-camera-refuse-unknown-camera-alias` | 1 | hello に無い本体の `UnknownCameraAlias` |
+| `turn-both-refuse-unexpected-field-camera-alias`・`turn-camera-refuse-unexpected-field-missing-direction` | 2 | 両方を回す押下に本体を書いた・向きが無い時の `UnexpectedField` |
+| `turn-camera-refuse-capture-running` | 1 | `PressNotAllowed`（`captureRunning`） |
+
+合わせて 35 事例（頼みと答えで 70 本）と `rig-layout-index.json`。
+
+- 値は全部作り物。本体は CAM-A・CAM-B だけ。押下の `pressId` は同じ 2 桁のくり返し
+- 文は承認済みの文（`rig_layout_text.hpp` の文 1・4・5）を字のとおりに写した。帯と理由の文は alias を書かない（表示の文の決まり）。見出しだけが alias を持つ
+- 押下の答えは押下の頼みの欄をくり返すだけで、新しい並びは `rigLayout` を読み直して知る
+- 実機で動かした答えは写していない

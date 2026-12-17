@@ -224,6 +224,21 @@ struct WpdAgentCalibrationShot {
     bool hold_up{};
 };
 
+// Whether the composite of a calibration's drawing pair keeps the condition that the shot was taken with although a condition v3 was read when
+// the composing began (`used_condition`): the shot was taken under a provisional condition whose calibration was not used (the condition read is
+// still the shot's parent), or the condition read is for another placement than the shot's. The setup is then the shot's own
+// (DecidedComposeSetup), and the condition read is not the one the composite is made with. False when nothing was read or the setup has no
+// placement.
+[[nodiscard]] inline bool DecidedComposeKeepsShotCondition(const WpdAgentStillCaptureSetup& at_shot,
+    const std::optional<a0::m2::experimental::LoadedFixedCompositeConditionV3>& used_condition) {
+    if (!used_condition || !at_shot.composite_placement) return false;
+    const auto& shot_placement = *at_shot.composite_placement;
+    if (shot_placement.provisional && shot_placement.parent_condition_sha256 &&
+        used_condition->file_sha256 == *shot_placement.parent_condition_sha256)
+        return true;
+    return !(a0::m2::experimental::PlacementOfCondition(used_condition->condition) == shot_placement.placement);
+}
+
 // The result of a calibration shot that failed: no composite and no image. The rows of the capture's end stay. It keeps the one choice
 // that a v3 result must have (retake), so that the stage 3 state stays a v3 state; the answer to `calibration` shows it with no choice
 // (wpd_camera_agent_v3_calibration.hpp: the calibration screen says what failed and the result screen of a pair capture is not offered).

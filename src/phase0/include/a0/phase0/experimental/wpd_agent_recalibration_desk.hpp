@@ -74,6 +74,9 @@ struct WpdAgentRecalibrationBoundaries {
     std::function<void(const std::function<void()>&)> low_priority;     // the worker one step below normal; empty: as it is
     std::function<void(std::string_view)> log;                          // a hash only as an 8-hex tag (L3)
     unsigned thread_count{0};
+    // The placement of the two cameras (#463), made by the product's boundaries under the same settings root. The desk does not use them: the
+    // unit of the calibration hands them on to the boundary (WpdAgentRecalibrationBoundary::rig_layout). A test leaves them empty.
+    AgentRigLayoutParts rig_layout;
 };
 
 // The time an Agent must still have to open or shoot: two shots with their close, the sample and the decided composite (L8).
@@ -1002,8 +1005,9 @@ private:
             if (!compose_pair) throw std::logic_error("the desk has no compose of the drawing's pair");
             work.composed = compose_pair(shot, used, deadline, work.seam_view);
             // The revision that the flow went by: the one it wrote, or the one the drawing's shot was taken under. A composite that was made with
-            // another revision says which (the development window says it too).
-            if (used && work.composed->kind == WpdAgentV3ResultKind::Composite) {
+            // another revision says which (the development window says it too). A composite that kept the shot's own condition (a provisional
+            // shot whose calibration was not used, or a condition read for another placement) was not made with the revision read: no row.
+            if (used && work.composed->kind == WpdAgentV3ResultKind::Composite && !DecidedComposeKeepsShotCondition(shot.setup, used)) {
                 const std::string_view expected = use_written ? std::string_view(written_revision_sha256) : std::string_view(shot.condition_sha256);
                 work.revision_row = RecalibrationDecidedRevisionRow(expected, used->file_sha256, used->condition.revision.sequence);
             }

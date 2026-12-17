@@ -17,6 +17,7 @@
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
 #include "a0/m2/experimental/registration_gate.hpp"
 #include "a0/phase0/experimental/fixed_composite_registration_text.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -242,6 +243,15 @@ struct RecalibrationResultFacts {
 // ---- The sentence for each finding ----
 struct RecalibrationSentence {std::string reason,remedy;};
 
+// A sentence of the placement (rig_layout_text.hpp, spelled there once) as the reason and the remedy of a finding: cut at its first "。", so that
+// the line of the finding (reason + "。" + remedy) is the sentence itself, byte for byte.
+[[nodiscard]] inline RecalibrationSentence RecalibrationSentenceOfLine(std::string_view line){
+    constexpr std::string_view stop="。";
+    const auto at=line.find(stop);
+    if(at==std::string_view::npos)return {std::string(line),{}};
+    return {std::string(line.substr(0,at)),std::string(line.substr(at+stop.size()))};
+}
+
 // What an estimator's reason code says, for the estimate of the pair, of the check on the new profile and of the sample alike (the reason
 // codes of content_registration.hpp). The "too few marks" ones are told by this table, and so are the doubtful ones (the placement may be
 // wrong), except `unique-blocks` and `too-few-points` in a doubtful finding: RecalibrationDoubtfulReasonSentence tells those two.
@@ -436,6 +446,10 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="profile-unreadable")return {"今の校正が指すファイルを読めません","技術担当の作業が要ります"};
     if(c=="out-of-memory")return {"メモリが足りませんでした","他のアプリを閉じてから、撮り直してください。前の校正のままです"};
     if(c=="job-failed")return {"校正の計算が途中で失敗しました","撮り直してください。続く時は技術担当へ知らせてください。前の校正のままです"};
+    // The placement of the two cameras (#463): the placement changed between the two pairs or is not one that the path of one pair serves, and
+    // the condition of the placement in force could not be made. The sentences are the placement's own.
+    if(c=="placement-changed")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementChangedDraft);
+    if(c=="placement-unusable")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementUnusableDraft);
     // The computation's refusals.
     // `no-overlap` is the wide search's alone: it did not find the overlap of the two photographs. The reason is the wide search's.
     if(c=="no-overlap"){
@@ -718,6 +732,8 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(reason=="not-usable")return "この校正は使えない結果です。前の校正のままです";
     if(reason=="not-acknowledged")return "確かめられていない校正です。警告を見たうえで使うと決めた時だけ更新できます。前の校正のままです";
     if(reason=="readback-failed")return "書いた後の確認で、新しい校正が有効になっていませんでした。技術担当へ知らせてください";
+    // The placement of the two cameras is not the one that the candidate was made for (#463).
+    if(reason=="placement-changed")return std::string(rig_layout_text::kPlacementChangedDraft);
     return "書けませんでした。前の校正のまま使います。続く時は技術担当へ知らせてください";
 }
 

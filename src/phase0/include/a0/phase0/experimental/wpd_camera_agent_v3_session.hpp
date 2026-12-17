@@ -1999,16 +1999,14 @@ private:
         return {};
     }
 
-    // The words that name CAM-A and CAM-B in the sentences of the settings: the place each stands in now ("左" or "右"), with its alias when it
-    // is not the place of today. The order is the order of the cameras, not of the sides.
+    // The words that name CAM-A and CAM-B in the sentences of the settings: the place each stands in now ("左" or "右"). The sentences go
+    // through the pipe, whose displayed sentences never name an alias (the state would be refused), so no alias is added. The order is the
+    // order of the cameras, not of the sides.
     static std::array<std::string, 2> ColumnWords(const a0::m2::experimental::RigPlacement& placement) {
         namespace m2 = a0::m2::experimental;
-        const auto notes = rig_layout_text::SideAliasNotes(placement);
         std::array<std::string, 2> words;
-        for (std::size_t index = 0; index < words.size(); ++index) {
-            const auto side = m2::SideOf(placement, m2::RigBodyAtRegisteredIndex(index));
-            words[index] = std::string(rig_layout_text::SideInitial(side)) + notes[m2::SlotOf(side)];
-        }
+        for (std::size_t index = 0; index < words.size(); ++index)
+            words[index] = std::string(rig_layout_text::SideInitial(m2::SideOf(placement, m2::RigBodyAtRegisteredIndex(index))));
         return words;
     }
 

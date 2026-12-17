@@ -124,17 +124,16 @@ std::string ConditionFileSha256(){
     if(window_rig && window_rig->condition.Read())return window_rig->condition.sha256;
     return fixed_source.loaded_v3?fixed_source.loaded_v3->file_sha256:std::string{};
 }
-// The one place the window calls the boundary reader of the placement. The records are read through the known folder of the user, which is the folder the
-// Agent reads; a settings folder that a smoke replaces has no record.
-void ReadWindowPlacement(const std::filesystem::path& folder,bool known_folder){
+// The one place the window calls the boundary reader of the placement. The window gives no reader of the record and no maker of a provisional
+// condition yet: the root of the settings folder that the record is read under is made by the Agent's calibration alone (the store's one maker,
+// whose callers are not increased here), so the window draws the placement that the condition itself says. A line is logged only when the
+// placement is not the condition's own, no composite can be made for it, or the record could not be read; today's placement logs nothing new.
+void ReadWindowPlacement(const std::filesystem::path& folder){
     window_rig.reset();
-    a0::phase0::experimental::AgentRigLayoutReader reader;
-    if(known_folder)reader=[]{
-        return a0::phase0::record_store::ReadRigLayout(a0::phase0::record_store::TrustedSettingsRoot::ForSameKnownFolder(a0::phase0::record_store::TrustedRecordRoot::ForKnownFolder()));
-    };
-    window_rig=a0::phase0::experimental::ReadWindowRig(folder,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},reader);
-    std::ostringstream line;line.imbue(std::locale::classic());
+    window_rig=a0::phase0::experimental::ReadWindowRig(folder,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},{});
     const auto& agent=window_rig->condition;
+    if(!window_rig->Provisional() && agent.rig.refusal.empty() && !agent.rig.RecordUnreadable())return;
+    std::ostringstream line;line.imbue(std::locale::classic());
     line<<"C rig_layout code="<<a0::phase0::experimental::AgentConditionLogCode(agent.code)<<" provisional="<<(window_rig->Provisional()?1:0)
         <<" record_state="<<static_cast<int>(agent.rig.record_state)<<" record_number="<<agent.rig.record_number;
     if(!agent.rig.refusal.empty())line<<" refusal="<<agent.rig.refusal;
@@ -180,15 +179,14 @@ LivePlacementMachine live_placement_carry;
 void LoadFixedSource(){
     try{
         auto file=WpdPhase0Folder()/a0::m2::experimental::kFixedCompositeConditionName;
-        bool known_folder=true;
 #if defined(A0_ENABLE_WPD_RECALIBRATION)
-        if(recalibration_settings_override){file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;known_folder=false;}
+        if(recalibration_settings_override)file=*recalibration_settings_override/a0::m2::experimental::kFixedCompositeConditionName;
 #endif
         fixed_source=LoadFixedPreviewSource(file,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);});
         // #463: the placement of the two cameras is read once here, with the same reader as the Agent. When it is not the condition's own, the live view
         // is drawn with the condition made in memory for it (never written); a placement that no composite can be made for leaves the condition as read.
         // The capture below still composes with the condition file, so what it saves is the file's.
-        ReadWindowPlacement(file.parent_path(),known_folder);
+        ReadWindowPlacement(file.parent_path());
         if(window_rig && window_rig->Provisional() && fixed_source.loaded_v3)fixed_source.loaded_v3=window_rig->condition.source.loaded_v3;
     }catch(const std::exception& error){
         fixed_source={};fixed_source.reason=a0::m2::experimental::FixedCompositeSkip::condition_invalid;fixed_source.detail=error.what();

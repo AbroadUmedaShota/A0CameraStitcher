@@ -3,6 +3,7 @@
 #include "a0/common/protocol_json.hpp"
 #include "a0/m2/experimental/confirmed_position.hpp"
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/experimental/seam_gate_line.hpp"
 
 #include <algorithm>
@@ -233,11 +234,13 @@ const char* PointSourceFault(const CaptureRegistration& c){
     if(why==kMeasurerFailed)return p.edge_share?"point source failure":"";
     return "point source reason";
 }
-// The confirmed position and what the capture did with it (report v9, formats document 4.13).
-std::string ConfirmedPositionJson(const std::optional<ConfirmedPosition>& position){
+// The confirmed position and what the capture did with it (report v9, formats document 4.13). The two cameras are named by the placement the
+// composite was made with (#463): the reference is the camera at the left, the target the one at the right. With the camera A at the left (every
+// report before v14) they are kConfirmedReferenceCamera and kConfirmedTargetCamera, byte for byte.
+std::string ConfirmedPositionJson(const std::optional<ConfirmedPosition>& position,const RigPlacement& placement){
     if(!position)return "null";
     const auto& p=*position;const auto& m=p.mapping;
-    std::string s="{\"referenceCamera\":"+Text(kConfirmedReferenceCamera)+",\"targetCamera\":"+Text(kConfirmedTargetCamera)+",\"serial\":"+Int(p.serial)+
+    std::string s="{\"referenceCamera\":"+Text(AliasAt(placement,RigSide::left))+",\"targetCamera\":"+Text(AliasAt(placement,RigSide::right))+",\"serial\":"+Int(p.serial)+
         ",\"source\":"+Text(ConfirmedPositionSourceCode(p.source))+",\"baseSource\":"+(p.base_source?Text(ConfirmedPositionSourceCode(*p.base_source)):std::string("null"))+
         ",\"conditionSha256\":"+Text(p.condition_sha256)+",\"pose\":"+PoseJson(m.pose)+",\"surface\":{\"h0Mm\":"+Num(m.surface.h0_mm)+",\"slopeX\":"+Num(m.surface.slope_x)+
         ",\"slopeY\":"+Num(m.surface.slope_y)+"},\"manualEntered\":";
@@ -270,9 +273,9 @@ std::string WarningToleranceJson(const std::optional<WarningToleranceRecord>& re
     if(!record)throw std::logic_error("report v11 record has no warning tolerance");
     return "{\"px\":"+Num(record->px)+",\"source\":"+Text(record->source)+"}";
 }
-std::string RefusedPositionJson(const std::optional<RefusedPositionRecord>& record){
+std::string RefusedPositionJson(const std::optional<RefusedPositionRecord>& record,const RigPlacement& placement){
     if(!record)return "null";
-    return "{\"position\":"+ConfirmedPositionJson(record->position)+"}";
+    return "{\"position\":"+ConfirmedPositionJson(record->position,placement)+"}";
 }
 std::string MappingJson(const RegisteredMapping& m){
     std::string s="{\"pose\":"+PoseJson(m.pose)+",\"surface\":{\"h0Mm\":"+Num(m.surface.h0_mm)+",\"slopeX\":"+Num(m.surface.slope_x)+",\"slopeY\":"+Num(m.surface.slope_y)+"},\"parallax\":";
@@ -349,7 +352,8 @@ std::string TimeBudgetJson(const TimeBudgetRecord& t){
     for(std::size_t i=0;i<kReviewStageTexts.size();++i)s+=std::string(i?",":"")+Text(kReviewStageTexts[i].second)+":"+Num(t.cost_model.stage_ms[i]);
     return s+"},\"tailReserveMs\":"+Num(t.cost_model.tail_reserve_ms)+"}}";
 }
-std::string RecordJsonUnchecked(const SavedFixedCompositeRegistration& r,RegistrationReportFormat format){
+// `placement`: the placement that names the two cameras of the positions (ConfirmedPositionJson); today's placement when not given.
+std::string RecordJsonUnchecked(const SavedFixedCompositeRegistration& r,RegistrationReportFormat format,const RigPlacement& placement=RigPlacement{}){
     const auto& g=r.raster.region_um;const auto& c=r.registration;
     const double* surface_rule_lambda=nullptr;
     if(AtLeastV10(format)){
@@ -363,10 +367,10 @@ std::string RecordJsonUnchecked(const SavedFixedCompositeRegistration& r,Registr
         ",\"origin\":"+Text(r.seam_origin)+"},\"layout\":"+LayoutJson(r.layout,format,c.band_measure_half_width_px)+",\"basePose\":"+PoseJson(r.base_pose)+",\"limits\":"+LimitsJson(r.limits)+
         ",\"registration\":"+RegistrationJson(c.registration,c.level.level,format)+",\"surface\":"+SurfaceJson(c.surface)+",\"parallax\":"+ParallaxJson(c.parallax,c.level.level)+
         ",\"folds\":"+FoldsJson(c.parallax.folds)+",\"pointSource\":"+PointSourceJson(c.point_source)+
-        (AtLeastV9(format)?",\"confirmedPosition\":"+ConfirmedPositionJson(c.confirmed_position)+",\"confirmedPositionCheck\":"+ConfirmedCheckJson(c.confirmed_check):std::string{})+
+        (AtLeastV9(format)?",\"confirmedPosition\":"+ConfirmedPositionJson(c.confirmed_position,placement)+",\"confirmedPositionCheck\":"+ConfirmedCheckJson(c.confirmed_check):std::string{})+
         (AtLeastV11(format)?",\"photoCorrection\":"+PhotoCorrectionJson(c.photo_correction)+",\"compositeFallback\":"+
             (c.composite_fallback?Text(*c.composite_fallback):std::string("null"))+",\"warningTolerance\":"+WarningToleranceJson(c.warning_tolerance)+
-            ",\"refusedPosition\":"+RefusedPositionJson(c.refused_position):std::string{})+
+            ",\"refusedPosition\":"+RefusedPositionJson(c.refused_position,placement):std::string{})+
         ",\"geometryLevel\":"+LevelJson(c.level,c.coarse_shift,surface_rule_lambda)+",\"gate\":"+GateJson(c.gate,r.seam_gate_json,format)+
         ",\"timeBudget\":"+TimeBudgetJson(c.time_budget)+",\"geometryHash\":"+Text(c.geometry_hash)+"}";
     return s;
@@ -580,9 +584,13 @@ PhotoCorrectionRecord ReadPhotoCorrection(const Value& v){
     }
     return p;
 }
-ConfirmedPosition ReadConfirmedPosition(const Value& v){
+// `placement`: the placement of the report (today's before v14). The two names are the two aliases in some order (IsAliasPermutation), and the
+// order is the placement's: the reference at the left, the target at the right.
+ConfirmedPosition ReadConfirmedPosition(const Value& v,const RigPlacement& placement){
     Fields(v,{"referenceCamera","targetCamera","serial","source","baseSource","conditionSha256","pose","surface","manualEntered"});
-    if(ReadText(At(v,"referenceCamera"))!=kConfirmedReferenceCamera || ReadText(At(v,"targetCamera"))!=kConfirmedTargetCamera)Reject("position cameras");
+    const auto reference=ReadText(At(v,"referenceCamera")),target=ReadText(At(v,"targetCamera"));
+    if(!IsAliasPermutation(placement,reference,target) || reference!=AliasAt(placement,RigSide::left) || target!=AliasAt(placement,RigSide::right))
+        Reject("position cameras");
     ConfirmedPosition p;
     p.serial=ReadUnsigned(At(v,"serial"),std::numeric_limits<std::uint64_t>::max());
     const auto source=ParseConfirmedPositionSource(ReadText(At(v,"source")));if(!source)Reject("position source");p.source=*source;
@@ -601,7 +609,7 @@ ConfirmedPosition ReadConfirmedPosition(const Value& v){
     return p;
 }
 
-SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportFormat format){
+SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportFormat format,const RigPlacement& placement=RigPlacement{}){
     if(AtLeastV11(format))
         Fields(v,{"condition","profile","raster","seam","layout","basePose","limits","registration","surface","parallax","folds","pointSource","confirmedPosition","confirmedPositionCheck",
             "photoCorrection","compositeFallback","warningTolerance","refusedPosition","geometryLevel","gate","timeBudget","geometryHash"});
@@ -790,7 +798,7 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
     }
     // confirmedPosition and confirmedPositionCheck (v9 and later)
     if(AtLeastV9(format)){
-        if(!IsNull(At(v,"confirmedPosition")))c.confirmed_position=ReadConfirmedPosition(At(v,"confirmedPosition"));
+        if(!IsNull(At(v,"confirmedPosition")))c.confirmed_position=ReadConfirmedPosition(At(v,"confirmedPosition"),placement);
         if(!IsNull(At(v,"confirmedPositionCheck"))){
             const auto& k=At(v,"confirmedPositionCheck");Fields(k,{"used","seamDifferencePx"});
             ConfirmedPositionCheck check;check.used=ReadBool(At(k,"used"));check.seam_difference_px=ReadOptNum(At(k,"seamDifferencePx"));
@@ -806,7 +814,7 @@ SavedFixedCompositeRegistration ReadRecord(const Value& v,RegistrationReportForm
         if(!IsNull(At(v,"refusedPosition"))){
             const auto& o=At(v,"refusedPosition");Fields(o,{"position"});
             RefusedPositionRecord refused;
-            if(!IsNull(At(o,"position")))refused.position=ReadConfirmedPosition(At(o,"position"));
+            if(!IsNull(At(o,"position")))refused.position=ReadConfirmedPosition(At(o,"position"),placement);
             c.refused_position=std::move(refused);
         }
     }
@@ -1511,6 +1519,9 @@ std::string RegistrationAssessmentJson(const RegistrationAssessment& a){
     return "{\"state\":"+Text(AssessmentStateText(a.state))+",\"exceeded\":"+codes(a.exceeded)+",\"unverified\":"+codes(a.unverified)+",\"qualityAccepted\":false,\"acceptanceEvidence\":false}";
 }
 std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& r,RegistrationReportFormat format){
+    return FixedCompositeRegistrationJson(r,format,RigPlacement{});
+}
+std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& r,RegistrationReportFormat format,const RigPlacement& placement){
     // The writer refuses a record whose derived fields are not their derivation: what it writes, the reader accepts.
     const std::string name=ReportVersionName(format);
     const auto check=[&](bool ok,const char* what){if(!ok)throw std::logic_error(name+" record is not consistent: "+what);};
@@ -1525,7 +1536,7 @@ std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration
     if(AtLeastV11(format))check(*PhotoCorrectionFault(r)==0,PhotoCorrectionFault(r));
     else check(!r.registration.photo_correction && !r.registration.composite_fallback && !r.registration.warning_tolerance && !r.registration.refused_position &&
         r.registration.level.level!=GeometryLevel::photo_corrected,"the record is v11's");
-    const auto text=RecordJsonUnchecked(r,format);
+    const auto text=RecordJsonUnchecked(r,format,placement);
     // v8 has no place for a confirmed position, its check or the level confirmed (and no warning of v9 follows without them).
     if(!AtLeastV9(format))
         check(!r.registration.confirmed_position && !r.registration.confirmed_check && r.registration.level.level!=GeometryLevel::confirmed,"the record is v9's");
@@ -1534,7 +1545,7 @@ std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration
     check(LowerHex64(r.registration.geometry_hash) && r.registration.gate.geometry_hash==r.registration.geometry_hash,"geometry hash");
     auto derived=r;
     try{DeriveRecordFields(derived);DropWarningsOfLaterVersions(derived,format);}catch(const std::exception& error){throw std::logic_error(name+" record cannot be derived: "+error.what());}
-    check(RecordJsonUnchecked(derived,format)==text,"derived fields");
+    check(RecordJsonUnchecked(derived,format,placement)==text,"derived fields");
     check(RegistrationWarningsJson(derived.warnings)==RegistrationWarningsJson(r.warnings),"warnings");
     check(RegistrationAssessmentJson(derived.assessment)==RegistrationAssessmentJson(r.assessment),"assessment");
     return text;
@@ -2235,8 +2246,14 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     // inside fixedCompositeRegistration, the warnings and the assessment is v13's.
     else if(schema=="a0.uncalibrated-still-review.v14"){format=RegistrationReportFormat::v13;g_report_name="report v14: ";}
     else Reject("schema");
+    // The placement that names the two cameras of the positions: v14's rigLayout, today's placement before v14.
+    RigPlacement placement{};
+    if(schema=="a0.uncalibrated-still-review.v14"){
+        try{placement=RigPlacementOfJson(At(root,"rigLayout"));}
+        catch(const std::exception&){Reject("rig layout");}
+    }
     const auto& fcr=At(root,"fixedCompositeRegistration");const auto& warnings=At(root,"warnings");const auto& assessment=At(root,"assessment");
-    auto r=ReadRecord(fcr,format);
+    auto r=ReadRecord(fcr,format,placement);
     for(const auto& w:ReadArray(warnings))r.warnings.push_back(ReadWarning(w,format));
     r.assessment=ReadAssessment(assessment,format);
     // The level's mapping is the one its estimates give (11.18). From v10 on the G1 and G2 plane (and the photo-corrected level's) is the
@@ -2281,14 +2298,14 @@ SavedFixedCompositeRegistration ReadFixedCompositeRegistrationReport(std::string
     try{DeriveSavedFixedCompositeRegistration(derived,hash);DropWarningsOfLaterVersions(derived,format);}
     catch(const std::invalid_argument&){Reject("derivation");}
     catch(const std::logic_error&){Reject("assessment");}
-    if(const auto want=RecordJsonUnchecked(derived,format),got=RecordJsonUnchecked(r,format);want!=got){
+    if(const auto want=RecordJsonUnchecked(derived,format,placement),got=RecordJsonUnchecked(r,format,placement);want!=got){
         std::size_t at=0;while(at<want.size() && at<got.size() && want[at]==got[at])++at;
         const auto from=at>40?at-40:0;
         throw std::invalid_argument(std::string(g_report_name)+"derived fields (expected ..."+want.substr(from,80)+"..., read ..."+got.substr(from,80)+"...)");
     }
     if(RegistrationWarningsJson(derived.warnings)!=RegistrationWarningsJson(r.warnings))Reject("warnings");
     if(RegistrationAssessmentJson(derived.assessment)!=RegistrationAssessmentJson(r.assessment))Reject("assessment");
-    if(Canonical(ParseText(RecordJsonUnchecked(r,format)))!=Canonical(fcr) || Canonical(ParseText(RegistrationWarningsJson(r.warnings)))!=Canonical(warnings) ||
+    if(Canonical(ParseText(RecordJsonUnchecked(r,format,placement)))!=Canonical(fcr) || Canonical(ParseText(RegistrationWarningsJson(r.warnings)))!=Canonical(warnings) ||
         Canonical(ParseText(RegistrationAssessmentJson(r.assessment)))!=Canonical(assessment))Reject("text");
     return r;
 }

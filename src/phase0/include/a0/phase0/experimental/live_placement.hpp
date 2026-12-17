@@ -415,6 +415,10 @@ public:
     }
     [[nodiscard]] bool Configured() const {return configured_;}
     [[nodiscard]] const std::string& ConditionSha256() const {return sha_;}
+    // The placement of the two cameras changed (#463): the next session begins as a session of another condition even when it reads the same
+    // condition file again (a change and the change back, or a change that no composite could be drawn for in between). P is put back to the
+    // condition's position and the serial moves, so that a press made against a picture from before the change is stale. Nothing else changes.
+    void ForgetCondition(){sha_.clear();}
 
     // The button: one estimate is asked for. Refused while one is asked for or running, when the condition has no live estimate, and
     // from a pair capture's request until its result is in. Refused as busy while a position corrected from the photos waits to be drawn:

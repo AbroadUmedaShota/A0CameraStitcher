@@ -404,6 +404,13 @@ WpdAgentV3Request PressOf(Press press, std::uint32_t seen_serial = 0) {
         break;
     case Press::ReleaseCameraHold: request.seen_hold_serial = 1; break;
     case Press::ApproveCaptureSettings: request.seen_settings_serial = 1; break;
+    // The placement of the cameras (#463): the serial of the answer on the screen, and the body that a turn names.
+    case Press::SwapSides:
+    case Press::TurnBoth: request.seen_rig_layout_serial = 1; break;
+    case Press::TurnCamera:
+        request.seen_rig_layout_serial = 1;
+        request.camera_alias = "CAM-A";
+        break;
     case Press::CameraSettings:
         request.settings_action = WpdAgentV3CameraSettingsAction::OpenPanel;
         request.seen_panel_serial = 1;
@@ -787,6 +794,8 @@ const std::array<OtherPressRow, 9> kOtherPressTable{{
 Column ColumnOf(Press press) {
     if (press == Press::StopLive) return Column::stop_live;
     if (press == Press::CameraSettings || press == Press::PrepareRecordingDestination) return Column::holds_cameras;
+    // The placement of the cameras is changed in no phase of a calibration (#463): the column that an open calibration always refuses.
+    if (press == Press::SwapSides || press == Press::TurnCamera || press == Press::TurnBoth) return Column::holds_cameras;
     return Column::fixed;
 }
 
@@ -922,7 +931,8 @@ void RunOtherPressRow(const OtherPressRow& row, std::vector<std::string>& failur
     // The presses. The side-effect-free ones first; StopLive and CapturePair last (they change Live or begin a capture).
     const std::array order{Press::StartLive, Press::StepPosition, Press::ReturnToAutomatic, Press::ReleaseCameraHold,
         Press::ApproveCaptureSettings, Press::AutoFocus, Press::FocusNear, Press::FocusFar, Press::AutoAdjust, Press::CameraSettings,
-        Press::PrepareRecordingDestination, Press::StopLive, Press::CaptureOne, Press::CapturePair};
+        Press::PrepareRecordingDestination, Press::SwapSides, Press::TurnCamera, Press::TurnBoth, Press::StopLive, Press::CaptureOne,
+        Press::CapturePair};
     for (const auto press : order) {
         const auto name = WpdAgentV3PressName(press);
         const auto rule = RuleOf(row, press);
@@ -971,6 +981,12 @@ void RunOtherPressRow(const OtherPressRow& row, std::vector<std::string>& failur
     // StopLive and before CapturePair, with the rule of the fixed column; its name here checks that the table's code is one it may carry.
     for (const auto press : {Press::MoveAfArea, Press::CaptureOne}) {
         if (row.fixed != Rule::own && !IsWpdAgentV3PressCodeOf(press, Code::CaptureRunning))
+            fail(WpdAgentV3PressName(press), "captureRunning is not a code the press may carry");
+    }
+    // The presses of the placement (#463) are in the column of the presses that hold the cameras: where the calibration refuses CameraSettings it
+    // refuses them, with the same code, and a press that is refused changes nothing (these two sessions have no placement to change).
+    for (const auto press : {Press::SwapSides, Press::TurnCamera, Press::TurnBoth}) {
+        if (RuleOf(row, press) != Rule::own && !IsWpdAgentV3PressCodeOf(press, Code::CaptureRunning))
             fail(WpdAgentV3PressName(press), "captureRunning is not a code the press may carry");
     }
 }

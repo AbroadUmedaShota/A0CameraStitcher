@@ -54,6 +54,9 @@ struct WpdAgentStage2Boundaries {
     // gives them; empty: there is never a record, and a placement that was changed is not kept for the next start.
     AgentRigLayoutReader rig_layout_reader;
     AgentRigLayoutWriter rig_layout_writer;
+    // The maker of the condition of a placement that is not the condition's own (the calibration's library). Empty: such a placement is not
+    // drawn (layout_uncovered); the cameras go on.
+    AgentProvisionalConditionMaker provisional_condition;
 };
 
 // The placement of the two cameras as the session says it, for the answer to `rigLayout` and for the judgement of the press that changes it.
@@ -173,7 +176,12 @@ public:
             state.level.push_back(std::move(entry));
         }
         for(std::size_t index=1;index<aliases.size();++index){
-            state.step_cameras.push_back({aliases[index],WpdAgentV2PositionWord(aliases[index],aliases,order?&*order:nullptr,
+            // The hand step moves the picture of the target, the right side of the placement, whichever body stands there (#463); the
+            // pipe keeps the movable alias of hello, and the word names the picture that moves. With today's placement the body on the
+            // right is this alias, so the word is the one of always.
+            const bool sides=order && order->size()==2U && aliases.size()==2U && std::ranges::find(aliases,(*order)[1])!=aliases.end();
+            const std::string& moved=sides?(*order)[1]:aliases[index];
+            state.step_cameras.push_back({aliases[index],WpdAgentV2PositionWord(moved,aliases,order?&*order:nullptr,
                 WpdAgentV2PositionWordKind::Video)});
         }
         return state;
@@ -503,6 +511,7 @@ public:
         }
         rig_specified_=next;
         ++rig_serial_;
+        rig_forget_condition_=true;
         rig_probe_.reset();
         change.number=rig_record_.number;
         change.serial=rig_serial_;
@@ -634,9 +643,13 @@ private:
         (void)AgentHandSessionEnds(*hand_);
         if(runtime_)placement_carry_=runtime_->PlacementMachine();
         runtime_.reset();
+        // The placement changed since the session before (#463): the machine begins this session as one of another condition, so its serial
+        // moves even when the condition file read below is the same one (a change and the change back, or a change that could not be drawn).
+        if(rig_forget_condition_ && placement_carry_)placement_carry_->ForgetCondition();
+        rig_forget_condition_=false;
         EnsureRigRecord();
         rig_probe_.reset();
-        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_);
+        condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_,boundaries_.provisional_condition);
         condition_rig_serial_=rig_serial_;
         std::string line="C agent_condition result="+std::string(AgentConditionLogCode(condition_->code));
         if(condition_->Read())line+=" condition_tag="+AgentConditionTag(condition_->sha256);
@@ -820,7 +833,8 @@ private:
         rig_record_=ReadAgentRigRecord(boundaries_.rig_layout_reader);
     }
     const AgentCondition& RigProbe(){
-        if(!rig_probe_)rig_probe_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_);
+        if(!rig_probe_)rig_probe_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_,
+            boundaries_.provisional_condition);
         return *rig_probe_;
     }
 
@@ -941,6 +955,8 @@ private:
     std::optional<a0::m2::experimental::RigPlacement> rig_specified_;
     std::uint64_t rig_serial_{1};
     std::uint64_t condition_rig_serial_{1};
+    // A change was taken and no session has begun since: the next BeginLanesOrThrow has the machine begin as one of another condition.
+    bool rig_forget_condition_{false};
     std::optional<AgentCondition> rig_probe_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};

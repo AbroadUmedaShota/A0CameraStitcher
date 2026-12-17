@@ -181,29 +181,17 @@ inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGran
     return ConfirmedPositionOfGrant(grant);
 }
 
-// The record of the placement of the two cameras, given to the stage 2 session's boundaries: the reader (the folder of the records as the store
-// reads it) and the writer (the one exclusive publish of a record, which never replaces and never skips a number). `records` is the root that the
-// product's records already use; the settings root is made from it by the store's one maker. When that fails nothing is given (the session then
-// has no record: today's placement from the condition, and a change that is not kept).
+// The placement of the two cameras (#463), given to the stage 2 session's boundaries: the reader of its record (the folder of the records as
+// the store reads it), the writer (the one exclusive publish of a record, which never replaces and never skips a number) and the maker of the
+// condition of a placement that is not the condition's own. They come from the boundary of the calibration (`parts`), which holds the one
+// settings root that its product boundaries make at the start; no root is made here. The standard Agent's boundary has none: the session then
+// has no record (today's placement from the condition, a change that is not kept) and draws no other placement. The session calls the writer
+// only from its change of the placement, which only a press of a person makes (the start and a refused press write nothing).
 template <class Stage2Boundaries>
-void InstallAgentRigLayout(Stage2Boundaries& boundaries, const record_store::TrustedRecordRoot& records) {
-    try {
-        const auto settings = record_store::TrustedSettingsRoot::ForSameKnownFolder(records);
-        boundaries.rig_layout_reader = [settings]() { return record_store::ReadRigLayout(settings); };
-        boundaries.rig_layout_writer = [settings](std::uint32_t number, const std::string& text) {
-            const auto checked = record_store::RigLayoutNumber::Check(number);
-            if (!checked) return false;
-            try {
-                (void)record_store::PublishRigLayoutExclusive(settings, *checked, std::vector<unsigned char>(text.begin(), text.end()));
-                return true;
-            } catch (...) {
-                return false;
-            }
-        };
-    } catch (...) {
-        boundaries.rig_layout_reader = {};
-        boundaries.rig_layout_writer = {};
-    }
+void InstallAgentRigLayout(Stage2Boundaries& boundaries, const AgentRigLayoutParts& parts) {
+    boundaries.rig_layout_reader = parts.reader;
+    boundaries.rig_layout_writer = parts.writer;
+    boundaries.provisional_condition = parts.provisional;
 }
 
 inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,

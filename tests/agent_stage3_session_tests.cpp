@@ -160,6 +160,13 @@ struct FakeLive {
     bool session_ending{};
     // The cameras that the search of the running session did not find (#460). Only FakeStage2Absent says them; FakeStage2 never does.
     std::vector<std::string> absent;
+    // The placement of the cameras that FakeStage2Rig says (#463), the changes the stage 3 session asked of it and the presses that reached
+    // its Press (a Live start or stop; the placement never does).
+    a0::m2::experimental::RigPlacement rig_placement;
+    std::uint64_t rig_serial{1};
+    std::vector<a0::m2::experimental::RigPlacement> rig_changes;
+    bool rig_saved{true};
+    unsigned stage2_presses{};
 };
 
 class FakeStage2 {
@@ -280,6 +287,38 @@ public:
         }
         payload->composite.rows.push_back({"status", std::string(capture_stage_text::kOneCameraCompositeStatusText)});
         return base;
+    }
+};
+
+// What the stage 3 session reads of the placement of the cameras (#463): the view and the answer of a change. Only the members it reads.
+struct FakeRigView {
+    a0::m2::experimental::RigPlacement placement;
+    bool calibrated{true};
+    bool uncovered{false};
+    bool record_unreadable{false};
+    std::uint64_t serial{1};
+};
+struct FakeRigChange {
+    bool saved{true};
+    std::uint32_t number{0};
+    std::uint64_t serial{0};
+};
+
+// A stage 2 that has the placement of the cameras, over the placement kept in FakeLive. It counts the changes it was asked for and the presses
+// that reached it, so that a test tells a press that was taken from one that was refused, and a press that sent nothing from one that did.
+class FakeStage2Rig : public FakeStage2 {
+public:
+    using FakeStage2::FakeStage2;
+    FakeRigView RigView() { return {live_.rig_placement, true, false, false, live_.rig_serial}; }
+    FakeRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& placement) {
+        live_.rig_changes.push_back(placement);
+        live_.rig_placement = placement;
+        ++live_.rig_serial;
+        return {live_.rig_saved, live_.rig_saved ? static_cast<std::uint32_t>(live_.rig_changes.size()) : 0U, live_.rig_serial};
+    }
+    bool Press(const WpdAgentV2Request& request) {
+        ++live_.stage2_presses;
+        return FakeStage2::Press(request);
     }
 };
 
@@ -4453,7 +4492,9 @@ public:
     using StageSession = WpdCameraAgentV3Session<Stage>;
     using StageDispatcher = WpdCameraAgentV3Dispatcher<StageSession>;
 
-    explicit OneCameraSessionRig(std::vector<std::string> absent = {})
+    // `customize` changes the boundaries before the session is made (#463: the settings screen, the preparation, the focus busy state).
+    explicit OneCameraSessionRig(std::vector<std::string> absent = {},
+        const std::function<void(WpdAgentStage3Boundaries<Stage>&)>& customize = {})
         : root_(records::TrustedRecordRoot::ForKnownFolder()) {
         live.capture_transitions = true;
         WpdAgentStage3Boundaries<Stage> boundaries{root_, [] { return kRegistration; }};
@@ -4487,6 +4528,7 @@ public:
             reserved.push_back({alias, press});
             return true;
         };
+        if (customize) customize(boundaries);
         session.emplace(boundaries, live);
         dispatcher.emplace(*session, 1, [] { return true; });
         // The hold of a new root is released while the cameras are stopped, as a person does it; Live starts after it (OneCameraRig).
@@ -4543,12 +4585,17 @@ public:
     std::vector<std::pair<std::string, Press>> reserved;
     std::vector<std::string> diagnostics;
     std::function<WpdAgentStillCaptureCompletion(const std::string&)> script;
+    // Called by the worker of a capture with its control, before `script` (#463: a test holds the capture in a stage).
+    std::function<void(WpdAgentStillCaptureControl&)> on_control;
     unsigned sequence{100};
 
 private:
     WpdAgentStillCaptureJob Job(const records::RunId& id) {
         WpdAgentStillCaptureJob job;
-        job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl&) { return script(run); };
+        job.run = [this, run = id.Str()](CameraHoldSession&, WpdAgentStillCaptureControl& control) {
+            if (on_control) on_control(control);
+            return script(run);
+        };
         job.finish = [](const WpdAgentStillCaptureCompletion&) {};
         return job;
     }
@@ -4684,6 +4731,291 @@ void TestOneCameraSessionState() {
 }
 }  // namespace
 
+// ---- #463: the press that exchanges the two sides, in the session of the Camera Agent ----
+//
+// The press sends nothing to a body: it is judged by the facts of the session and, when taken, changes the placement of the stage 2 session
+// (a record, a serial, the lanes) and nothing else. A refusal is a code, never an exception, and changes nothing.
+
+WpdAgentV3Request RigPressRequest(Press press, std::uint32_t rig_serial, unsigned sequence, const std::string& alias = {}) {
+    WpdAgentV3Request request;
+    request.request_id = "test-rig-press";
+    request.operation = WpdAgentV3Operation::Press;
+    request.press = press;
+    const auto id = std::to_string(sequence);
+    request.press_id = std::string(32 - id.size(), '0') + id;
+    request.seen_rig_layout_serial = rig_serial;
+    if (press == Press::TurnCamera) request.camera_alias = alias;
+    return request;
+}
+
+template<class AnyDispatcher>
+WpdAgentV3Response SendRigPress(AnyDispatcher& dispatcher, Press press, std::uint32_t rig_serial, unsigned sequence, const std::string& alias = {}) {
+    const auto request = RigPressRequest(press, rig_serial, sequence, alias);
+    const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+    Check(received.ok, "dispatcher returned a valid answer to a press of the placement");
+    return received.response;
+}
+
+template<class Rig>
+void WaitForRig(Rig& rig, const std::function<bool()>& done, const std::string& what) {
+    for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{3}; WpdAgentStillClock::now() < end;) {
+        rig.dispatcher->Tick();
+        if (done()) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    throw std::runtime_error("did not come: " + what);
+}
+
+// What a press of the placement must leave as it was: the placement and its serial, the changes asked of the stage 2 session, the presses that
+// reached it, the starts and stops of Live and the freezes of a capture.
+struct RigLayoutMark {
+    a0::m2::experimental::RigPlacement placement;
+    std::uint64_t serial{};
+    std::size_t changes{};
+    unsigned stage2_presses{}, starts{}, stops{}, freezes{};
+    friend bool operator==(const RigLayoutMark&, const RigLayoutMark&) = default;
+};
+
+template<class Rig>
+RigLayoutMark MarkOf(const Rig& rig) {
+    return {rig.live.rig_placement, rig.live.rig_serial, rig.live.rig_changes.size(), rig.live.stage2_presses, rig.live.start_count,
+        rig.live.stop_count, rig.pair_freezes + rig.one_camera_freezes};
+}
+
+// A press of the placement that the session must refuse with `code`, and that changes nothing. `serial` is the one the press carries (the
+// serial of the answer now by default).
+template<class Rig>
+void ExpectSwapRefused(Rig& rig, Code code, const std::string& what, std::optional<std::uint32_t> serial = std::nullopt) {
+    const auto before = MarkOf(rig);
+    const auto response = SendRigPress(*rig.dispatcher, Press::SwapSides,
+        serial.value_or(static_cast<std::uint32_t>(rig.live.rig_serial)), ++rig.sequence);
+    const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&response.payload);
+    Check(!response.success && refusal != nullptr && refusal->code == code && response.result_code != "AgentFailure",
+        what + ": the press is refused with its code, not with a failure");
+    Check(MarkOf(rig) == before, what + ": a refused press changes nothing and sends nothing");
+}
+
+using RigStageRig = OneCameraSessionRig<FakeStage2Rig>;
+
+// Items 5 and 7 of the safety list: a press that is taken sends nothing to a body, and a press made on the answer before is stale.
+void TestSwapSidesTakenSendsNothing() {
+    namespace m2 = a0::m2::experimental;
+    for (const bool live_running : {true, false}) {
+        const std::string said = live_running ? "Live runs: " : "Live is stopped: ";
+        RigStageRig rig;
+        if (!live_running) {
+            rig.live.camera = WpdAgentCameraState::Stopped;
+            rig.live.start_allowed = true;
+            rig.live.frame_age_ms.reset();
+        }
+        const auto before = MarkOf(rig);
+        Check(before.placement == m2::RigPlacement{} && before.serial == 1U, said + "the session starts with today's placement");
+        const auto taken = SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(before.serial), ++rig.sequence);
+        Check(taken.success, said + "the press that exchanges the sides is taken");
+        const auto after = MarkOf(rig);
+        Check(after.placement == m2::SwapSides(m2::RigPlacement{}) && after.serial == 2U && after.changes == 1U,
+            said + "the placement of the stage 2 session changed once, to the exchanged one");
+        Check(after.stage2_presses == 0U && after.starts == before.starts && after.stops == before.stops && after.freezes == 0U,
+            said + "the press sent nothing to a body: no Live start or stop, no press of stage 2, no capture frozen");
+        Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::None, said + "the press began no capture");
+
+        // The press made on the answer before is stale: it changes nothing. The press on the new answer exchanges back.
+        ExpectSwapRefused(rig, Code::SeenSerialChanged, said + "the serial of the answer before the exchange", 1U);
+        const auto back = SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence);
+        Check(back.success && rig.live.rig_placement == m2::RigPlacement{} && rig.live.rig_changes.size() == 2U && rig.live.stage2_presses == 0U,
+            said + "the press on the new answer exchanges the sides back, and sends nothing");
+    }
+}
+
+// Item 5: a turn is an unknown press in stage 1, and so is the exchange in a session whose stage 2 has no placement. Nothing reaches the
+// stage 2 session or a body.
+void TestTurnsAreUnknownPresses() {
+    {
+        RigStageRig rig;
+        const auto before = MarkOf(rig);
+        for (const auto press : {Press::TurnCamera, Press::TurnBoth}) {
+            const auto request = RigPressRequest(press, 1, ++rig.sequence, "CAM-A");
+            Check(RefusalOfWire(*rig.dispatcher, BuildWpdAgentV3Request(request), request.request_id) == "UnknownPress",
+                "a turn of the cameras is an unknown press in stage 1");
+        }
+        Check(MarkOf(rig) == before, "a turn that was refused as an unknown press changes nothing and sends nothing");
+    }
+    {
+        OneCameraSessionRig<FakeStage2> rig;   // a stage 2 with no placement of the cameras
+        const auto request = RigPressRequest(Press::SwapSides, 1, ++rig.sequence);
+        Check(RefusalOfWire(*rig.dispatcher, BuildWpdAgentV3Request(request), request.request_id) == "UnknownPress",
+            "the exchange of the sides is an unknown press where the stage 2 has no placement");
+        Check(rig.live.start_count == 0U && rig.live.stop_count == 0U && rig.pair_freezes == 0U, "and nothing was sent");
+    }
+}
+
+// Item 6 (M3): where the session holds the cameras or shows a result, the exchange is refused by code and nothing changes. Only the scenes that
+// this fake stage can make: the preparation of the recording destination, a pair capture in each of its stages, the result on the screen,
+// Live starting and stopping, a focus press under way, and the three ways the settings screen holds capture.
+void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
+    {   // A pair capture, in each of its stages, and the result that stays on the screen after it.
+        RigStageRig rig;
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool release = false;
+        std::atomic<WpdAgentStillCaptureControl*> held{nullptr};
+        rig.on_control = [&held](WpdAgentStillCaptureControl& control) { held.store(&control); };
+        rig.script = [&](const std::string& run) {
+            std::unique_lock lock(gate_mutex);
+            gate.wait_for(lock, std::chrono::seconds{5}, [&] { return release; });
+            return SavedPairCompletion(run, {{"result", "原画像を保存しました"}});
+        };
+        Check(!rig.Send(Press::CapturePair), "a pair capture is taken");
+        Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::StoppingLive, "the capture waits for Live to close");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while Live closes for a capture");
+        rig.live.finish_live_close = true;
+        WaitForRig(rig, [&] { return held.load() != nullptr; }, "the worker of the capture");
+        Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::Capturing, "the capture is shooting");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while the capture shoots");
+        held.load()->stage.store(WpdAgentV3CaptureStatus::Composing);
+        Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::Composing, "the capture is composing");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while the capture composes");
+        {
+            const std::lock_guard lock(gate_mutex);
+            release = true;
+        }
+        gate.notify_all();
+        (void)rig.Settle();
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while the result of the capture is on the screen");
+    }
+    {   // A capture of one camera.
+        RigStageRig rig;
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool release = false;
+        std::atomic<bool> started{false};
+        rig.on_control = [&started](WpdAgentStillCaptureControl&) { started.store(true); };
+        rig.script = OneCameraCompletionOf(OneCameraEnd{});
+        const auto done = rig.script;
+        rig.script = [&](const std::string& run) {
+            std::unique_lock lock(gate_mutex);
+            gate.wait_for(lock, std::chrono::seconds{5}, [&] { return release; });
+            return done(run);
+        };
+        Check(!rig.Send(Press::CaptureOne, "CAM-A"), "a capture of one camera is taken");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while Live closes for a capture of one camera");
+        rig.live.finish_live_close = true;
+        WaitForRig(rig, [&] { return started.load(); }, "the worker of the capture of one camera");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while one camera is shot");
+        {
+            const std::lock_guard lock(gate_mutex);
+            release = true;
+        }
+        gate.notify_all();
+        (void)rig.Settle();
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while the result of one camera is on the screen");
+    }
+    {   // The cameras are being prepared for the import (the recording destination).
+        std::mutex gate_mutex;
+        std::condition_variable_any gate;
+        bool release = false;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            boundaries.prepare_recording_destination = [&](std::string_view, std::stop_token stop, WpdAgentStillClock::time_point) {
+                std::unique_lock lock(gate_mutex);
+                gate.wait_for(lock, stop, std::chrono::seconds{3}, [&] { return release; });
+                return RecordingDestinationPreparationPairResult{
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::PreparedCameraMemory},
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory}};
+            };
+        });
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+        Check(!rig.Send(Press::PrepareRecordingDestination), "the preparation of the recording destination is taken");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while the recording destination is prepared");
+        {
+            const std::lock_guard lock(gate_mutex);
+            release = true;
+        }
+        gate.notify_all();
+        WaitForRig(rig, [&] {
+            WpdAgentV3Request ask;
+            ask.request_id = "preparation-state";
+            ask.operation = WpdAgentV3Operation::RecordingDestinationPreparation;
+            const auto received = ParseWpdAgentV3Response(rig.dispatcher->Handle(BuildWpdAgentV3Request(ask)),
+                Expect::ForRecordingDestinationPreparation(ask.request_id, kAliases));
+            const auto* status = received.ok && received.response.success ?
+                std::get_if<WpdAgentV3RecordingDestinationPreparation>(&received.response.payload) : nullptr;
+            return status != nullptr && status->status != WpdAgentV3RecordingDestinationPreparationStatus::Running;
+        }, "the end of the preparation");
+    }
+    {   // Live is starting or stopping: the cameras are changing.
+        for (const auto camera : {WpdAgentCameraState::Starting, WpdAgentCameraState::Stopping}) {
+            RigStageRig rig;
+            rig.live.camera = camera;
+            ExpectSwapRefused(rig, Code::CaptureRunning, camera == WpdAgentCameraState::Starting ? "while Live starts" : "while Live stops");
+        }
+    }
+    {   // A focus press is under way.
+        bool focus_busy = false;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            boundaries.focus_busy = [&focus_busy](FakeStage2Rig&) { return focus_busy; };
+        });
+        focus_busy = true;
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while a focus press is under way");
+        focus_busy = false;
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "the exchange is taken again when the focus press has ended");
+    }
+    // The settings screen: a read or a write that runs, a block the screen holds, and the record of an earlier write.
+    {
+        SettingsProbe probe;
+        probe.busy = true;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+            boundaries.settings_write = probe.Boundary();
+        });
+        ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the settings screen reads or writes");
+        probe.busy = false;
+        probe.holds_capture = true;
+        ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the settings screen holds capture");
+        probe.holds_capture = false;
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "the exchange is taken again when the settings screen is idle");
+    }
+    {
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::optional<std::string_view>("incomplete"), true); };
+        });
+        ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the record of an earlier write holds capture");
+    }
+}
+
+// Item 3 and 2: a hold of a body, the approval record and the exchange. The exchange neither reads nor writes them: the hold that stood
+// stands (and is released by its own press), and the approval record keeps its bytes.
+void TestSwapSidesLeavesHoldsAndApprovalAlone() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    WpdAgentStage3Boundaries<FakeStage2Rig> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    WpdCameraAgentV3Session<FakeStage2Rig> session(boundaries, live);
+    WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<FakeStage2Rig>> dispatcher(session, 1, [] { return true; });
+    const auto approval = KnownSettings();
+    const auto text = WpdAgentCaptureApprovalRecord(kRegistration, approval, approval);
+    records::WriteApprovedSettingsExclusive(root, std::vector<unsigned char>(text.begin(), text.end()),
+        WpdAgentStillClock::now() + std::chrono::seconds{5});
+    const auto approval_before = records::ReadApprovedSettings(root);
+    const auto holds_before = State(dispatcher).holds;
+    Check(holds_before.size() == 1U && approval_before, "a new root stands with its first hold, and the approval record is written");
+
+    Check(SendRigPress(dispatcher, Press::SwapSides, 1, 1).success, "the exchange is taken while a hold of a body stands");
+    const auto holds_after = State(dispatcher).holds;
+    Check(holds_after.size() == 1U && holds_after.front().hold_serial == holds_before.front().hold_serial &&
+        holds_after.front().alias == holds_before.front().alias, "the hold stands on the same body, with the same serial");
+    Check(records::ReadApprovedSettings(root) == approval_before, "the approval record has the same bytes");
+    Check(live.stage2_presses == 0U && live.start_count == 0U && live.stop_count == 0U, "nothing was sent to a body");
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, holds_before.front().hold_serial, 2).success && State(dispatcher).holds.empty(),
+        "the hold is released by its own press, as before");
+}
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
@@ -4730,6 +5062,10 @@ int main(int argc, char** argv) {
         TestSendsEndedDispatch(argv[1]);
         TestCompositeOverlapDispatch(argv[1]);
         TestV3DispatcherToleratesLostReadAnswers();
+        TestSwapSidesTakenSendsNothing();
+        TestTurnsAreUnknownPresses();
+        TestSwapSidesIsRefusedWhereTheCamerasAreHeld();
+        TestSwapSidesLeavesHoldsAndApprovalAlone();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

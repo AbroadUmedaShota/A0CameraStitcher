@@ -938,7 +938,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _swapRefused = false;
         await SendAsync(async (client, token) =>
             {
-                var reply = await ((IWpdRigLayoutClient)client).SwapSidesAsync(seenSerial, token).ConfigureAwait(true);
+                var reply = await ((IWpdRigLayoutClient)client)
+                    .SwapSidesAsync(new WpdV3SwapSidesPress { SeenRigLayoutSerial = seenSerial }, token).ConfigureAwait(true);
                 await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
                 _swapRefused = reply.Refusal is not null;
                 return reply;

@@ -31,7 +31,9 @@ namespace a0::m2::experimental {
 }
 
 // ---- The two cameras of a position ----
-// How a record names them (ADR-0045: the reference camera and the target camera). The report's confirmedPosition and the logs write these.
+// How a record names them (ADR-0045: the reference camera and the target camera) in today's placement, the camera A at the left. A record
+// made with another placement (#463, report v14) names the camera at the left and the one at the right of that placement instead
+// (AliasAt of rig_placement.hpp); with the camera A at the left the names are these, byte for byte.
 inline constexpr std::string_view kConfirmedReferenceCamera="CAM-A",kConfirmedTargetCamera="CAM-B";
 
 // ---- The condition's own position ----

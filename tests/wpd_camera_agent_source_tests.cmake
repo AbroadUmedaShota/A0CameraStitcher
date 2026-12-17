@@ -1786,11 +1786,13 @@ set(expected_main_headers
     src/m2/include/a0/m2/experimental/overlap_estimation.hpp
     src/m2/include/a0/m2/experimental/parallax_correction.hpp
     src/m2/include/a0/m2/experimental/photo_correction.hpp
+    src/m2/include/a0/m2/experimental/quarter_turn.hpp
     src/m2/include/a0/m2/experimental/registration_gate.hpp
     src/m2/include/a0/m2/experimental/registration_mapping.hpp
     src/m2/include/a0/m2/experimental/registration_pose.hpp
     src/m2/include/a0/m2/experimental/review_alignment.hpp
     src/m2/include/a0/m2/experimental/review_viewport.hpp
+    src/m2/include/a0/m2/experimental/rig_placement.hpp
     src/m2/include/a0/m2/experimental/seam_blend.hpp
     src/m2/include/a0/m2/experimental/seam_crops.hpp
     src/m2/include/a0/m2/experimental/seam_gate_line.hpp
@@ -1832,6 +1834,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/preview_lifecycle.hpp
     src/phase0/include/a0/phase0/experimental/preview_mount_settings.hpp
     src/phase0/include/a0/phase0/experimental/recording_destination_preparation.hpp
+    src/phase0/include/a0/phase0/experimental/rig_layout_text.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_recording_destination.hpp
     src/phase0/include/a0/phase0/experimental/preview_pair_fresh.hpp
     src/phase0/include/a0/phase0/experimental/preview_shutdown.hpp
@@ -1844,6 +1847,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_still_host.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_rig_layout_press.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_settings_write.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_dispatcher.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_protocol.hpp
@@ -1862,6 +1866,7 @@ set(expected_main_headers
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_adjust.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_originals.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_result_preview.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_rig_layout.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_text.hpp
     src/phase0/include/a0/phase0/experimental/wpd_capture_registration_digest.hpp

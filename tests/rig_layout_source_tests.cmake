@@ -224,7 +224,8 @@ endif()
 # ---------------------------------------------------------------------------------------------------------------------------
 # 4. The allow tables. Relative to the repository.
 #    Files of phase0 that may name RigPlacement or its header: the text of the placement, the stage 2 session and its lanes, the Agent
-#    session and the capture of it, the readers of the placement, the calibration, the screen of the development preview.
+#    session and the capture of it, the readers of the placement, the calibration and the boundaries of the product's calibration (which give
+#    the session the reader, the writer and the maker of the provisional condition), the screen of the development preview.
 set(placement_allowed
     src/phase0/include/a0/phase0/experimental/rig_layout_text.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp
@@ -234,7 +235,7 @@ set(placement_allowed
     src/phase0/include/a0/phase0/experimental/live_placement.hpp
     src/phase0/include/a0/phase0/experimental/recalibration_confirm_core.hpp
     src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp
-    src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_desk.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
@@ -243,12 +244,12 @@ set(placement_allowed
     src/phase0/include/a0/phase0/experimental/wpd_product_live_af_area_joined_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_window_rig_read.hpp
     src/phase0/experimental/wpd_dual_preview_ui.hpp)
-#    Files that may write a placement record: the entrance of the store and the stage 2 session that keeps the placement.
+#    Files that may write a placement record: the entrance of the store, and the boundaries of the product's calibration, whose writer the
+#    stage 2 session calls only when a person presses a change of the placement.
 set(writer_allowed
     src/phase0/include/a0/phase0/record_store/agent_settings.hpp
     src/phase0/record_store/settings_publish.cpp
-    src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
-    src/phase0/include/a0/phase0/experimental/agent_stage2_composite.hpp)
+    src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp)
 
 file(GLOB_RECURSE phase0_sources "${root_path}/src/phase0/*.hpp" "${root_path}/src/phase0/*.cpp" "${root_path}/src/m3/*.cs")
 set(placement_users "")

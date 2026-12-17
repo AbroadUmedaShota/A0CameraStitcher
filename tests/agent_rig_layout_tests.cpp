@@ -16,40 +16,50 @@
 //  - a change of the placement (ChangeRigLayout): the record is written once with the next number, the serial moves by one, the lanes begin again
 //    with the placement, the picture's serial of P goes on from a larger number, a failed write keeps the placement in memory and is not repeated,
 //    and a record that could not be read is not written over;
-//  - S of the two frames in the order of the picture (the S of the camera that took each frame).
+//  - S of the two frames in the order of the picture (the S of the camera that took each frame);
+//  - a swapped placement is the same for the development window's reader (ReadWindowRig) and the Agent's (ReadAgentCondition): the same
+//    placement, the same drawn condition and the same plan, and without a record both give today's placement and the condition file itself.
+// The maker of the provisional condition is the product's: MakeProvisionalCondition with the raster and the seam of the calibration.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 
+#include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/wpd_agent_rig_layout_press.hpp"
-
-namespace records = a0::phase0::record_store;
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 
 namespace {
 const m2::RigPlacement kToday{};
 const m2::RigPlacement kBLeft = m2::SwapSides(kToday);
 
-records::RigLayoutFolder FolderRead(std::uint32_t number, const m2::RigPlacement& placement) {
-    records::RigLayoutFolder folder;
-    folder.state = records::RigLayoutFolderState::read;
+// The maker that the product's boundaries give (wpd_agent_product_recalibration.hpp, RigLayoutPartsOf).
+AgentProvisionalConditionMaker Maker() {
+    return [](const m2::LoadedFixedCompositeConditionV3& in_force, std::string_view profile_bytes, const m2::RigPlacement& placement) {
+        return m2::MakeProvisionalCondition(in_force, profile_bytes, placement, kRecalibrationRasterPlacement, kRecalibrationSeamPlacement, kHash);
+    };
+}
+
+AgentRigLayoutFolder FolderRead(std::uint32_t number, const m2::RigPlacement& placement) {
+    AgentRigLayoutFolder folder;
+    folder.state = m2::RigLayoutRecordState::read;
     folder.newest_number = number;
     const auto text = m2::FormatRigLayoutRecord(m2::RigLayoutRecord{number, placement});
     folder.bytes.assign(text.begin(), text.end());
     return folder;
 }
-records::RigLayoutFolder FolderWithText(std::uint32_t number, const std::string& text) {
-    records::RigLayoutFolder folder;
-    folder.state = records::RigLayoutFolderState::read;
+AgentRigLayoutFolder FolderWithText(std::uint32_t number, const std::string& text) {
+    AgentRigLayoutFolder folder;
+    folder.state = m2::RigLayoutRecordState::read;
     folder.newest_number = number;
     folder.bytes.assign(text.begin(), text.end());
     return folder;
 }
-records::RigLayoutFolder FolderUnreadable(std::uint32_t number) {
-    records::RigLayoutFolder folder;
-    folder.state = records::RigLayoutFolderState::unreadable;
+AgentRigLayoutFolder FolderUnreadable(std::uint32_t number) {
+    AgentRigLayoutFolder folder;
+    folder.state = m2::RigLayoutRecordState::unreadable;
     folder.newest_number = number;
     return folder;
 }
-AgentRigLayoutReader ReaderOf(records::RigLayoutFolder folder) {
+AgentRigLayoutReader ReaderOf(AgentRigLayoutFolder folder) {
     return [folder = std::move(folder)] { return folder; };
 }
 
@@ -76,6 +86,7 @@ std::unique_ptr<Agent> MakeAgent(const fs::path& folder, AgentRigLayoutReader re
     auto boundaries = Boundaries(folder, std::move(maps));
     boundaries.rig_layout_reader = std::move(reader);
     boundaries.rig_layout_writer = std::move(writer);
+    boundaries.provisional_condition = Maker();
     return std::make_unique<Agent>(std::move(boundaries));
 }
 
@@ -126,12 +137,12 @@ void PressJudgement() {
 void RecordReader() {
     using State = m2::RigLayoutRecordState;
     CHECK(ReadAgentRigRecord({}).state == State::none);
-    CHECK(ReadAgentRigRecord(ReaderOf(records::RigLayoutFolder{})).state == State::none);
+    CHECK(ReadAgentRigRecord(ReaderOf(AgentRigLayoutFolder{})).state == State::none);
     const auto read = ReadAgentRigRecord(ReaderOf(FolderRead(3, kBLeft)));
     CHECK(read.state == State::read && read.number == 3 && read.placement && *read.placement == kBLeft);
     // The records that cannot be used: the placement is not used, the number that was seen is kept.
     const std::string valid = m2::FormatRigLayoutRecord(m2::RigLayoutRecord{1, kBLeft});
-    const std::vector<std::pair<const char*, records::RigLayoutFolder>> unreadable{
+    const std::vector<std::pair<const char*, AgentRigLayoutFolder>> unreadable{
         {"damaged text", FolderWithText(1, "{\"schema\":")},
         {"a key that is not known", FolderWithText(1, "{\"schema\":\"a0.rig-layout.v1\",\"sequence\":1,\"extra\":1}")},
         {"a number that is not the file's", FolderWithText(2, valid)},
@@ -143,7 +154,7 @@ void RecordReader() {
         const auto record = ReadAgentRigRecord(ReaderOf(folder));
         Expect(record.state == State::unreadable && !record.placement, std::string("unreadable: ") + name);
     }
-    const auto threw = ReadAgentRigRecord([]() -> records::RigLayoutFolder { throw std::runtime_error("a path that is not to be said"); });
+    const auto threw = ReadAgentRigRecord([]() -> AgentRigLayoutFolder { throw std::runtime_error("a path that is not to be said"); });
     CHECK(threw.state == State::unreadable && !threw.placement);
     // Of the 32 placements (the side of A, the turns of the left and the right) only the four that turn both cameras alike are used in stage 1.
     int used = 0, refused = 0;
@@ -176,7 +187,7 @@ void ConditionFollowsThePlacement(const fs::path& folder) {
     CHECK(base.rig.record_state == m2::RigLayoutRecordState::none && !base.rig.RecordUnreadable());
 
     // The placement of a change (the host's own memory).
-    const auto swapped = ReadAgentCondition(folder, kHash, {}, kBLeft);
+    const auto swapped = ReadAgentCondition(folder, kHash, {}, kBLeft, Maker());
     CHECK(swapped.sha256 == base.sha256);   // N's own SHA-256, whatever is drawn
     CHECK(swapped.rig.placement == kBLeft);
     if (swapped.code == AgentConditionCode::read) {
@@ -191,10 +202,14 @@ void ConditionFollowsThePlacement(const fs::path& folder) {
     }
     // The same placement from a record, and the host's memory before the record.
     const auto record = ReadAgentRigRecord(ReaderOf(FolderRead(1, kBLeft)));
-    const auto from_record = ReadAgentCondition(folder, kHash, record);
+    const auto from_record = ReadAgentCondition(folder, kHash, record, std::nullopt, Maker());
     CHECK(from_record.code == swapped.code && from_record.rig.placement == kBLeft && from_record.rig.record_number == 1);
     CHECK(from_record.rig.provisional == swapped.rig.provisional && from_record.rig.drawing_sha256 == swapped.rig.drawing_sha256);
-    const auto memory_wins = ReadAgentCondition(folder, kHash, record, kToday);
+    // Without a maker (the standard Agent build) a placement that is not N's cannot be drawn: layout_uncovered, the cameras untouched.
+    const auto no_maker = ReadAgentCondition(folder, kHash, record);
+    CHECK(no_maker.code == AgentConditionCode::layout_uncovered && !no_maker.source.loaded_v3 && no_maker.rig.placement == kBLeft);
+    CHECK(no_maker.sha256 == base.sha256);
+    const auto memory_wins = ReadAgentCondition(folder, kHash, record, kToday, Maker());
     CHECK(memory_wins.Read() && !memory_wins.rig.provisional && memory_wins.rig.placement == kToday && memory_wins.rig.drawing_sha256 == base.sha256);
     // A record that cannot be read: the condition's placement, and it is said.
     const auto bad = ReadAgentRigRecord(ReaderOf(FolderUnreadable(2)));
@@ -264,7 +279,7 @@ void TodaysPlacementSaysNothing(const fs::path& folder) {
 void RecordedPlacementDrawsInItsOrder(const fs::path& folder) {
     ClearLog();
     const auto record = ReadAgentRigRecord(ReaderOf(FolderRead(1, kBLeft)));
-    const auto expected = ReadAgentCondition(folder, kHash, record);
+    const auto expected = ReadAgentCondition(folder, kHash, record, std::nullopt, Maker());
     WriterLog writes;
     auto agent = MakeAgent(folder, ReaderOf(FolderRead(1, kBLeft)), writes.Writer());
     CHECK(Press(*agent, WpdAgentV2Press::StartLive) == "PressAccepted");
@@ -350,7 +365,7 @@ void ChangeOfThePlacement(const fs::path& folder) {
     CHECK(agent->session.RigView().placement == kBLeft && agent->session.RigView().serial == 2);
     CHECK(LogHas("C rig_layout_changed rig_left=CAM-B rig_left_turns=0 rig_right=CAM-A rig_right_turns=0 number=1 serial=2"));
     // The lanes began again with the new placement; the serial of P goes on from a larger number (a press made against the picture before is stale).
-    const auto expected = ReadAgentCondition(folder, kHash, {}, kBLeft);
+    const auto expected = ReadAgentCondition(folder, kHash, {}, kBLeft, Maker());
     CHECK(PumpUntil(*agent, [&] { return LogHasLine("C rig_layout ") || expected.code == AgentConditionCode::read; }, 20000));
     if (expected.Read()) {
         const auto after = [&] {
@@ -402,6 +417,82 @@ void ReadingTheViewChangesNothing(const fs::path& folder) {
     const auto after = agent->session.RigView();
     CHECK(before.placement == after.placement && before.serial == after.serial);
 }
+
+// What a capture froze keeps the placement it froze, and a press made against the picture before a change is stale afterwards (#463, M4 and the
+// serial of the press). The frozen view carries its own copy of the condition, so a later change of the placement does not reach a capture that is
+// already running; the capture reports the placement of the press.
+void FrozenViewKeepsThePlacementAndTheOldSerialIsStale(const fs::path& folder) {
+    ClearLog();
+    WriterLog writes;
+    auto agent = MakeAgent(folder, {}, writes.Writer());
+    const auto picture = StartAndDraw(*agent);
+    CHECK(picture.has_value());
+    if (!picture) return;
+    const auto seen = picture->placement_serial;
+    CHECK(PumpUntil(*agent, [&] { return agent->session.CanFreezeStillView(); }, 30000));
+    auto frozen = agent->session.FreezeStillView(seen);
+    CHECK(frozen.has_value());
+    if (frozen) {
+        CHECK(frozen->condition.rig.placement == kToday);
+        if (frozen->runtime) frozen->runtime->EndCapture();
+        const auto frozen_placement = frozen->condition.rig.placement;
+        const auto change = agent->session.ChangeRigLayout(m2::SwapSides(agent->session.RigView().placement));
+        CHECK(change.saved && writes.Count() == 1);
+        // The copy of the condition that the capture holds is not the live one: it still says the placement of the press.
+        CHECK(frozen->condition.rig.placement == frozen_placement && frozen->condition.rig.placement == kToday);
+        CHECK(agent->session.RigView().placement == kBLeft);
+        // A press that was made against the picture before the change is stale after it, whatever the new picture is.
+        CHECK(!agent->session.FreezeStillView(seen).has_value());
+    }
+    StopAndWait(*agent);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A swapped placement is the same for the window and the Agent. The window reads the placement through its one call of the boundary reader
+// (ReadWindowRig); the Agent reads it with the reader it is built on (ReadAgentRigRecord, ReadAgentCondition). From the same condition, the same
+// record and the same maker they give the same placement, the same drawn condition and the same plan, and without a record both give today's
+// placement, the condition file itself.
+// ---------------------------------------------------------------------------------------------------------------------
+void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
+    const auto folder = MakeSettings("rig-swapped", false, kRegion);
+    const auto with_record = ReaderOf(FolderRead(1, kBLeft));
+
+    const auto window = ReadWindowRig(folder, kHash, with_record, Maker());
+    const auto agent = ReadAgentCondition(folder, kHash, ReadAgentRigRecord(with_record), std::nullopt, Maker());
+    CHECK(window.condition.code == agent.code);
+    CHECK(window.condition.rig.placement == kBLeft && agent.rig.placement == kBLeft && window.placement == kBLeft);
+    CHECK(window.condition.sha256 == agent.sha256 && window.condition.rig.drawing_sha256 == agent.rig.drawing_sha256);
+    CHECK(window.condition.camera_order == agent.camera_order);
+    if (window.condition.Read() && agent.Read()) {
+        CHECK(window.Provisional() && agent.rig.provisional);
+        CHECK(window.condition.rig.drawing_sha256 != window.condition.sha256);
+        CHECK(window.condition.camera_order.has_value() && *window.condition.camera_order == std::vector<std::string>({"CAM-B", "CAM-A"}));
+        const auto of_window = PlanFixedPreviewV3(*window.condition.source.loaded_v3, window.condition.mount, 400, 267);
+        const auto of_agent = PlanFixedPreviewV3(*agent.source.loaded_v3, agent.mount, 400, 267);
+        CHECK(!of_window.skip && !of_agent.skip);
+        CHECK(of_window.view_width == of_agent.view_width && of_window.view_height == of_agent.view_height);
+        CHECK(of_window.view.seam_column == of_agent.view.seam_column && of_window.capture_seam_column == of_agent.capture_seam_column);
+        CHECK(of_window.output_width == of_agent.output_width && of_window.output_height == of_agent.output_height);
+    } else {
+        // No composite for the placement on either side: both say layout_uncovered and draw nothing.
+        CHECK(window.condition.code == AgentConditionCode::layout_uncovered && !window.condition.source.loaded_v3 && !agent.source.loaded_v3);
+    }
+
+    // The words of the window follow the placement; for today's they are the words it has always had.
+    CHECK(WindowCameraHeading(kBLeft, 0) == "CAM-A（右）" && WindowCameraHeading(kBLeft, 1) == "CAM-B（左）");
+    CHECK(WindowCameraHeading(kToday, 0) == "CAM-A（左）" && WindowCameraHeading(kToday, 1) == "CAM-B（右）");
+
+    // No record, or no reader: today's placement, the condition file itself, and the same for both sides.
+    for (const auto& reader : {AgentRigLayoutReader{}, ReaderOf(AgentRigLayoutFolder{})}) {
+        const auto window_none = ReadWindowRig(folder, kHash, reader, Maker());
+        const auto agent_none = ReadAgentCondition(folder, kHash, ReadAgentRigRecord(reader), std::nullopt, Maker());
+        CHECK(window_none.condition.Read() && agent_none.Read());
+        CHECK(window_none.placement == kToday && agent_none.rig.placement == kToday);
+        CHECK(!window_none.Provisional() && !agent_none.rig.provisional);
+        CHECK(window_none.condition.rig.drawing_sha256 == window_none.condition.sha256 && agent_none.rig.drawing_sha256 == agent_none.sha256);
+    }
+    RemoveAll(folder);
+}
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -434,6 +525,10 @@ int main(int argc, char* argv[]) {
         FailedWriteKeepsThePlacementInMemory(normal);
         step("a read of the placement sends nothing");
         ReadingTheViewChangesNothing(normal);
+        step("a frozen view keeps the placement and the old serial is stale");
+        FrozenViewKeepsThePlacementAndTheOldSerialIsStale(normal);
+        step("a swapped placement is the same for the window and the Agent");
+        SwappedLayoutIsTheSameForTheWindowAndTheAgent();
         RemoveAll(normal);
     } catch (const std::exception& e) {
         ++failures;

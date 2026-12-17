@@ -28,12 +28,12 @@ internal static partial class WpdCaptureStageContracts
     private static WpdV3RigLayout RigLayoutOf(int serial, string left, string right, bool swapAllowed = true, string swapReason = "") => new()
     {
         RigLayoutSerial = serial,
-        Left = new WpdV3RigSide { Camera = left, QuarterTurns = 0, Heading = $"heading-left-{left}" },
-        Right = new WpdV3RigSide { Camera = right, QuarterTurns = 0, Heading = $"heading-right-{right}" },
+        Left = new WpdV3RigLayoutSide { Camera = left, QuarterTurns = 0, Heading = $"heading-left-{left}" },
+        Right = new WpdV3RigLayoutSide { Camera = right, QuarterTurns = 0, Heading = $"heading-right-{right}" },
         Calibrated = false,
         Line = $"line-{serial}",
         RecordNote = $"record-note-{serial}",
-        SwapSides = new WpdV3RigSwapSides { Allowed = swapAllowed, Reason = swapReason },
+        SwapSides = new WpdV3RigLayoutChange { Allowed = swapAllowed, Reason = swapReason },
     };
 
     // A client that has the layout. Nothing set: the Agent has none and refuses the read as unsupported.
@@ -55,8 +55,9 @@ internal static partial class WpdCaptureStageContracts
                 : WpdV3Reply<WpdV3RigLayout>.Refused(AfUnsupported()));
         }
 
-        public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(int seenRigLayoutSerial, CancellationToken cancellationToken = default)
+        public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(WpdV3SwapSidesPress press, CancellationToken cancellationToken = default)
         {
+            var seenRigLayoutSerial = press.SeenRigLayoutSerial;
             SwapPresses.Add(seenRigLayoutSerial);
             var refusal = OnSwap?.Invoke(seenRigLayoutSerial);
             AfterSwap?.Invoke(seenRigLayoutSerial);
@@ -64,6 +65,21 @@ internal static partial class WpdCaptureStageContracts
                 ? WpdV3Reply<WpdV3PressResult>.Refused(refused)
                 : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult
                     { Press = WpdV3Press.SwapSides, PressId = "test-press", SeenSerial = seenRigLayoutSerial }));
+        }
+
+        // Stage 1 offers no turn: the Agent refuses both turn presses as unknown, and the screen sends none of them.
+        public List<WpdV3Press> TurnPresses { get; } = [];
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(WpdV3TurnCameraPress press, CancellationToken cancellationToken = default)
+        {
+            TurnPresses.Add(WpdV3Press.TurnCamera);
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
+        }
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default)
+        {
+            TurnPresses.Add(WpdV3Press.TurnBoth);
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
         }
     }
 

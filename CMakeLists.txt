@@ -567,7 +567,7 @@ add_library(a0_m2_fixed_composite_v2 src/m2/fixed_composite_condition_v2.cpp src
     src/m2/fixed_composite_condition_v3.cpp src/m2/fixed_composite_creation_v3.cpp
     # #463: the placement of the two cameras (PlacementOfCondition, the profile bytes of a v3/v4 condition) and the layout record's reader.
     src/m2/rig_placement.cpp src/m2/rig_layout_record.cpp)
-target_include_directories(a0_m2_fixed_composite_v2PUBLIC src/m2/include src/common/include PRIVATE src/m2)
+target_include_directories(a0_m2_fixed_composite_v2 PUBLIC src/m2/include src/common/include PRIVATE src/m2)
 target_link_libraries(a0_m2_fixed_composite_v2 PUBLIC a0_m2_fixed_composite a0_m2_rig_profile_v2 a0_m2_seam_blend a0_m2_fixed_composite_maps a0_m2_registration_pose a0_m2_render PRIVATE bcrypt)
 target_compile_definitions(a0_m2_fixed_composite_v2 PRIVATE UNICODE _UNICODE NOMINMAX)
 if(MSVC)
@@ -839,7 +839,7 @@ if(A0_BUILD_WPD_DUAL_PREVIEW OR A0_BUILD_WPD_CAMERA_AGENT)
         a0_still_review_lens_tests a0_still_review_registration_tests a0_pair_review_registration_tests a0_confirmed_position_cover_tests
         a0_seam_crops_tests a0_recalibration_job_tests a0_agent_stage3_capture_tests a0_agent_stage3_capture_agreement_tests
         A0CameraStitcher.WpdCameraAgent a0_agent_stage4_session_tests a0_agent_stage4_recalibration_tests a0_agent_stage4_live_agreement_tests
-        a0_agent_recalibration_sinks_tests)
+        a0_agent_recalibration_sinks_tests a0_rig_layout_review_tests a0_rig_layout_job_tests)
     function(a0_assert_still_review_reached_only_by)
         if(NOT TARGET a0_m2_still_review)
             message(FATAL_ERROR "a0_m2_still_review is checked but not defined")
@@ -1322,6 +1322,13 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_phase0_record_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME phase0_record_store_contracts COMMAND a0_phase0_record_store_tests)
 
+    # The record of the placement of the two cameras (#463): the folder of the numbered records in the settings store, on test roots only.
+    add_executable(a0_rig_layout_store_tests tests/rig_layout_store_tests.cpp)
+    target_link_libraries(a0_rig_layout_store_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings a0_phase0_record_store_caller ole32 windowscodecs)
+    target_include_directories(a0_rig_layout_store_tests PRIVATE src/phase0/record_store tests)
+    target_compile_definitions(a0_rig_layout_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME rig_layout_store_contracts COMMAND a0_rig_layout_store_tests)
+
     add_executable(a0_camera_hold_tests tests/camera_hold_tests.cpp)
     target_link_libraries(a0_camera_hold_tests PRIVATE a0_phase0_record_store_test_root advapi32)
     target_compile_definitions(a0_camera_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -1478,7 +1485,7 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_evidence_output_dump PRIVATE UNICODE _UNICODE NOMINMAX)
 
     if(MSVC)
-        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_camera_hold_tests
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_rig_layout_store_tests a0_camera_hold_tests
             a0_agent_stage3_session_tests a0_preview_capture_hold_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
@@ -2285,6 +2292,28 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME still_review_registration_contracts COMMAND a0_still_review_registration_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(still_review_registration_contracts PROPERTIES TIMEOUT 3000)
+        # The report v14 of a composite whose arrangement is not today's (#463): written and read back, the picture follows the sides,
+        # the inputs stay in alias order, and a v14 that does not fit its inputs is refused. Full-size synthetic frames, no camera.
+        add_executable(a0_rig_layout_review_tests tests/rig_layout_review_tests.cpp)
+        target_link_libraries(a0_rig_layout_review_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration a0_m2_rig_profile_v2 ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
+        target_compile_definitions(a0_rig_layout_review_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_rig_layout_review_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+        endif()
+        add_test(NAME rig_layout_review_contracts COMMAND a0_rig_layout_review_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(rig_layout_review_contracts PROPERTIES TIMEOUT 3000)
+        # The mat path of the recalibration job with the bodies swapped (#463): what is stored is keyed by the body's alias, and the
+        # confirmation stops when the arrangement is no longer the candidate's. Synthetic frames, a temporary settings folder, no camera.
+        add_executable(a0_rig_layout_job_tests tests/rig_layout_job_tests.cpp)
+        target_include_directories(a0_rig_layout_job_tests PRIVATE src/phase0/include src/common/include)
+        target_link_libraries(a0_rig_layout_job_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration
+            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
+        target_compile_definitions(a0_rig_layout_job_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(a0_rig_layout_job_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
+        endif()
+        add_test(NAME rig_layout_job_contracts COMMAND a0_rig_layout_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
+        set_tests_properties(rig_layout_job_contracts PROPERTIES TIMEOUT 900)
         # The pair capture's composite with a condition v3 and what is said after the shot (#417 J8w): the revision in force, the
         # registered composite through the function SavePairReview calls, a short window that drops stages, the sentences and log
         # lines made from a real report. Full-size synthetic frames, no camera, no window.
@@ -2765,11 +2794,13 @@ if(BUILD_TESTING)
         add_test(NAME agent_stage2_agreement_contracts COMMAND a0_agent_stage2_agreement_tests "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
         set_tests_properties(agent_stage2_agreement_contracts PROPERTIES TIMEOUT 1800)
         # The placement of the two cameras in the stage 2 Camera Agent (#463): the layout record read at the start, the order of the frames, the
-        # refusals, and what the log says. The real dispatcher and session on fake cameras and a temporary settings folder.
+        # refusals, and what the log says. The real dispatcher and session on fake cameras and a temporary settings folder. It links the library
+        # of the calibration for the maker of the provisional condition that the calibration build gives the session (the standard Agent has none).
         add_executable(a0_agent_rig_layout_tests tests/agent_rig_layout_tests.cpp)
         target_include_directories(a0_agent_rig_layout_tests PRIVATE src/phase0/include src/common/include tests)
         target_compile_definitions(a0_agent_rig_layout_tests PRIVATE UNICODE _UNICODE NOMINMAX)
-        target_link_libraries(a0_agent_rig_layout_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal)
+        target_link_libraries(a0_agent_rig_layout_tests PRIVATE ${a0_agent_stage2_libraries} ${a0_agent_stage2_test_libraries} a0_live_view_map_nominal
+            a0_m2_fixed_composite_recalibration)
         if(MSVC)
             target_compile_options(a0_agent_rig_layout_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         endif()

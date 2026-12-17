@@ -11,6 +11,7 @@
 // answers in the pipe's types and in the capture's. Every sentence comes from the calibration's own texts (recalibration_text.hpp): the
 // session makes none.
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_protocol_v3.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -123,6 +124,11 @@ struct WpdAgentRecalibrationBoundary {
     std::function<void()> stop;
     // Waits for the worker of the calibration to end (it reads saved files and writes through its sinks; it never uses a camera).
     std::function<void()> wait;
+    // The placement of the two cameras (#463): the reader and the writer of its record under the settings root that the calibration's product
+    // boundaries make at the start (no other root is made for it), and the maker of the condition of a placement that is not the condition's own
+    // (the calibration's library). The main gives them to the stage 2 session (InstallAgentRigLayout). Not part of supported(): an empty
+    // boundary, and the standard Agent's, has none of them.
+    AgentRigLayoutParts rig_layout;
 
     // An empty boundary has no operation and no press.
     [[nodiscard]] bool supported() const noexcept {

@@ -2,8 +2,9 @@
 
 // The placement of the two cameras (#463) as the development window reads it: only reads, and through the one reader that the camera agent
 // reads it with (ReadAgentRigRecord and ReadAgentCondition of agent_stage2_condition.hpp), so that the window and the Agent draw the same
-// placement from the same settings folder. The window writes no record of the placement, sends no press of it and has no button for it; a
-// change of the placement is made by the Agent only (stage 3 brings the buttons here).
+// placement from the same record and condition. The window writes no record of the placement, sends no press of it and has no button for it; a
+// change of the placement is made by the Agent only (stage 3 brings the buttons here). The window's own call gives no reader of the record
+// yet (the root of the settings folder is made by the Agent's calibration alone), so it draws the placement that the condition says.
 //
 // This header holds no window, no lock, no thread and no clock. The one place that the window calls the boundary reader is ReadWindowRig.
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
@@ -28,12 +29,14 @@ struct WindowRigRead {
 };
 
 // The one call of the boundary reader from the window. `reader` is the window's boundary to the record store (an empty one means "no
-// record"). The reader's answer is kept whole; nothing is written and nothing is sent.
+// record"); `provisional` is the maker of the condition of a placement that is not the condition's own (an empty one makes none, and such a
+// placement is layout_uncovered). The reader's answer is kept whole; nothing is written and nothing is sent.
 [[nodiscard]] inline WindowRigRead ReadWindowRig(const std::filesystem::path& folder,
-    const a0::m2::experimental::FixedCompositeSha256& hash, const AgentRigLayoutReader& reader) noexcept {
+    const a0::m2::experimental::FixedCompositeSha256& hash, const AgentRigLayoutReader& reader,
+    const AgentProvisionalConditionMaker& provisional = {}) noexcept {
     WindowRigRead read;
     try {
-        read.condition = ReadAgentCondition(folder, hash, ReadAgentRigRecord(reader));
+        read.condition = ReadAgentCondition(folder, hash, ReadAgentRigRecord(reader), std::nullopt, provisional);
         if (read.condition.Read() || read.condition.code == AgentConditionCode::layout_uncovered) {
             read.placement = read.condition.rig.placement;
         }

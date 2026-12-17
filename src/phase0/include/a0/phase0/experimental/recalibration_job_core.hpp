@@ -1157,7 +1157,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         try{
             fs::path a=fs::absolute(request.original_a),b=fs::absolute(request.original_b);
             bool originals_usable=true;
-            if(!IsCanonicalOriginal(a,rc::kReferenceCamera) || !IsCanonicalOriginal(b,rc::kTargetCamera)){
+            if(!IsCanonicalOriginal(a,m2e::kRigCameraA) || !IsCanonicalOriginal(b,m2e::kRigCameraB)){
                 // The review writer takes originals named original.jpg in folders named after the two cameras. The sink gives them under those
                 // names, or refuses: then there is no sample, which ends as `sample-failed` (never usable).
                 const auto named=sink.SampleOriginals(a,b);

@@ -136,6 +136,13 @@ static partial class WpdCameraAgentClientV3Tests
             WpdV3Press.MoveAfAreaJoined => ((IWpdAfAreaJoinedClient)client).MoveJoinedAfAreaAsync(JoinedAfAreaPressForCalls, cancellationToken),
             WpdV3Press.AdjustResult => ((IWpdResultAdjustClient)client).AdjustResultAsync(AdjustResultPressForCalls, cancellationToken),
             WpdV3Press.DismissResult => ((IWpdResultDismissClient)client).DismissResultAsync(DismissResultPressForCalls, cancellationToken),
+            WpdV3Press.SwapSides => ((IWpdRigLayoutClient)client).SwapSidesAsync(
+                new WpdV3SwapSidesPress { SeenRigLayoutSerial = 1 }, cancellationToken),
+            WpdV3Press.TurnCamera => ((IWpdRigLayoutClient)client).TurnCameraAsync(
+                new WpdV3TurnCameraPress { SeenRigLayoutSerial = 1, CameraAlias = "CAM-A", Direction = WpdV3TurnDirection.Clockwise },
+                cancellationToken),
+            WpdV3Press.TurnBoth => ((IWpdRigLayoutClient)client).TurnBothAsync(
+                new WpdV3TurnBothPress { SeenRigLayoutSerial = 1, Direction = WpdV3TurnDirection.Clockwise }, cancellationToken),
             _ => throw new InvalidOperationException("No such press."),
         };
 

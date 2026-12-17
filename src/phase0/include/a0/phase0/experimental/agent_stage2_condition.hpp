@@ -18,10 +18,8 @@
 #include "a0/phase0/experimental/fixed_composite_preview.hpp"
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/preview_mount_settings.hpp"
-#include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/rig_layout_text.hpp"
 #include "a0/phase0/experimental/wpd_agent_paths.hpp"
-#include "a0/phase0/record_store/agent_settings.hpp"
 
 #include <array>
 #include <cstdint>
@@ -165,24 +163,45 @@ struct AgentRigRecord {
     std::optional<a0::m2::experimental::RigPlacement> placement;   // set exactly when state is read
 };
 
+// What the host's reader of the layout record found: the store's answer (ReadRigLayout of record_store/agent_settings.hpp) carried over as it
+// is by the host that holds the trusted root, so that this header does not read the store's settings entrance. `bytes` are those of the
+// highest record when `state` is read; `newest_number` is its number (0 when there is none).
+struct AgentRigLayoutFolder {
+    a0::m2::experimental::RigLayoutRecordState state{a0::m2::experimental::RigLayoutRecordState::none};
+    std::vector<unsigned char> bytes;
+    std::uint32_t newest_number{0};
+};
+
 // The one reader of the layout record. `reader` is the host's boundary to the record store (ReadRigLayout behind a trusted root); an empty one
 // means "no record". Never throws: a record that cannot be parsed, whose sequence is not its number or whose placement the stage does not
 // support is `unreadable`.
-using AgentRigLayoutReader = std::function<a0::phase0::record_store::RigLayoutFolder()>;
+using AgentRigLayoutReader = std::function<AgentRigLayoutFolder()>;
 // The one writer of the layout record: the host's boundary to the record store (PublishRigLayoutExclusive behind a trusted root). It takes the
 // number of the record and the text of the record, and says whether the record was placed. An empty one places nothing.
 using AgentRigLayoutWriter = std::function<bool(std::uint32_t number, const std::string& record_text)>;
+// The maker of the condition of a placement that is not the condition's own (MakeProvisionalCondition of rig_placement.hpp, with the raster
+// and the seam that the calibration makes its revisions with). It lives in the library of the calibration, which only the build with the
+// calibration links: the host that has it gives it, and an empty one makes nothing (such a placement is then layout_uncovered).
+using AgentProvisionalConditionMaker = std::function<a0::m2::experimental::ProvisionalOutcome(
+    const a0::m2::experimental::LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
+    const a0::m2::experimental::RigPlacement& placement)>;
+// The three boundaries of the placement that a host gives the stage 2 session (InstallAgentRigLayout of wpd_agent_product_still.hpp). An empty
+// member gives nothing (see each type above).
+struct AgentRigLayoutParts {
+    AgentRigLayoutReader reader;
+    AgentRigLayoutWriter writer;
+    AgentProvisionalConditionMaker provisional;
+};
 [[nodiscard]] inline AgentRigRecord ReadAgentRigRecord(const AgentRigLayoutReader& reader) noexcept {
     using State = a0::m2::experimental::RigLayoutRecordState;
     AgentRigRecord record;
     if (!reader) return record;
     try {
         const auto folder = reader();
-        using Folder = a0::phase0::record_store::RigLayoutFolderState;
-        if (folder.state == Folder::none) return record;
+        if (folder.state == State::none) return record;
         record.number = folder.newest_number;
         record.state = State::unreadable;
-        if (folder.state != Folder::read) return record;
+        if (folder.state != State::read) return record;
         const std::string text(folder.bytes.begin(), folder.bytes.end());
         const auto parsed = a0::m2::experimental::ParseRigLayoutRecord(text);
         if (parsed.sequence != folder.newest_number || !a0::m2::experimental::IsSupportedPlacement(parsed.placement)) return record;
@@ -252,11 +271,13 @@ struct AgentCondition {
 // memory: a placement that was swapped or read before), else the layout `record`, else the placement of N itself. A record that could not be
 // read is not used and is said (rig.record_state). The mount orientation file is read only when there is no condition v3 and no record, so
 // that a folder with neither says mount_unreadable as before.
-// When the placement is not N's, the condition that is drawn is the provisional condition made in memory for it (never written): it is in
-// source.loaded_v3, and `sha256` stays N's. When none can be made, the code is layout_uncovered and nothing is drawn.
+// When the placement is not N's, the condition that is drawn is the provisional condition made in memory for it by `provisional` (never
+// written): it is in source.loaded_v3, and `sha256` stays N's. When none can be made (or no maker was given), the code is layout_uncovered and
+// nothing is drawn.
 [[nodiscard]] inline AgentCondition ReadAgentCondition(const std::filesystem::path& folder,
     const a0::m2::experimental::FixedCompositeSha256& hash = a0::m2::experimental::FixedCompositeBytesSha256,
-    const AgentRigRecord& record = {}, const std::optional<a0::m2::experimental::RigPlacement>& specified = std::nullopt) noexcept {
+    const AgentRigRecord& record = {}, const std::optional<a0::m2::experimental::RigPlacement>& specified = std::nullopt,
+    const AgentProvisionalConditionMaker& provisional = {}) noexcept {
     namespace m2 = a0::m2::experimental;
     AgentCondition result;
     result.rig.record_state = record.state;
@@ -295,22 +316,26 @@ struct AgentCondition {
             result.rig.drawing_sha256 = result.sha256;
             if (!(placement == of_condition)) {
                 // The condition of the placement that is in force is made in memory from N and the profile it uses.
+                // Without a maker (a build without the calibration's library) nothing is made: "unavailable" in the log only.
                 std::string refusal;
-                try {
-                    const auto profile = m2::ReadFixedCompositeProfileBytesV3(folder, result.source.loaded_v3->condition, hash);
-                    auto outcome = m2::MakeProvisionalCondition(*result.source.loaded_v3, profile, placement, kRecalibrationRasterPlacement,
-                        kRecalibrationSeamPlacement, hash);
-                    if (outcome.condition && outcome.condition->loaded) {
-                        auto drawn = *outcome.condition->loaded;
-                        drawn.file_sha256 = outcome.condition->provisional_sha256;
-                        result.source.loaded_v3 = std::move(drawn);
-                        result.rig.provisional = true;
-                        result.rig.drawing_sha256 = outcome.condition->provisional_sha256;
-                    } else {
-                        refusal = outcome.refusal ? std::string(m2::ProvisionalRefusalCode(*outcome.refusal)) : std::string("invalid");
+                if (!provisional) {
+                    refusal = "unavailable";
+                } else {
+                    try {
+                        const auto profile = m2::ReadFixedCompositeProfileBytesV3(folder, result.source.loaded_v3->condition, hash);
+                        auto outcome = provisional(*result.source.loaded_v3, profile, placement);
+                        if (outcome.condition && outcome.condition->loaded) {
+                            auto drawn = *outcome.condition->loaded;
+                            drawn.file_sha256 = outcome.condition->provisional_sha256;
+                            result.source.loaded_v3 = std::move(drawn);
+                            result.rig.provisional = true;
+                            result.rig.drawing_sha256 = outcome.condition->provisional_sha256;
+                        } else {
+                            refusal = outcome.refusal ? std::string(m2::ProvisionalRefusalCode(*outcome.refusal)) : std::string("invalid");
+                        }
+                    } catch (...) {
+                        refusal = "invalid";
                     }
-                } catch (...) {
-                    refusal = "invalid";
                 }
                 if (!refusal.empty()) {
                     // The cameras go on: only the composite is not drawn. The detail never leaves (no path, no exception text).

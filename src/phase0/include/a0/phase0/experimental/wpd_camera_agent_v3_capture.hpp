@@ -857,10 +857,11 @@ struct RemakePreviewCall {
 
 // What the remake needs of a pair capture whose composite was saved and verified: made at the end of Compose, from the request and the writer's
 // parameters that the capture used, its run, its result before the composite and the verified report. Empty when it cannot be made (the hand
-// adjustment is then not offered for the result); never throws.
+// adjustment is then not offered for the result); never throws. `placement_refused`, when given, is set when the basis was refused because the
+// saved report does not say the placement or the condition of the capture (the result then says that the composite cannot be made again).
 [[nodiscard]] inline std::optional<WpdAgentRemakeBasis> RemakeBasisOf(const WpdAgentStillCaptureRequest& request,
     const records::RecordRun& run, const m2::StillReviewRequest& parameters, const WpdAgentV3Result& before_composite,
-    const m2::SavedStillReview& saved, const std::function<void(std::string_view)>& log) noexcept {
+    const m2::SavedStillReview& saved, const std::function<void(std::string_view)>& log, bool* placement_refused = nullptr) noexcept {
     try {
         if (!saved.fixed_composite_registration || saved.report_sha256.empty() || !request.setup.selection.loaded ||
             !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded))
@@ -871,6 +872,7 @@ struct RemakePreviewCall {
         const auto& loaded = std::get<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded);
         if (!(saved.placement == ReportedPlacementOf(request.setup.composite_placement)) || record.condition_sha256 != loaded.file_sha256) {
             if (log) log("remake_basis refused reason=placement_differs");
+            if (placement_refused) *placement_refused = true;
             return std::nullopt;
         }
         auto first = std::make_shared<const RemakeFirst>(RemakeFirst{request, parameters, run, before_composite, saved.camera_a_bytes,
@@ -966,7 +968,12 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
         // A composite made with a condition that was not calibrated for the placement says so, in a row after the others.
         if (request.setup.composite_placement && request.setup.composite_placement->provisional)
             AddRow(next, "uncalibratedLayout", std::string(rig_layout_text::kResultNotCalibratedRow));
-        if (remake) *remake = RemakeBasisOf(request, run, parameters, result, saved, io.log);
+        if (remake) {
+            bool placement_refused = false;
+            *remake = RemakeBasisOf(request, run, parameters, result, saved, io.log, &placement_refused);
+            // The composite cannot be made again with the hand adjustment; the originals and this composite stay and can be output.
+            if (placement_refused) AddRow(next, "remakeRefused", std::string(rig_layout_text::kRemakeRefusedDraft));
+        }
         result = std::move(next);
         if (io.verified_review) io.verified_review(*saved.fixed_composite_registration);
         // Made last, from the verified report and the result's own run id, with the value the rows of the result were made with.
@@ -1084,9 +1091,10 @@ inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPai
         else if (pair.recheck_refused[i]) refused[i] = &pair.recheck[i];
     }
     // The words and the kinds of the rows follow the place each body stands in now (with today's placement they are the words of always).
+    // The rows go through the pipe, whose displayed sentences never name an alias (AddRow would leave such a row out), so the words are plain.
     const auto placement = composite ? composite->placement : m2::RigPlacement{};
     still_preflight_text::BodyRowNames names;
-    names.words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::with_alias_when_moved);
+    names.words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::plain);
     for (std::size_t i = 0; i < names.kinds.size(); ++i) names.kinds[i] = std::string(rig_layout_text::RefusalRowKindOf(placement, i));
     for (auto& row : still_preflight_text::AgentRefusalRows(refused, names)) AddRow(result, row.kind, std::move(row.text));
 }
@@ -1358,15 +1366,12 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     const auto* shot_condition = at_shot.selection.loaded
         ? std::get_if<a0::m2::experimental::LoadedFixedCompositeConditionV3>(&*at_shot.selection.loaded) : nullptr;
     const std::string_view shot_condition_sha256 = shot_condition ? std::string_view(shot_condition->file_sha256) : std::string_view{};
+    // A shot taken under a provisional condition whose calibration was not used (quit, nothing written): the composite is made with what the
+    // shot was taken with. The same when the condition in force is for another placement than the one the shot was taken with.
+    if (DecidedComposeKeepsShotCondition(at_shot, used_condition)) return at_shot;
     auto setup = at_shot;
     if (at_shot.composite_placement) {
         const auto& shot_placement = *at_shot.composite_placement;
-        // A shot taken under a provisional condition whose calibration was not used (quit, nothing written): the composite is made with what the
-        // shot was taken with. The same when the condition in force is for another placement than the one the shot was taken with.
-        if (shot_placement.provisional && shot_placement.parent_condition_sha256 &&
-            used_condition->file_sha256 == *shot_placement.parent_condition_sha256)
-            return at_shot;
-        if (!(a0::m2::experimental::PlacementOfCondition(used_condition->condition) == shot_placement.placement)) return at_shot;
         setup.composite_placement = a0::m2::experimental::CompositePlacement{shot_placement.placement, false, std::nullopt,
             shot_placement.layout_record_unreadable};
     }

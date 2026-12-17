@@ -258,6 +258,18 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 readSendsEnded samples are read as the fixtures say (#451)", WpdCameraAgentProtocolV3Tests.SendsEndedSamplesAreReadAsTheFixturesSayAsync),
     ("WPD dual v3 readSendsEnded source holds no sentence of the refusal table (#451)", WpdCameraAgentProtocolV3Tests.TheSendsEndedSourceHoldsNoSentenceAsync),
     ("WPD dual v3 client reads whether the Agent sends nothing more, or the refusal of an Agent without it (#451)", WpdCameraAgentClientV3Tests.SendsEndedIsReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 rigLayout names are the names of the agreement (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutNamesAreTheNamesOfTheAgreementAsync),
+    ("WPD dual v3 rigLayout request has an empty payload (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutRequestHasAnEmptyPayloadAsync),
+    ("WPD dual v3 rigLayout answer is read as the Agent said it (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutAnswerIsReadAsTheAgentSaidItAsync),
+    ("WPD dual v3 rigLayout answer broken in one place is a violation (#463)", WpdCameraAgentProtocolV3Tests.BrokenRigLayoutAnswersAreViolationsAsync),
+    ("WPD dual v3 rigLayout refusals are the ones of the operation (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutRefusalsAreTheOnesOfTheOperationAsync),
+    ("WPD dual v3 placement press requests are written field for field (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressRequestsAreWrittenFieldForFieldAsync),
+    ("WPD dual v3 placement press answers are read against the press that was sent (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressAnswersAreReadAgainstThePressThatWasSentAsync),
+    ("WPD dual v3 placement press refusals are the ones of the press (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutPressRefusalsAreTheOnesOfThePressAsync),
+    ("WPD dual v3 rigLayout samples are read as the fixtures say (#463)", WpdCameraAgentProtocolV3Tests.RigLayoutSamplesAreReadAsTheFixturesSayAsync),
+    ("WPD dual v3 client reads the placement, or the refusal of an Agent without it (#463)", WpdCameraAgentClientV3Tests.RigLayoutIsReadOrRefusedAsUnsupportedAsync),
+    ("WPD dual v3 client sends each placement press once and the turns are refused as unknown (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressesAreSentOnceAndTheTurnsAreRefusedAsUnknownAsync),
+    ("WPD dual v3 client does not send a placement press again after a transport failure (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressIsNotSentAgainAfterATransportFailureAsync),
     ("WPD dual v3 one-camera capture names and tables are the names of the agreement (#351)", WpdCameraAgentProtocolV3Tests.OneCameraNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 oneCameraCapture request has an empty payload (#351)", WpdCameraAgentProtocolV3Tests.OneCameraRequestHasAnEmptyPayloadAsync),
     ("WPD dual v3 CaptureOne press requests are written field for field (#351)", WpdCameraAgentProtocolV3Tests.CaptureOnePressRequestsAreWrittenFieldForFieldAsync),
@@ -344,6 +356,14 @@ if (args.SequenceEqual(new[] { "--wpd-display-preferences" }))
 if (args.SequenceEqual(new[] { "--wpd-protocol-v3" }))
 {
     tests = tests.Where(test => test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests)).ToArray();
+}
+// The placement of the two cameras (#463): the reader of rigLayout and of its presses, and the client that sends them.
+if (args.SequenceEqual(new[] { "--wpd-rig-layout" }))
+{
+    tests = tests.Where(test =>
+        (test.Run.Method.DeclaringType == typeof(WpdCameraAgentProtocolV3Tests) ||
+            test.Run.Method.DeclaringType == typeof(WpdCameraAgentClientV3Tests)) &&
+        test.Run.Method.Name.Contains("RigLayout", StringComparison.Ordinal)).ToArray();
 }
 if (args.SequenceEqual(new[] { "--seam-navigation" }))
 {

@@ -279,8 +279,12 @@ private:
 // The boundary over a desk with the boundaries given. The translation unit of the option gives the product's; a test gives its own. The
 // boundary keeps the desk alive (shared by its functions) until the last copy of it is gone.
 [[nodiscard]] inline WpdAgentRecalibrationBoundary MakeWpdAgentRecalibrationOver(WpdAgentRecalibrationBoundaries boundaries) {
+    // The placement of the two cameras (#463) is not the desk's: it is handed on to the boundary as it was made.
+    auto rig_layout = std::move(boundaries.rig_layout);
+    boundaries.rig_layout = {};
     const auto over = std::make_shared<WpdAgentRecalibrationOver>(std::move(boundaries));
     WpdAgentRecalibrationBoundary boundary;
+    boundary.rig_layout = std::move(rig_layout);
     boundary.state = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->State(session); };
     boundary.press = [over](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& session,
                          const WpdAgentRecalibrationBeginShot& begin_shot) { return over->Press(request, session, begin_shot); };

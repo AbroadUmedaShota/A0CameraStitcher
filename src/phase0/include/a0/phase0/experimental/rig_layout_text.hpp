@@ -56,6 +56,11 @@ inline constexpr std::string_view kRecordWriteFailedDraft = "並びを覚えら�
 // Draft wording; to be confirmed by the owner. Shown when the calibration of one pair is refused because the placement is not the one of
 // the condition (the finding `placement-changed`).
 inline constexpr std::string_view kPlacementChangedDraft = "並びが変わったため、校正できません。「設置・校正」を最初からやり直してください";
+// Draft wording; to be confirmed by the owner. Shown when the calibration cannot make the condition of the placement in force from the
+// condition in use (the finding `placement-unusable`: the turn is not supported, the two pictures would not overlap, or the condition made
+// does not pass its checks). Nothing is written; the condition in use stays.
+inline constexpr std::string_view kPlacementUnusableDraft =
+    "この並び・向きでは、校正できませんでした。カメラの並びと向きを確かめてください。続く時は技術担当へ知らせてください";
 // Draft wording; to be confirmed by the owner. Shown when the composite of a result cannot be made again because the placement of the
 // result is not the placement now (the originals can still be output).
 inline constexpr std::string_view kRemakeRefusedDraft = "撮った時と並びが違うため、作り直せません。元の画像は出力できます";

@@ -606,6 +606,11 @@ enum class RegistrationReportFormat {v8,v9,v10,v11,v12,v13};
 // correction or its warning tolerance, or one whose three v11 members do not agree with the rest of the record, cannot be written as v11; a
 // record that has any v11 member or the level photo-corrected cannot be written as v8 to v10 (std::logic_error).
 [[nodiscard]] std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& record,RegistrationReportFormat format=RegistrationReportFormat::v8);
+// The same with the placement of the two cameras that the composite was made with (rig_placement.hpp, #463): the cameras of the confirmed
+// and the refused position are named by it (the reference at the left, the target at the right). With today's placement it is the text above.
+struct RigPlacement;
+[[nodiscard]] std::string FixedCompositeRegistrationJson(const SavedFixedCompositeRegistration& record,RegistrationReportFormat format,
+    const RigPlacement& placement);
 [[nodiscard]] std::string RegistrationWarningsJson(const std::vector<RegistrationWarning>& warnings);
 [[nodiscard]] std::string RegistrationAssessmentJson(const RegistrationAssessment& assessment);
 // Fills the derived fields of a record from its recorded quantities: the components from base, the warnings, the assessment, the

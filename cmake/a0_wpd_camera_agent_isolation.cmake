@@ -44,6 +44,7 @@ if(A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION)
         a0_m2_fixed_composite_recalibration a0_m2_recalibration_mat a0_recalibration_grid_reading a0_phase0_record_store_settings)
     set(A0_WPD_CAMERA_AGENT_RECALIBRATION_LIBRARY_SOURCES
         src/m2/fixed_composite_recalibration.cpp
+        src/m2/rig_placement_provisional.cpp
         src/m2/recalibration_mat.cpp
         src/m2/recalibration_grid_reading.cpp
         src/phase0/record_store/settings_root.cpp
@@ -105,6 +106,8 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/m2/fixed_scale_correction_v2.cpp
     src/m2/fixed_composite_condition_v3.cpp
     src/m2/fixed_composite_creation_v3.cpp
+    src/m2/rig_placement.cpp
+    src/m2/rig_layout_record.cpp
     src/m2/seam_blend.cpp
     src/m2/registration_pose.cpp
     src/m2/rig_profile_v2.cpp

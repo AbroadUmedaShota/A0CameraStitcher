@@ -380,7 +380,13 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
     // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
     // (the invariant of HeldByThisProcess, not a lookup at the time of the press).
     InstallAgentLiveFocus(boundaries, [&lease] { return lease.HeldByThisProcess(); });
-    ProductSession session(std::move(boundaries), ProductBoundaries());
+    // The placement of the two cameras (#463): the reader and the writer of its record and the maker of the condition of a placement that is not
+    // the condition's own come with the boundary of the calibration, which holds the settings root (nothing in the standard build: no record is
+    // read or written there, and only the condition's own placement is drawn). The stage 2 session writes the record only when a person
+    // presses the swap; the start and a refused press write nothing.
+    auto live_boundaries = ProductBoundaries();
+    InstallAgentRigLayout(live_boundaries, boundaries.recalibration.rig_layout);
+    ProductSession session(std::move(boundaries), std::move(live_boundaries));
     WpdCameraAgentV3Dispatcher<ProductSession> dispatcher(
         session, arguments.parent_process_id, parent_alive, [](std::string_view line) { Log(line); });
     WpdAgentServeResult result;
