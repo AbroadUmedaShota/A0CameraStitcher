@@ -5849,7 +5849,7 @@ PlacementFingerprint RunPlacementScene(const PlacementScene& scene, const std::s
     expect(holds.holds_readable, "the holds can be read after the run");
     for (const auto& hold : holds.holds) {
         fingerprint.holds.push_back(hold.alias.value_or("-") + ":" + std::to_string(static_cast<int>(hold.kind)) + ":" +
-            (hold.cause ? std::to_string(static_cast<int>(*hold.cause)) : std::string("-")) + ":" + std::to_string(hold.hold_serial));
+            (hold.cause ? std::to_string(static_cast<int>(*hold.cause)) : std::string("-")));   // not the serial: each session draws it at random
     }
     for (const auto& image : done.result.images) {
         fingerprint.images.push_back(std::to_string(static_cast<int>(image.role)) + "|" + image.camera_alias.value_or("-") + "|" + image.sha256 + "|" +
