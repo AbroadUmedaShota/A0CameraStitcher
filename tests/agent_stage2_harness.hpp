@@ -178,6 +178,9 @@ struct World {
     std::atomic<int> encoder_blocked{0};
     // The identifiers of the two bodies the backend finds (a test may put recognisable ones).
     std::wstring body_a{L"body-a"}, body_b{L"body-b"};
+    // The cameras made, in the order they were made: the alias and the body each was opened on (a test may clear it).
+    std::mutex made_mutex;
+    std::vector<std::pair<std::string, std::wstring>> made;
 };
 World world;
 
@@ -219,6 +222,8 @@ struct FakeCamera {
     FakeCamera(LivePairShared& shared, std::string camera_alias, std::wstring camera_id)
         : stopping(shared.stopping), alias(std::move(camera_alias)), id(std::move(camera_id)) {
         ++world.cameras_made;
+        std::lock_guard lock(world.made_mutex);
+        world.made.emplace_back(alias, id);
     }
     ~FakeCamera() { world.cameras_gone = true; }
     FakeCamera(const FakeCamera&) = delete;

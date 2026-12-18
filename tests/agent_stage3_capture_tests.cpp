@@ -4,6 +4,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "record_root_test_seam.hpp"
+#include "rig_turn_cases.hpp"
 #include "wpd_still_fake.hpp"
 
 #include <algorithm>
@@ -6030,6 +6031,374 @@ void RemakeBasisIsRefusedWhenThePlacementDiffers() {
         "refusing a remake basis writes nothing, neither into the settings folder nor into the records");
 }
 
+// ---- #463 stage 2: a capture with the cameras turned by quarter turns (T-C5) ----
+//
+// The rig of tests/rig_layout_review_tests.cpp section 4: two cameras that look at the raster near their principal points (CAM-A's at
+// X = 620 mm, CAM-B's at X = 680 mm, both at Y = 240 mm; 10 pixels per mm; the fixture's lens, no distortion), so that a camera turned a quarter
+// about its optical axis still sees the whole raster. Each body's matrix is the matrix of its side in today's placement, turned about the
+// principal point by the body's count (TurnCameraAboutPrincipalPoint). Every value is a value of this test.
+const std::array<a0::m2::render::Matrix3, 2> kQuarterTurnRigBySide{a0::m2::render::Matrix3{10, 0, -2520.5, 0, 10, 55.5, 0, 0, 1},
+    a0::m2::render::Matrix3{10, 0, -3120.5, 0, 10, 55.5, 0, 0, 1}};
+
+a0::m2::render::Matrix3 QuarterTurnRigMatrixOf(const m2::RigPlacement& placement, m2::RigBody body) {
+    namespace render = a0::m2::render;
+    const m2::RigSide side = m2::SideOf(placement, body);
+    const render::CameraProjection today(render::CameraIntrinsics{10000, 10000, 3679.5, 2455.5}, render::LensDistortion{0, 0, 0, 0, 0},
+        kQuarterTurnRigBySide[m2::SlotOf(side)]);
+    return m2::TurnCameraAboutPrincipalPoint(today, m2::TurnsAt(placement, side)).document_to_image;
+}
+
+// `text` with the one occurrence of `from` replaced; a token that is absent or there twice fails the test, so that no edit edits nothing.
+std::string ReplacedOnce(std::string text, const std::string& from, const std::string& to) {
+    const auto at = text.find(from);
+    Check(at != std::string::npos && text.find(from, at + 1) == std::string::npos, "a token of the synthetic profile is there once");
+    text.replace(at, from.size(), to);
+    return text;
+}
+
+// The rig profile of the fixture with the matrices of the quarter-turn rig in `placement` (profile 2.1.0 with B on the left when B is left).
+std::string QuarterTurnRigProfile(const std::string& base, const m2::RigPlacement& placement) {
+    std::string text = base;
+    for (const auto body : {m2::RigBody::cam_a, m2::RigBody::cam_b}) {
+        const auto m = QuarterTurnRigMatrixOf(placement, body);
+        text = synthetic::detail::WithMatrix(text, static_cast<int>(m2::RegisteredIndexOf(body)), {m[0], m[1], m[2], m[3], m[4], m[5]});
+    }
+    if (m2::BodyAt(placement, m2::RigSide::left) == m2::RigBody::cam_b) {
+        text = ReplacedOnce(text, "\"schemaVersion\": \"2.0.0\"", "\"schemaVersion\": \"2.1.0\"");
+        text = ReplacedOnce(text, "\"cameraOrder\": \"CAM-A-left-CAM-B-right\"", "\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+    }
+    return text;
+}
+
+// A condition calibrated in `placement` (v4 when the placement is not one of today's two), written into `folder` and read back as the reader
+// gives it. It stands in for the condition that the calibration's library makes in memory for the placement (MakeProvisionalCondition, not linked
+// into this test): the same rig, carried to the placement by turning each camera about its principal point.
+m2::LoadedFixedCompositeConditionV3 PlacedCondition(const fs::path& folder, const std::string& profile, const m2::RigPlacement& placement) {
+    auto condition = synthetic::SampleCondition(folder, profile, m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal),
+        synthetic::TallRaster());
+    if (!m2::IsMountOrientationPlacement(placement)) condition.placement = placement;
+    m2::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = folder / std::string(m2::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2::WriteFixedCompositeConditionV3(revisions, condition);
+    auto loaded = m2::LoadActiveFixedCompositeRevisionV3(revisions, synthetic::Hash());
+    Check(loaded.has_value(), "the condition of the placement is read back");
+    return std::move(*loaded);
+}
+
+// The maker of the provisional condition that the reader of the condition is given: it answers with `placed` for the placement `placed` was made
+// for, N's SHA-256 as the parent, and refuses as invalid any other placement.
+AgentProvisionalConditionMaker ProvisionalMakerOf(std::shared_ptr<const m2::LoadedFixedCompositeConditionV3> placed, std::string profile) {
+    return [placed, profile](const m2::LoadedFixedCompositeConditionV3& in_force, std::string_view, const m2::RigPlacement& placement) {
+        m2::ProvisionalOutcome outcome;
+        if (!(placement == m2::PlacementOfCondition(placed->condition))) {
+            outcome.refusal = m2::ProvisionalRefusal::invalid;
+            outcome.detail = "another placement";
+            return outcome;
+        }
+        outcome.condition = m2::ProvisionalCondition{placed, profile, in_force.file_sha256, placed->file_sha256};
+        return outcome;
+    };
+}
+
+// The setup of a pair capture as the product makes it from what the screen shows: the plan of the condition drawn with the counts of the
+// placement by side, the live runtime of that condition (read from the condition drawn, as the hand lane does), the frozen view and
+// CaptureSetupFromFrozenView.
+WpdAgentStillCaptureSetup FrozenSetupOf(const AgentCondition& condition) {
+    Check(condition.Read(), "a frozen setup is made from a condition that draws");
+    const auto& loaded = *condition.source.loaded_v3;
+    const auto drawn = PlanFixedPreviewV3(loaded, condition.turns, 400, 267);
+    Check(!drawn.skip && drawn.live, "the product draws the preview of the condition with the counts of the placement");
+    LiveRegistrationRuntime::Config config;
+    config.base_pose = loaded.condition.base_pose;
+    config.condition_sha256 = loaded.file_sha256;
+    config.mount = condition.mount;
+    config.turns = condition.turns;
+    LiveRegistrationRuntime runtime(std::move(config), loaded.profile.parameters);
+    runtime.PublishBase(drawn);
+    const auto plan = runtime.BasePlan();
+    const auto frozen = runtime.BeginCapture(plan);
+    Check(frozen.grant.has_value(), "the preview supplied a frozen placement");
+    return wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, plan.get(), frozen.grant);
+}
+
+// The index of the first row of `kind` in the result, or the number of rows when there is none.
+std::size_t RowIndexOf(const WpdAgentV3Result& result, std::string_view kind) {
+    const auto row = std::ranges::find_if(result.rows, [&](const auto& item) { return item.kind == kind; });
+    return static_cast<std::size_t>(std::distance(result.rows.begin(), row));
+}
+
+// Placements [2] (A and B each turned a quarter) and [10] (B on the left turned a quarter, A turned three), with the condition made in memory for
+// the placement from the calibrated one (N, today's placement). The capture is today's: A then B, each once, both originals saved under their
+// aliases, no hold left. The report is v14 and says the placement, that the condition is provisional, and N's SHA-256; the result has the
+// composite and says once, after the unconfirmed row, the approved sentence 3; the remake of the result is offered with the condition drawn.
+// The serials of the holds are drawn at random by each session and are not compared.
+void QuarterTurnCaptureSaysItIsNotCalibrated() {
+    const auto& defaults = DefaultBodySettings();
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto base = synthetic::ReadText(fixture);
+    Check(!base.empty(), "the synthetic rig profile fixture is available");
+    const std::string sentence_3 = "校正していない並び・向きで撮りました。ずれているかもしれません";
+    Check(rig_layout_text::kResultNotCalibratedRow == sentence_3, "the result row is the approved sentence 3");
+    for (const std::size_t index : {std::size_t{2}, std::size_t{10}}) {
+        const auto& placement = kTwelvePlacements[index];
+        const std::string said = "placement [" + std::to_string(index) + "]: ";
+        const auto expect = [&said](bool value, const char* what) { Check(value, (said + what).c_str()); };
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        const auto calibrated = synthetic::MakeSettings(rig.sandbox.Path() / "settings", QuarterTurnRigProfile(base, m2::RigPlacement{}),
+            m2::MountOrientation::normal, synthetic::TallRaster());
+        const auto& parent = calibrated.loaded.file_sha256;
+        const auto placed_profile = QuarterTurnRigProfile(base, placement);
+        const auto placed = std::make_shared<const m2::LoadedFixedCompositeConditionV3>(
+            PlacedCondition(rig.sandbox.Path() / "placed", placed_profile, placement));
+        expect(placed->file_sha256 != parent, "the condition of the placement is not N");
+
+        const auto condition = ReadAgentCondition(calibrated.folder, synthetic::Hash(), {}, placement, ProvisionalMakerOf(placed, placed_profile));
+        expect(condition.Read() && condition.rig.provisional && condition.rig.placement == placement,
+            "the condition drawn is the provisional condition of the placement");
+        expect(condition.sha256 == parent && condition.rig.drawing_sha256 == placed->file_sha256 &&
+            condition.source.loaded_v3->file_sha256 == placed->file_sha256, "N's SHA-256 stays the condition's, and the provisional one is drawn");
+        expect(condition.turns == m2::SideTurnsOf(placement), "the pictures are turned by the counts of the placement, side by side");
+
+        const auto setup = FrozenSetupOf(condition);
+        expect(setup.composite_placement && setup.composite_placement->placement == placement && setup.composite_placement->provisional &&
+            setup.composite_placement->parent_condition_sha256 == parent && !setup.composite_placement->layout_record_unreadable,
+            "the setup carries the placement, the provisional mark and N's SHA-256 as the parent");
+        expect(setup.geometry.orientation == m2::MountOrientation::normal, "odd counts are said by side, never by one orientation");
+
+        rig.setup = setup;
+        rig.ResetCounts();
+        const auto done = rig.RunPair();
+        // The capture of today, whatever the placement.
+        expect(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceCount(rig.trace, "A:90c0") == 1 &&
+            TraceCount(rig.trace, "B:90c0") == 1 && TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0"),
+            "one shutter to each body, A then B");
+        expect(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart && rig.HoldsEmpty() && !rig.opened[0] && !rig.opened[1],
+            "the capture is complete, every session is closed and no hold is left");
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
+            expect(fs::exists(original) && synthetic::ReadBytes(original) == rig.body[i].jpeg,
+                "the original saved under an alias is the bytes of the body of that alias");
+        }
+        // The composite and its report v14.
+        expect(done.result.kind == WpdAgentV3ResultKind::Composite && done.result.images.size() == 3 && rig.verified_reviews == 1 &&
+            done.result.choices == std::vector{WpdAgentV3Choice::Retake, WpdAgentV3Choice::Output},
+            "the capture made a verified composite and offers it for output");
+        expect(done.result.images[0].camera_alias == "CAM-A" && done.result.images[1].camera_alias == "CAM-B" &&
+            done.result.images[2].role == WpdAgentV3ImageRole::Composite, "the originals stay in alias order before the composite");
+        const auto report = rig.root.Path() / "pairs" / rig.last_run / "review" / "uncalibrated-review.json";
+        const auto text = synthetic::ReadText(report);
+        expect(text.find("\"a0.uncalibrated-still-review.v14\"") != std::string::npos &&
+            text.find("\"a0.uncalibrated-still-review.v13\"") == std::string::npos, "the report is v14");
+        expect(text.find("\"rigLayout\":" + m2::RigPlacementJson(placement)) != std::string::npos, "the report says the placement");
+        expect(text.find("\"provisionalCondition\":true,\"parentConditionSha256\":\"" + parent + "\",\"rigLayoutRecordUnreadable\":false") !=
+            std::string::npos, "the report says that the condition is provisional, with N's SHA-256 as its parent");
+        expect(text.find("\"mountOrientation\"") == std::string::npos, "the report v14 says the placement in the place of the orientation");
+        const auto saved = m2::LoadSavedStillReview(report);
+        expect(saved.placement == m2::CompositePlacement{placement, true, parent, false}, "the reader gives back the placement the capture had");
+        expect(saved.fixed_composite_registration && saved.fixed_composite_registration->condition_sha256 == placed->file_sha256,
+            "the report names the provisional condition it was drawn with");
+        expect(saved.camera_a_sha256 == synthetic::Sha(rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/CAM-A/original.jpg")) &&
+            saved.camera_b_sha256 == synthetic::Sha(rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/CAM-B/original.jpg")),
+            "the report keeps the originals in alias order");
+        // The result says once, after the unconfirmed row, that the placement was not calibrated; nothing refuses the remake.
+        expect(RowTexts(done.result, "uncalibratedLayout") == std::vector<std::string>{sentence_3}, "the result says sentence 3 once");
+        expect(RowIndexOf(done.result, "unconfirmed") < RowIndexOf(done.result, "uncalibratedLayout"), "sentence 3 comes after the unconfirmed row");
+        expect(RowTexts(done.result, "remakeRefused").empty() && LineCount(rig.lines, "remake_basis refused") == 0,
+            "the report agrees with the capture, so the remake is not refused");
+        expect(done.remake.has_value() && done.remake->condition_sha256 == placed->file_sha256 && done.remake->run_id == rig.last_run,
+            "the remake of the result is offered, with the provisional condition drawn");
+    }
+}
+
+// Today's two placements: A on the left with no turn, and A on the left with both turned a half (each the placement of its condition N). The
+// setup the product makes now carries the placement; with it the capture writes the report v13 that it writes with no placement in the setup
+// (the capture before the placement existed), byte for byte apart from the run's own id, the same composite and the same rows; nothing says that
+// the condition is not calibrated.
+void TodaysPlacementsKeepTheReportV13() {
+    const auto& defaults = DefaultBodySettings();
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto base = synthetic::ReadText(fixture);
+    Check(!base.empty(), "the synthetic rig profile fixture is available");
+    for (const bool turned : {false, true}) {
+        const auto orientation = turned ? m2::MountOrientation::rotated_180 : m2::MountOrientation::normal;
+        const auto placement = m2::PlacementOfMountOrientation(orientation);
+        const std::string said = turned ? "both turned a half: " : "no turn: ";
+        const auto expect = [&said](bool value, const char* what) { Check(value, (said + what).c_str()); };
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        const auto settings = synthetic::MakeSettings(rig.sandbox.Path() / "settings", synthetic::ProfileText(base, turned), orientation,
+            synthetic::TallRaster());
+        const auto condition = ReadAgentCondition(settings.folder);
+        expect(condition.Read() && !condition.rig.provisional && condition.rig.placement == placement && condition.mount == orientation &&
+            condition.turns == m2::SideTurnsOfMount(orientation), "the condition N is drawn in its own placement, with the counts of its orientation");
+        const auto with_placement = FrozenSetupOf(condition);
+        expect(with_placement.composite_placement && with_placement.composite_placement->placement == placement &&
+            !with_placement.composite_placement->provisional && !with_placement.composite_placement->parent_condition_sha256 &&
+            !with_placement.composite_placement->layout_record_unreadable && !m2::NeedsPlacementInReport(with_placement.composite_placement),
+            "the setup carries today's placement, which the report does not need to say");
+        expect(with_placement.geometry.orientation == orientation, "the orientation of the pictures is the condition's");
+        auto without_placement = with_placement;
+        without_placement.composite_placement.reset();
+
+        struct Made {
+            std::string run;
+            std::string report;
+            std::string jpeg_sha256;
+            std::vector<std::string> rows;
+            std::vector<std::string> images;
+        };
+        const auto capture_with = [&](const WpdAgentStillCaptureSetup& setup) {
+            rig.setup = setup;
+            rig.ResetCounts();
+            const auto done = rig.RunPair();
+            expect(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0") &&
+                rig.HoldsEmpty(), "one shutter to each body, A then B, and no hold left");
+            expect(done.result.kind == WpdAgentV3ResultKind::Composite && done.result.images.size() == 3, "the capture made a composite");
+            Made made;
+            made.run = rig.last_run;
+            const auto report = rig.root.Path() / "pairs" / rig.last_run / "review" / "uncalibrated-review.json";
+            made.report = synthetic::ReadText(report);
+            made.jpeg_sha256 = m2::LoadSavedStillReview(report).jpeg_sha256;
+            for (const auto& row : done.result.rows) made.rows.push_back(row.kind + "|" + row.text);
+            for (const auto& image : done.result.images)
+                made.images.push_back(std::to_string(static_cast<int>(image.role)) + "|" + image.camera_alias.value_or("-") + "|" + image.sha256);
+            expect(RowTexts(done.result, "uncalibratedLayout").empty() && RowTexts(done.result, "remakeRefused").empty(),
+                "nothing says that the condition is not calibrated, and the remake is not refused");
+            return made;
+        };
+        const auto before = capture_with(without_placement);
+        const auto now = capture_with(with_placement);
+        expect(before.run != now.run, "the two captures are two runs");
+        expect(now.report.find("\"a0.uncalibrated-still-review.v13\"") != std::string::npos && now.report.find("\"rigLayout\"") == std::string::npos &&
+            now.report.find("\"provisionalCondition\"") == std::string::npos, "the report is v13 and says no placement");
+        if (turned) expect(now.report.find("\"mountOrientation\":\"rotated-180\"") != std::string::npos, "the report v13 says the half turn");
+        expect(synthetic::detail::ReplaceAll(now.report, now.run, before.run) == before.report,
+            "the report with the placement in the setup is the report without it, byte for byte apart from the run id");
+        expect(now.jpeg_sha256 == before.jpeg_sha256 && now.images == before.images, "the composite and the originals are the same bytes");
+        expect(now.rows == before.rows, "the rows of the result are the same");
+    }
+}
+
+// A placement for which no condition can be made: the cameras go on and the capture goes ahead. The originals are saved under their aliases and
+// come back with the result, the shutters are sent A then B, no hold is left; no composite is made, and a retake is offered.
+void UndrawablePlacementStillSavesTheOriginals() {
+    const auto& defaults = DefaultBodySettings();
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto base = synthetic::ReadText(fixture);
+    Check(!base.empty(), "the synthetic rig profile fixture is available");
+    const auto& placement = kTwelvePlacements[8];
+    OneCameraRig rig;
+    rig.Approve(defaults);
+    const auto calibrated = synthetic::MakeSettings(rig.sandbox.Path() / "settings", synthetic::ProfileText(base, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const AgentProvisionalConditionMaker uncovered = [](const m2::LoadedFixedCompositeConditionV3&, std::string_view, const m2::RigPlacement&) {
+        m2::ProvisionalOutcome outcome;
+        outcome.refusal = m2::ProvisionalRefusal::uncovered;
+        outcome.detail = "no overlap band";
+        return outcome;
+    };
+    const auto condition = ReadAgentCondition(calibrated.folder, synthetic::Hash(), {}, placement, uncovered);
+    Check(!condition.Read() && condition.code == AgentConditionCode::layout_uncovered && condition.rig.refusal == "uncovered" &&
+        condition.rig.placement == placement && condition.turns == m2::SideTurnsOf(placement),
+        "a placement that cannot be drawn is said, with its counts, and nothing is drawn");
+    const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt);
+    Check(setup.composite_placement && setup.composite_placement->placement == placement && !setup.selection.loaded && !setup.position,
+        "the setup carries the placement and no condition");
+    rig.setup = setup;
+    rig.ResetCounts();
+    const auto done = rig.RunPair();
+    Check(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0"),
+        "a placement that cannot be drawn: one shutter to each body, A then B");
+    Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart && rig.HoldsEmpty() && !rig.opened[0] && !rig.opened[1],
+        "a placement that cannot be drawn: the capture is complete, every session is closed and no hold is left");
+    Check(done.result.kind == WpdAgentV3ResultKind::OriginalsOnly && done.result.images.size() == 2,
+        "a placement that cannot be drawn: the result has the two originals and no composite");
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
+        const auto& image = done.result.images[i];
+        Check(fs::exists(original) && synthetic::ReadBytes(original) == rig.body[i].jpeg && image.role == WpdAgentV3ImageRole::Original &&
+            image.camera_alias == rig.aliases[i] && image.sha256 == synthetic::Sha(original) && image.bytes == fs::file_size(original),
+            "a placement that cannot be drawn: each original is saved under its alias and named by the result with its digest and size");
+    }
+    Check(!fs::exists(rig.root.Path() / fs::path("pairs/" + rig.last_run + "/review/uncalibrated-review.jpg")) && !done.remake,
+        "a placement that cannot be drawn: no composite is written and no remake is offered");
+    Check(std::ranges::find(done.result.choices, WpdAgentV3Choice::Retake) != done.result.choices.end(),
+        "a placement that cannot be drawn: a retake is offered");
+    Check(LineCount(rig.lines, "stage=merge outcome=skipped reason=no_condition") == 1,
+        "a placement that cannot be drawn: the log says once that there was no condition to compose with");
+}
+
+// Item 8 with quarter turns: the remake draws with the placement and the provisional mark of the capture. A report of another placement of the
+// twelve, the same placement without the provisional mark (or with it where the capture had none), or another parent, gives no basis, one line,
+// and nothing written.
+void RemakeBasisIsRefusedForAnotherQuarterTurn() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    OneCameraRig rig;
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto profile = synthetic::ReadText(fixture);
+    Check(!profile.empty(), "the synthetic rig profile fixture is available");
+    const auto settings = synthetic::MakeSettings(rig.sandbox.Path() / "settings", synthetic::ProfileText(profile, false),
+        m2::MountOrientation::normal, synthetic::TallRaster());
+    const auto id = records::RunId::Check("run-200-902").value();
+    const auto run = records::RecordRun::CreateExclusive(rig.root, id);
+    const m2::StillReviewRequest parameters{};
+    const WpdAgentV3Result before{};
+    std::vector<std::string> lines;
+    const std::function<void(std::string_view)> log = [&lines](std::string_view line) { lines.emplace_back(line); };
+    const auto basis_of = [&](const std::optional<m2::CompositePlacement>& of_capture, const std::optional<m2::CompositePlacement>& of_report) {
+        WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, rig.digest, WpdAgentStillClock::now() + std::chrono::seconds{30}, {}};
+        request.setup.selection.loaded = settings.loaded;
+        request.setup.composite_placement = of_capture;
+        auto saved = SavedReview(GateCase::under_tolerance, {});
+        saved.report_sha256 = std::string(64, 'e');
+        saved.fixed_composite_registration->condition_sha256 = settings.loaded.file_sha256;
+        saved.placement = of_report;
+        lines.clear();
+        return capture_detail::RemakeBasisOf(request, run, parameters, before, saved, log);
+    };
+    const auto plain = [](const m2::RigPlacement& placement) {
+        m2::CompositePlacement composite;
+        composite.placement = placement;
+        return composite;
+    };
+    const auto provisional = [](const m2::RigPlacement& placement, char parent) {
+        m2::CompositePlacement composite;
+        composite.placement = placement;
+        composite.provisional = true;
+        composite.parent_condition_sha256 = std::string(64, parent);
+        return composite;
+    };
+    const auto refused_said = [&lines] { return LineCount(lines, "remake_basis refused reason=placement_differs") == 1; };
+    const auto settings_before = TreeOf(settings.folder);
+    const auto records_before = TreeOf(rig.root.Path());
+    const std::array<std::size_t, 3> turned{2, 8, 10};
+    for (const auto index : turned) {
+        const auto& placement = kTwelvePlacements[index];
+        const std::string said = "placement [" + std::to_string(index) + "]: ";
+        Check(basis_of(provisional(placement, 'c'), provisional(placement, 'c')) && lines.empty(),
+            (said + "the same placement, provisional with the same parent, in the capture and in the report: the basis is made").c_str());
+        Check(basis_of(plain(placement), plain(placement)) && lines.empty(),
+            (said + "the same placement calibrated in the capture and in the report: the basis is made").c_str());
+        Check(!basis_of(provisional(placement, 'c'), plain(placement)) && refused_said(),
+            (said + "a report that says calibrated where the capture was provisional: no basis").c_str());
+        Check(!basis_of(plain(placement), provisional(placement, 'c')) && refused_said(),
+            (said + "a report that says provisional where the capture was calibrated: no basis").c_str());
+        Check(!basis_of(provisional(placement, 'c'), provisional(placement, 'd')) && refused_said(),
+            (said + "a report of another parent condition: no basis").c_str());
+        Check(!basis_of(provisional(placement, 'c'), std::nullopt) && refused_said(),
+            (said + "a report that says no placement: no basis").c_str());
+        for (const auto other : turned) {
+            if (other == index) continue;
+            Check(!basis_of(provisional(placement, 'c'), provisional(kTwelvePlacements[other], 'c')) && refused_said(),
+                (said + "a report of another of the twelve placements: no basis").c_str());
+        }
+    }
+    Check(TreeOf(settings.folder) == settings_before && TreeOf(rig.root.Path()) == records_before,
+        "refusing a remake basis of a quarter turn writes nothing, neither into the settings folder nor into the records");
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -6107,6 +6476,10 @@ int main() {
         PlacementNeverChangesWhatTheBodiesAreSent();
         FrozenSetupKeepsThePlacementAndTheCaptureGoesAhead();
         RemakeBasisIsRefusedWhenThePlacementDiffers();
+        QuarterTurnCaptureSaysItIsNotCalibrated();
+        TodaysPlacementsKeepTheReportV13();
+        UndrawablePlacementStillSavesTheOriginals();
+        RemakeBasisIsRefusedForAnotherQuarterTurn();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

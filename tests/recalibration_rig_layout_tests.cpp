@@ -7,10 +7,12 @@
 // Stage 2 (quarter turns) adds two groups:
 //   R1  the path of the mat after a quarter turn (kTwelvePlacements [2], [3], [8]): the job starts from the provisional condition made from
 //       revision 1 in today's placement, the grid of each body is read with the provisional camera of that body, and the candidate is a
-//       revision v4 of the new placement whose parent is revision 1's file. The mat photographs are drawn here with the provisional camera of
-//       each body and a small shift of the mat; the grid is read by a stand-in that finds the drawn squares where the projection it is given
-//       puts them (the grid measurement library is not linked to this test). A blank mat is refused without a throw, and the refusal's log
-//       line names the placement.
+//       revision v4 of the new placement whose parent is revision 1's file. The mat photographs are drawn at full size by the grid sheet test
+//       scene (tests/grid_sheet_scene.hpp) as the provisional camera of each body sees a square grid, the camera nudged by a fraction of a
+//       degree; the grid is read by the real reading of the recalibration (ReadMatGrid, library a0_recalibration_grid_reading, which this test
+//       target is allowed to link), so a turned picture in its stored order is read as the product reads it. The proposal from the readings is
+//       still a stand-in. A blank mat is refused without a throw with the reading's own refusal code, and the refusal's log line names the
+//       placement.
 //   T-A7 the wide start per side: stage 1's formulas (copied below) against the per-side ones for counts 0 and 2, bit for bit, and the wide
 //       start itself on a drawn document for today's placement, both cameras turned 180 degrees, [2] and [8]: no throw, and either matched
 //       points or the reason.
@@ -25,10 +27,12 @@
 #include "a0/m2/experimental/fixed_composite_recalibration.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/m2/experimental/quarter_turn.hpp"
+#include "a0/m2/experimental/recalibration_grid_reading.hpp"
 #include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "grid_sheet_scene.hpp"
 #include "rig_turn_cases.hpp"
 
 #include <algorithm>
@@ -316,70 +320,49 @@ std::array<render::CameraProjection,2> CamerasByAlias(const m2e::ProvisionalCond
     return m2e::ToRegistered(layout,slots);
 }
 
-// The mat: 25 points of the document (mm), drawn as white squares of 7 x 7 pixels on grey. The drawing is shifted on the document by a quarter of a
-// millimetre (about 3 pixels): the cameras were not put back exactly where the provisional condition says.
+// The mat: a square grid of 10 mm lying on the table (the grid sheet test scene's default pitch, 100 pixels in this rig, turned 20 degrees on the
+// table), drawn at the full picture size as the camera of a body sees it. The camera is the provisional one turned about its own centre by
+// 0.4 and -0.3 degrees: the cameras were not put back exactly where the provisional condition says, and the sheet is not seen exactly square on.
 constexpr std::uint8_t kMatBackground=120;
 constexpr int kPairGrey[2]{90,170};
-const render::Point kMatShift{0.25,-0.15};
-std::vector<render::Point> MatPoints(){
-    std::vector<render::Point> points;
-    for(int j=0;j<5;++j)for(int i=0;i<5;++i)points.push_back(render::Point{580.0+35.0*i,120.0+30.0*j});
-    return points;
+// The pose of a camera from its projection: K^-1 H = s [r1 r2 t] for a camera without skew, with r3 = r1 x r2 (the test scene's frames: x right,
+// y down, z into the table). Exact for the fixture's cameras and their quarter turns (fx = fy, so a turn about the principal point is a rotation).
+grid_scene::Pose PoseOfCamera(const render::CameraProjection& camera){
+    const auto& k=camera.intrinsics;const auto& h=camera.document_to_image;
+    const auto column=[&](int j){return grid_scene::Vec3{(h[j]-k.cx_pixels*h[6+j])/k.fx_pixels,(h[3+j]-k.cy_pixels*h[6+j])/k.fy_pixels,h[6+j]};};
+    const auto c0=column(0),c1=column(1),c2=column(2);
+    const double s=std::sqrt(c0[0]*c0[0]+c0[1]*c0[1]+c0[2]*c0[2]);
+    const grid_scene::Vec3 r1{c0[0]/s,c0[1]/s,c0[2]/s},r2{c1[0]/s,c1[1]/s,c1[2]/s};
+    const grid_scene::Vec3 r3{r1[1]*r2[2]-r1[2]*r2[1],r1[2]*r2[0]-r1[0]*r2[2],r1[0]*r2[1]-r1[1]*r2[0]};
+    grid_scene::Pose pose;
+    pose.R={r1[0],r2[0],r3[0],r1[1],r2[1],r3[1],r1[2],r2[2],r3[2]};
+    pose.T={c2[0]/s,c2[1]/s,c2[2]/s};
+    return pose;
+}
+// The test scene's camera with the camera's own lens, at the full picture size.
+grid_scene::Rig RigOfCamera(const render::CameraProjection& camera){
+    grid_scene::Rig rig;
+    rig.width=ps::kWidth;rig.height=ps::kHeight;
+    rig.f=camera.intrinsics.fx_pixels;rig.cx=camera.intrinsics.cx_pixels;rig.cy=camera.intrinsics.cy_pixels;
+    rig.lens=camera.distortion;
+    return rig;
 }
 render::BgrImage DrawMat(const render::CameraProjection& camera){
-    auto image=ps::Flat(kMatBackground);
-    const long long width=static_cast<long long>(ps::kWidth),height=static_cast<long long>(ps::kHeight);
-    for(const auto& d:MatPoints()){
-        render::Point raw{};
-        if(!render::TryProjectDocument(camera,render::Point{d.x+kMatShift.x,d.y+kMatShift.y},raw))continue;
-        const long long cx=std::llround(raw.x),cy=std::llround(raw.y);
-        for(long long y=cy-3;y<=cy+3;++y)
-            for(long long x=cx-3;x<=cx+3;++x){
-                if(x<0 || y<0 || x>=width || y>=height)continue;
-                const std::size_t at=(static_cast<std::size_t>(y)*ps::kWidth+static_cast<std::size_t>(x))*3;
-                image.bgr[at]=image.bgr[at+1]=image.bgr[at+2]=255;
-            }
-    }
-    return image;
-}
-// The distance from where the projection puts a mat point to the middle of the drawn square found within 20 pixels of it; nullopt when none is found.
-std::optional<double> SquareResidual(const render::BgrImage& picture,const render::CameraProjection& projection,render::Point d){
-    render::Point p{};
-    if(!render::TryProjectDocument(projection,d,p))return std::nullopt;
-    const long long px=std::llround(p.x),py=std::llround(p.y);
-    const long long width=static_cast<long long>(picture.width),height=static_cast<long long>(picture.height);
-    double sx=0,sy=0;unsigned n=0;
-    for(long long y=py-20;y<=py+20;++y)
-        for(long long x=px-20;x<=px+20;++x){
-            if(x<0 || y<0 || x>=width || y>=height)continue;
-            if(picture.bgr[(static_cast<std::size_t>(y)*picture.width+static_cast<std::size_t>(x))*3+1]>200){sx+=static_cast<double>(x);sy+=static_cast<double>(y);++n;}
-        }
-    if(n<10)return std::nullopt;
-    return std::hypot(sx/n-p.x,sy/n-p.y);
+    grid_scene::Scene scene;
+    scene.rig=RigOfCamera(camera);
+    const auto pose=PoseOfCamera(camera);
+    const auto nudge=grid_scene::Mul(grid_scene::RotX(0.4*grid_scene::kDeg),grid_scene::RotY(-0.3*grid_scene::kDeg));
+    scene.pose.R=grid_scene::Mul(nudge,pose.R);
+    scene.pose.T=grid_scene::Apply(nudge,pose.T);
+    scene.mat_deg=20;
+    return grid_scene::Renderer(scene).Render();
 }
 
-// One reading per body, as the stage 1 test of the swap has them (a function of the body, never of the side).
-rc::MatGridReading ReadingOf(std::size_t body){
-    const double d=static_cast<double>(body)+1.0;
-    rc::MatGridReading r;
-    r.measured=true;
-    r.lattice_to_plane={0.0101*d,0.00031*d,-0.2127*d,-0.00027*d,0.0099*d,-0.1043*d,0.000001*d,-0.0000007*d,1.0};
-    r.tilt_deg_by_method={1.25*d,1.3*d,1.21*d};
-    r.tilt_deg=1.25*d;
-    r.method_spread_deg=0.0937*d;
-    r.fit=rc::ProfileFit{0.41*d,1.73*d,static_cast<unsigned>(2000+body)};
-    r.visible_fraction=0.35*d;
-    r.lines={static_cast<unsigned>(21+body),static_cast<unsigned>(17+body)};
-    r.settle_step_px=0.0123*d;
-    for(int k=0;k<5+static_cast<int>(body);++k)r.nodes.push_back(rc::mat::IntersectionNode{k-2,3*k-1,rc::mat::Point{0.01*k*d-0.07,-0.02*k*d+0.031}});
-    return r;
-}
-// What the stand-ins saw.
+// What the reading and the stand-in of the proposal saw.
 struct TurnSeen {
     std::vector<std::string> aliases;
     std::vector<render::Matrix3> matrices;      // the projection the grid of each photograph was read with, in the order asked
-    std::array<unsigned,2> found{0,0};          // squares found, by body
-    std::array<double,2> largest_px{-1,-1};     // the largest distance from a predicted point to its square, by body
+    std::array<std::string,2> refusal;          // the reading's refusal code, by body (empty: measured)
     int proposed=0;
     std::string active_sha;
 };
@@ -425,18 +408,15 @@ rc::Proposal ProposeTurned(const rc::Inputs& in,const std::array<rc::MatGridRead
 }
 RecalibrationComputation TurnStandIn(TurnSeen& seen){
     RecalibrationComputation c;
-    // The grid is read where the projection it is given puts the mat's points: a photograph drawn with another camera, or turned the other way,
-    // has no square there and is refused.
+    // The grid is read by the recalibration's own reading (the product's measure_grid), with the projection the job gives it; the test only
+    // notes what was asked and what came back.
     c.measure_grid=[&seen](const render::BgrImage& picture,std::string_view alias,const render::CameraProjection& projection){
         const std::size_t body=alias=="CAM-A"?0:1;
         seen.aliases.emplace_back(alias);
         seen.matrices.push_back(projection.document_to_image);
-        double largest=0;unsigned found=0;
-        for(const auto& d:MatPoints())
-            if(const auto r=SquareResidual(picture,projection,d)){++found;largest=std::max(largest,*r);}
-        seen.found[body]=found;seen.largest_px[body]=largest;
-        if(found<20 || largest>8){rc::MatGridReading refused;refused.measured=false;refused.refusal="test-grid-not-found";return refused;}
-        return ReadingOf(body);
+        auto reading=rc::ReadMatGrid(picture,alias,projection);
+        seen.refusal[body]=reading.refusal;
+        return reading;
     };
     c.propose_from_mat=[&seen](const rc::Inputs& in,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>& mat_sha,std::int64_t){
         ++seen.proposed;
@@ -475,6 +455,8 @@ void MatPathAfterATurn(const std::string& tag,const m2e::RigPlacement& layout){
             const auto side=m2e::SideOf(layout,m2e::RigBodyAtRegisteredIndex(body));
             const auto want=m2e::TurnCameraAboutPrincipalPoint(n_slots[m2e::SlotOf(side)],m2e::TurnsAt(layout,side));
             CHECK(SameMatrix(cameras[body].document_to_image,want.document_to_image,1e-12));
+            // The mat is drawn from that camera: the pose taken from its projection gives the projection back (before the nudge).
+            CHECK(SameMatrix(grid_scene::ProjectionOf(RigOfCamera(cameras[body]),PoseOfCamera(cameras[body])).document_to_image,cameras[body].document_to_image,1e-9));
         }
     }
     const auto mat=ps::WriteFrames(NewFolder("turn-mat-"+tag),DrawMat(cameras[0]),DrawMat(cameras[1]));
@@ -485,14 +467,19 @@ void MatPathAfterATurn(const std::string& tag,const m2e::RigPlacement& layout){
     const auto o=RunRecalibrationJob(request);
     CHECK(Snapshot(s.folder)==before);   // the job reads the settings and writes nothing there
 
-    // The grid of each body was read with that body's provisional camera, on the photograph in its stored order, and the squares were where that
-    // camera puts them (within the shift of the mat).
+    // The grid of each body was read with that body's provisional camera, on the photograph in its stored order, by the real reading, and it was
+    // measured: a picture turned a quarter is read as an unturned one is. The tilt it gives is the nudge of the drawing (half a degree), not a
+    // reading of something else.
     CHECK(seen.aliases==std::vector<std::string>({"CAM-A","CAM-B"}) && seen.matrices.size()==2);
     if(seen.matrices.size()==2)
         for(std::size_t body=0;body<2;++body){
             CHECK(SameMatrix(seen.matrices[body],cameras[body].document_to_image,0.0));
-            CHECK(seen.found[body]==25 && seen.largest_px[body]>0.5 && seen.largest_px[body]<8);
+            if(!seen.refusal[body].empty())std::cerr<<"  the grid of body "<<body<<" was refused: "<<seen.refusal[body]<<'\n';
+            CHECK(seen.refusal[body].empty());
         }
+    if(o.mat_grid)
+        for(std::size_t body=0;body<2;++body)
+            if(o.mat_grid->reading[body].measured)CHECK(o.mat_grid->reading[body].tilt_deg>0.1 && o.mat_grid->reading[body].tilt_deg<1.5);
     if(!o.candidate){
         for(const auto& f:o.findings)std::cerr<<"  finding "<<f.code<<" "<<f.reason<<'\n';
         CHECK(o.candidate.has_value());
@@ -562,12 +549,14 @@ void BlankMatAfterATurn(){
         CHECK(o.has_value());
         if(!o)continue;
         CHECK(!o->candidate && seen.proposed==0 && HasCode(*o,"mat-grid-not-measured"));
-        for(const auto& f:o->findings)if(f.code=="mat-grid-not-measured")CHECK(f.reason=="test-grid-not-found");
+        // The refusal is the reading's own code (the grid sheet measurement's), carried unchanged into the finding and the log line.
+        CHECK(!seen.refusal[0].empty() && !seen.refusal[1].empty());
+        for(const auto& f:o->findings)if(f.code=="mat-grid-not-measured")CHECK(!f.reason.empty() && (f.reason==seen.refusal[0] || f.reason==seen.refusal[1]));
         CHECK(o->facts.mat_grid_refused[0] && o->facts.mat_grid_refused[1]);
         if(turned){
             CHECK(o->provisional_sha256.size()==64);
-            const std::string line="recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=a refusal=test-grid-not-found";
-            CHECK(HasLine(o->log_lines,line) && HasLine(o->log_lines,"recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=b"));
+            const std::string line="recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=a refusal="+seen.refusal[0];
+            CHECK(HasLine(o->log_lines,line) && HasLine(o->log_lines,"recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=b refusal="+seen.refusal[1]));
             for(const auto& l:o->log_lines)
                 if(Has(l,"recalibration_mat_grid_refused"))
                     CHECK(std::all_of(l.begin(),l.end(),[](char c){return static_cast<unsigned char>(c)>=0x20 && static_cast<unsigned char>(c)<0x7f;}));

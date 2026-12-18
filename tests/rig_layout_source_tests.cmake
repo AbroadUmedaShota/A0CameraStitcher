@@ -16,6 +16,10 @@
 #   5. The five functions that turned a picture by the one MountOrientation of the rig (WideStartOn, LensEstimatorPrior,
 #      CameraOrientationOfCalibratedA, PlanLensAwarePreview, JpegPixelOf) no longer name rotated_180 or read a turned flag: they turn by
 #      the count of each side (#463 stage 2). A wrapper of the old form that passes QuarterTurnsOf(orientation) on carries neither.
+#   6. The sources of the settings write (the Agent's and the development window's) do not read the placement: their code (comments
+#      removed, literals and include paths kept) names no placement, layout record, view of the placement, quarter turn, side or body of
+#      the placement, and no orientation. The write goes by alias; the order of the bodies (CAM-B, then CAM-A) is fixed by
+#      tests/d810_settings_write_tests.cpp, not here.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -355,6 +359,26 @@ foreach(row IN LISTS turned_by_count_functions)
 endforeach()
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# 6. The sources of the settings write read nothing of the placement.
+set(settings_write_files
+    src/phase0/include/a0/phase0/experimental/d810_settings_write.hpp
+    src/phase0/include/a0/phase0/experimental/d810_settings_write_screen.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_settings_write.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_settings_write.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_settings_write_camera_access.hpp
+    src/phase0/wpd_agent_settings_write.cpp
+    src/phase0/wpd_agent_settings_write_disabled.cpp
+    src/phase0/experimental/wpd_settings_write_preview_entry.hpp
+    src/phase0/experimental/wpd_settings_write_ui.hpp)
+set(settings_write_placement_names "[Pp]lacement|[Rr]ig_?[Ll]ayout|RigView|[Qq]uarter_?[Tt]urn|SideTurns|TurnsOf|TurnsAt|RigBody|RigSide|[Oo]rientation")
+foreach(relative IN LISTS settings_write_files)
+    a0_read_code("${relative}" code)
+    if("${code}" MATCHES "${settings_write_placement_names}")
+        list(APPEND violations "${relative} reads the placement (${CMAKE_MATCH_0}); the settings write goes by alias")
+    endif()
+endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Blindness of the checks.
 # 1. The names of the placement.
 foreach(sample "RigPlacement p" "#include \"rig_placement.hpp\"" "auto x = ToSides(p, a)" "ToRegistered(p, b)" "RegisteredIndexAt(p, side)"
@@ -464,9 +488,22 @@ endif()
 if("${blind_wrapper_bodies}" MATCHES "${one_orientation_names}")
     list(APPEND violations "blindness: an old form that passes QuarterTurnsOf(orientation) on, or a local named turned, is refused")
 endif()
+# 6. The placement in a source of the settings write.
+foreach(sample "const auto order = setup.composite_placement" "#include \"a0/m2/experimental/rig_placement.hpp\"" "auto v = session.RigView()"
+        "if (record.rig_layout) {}" "#include \"rig_layout_text.hpp\"" "QuarterTurns k" "#include \"quarter_turn.hpp\"" "m2::SideTurnsOf(p)"
+        "RigBody::cam_b" "RigSide::right" "MountOrientation m" "LoadMountOrientationSettings(path)")
+    if(NOT "${sample}" MATCHES "${settings_write_placement_names}")
+        list(APPEND violations "blindness: the settings write check does not see: ${sample}")
+    endif()
+endforeach()
+a0_fold("for (const char* alias : {\"CAM-B\", \"CAM-A\"}) { if (!WriteOne(alias)) return false; } // returns in the order of the aliases" blind_write_folded)
+a0_strip_comments("${blind_write_folded}" blind_write)
+if("${blind_write}" MATCHES "${settings_write_placement_names}")
+    list(APPEND violations "blindness: the settings write check refuses a write by alias (${CMAKE_MATCH_0})")
+endif()
 
 if(violations)
     string(REPLACE ";" "\n  " report "${violations}")
     message(FATAL_ERROR "rig layout source check failed:\n  ${report}")
 endif()
-message(STATUS "rig layout source check: the safety side does not name the placement, the alias functions are free of it, a placement press touches no camera")
+message(STATUS "rig layout source check: the safety side does not name the placement, the alias functions are free of it, a placement press touches no camera, the settings write reads no placement")

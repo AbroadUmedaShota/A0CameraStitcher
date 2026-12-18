@@ -5154,6 +5154,70 @@ void TestSwapSidesLeavesHoldsAndApprovalAlone() {
         "the hold is released by its own press, as before");
 }
 
+// Items 1 and 11 of the safety list, at the session (stage 2 of #463): whichever of the 32 placements the stage 2 session holds, the press table
+// and the capture of the pair are the ones of today's placement. The pair is frozen once with the registered aliases in their registered order
+// (CAM-A, CAM-B), which is the order the shutters are sent in; the placement never reorders them, sends nothing to stage 2, and starts or stops
+// nothing. The placement is set on the fake stage 2 directly (no press of the placement), so that only the placement differs between the runs.
+void TestPlacementLeavesThePressesAndThePairCaptureAlone() {
+    namespace m2 = a0::m2::experimental;
+    struct Seen {
+        std::vector<std::string> presses;                    // press, allowed, reason
+        bool capture_allowed{};
+        std::vector<std::vector<std::string>> frozen;        // the aliases each freeze of the pair was given
+        unsigned pair_freezes{};
+        unsigned one_camera_freezes{};
+        unsigned stage2_presses{};
+        unsigned starts{};
+        unsigned stops{};
+        std::size_t rig_changes{};
+        std::size_t result_images{};
+        friend bool operator==(const Seen&, const Seen&) = default;
+    };
+    const auto run_with = [](const m2::RigPlacement& placement) {
+        std::vector<std::vector<std::string>> frozen;
+        RigStageRig rig({}, [&frozen](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            auto inner = boundaries.freeze_capture;
+            boundaries.freeze_capture = [inner, &frozen](FakeStage2Rig& stage, const records::RunId& id, const std::vector<std::string>& aliases,
+                std::string_view registration, WpdAgentStillClock::time_point deadline, std::uint32_t seen) {
+                frozen.push_back(aliases);
+                return inner(stage, id, aliases, registration, deadline, seen);
+            };
+        });
+        rig.live.rig_placement = placement;
+        Seen seen;
+        const auto state = State(*rig.dispatcher);
+        for (const auto& row : state.presses)
+            seen.presses.push_back(std::to_string(static_cast<int>(row.press)) + (row.allowed ? "|allowed|" : "|refused|") + row.reason);
+        seen.capture_allowed = state.capture.allowed.allowed;
+        rig.script = [](const std::string& run) { return SavedPairCompletion(run, {{"result", "原画像を保存しました"}}); };
+        Check(!rig.Send(Press::CapturePair), "the capture of the pair is taken in placement " + m2::RigPlacementJson(placement));
+        const auto capture = rig.Settle();
+        seen.result_images = capture.result ? capture.result->images.size() : 0U;
+        seen.frozen = frozen;
+        seen.pair_freezes = rig.pair_freezes;
+        seen.one_camera_freezes = rig.one_camera_freezes;
+        seen.stage2_presses = rig.live.stage2_presses;
+        seen.starts = rig.live.start_count;
+        seen.stops = rig.live.stop_count;
+        seen.rig_changes = rig.live.rig_changes.size();
+        return seen;
+    };
+    const auto today = run_with(m2::RigPlacement{});
+    Check(today.frozen == std::vector<std::vector<std::string>>{kAliases} && today.pair_freezes == 1U && today.one_camera_freezes == 0U,
+        "today's placement: the pair is frozen once, with CAM-A then CAM-B");
+    Check(today.capture_allowed && today.stage2_presses == 0U && today.rig_changes == 0U && today.result_images == 2U,
+        "today's placement: the capture is allowed, nothing is pressed in stage 2, the placement is not changed, two originals come back");
+    const auto all = AllPlacements();
+    for (std::size_t index = 0; index < all.size(); ++index) {
+        const auto seen = run_with(all[index]);
+        const std::string said = "placement " + std::to_string(index) + " " + m2::RigPlacementJson(all[index]) + ": ";
+        Check(seen.frozen == today.frozen, said + "the pair is frozen with the registered aliases in their registered order");
+        Check(seen.presses == today.presses && seen.capture_allowed == today.capture_allowed,
+            said + "every press of the table is allowed or refused with the same reason as in today's placement");
+        Check(seen == today, said + "the capture, the freezes, the presses of stage 2 and the starts and stops are the ones of today's placement");
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
@@ -5204,6 +5268,7 @@ int main(int argc, char** argv) {
         TestTurnsAreTakenAndSendNothing();
         TestSwapSidesIsRefusedWhereTheCamerasAreHeld();
         TestSwapSidesLeavesHoldsAndApprovalAlone();
+        TestPlacementLeavesThePressesAndThePairCaptureAlone();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

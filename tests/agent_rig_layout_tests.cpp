@@ -14,6 +14,8 @@
 //    neither a condition nor a record;
 //  - the session with a record: Live starts and draws with the frames in the order of the placement, the log says the placement only when it is
 //    not today's, an unreadable record does not stop the cameras, and nothing is written at the start;
+//  - the start of Live with the condition's own placement, today's (P0) and both turned 180 degrees (P2): the lines of the start and the cameras
+//    made (alias and body, in order) are stage 1's bytes;
 //  - a change of the placement (ChangeRigLayout): the record is written once with the next number, the serial moves by one, the lanes begin again
 //    with the placement, the picture's serial of P goes on from a larger number, a failed write keeps the placement in memory and is not repeated,
 //    and a record that could not be read is not written over;
@@ -277,6 +279,86 @@ void TodaysPlacementSaysNothing(const fs::path& folder) {
     CHECK(writes.Count() == 0);                    // nothing is written at the start
     StopAndWait(*agent);
     CHECK(writes.Count() == 0 && !LogHasLine("C rig_layout"));
+}
+
+// The start of Live with the condition's own placement, today's (P0) and both cameras turned 180 degrees (P2), is the start of stage 1 of #463:
+// the lines of the start and what is sent to the bodies are the same bytes. The expected lines are written with stage 1's expressions: the tag of
+// the condition file, the frames reduced and turned by the one mount orientation, and the plan of the form that takes one MountOrientation. The
+// estimate line and the line of the cameras are the stage 2 host tests' own expectations. Nothing random, no time and no number of a stop record
+// is compared (none of them is in these lines).
+void StartOfP0AndP2IsStageOne(const fs::path& normal, const fs::path& turned) {
+    for (const bool rotated : {false, true}) {
+        const auto& folder = rotated ? turned : normal;
+        const auto mount = rotated ? m2::MountOrientation::rotated_180 : m2::MountOrientation::normal;
+        const std::string said = rotated ? "P2" : "P0";
+        ClearLog();
+        {
+            std::lock_guard lock(world.made_mutex);
+            world.made.clear();
+        }
+        const int discovered = world.discover_calls.load(), made = world.cameras_made.load();
+        WriterLog writes;
+        auto agent = MakeAgent(folder, {}, writes.Writer());
+        const auto picture = StartAndDraw(*agent);
+        Expect(picture.has_value(), said + ": a picture is drawn");
+        const auto lines = LogCopy();
+        const auto count = [&](const std::string& expected) {
+            return std::count(lines.begin(), lines.end(), expected);
+        };
+        const auto index_of = [&](const std::string& expected) {
+            return std::find(lines.begin(), lines.end(), expected) - lines.begin();
+        };
+
+        // The condition line: the tag is the first eight hex digits of the SHA-256 of the condition file.
+        const auto file = ReadAll(AgentConditionFile(folder));
+        const std::string condition_line = "C agent_condition result=read condition_tag=" +
+            AgentConditionTag(kHash(std::vector<unsigned char>(file.begin(), file.end()))) + " quality_accepted=0";
+        const std::string estimate_line = "C agent_live_estimate live_enabled=0 estimate_asked=0 placement_serial=1 quality_accepted=0";
+        const std::string cameras_line = "live_session_started cameras=2";
+        // The plan line as stage 1 wrote it: the size of the reduced frame after the one mount orientation, and the plan of that orientation.
+        LiveFramePixels a{kFrameWidth, kFrameHeight, {}}, b{kFrameWidth, kFrameHeight, {}};
+        {
+            std::lock_guard lock(world.mutex);
+            a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+            b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+        }
+        const auto reduced = ReduceLivePair(a, b, mount);
+        const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+        const auto choice = ChooseLiveComposite(source, mount, reduced.a.width, reduced.a.height, nullptr);
+        std::string plan_line = "C agent_composite_plan width=" + std::to_string(reduced.a.width) + " height=" + std::to_string(reduced.a.height) +
+            " mode=" + (choice.mode == PreviewCMode::fixed_composite ? "fixed-composite" : "unavailable");
+        if (choice.mode == PreviewCMode::fixed_composite) plan_line += " " + LiveViewMapLogFields(choice.plan.view_maps);
+        plan_line = AgentShortHashes(plan_line + " quality_accepted=0");
+
+        Expect(count(condition_line) == 1, said + ": the condition line of stage 1: " + condition_line);
+        Expect(count(estimate_line) == 1, said + ": the estimate line of stage 1");
+        Expect(index_of(condition_line) < index_of(estimate_line), said + ": the condition line comes before the estimate line");
+        Expect(count(cameras_line) == 1, said + ": the line of the cameras of stage 1");
+        Expect(choice.mode == PreviewCMode::fixed_composite && count(plan_line) == 1, said + ": the plan line of stage 1: " + plan_line);
+        // With the condition's own placement the start says nothing of the placement or of the turns, and every plan line is stage 1's.
+        for (const auto& line : lines) {
+            Expect(line.find("C rig_layout") == std::string::npos && line.find("rig_left_turns") == std::string::npos &&
+                       line.find("provisional") == std::string::npos,
+                said + ": no line of the placement at the start: " + line);
+            if (line.rfind("C agent_composite_plan", 0) == 0 && line != plan_line) Expect(false, said + ": a plan line that is not stage 1's: " + line);
+        }
+
+        // What was sent to the bodies: one look for the bodies, then camera A and camera B opened on their own bodies, in that order; nothing
+        // is written.
+        Expect(world.discover_calls.load() - discovered == 1, said + ": the bodies are looked for once");
+        Expect(world.cameras_made.load() - made == 2, said + ": two cameras are made");
+        {
+            std::lock_guard lock(world.made_mutex);
+            const std::vector<std::pair<std::string, std::wstring>> expected{{"CAM-A", world.body_a}, {"CAM-B", world.body_b}};
+            Expect(world.made == expected, said + ": camera A on body A, then camera B on body B");
+        }
+        const auto state = State(*agent);
+        Expect(state.cameras.size() == 2 && state.cameras[0].alias == "CAM-A" && state.cameras[1].alias == "CAM-B", said + ": the cameras of the state");
+        Expect(writes.Count() == 0, said + ": nothing is written at the start");
+        const auto view = agent->session.RigView();
+        Expect(view.calibrated && !view.uncovered && !view.record_unreadable, said + ": the condition's own placement is calibrated");
+        StopAndWait(*agent);
+    }
 }
 
 void RecordedPlacementDrawsInItsOrder(const fs::path& folder) {
@@ -582,6 +664,7 @@ int main(int argc, char* argv[]) {
         if (ReadAll(profile_path).empty()) throw std::runtime_error("fixture profile is missing");
         const auto step = [](const char* name) { std::cerr << "[" << name << "]" << std::endl; };
         const auto normal = MakeSettings("rig-normal", false, kRegion);
+        const auto turned = MakeSettings("rig-turned", true, kRegion);
         step("the judgement of the press");
         PressJudgement();
         step("the reader of the record");
@@ -594,6 +677,8 @@ int main(int argc, char* argv[]) {
         MountFileIsReadOnlyWithoutCondition();
         step("today's placement says nothing");
         TodaysPlacementSaysNothing(normal);
+        step("the start of P0 and P2 is stage 1's");
+        StartOfP0AndP2IsStageOne(normal, turned);
         step("a recorded placement draws in its order");
         RecordedPlacementDrawsInItsOrder(normal);
         step("an unreadable record does not stop the cameras");
@@ -613,6 +698,7 @@ int main(int argc, char* argv[]) {
         step("a swapped placement is the same for the window and the Agent");
         SwappedLayoutIsTheSameForTheWindowAndTheAgent();
         RemoveAll(normal);
+        RemoveAll(turned);
     } catch (const std::exception& e) {
         ++failures;
         std::cerr << "unexpected exception: " << e.what() << '\n';

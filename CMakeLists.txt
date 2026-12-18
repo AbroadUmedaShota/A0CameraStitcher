@@ -722,11 +722,12 @@ target_link_libraries(a0_m2_grid_sheet_tilt PUBLIC a0_m2_render PRIVATE a0_m2_co
 a0_defer_to_end_of_configure(a0_assert_no_link_dependency a0_m2_grid_sheet_tilt)
 # An allow-list, checked at the end of the configure step over every target of the top-level directory: a target defined further down this
 # file, or added later, is covered without being named here. A target that is to show the tilt is added to this list by name, and so is a
-# target that runs the one-button recalibration with the grid reading.
+# target that runs the one-button recalibration with the grid reading. a0_recalibration_rig_layout_tests (#463) is a test executable that runs
+# the recalibration job with the real grid reading on mats drawn after a quarter turn; it decides nothing and composes nothing of the product.
 set(A0_GRID_SHEET_TILT_ALLOWED_USERS a0_m2_grid_sheet_tilt m2_grid_sheet_tilt_contracts m2_grid_sheet_tilt_display_tests
     a0_recalibration_grid_reading a0_recalibration_job_tests m2_recalibration_grid_reading_contracts A0CameraStitcher.StillReview
     A0CameraStitcher.WpdDualPreview a0_preview_settings_write_confirm_tests A0CameraStitcher.WpdCameraAgent a0_agent_stage3_capture_tests
-    a0_agent_stage4_recalibration_tests)
+    a0_agent_stage4_recalibration_tests a0_recalibration_rig_layout_tests)
 function(a0_assert_grid_sheet_tilt_reached_only_by)
     if(NOT TARGET a0_m2_grid_sheet_tilt)
         message(FATAL_ERROR "a0_m2_grid_sheet_tilt is checked but not defined")
@@ -2450,16 +2451,19 @@ if(BUILD_TESTING)
         set_tests_properties(recalibration_confirm_core_source_contracts PROPERTIES TIMEOUT 60)
         # The placement of the two cameras in the calibration (#463): the job and the confirmation with a camera on the other side, the start from
         # the provisional condition, the refusal of the path of one pair, and the report v14. Made-up data and temporary settings folders only.
+        # The path of the mat after a quarter turn reads drawn full-size mats with the real grid reading (a0_recalibration_grid_reading; the target
+        # is named in A0_GRID_SHEET_TILT_ALLOWED_USERS), so the test runs longer than the other calibration tests.
         add_executable(a0_recalibration_rig_layout_tests tests/recalibration_rig_layout_tests.cpp)
         target_include_directories(a0_recalibration_rig_layout_tests PRIVATE src/phase0/include src/common/include)
         target_link_libraries(a0_recalibration_rig_layout_tests PRIVATE a0_m2_offline_stitcher a0_m2_fixed_composite a0_m2_fixed_composite_v2 a0_m2_capture_registration
-            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve)
+            a0_m2_rig_profile_v2 a0_m2_fixed_composite_recalibration ole32 windowscodecs a0_m2_fixed_composite_condition_writer a0_m2_still_review_folder_reserve
+            a0_recalibration_grid_reading)
         target_compile_definitions(a0_recalibration_rig_layout_tests PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(a0_recalibration_rig_layout_tests PRIVATE /W4 /permissive- /EHsc /fp:precise /utf-8)
         endif()
         add_test(NAME recalibration_rig_layout_contracts COMMAND a0_recalibration_rig_layout_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/rig-profile-v2")
-        set_tests_properties(recalibration_rig_layout_contracts PROPERTIES TIMEOUT 900)
+        set_tests_properties(recalibration_rig_layout_contracts PROPERTIES TIMEOUT 1800)
         # The words of the calibration window for the layout (#463, recalibration_text.hpp). Header only on top of the shared libraries.
         add_executable(a0_rig_layout_text_tests tests/rig_layout_text_tests.cpp)
         target_include_directories(a0_rig_layout_text_tests PRIVATE src/phase0/include src/common/include)

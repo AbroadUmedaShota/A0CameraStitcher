@@ -132,10 +132,21 @@ void CheckRegisteredFrames(const FixedCompositeConditionV3& c,const StillReviewR
     if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
         throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
 }
+// #463: the placement a registered composite's report carries for request `r` with condition `c`: the request's placement, or, when the
+// request says none, the condition's own when one MountOrientation cannot say it (not provisional, the layout record read); then only in
+// the form a report carries it (NeedsPlacementInReport), nothing otherwise. The one rule of the writer's report and of the check of a remake.
+std::optional<CompositePlacement> PlacementInReportOf(const StillReviewRequest& r,const FixedCompositeConditionV3& c){
+    std::optional<CompositePlacement> composite=r.placement;
+    if(!composite && !IsMountOrientationPlacement(PlacementOfCondition(c))){CompositePlacement p;p.placement=PlacementOfCondition(c);composite=p;}
+    return NeedsPlacementInReport(composite)?composite:std::nullopt;
+}
 // #445: the pair's first composite, whose estimate a remake from the saved photos copies (stages 1 to 3 are not run again). It must
-// be a report v11 to v13 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
+// be a report v11 to v14 of this pair, these originals and this geometry, made with this condition, profile, seam, raster and layout;
 // anything else is refused before anything is created. Its report stays locked (parent_file) through the new report's persistence, as a
 // restitch parent's does.
+// #463: the remake's report must carry the placement the first one carries (the placement, the provisional mark, the parent condition and
+// the unreadable record alike), so a remake keeps the placement it was made with and never makes a composite of a provisional condition a
+// calibrated one, whoever asks for it (design M8; the camera agent's RemakeBasisOf checks the same before it offers a remake).
 CaptureRegistration LoadPriorRegistration(const StillReviewRequest& r,const FixedCompositeConditionV3& c,const FixedCompositeProfileBinding& profile,
     const std::filesystem::path& a_path,const std::filesystem::path& b_path,V2PathPins& pins,std::unique_ptr<LockedReadFile>& parent_file){
     const auto& prior=*r.prior_stages;
@@ -143,7 +154,8 @@ CaptureRegistration LoadPriorRegistration(const StillReviewRequest& r,const Fixe
     if(parent.report_sha256!=prior.report_sha256 || parent.pair_id!=r.pair_id ||
         parent.camera_a_original!=a_path || parent.camera_b_original!=b_path ||
         parent.camera_a_sha256!=r.camera_a_sha256 || parent.camera_b_sha256!=r.camera_b_sha256 ||
-        !SameReviewGeometry(parent.geometry,r.geometry))throw std::invalid_argument("first composite differs from original pair");
+        !SameReviewGeometry(parent.geometry,r.geometry) || parent.placement!=PlacementInReportOf(r,c))
+        throw std::invalid_argument("first composite differs from original pair");
     const auto& f=parent.fixed_composite_registration;
     // The v8 to v10 records carry no photo correction and no warning tolerance; a v11 record always carries both.
     if(!f || !f->registration.photo_correction || !f->registration.warning_tolerance)throw std::invalid_argument("first composite is not a registered composite of report v11");
@@ -381,8 +393,9 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         const auto& c=*lens_condition;const auto& profile=*lens_profile;
         const auto started=std::chrono::steady_clock::now();
         OverlapSimilarityEstimate estimate;int prior_x{},prior_y{};
-        // The frames were turned upright above, each by its own count (A on the left in a lens condition); the prior is turned with them.
-        if(LensEstimatorPrior(profile,SideTurns{turns_a,turns_b},width,height,prior_x,prior_y))estimate=EstimateOverlapSimilarity(a.image,b.image,prior_x,prior_y);
+        // The frames were turned upright above, each by its own count; the prior is turned with them. The prior takes the counts by side, which
+        // are the capture's (checked above to be the lens condition's one orientation for both sides, so they equal turns_a and turns_b).
+        if(LensEstimatorPrior(profile,CaptureSideTurns(r),width,height,prior_x,prior_y))estimate=EstimateOverlapSimilarity(a.image,b.image,prior_x,prior_y);
         else{estimate.status=OverlapEstimateStatus::undetermined;estimate.reason=SimilarityUndeterminedReason::outside_image;}
         active();
         // Back to the stored order: the inverse of each count (for a half turn the same turn again, as before).
@@ -518,11 +531,9 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     const bool similarity=r.manual_revision && (r.manual_revision->rotation_degrees!=0 || r.manual_revision->scale!=1);
     // The placement this composite was made with (rig_placement.hpp). Absent in the request means the placement of the condition used,
     // so a condition with a camera on the other side still has its layout in the report; only reports of a registered composite have one.
-    std::optional<CompositePlacement> composite_placement=r.placement;
-    if(reg_record && !composite_placement && !IsMountOrientationPlacement(PlacementOfCondition(*reg_condition))){
-        CompositePlacement p;p.placement=PlacementOfCondition(*reg_condition);composite_placement=p;
-    }
-    const bool placement_in_report=reg_record && NeedsPlacementInReport(composite_placement);
+    // PlacementInReportOf is the one rule; a remake was checked against its first composite's with it (LoadPriorRegistration).
+    const std::optional<CompositePlacement> composite_placement=reg_record?PlacementInReportOf(r,*reg_condition):std::nullopt;
+    const bool placement_in_report=composite_placement.has_value();
     const char* schema=reg_record?(placement_in_report?"a0.uncalibrated-still-review.v14":"a0.uncalibrated-still-review.v13"):lens_record?"a0.uncalibrated-still-review.v7":fixed_record?"a0.uncalibrated-still-review.v6":automatic?"a0.uncalibrated-still-review.v5":similarity?"a0.uncalibrated-still-review.v3":r.manual_revision?"a0.uncalibrated-still-review.v2":"a0.uncalibrated-still-review.v1";
     report<<"{\"schema\":\""<<schema<<"\",\"pairId\":\""<<r.pair_id
         <<"\",\"state\":\"UncalibratedReviewReady\",\"productQualityAccepted\":false,\"physicalScaleVerified\":false,\"liveToStillFieldOfViewVerified\":false,\"automaticRetryCount\":0,\"inputs\":["

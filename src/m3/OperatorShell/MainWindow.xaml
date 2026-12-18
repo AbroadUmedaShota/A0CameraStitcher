@@ -1595,29 +1595,6 @@
                                                         </ItemsControl.ItemsPanel>
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate>
-                                                                <DataTemplate.Resources>
-                                                                    <!-- 映像の回転（#463）: カメラ用プログラムが答えた向き（PictureAngle）だけ、映像・マス目・AF枠を入れた格子をまとめて右に回して描く。
-                                                                         0° の時は何も掛けない（今のまま）。回すのは描き方だけで、クリックの位置は格子の中の座標（カメラが送ったJPEGの画素）のまま。 -->
-                                                                    <Style x:Key="WpdPaneTurnStyle" TargetType="Grid">
-                                                                        <Style.Triggers>
-                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="90">
-                                                                                <Setter Property="LayoutTransform">
-                                                                                    <Setter.Value><RotateTransform Angle="90" /></Setter.Value>
-                                                                                </Setter>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="180">
-                                                                                <Setter Property="LayoutTransform">
-                                                                                    <Setter.Value><RotateTransform Angle="180" /></Setter.Value>
-                                                                                </Setter>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="270">
-                                                                                <Setter Property="LayoutTransform">
-                                                                                    <Setter.Value><RotateTransform Angle="270" /></Setter.Value>
-                                                                                </Setter>
-                                                                            </DataTrigger>
-                                                                        </Style.Triggers>
-                                                                    </Style>
-                                                                </DataTemplate.Resources>
                                                                 <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
                                                                         AutomationProperties.Name="{Binding AccessibleName}">
                                                                     <DockPanel>
@@ -1673,7 +1650,10 @@
                                                                                        TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                                             <!-- 映像の回転（#463）: AF枠なしの映像とそのマス目を1つの格子に入れ、格子ごと PictureAngle だけ回す（0° は今のまま）。
                                                                                  マス目は回した格子の中で映像と同じ長方形に引かれる。 -->
-                                                                            <Grid Style="{StaticResource WpdPaneTurnStyle}">
+                                                                            <Grid>
+                                                                                <Grid.LayoutTransform>
+                                                                                    <RotateTransform Angle="{Binding PictureAngle}" />
+                                                                                </Grid.LayoutTransform>
                                                                                 <Image Source="{Binding Image}" Stretch="Uniform"
                                                                                       controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -1695,11 +1675,13 @@
                                                                                  （カメラが送ったJPEGの画素）のまま届く。 -->
                                                                             <Viewbox Stretch="Uniform"
                                                                                     Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                                <Grid Style="{StaticResource WpdPaneTurnStyle}"
-                                                                                      Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                                                <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
                                                                                       AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
                                                                                       controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">
+                                                                                    <Grid.LayoutTransform>
+                                                                                        <RotateTransform Angle="{Binding PictureAngle}" />
+                                                                                    </Grid.LayoutTransform>
                                                                                     <Image Source="{Binding Image}" Stretch="Fill" />
                                                                                     <!-- マス目（#459）: 映像のすぐ後、AF枠の前。格子の中の座標が映像の画素。設定はつないだ映像と同じ 1 つ。 -->
                                                                                     <controls:GridLinesOverlay IsHitTestVisible="False"
