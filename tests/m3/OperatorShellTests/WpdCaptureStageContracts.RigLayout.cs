@@ -839,7 +839,10 @@ internal static partial class WpdCaptureStageContracts
         var markup = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"));
         Check.Equal(1, markup.Split("Content=\"右に 90° 回す\"").Length - 1);
         Check.Equal(1, markup.Split("Content=\"左に 90° 回す\"").Length - 1);
-        Check.Equal(2, markup.Split("Style=\"{StaticResource WpdPaneTurnStyle}\"").Length - 1);
+        // Each camera's own picture is turned in two places (the picture without the AF frame, and the one with it), by the angle of the
+        // layout alone; no other place of the window binds that angle.
+        Check.Equal(2, markup.Split("<RotateTransform Angle=\"{Binding PictureAngle}\" />").Length - 1);
+        Check.Equal(2, markup.Split("{Binding PictureAngle}").Length - 1);
         var joined = markup.IndexOf("AutomationProperties.AutomationId=\"WpdJoinedPicture\"", StringComparison.Ordinal);
         Check.True(joined >= 0, "The joined picture is in the window.");
         var tag = markup[markup.LastIndexOf('<', joined)..markup.IndexOf('>', joined)];
