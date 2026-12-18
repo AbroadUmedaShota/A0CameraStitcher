@@ -251,7 +251,9 @@ void MatPath(const SynthSettings& s){
     // the grid; one whose provisional condition cannot be made (the two pictures would not overlap or cover the raster, as the physical geometry of this
     // synthetic rig says; how many that is depends on the rig and is not fixed here) is refused as unusable with the provisional condition's own reason,
     // before the record folder is made. None throws, none is refused as a turn that is not carried, and nothing is written to the settings.
-    int went_on=0,refused=0;
+    // The 16 placements whose bodies are turned one by an odd and one by an even count are refused before that, by name (#464 H-3): their
+    // reason is sides-differ-in-shape and their log line is the one of the placement, not the one of the provisional condition.
+    int went_on=0,refused=0,sides_differ=0;
     for(const auto& layout:AllPlacements()){
         MemorySink sink;
         auto request=Request(s,true);
@@ -269,13 +271,21 @@ void MatPath(const SynthSettings& s){
             ++refused;
             CHECK(layout!=n && layout!=b_left);
             CHECK(HasCode(*o,"placement-unusable") && !o->candidate && !o->ready && sink.created==0 && sink.records.empty() && o->provisional_sha256.empty());
-            CHECK(HasLine(sink.log,"recalibration_provisional_refused reason=") && !fs::exists(request.staging_folder));
+            CHECK(!fs::exists(request.staging_folder));
+            const bool differ=layout.left.turns.Odd()!=layout.right.turns.Odd();
+            if(differ){
+                ++sides_differ;
+                CHECK(HasLine(sink.log,"recalibration_placement_refused reason=sides-differ-in-shape") &&
+                    !HasLine(sink.log,"recalibration_provisional_refused reason="));
+            }else CHECK(HasLine(sink.log,"recalibration_provisional_refused reason=") && !HasLine(sink.log,"recalibration_placement_refused"));
             for(const auto& f:o->findings)
-                if(f.code=="placement-unusable")CHECK(f.reason!="turn-not-supported" && (f.reason=="uncovered" || f.reason=="invalid"));
+                if(f.code=="placement-unusable")
+                    CHECK(differ?f.reason=="sides-differ-in-shape":(f.reason!="turn-not-supported" && (f.reason=="uncovered" || f.reason=="invalid")));
         }
     }
-    std::cout<<"the 32 placements on the side-by-side rig: "<<went_on<<" went on to the grid, "<<refused<<" refused as unusable\n";
-    CHECK(went_on+refused==32 && went_on>=2);
+    std::cout<<"the 32 placements on the side-by-side rig: "<<went_on<<" went on to the grid, "<<refused<<" refused as unusable ("<<sides_differ
+        <<" of them for bodies turned one odd and one even)\n";
+    CHECK(went_on+refused==32 && went_on>=2 && sides_differ==16);
     CHECK(Snapshot(s.folder)==before);
 }
 

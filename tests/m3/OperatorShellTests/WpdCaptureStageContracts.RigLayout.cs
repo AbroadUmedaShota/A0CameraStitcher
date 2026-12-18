@@ -292,14 +292,15 @@ internal static partial class WpdCaptureStageContracts
             foreach (var other in new[] { new WpdBandDrop("CAM-A", "CAM-A"), new WpdBandDrop("CAM-A", "CAM-X"), new WpdBandDrop("CAM-X", "CAM-B") })
             {
                 Check.False(stage.SwapSidesByDropCommand.CanExecute(other), "A drop that is not one band on the other is not taken.");
-                stage.SwapSidesByDropCommand.Execute(other);
+                stage.DropBand(other);
             }
 
             await OneSettleAsync();
             Check.Equal(0, client.SwapPresses.Count);
 
+            // The window tells every drop through DropBand: the taken one is one press, by this entrance and not by the command alone.
             client.AfterSwap = _ => client.Layout = RigLayoutOf(8, "CAM-B", "CAM-A");
-            stage.SwapSidesByDropCommand.Execute(drop);
+            stage.DropBand(drop);
             await OneSettleAsync();
             Check.Equal("7", string.Join(",", client.SwapPresses));
             Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
