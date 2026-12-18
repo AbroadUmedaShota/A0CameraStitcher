@@ -6260,9 +6260,15 @@ void TodaysPlacementsKeepTheReportV13() {
         const auto capture_with = [&](const WpdAgentStillCaptureSetup& setup) {
             rig.setup = setup;
             rig.ResetCounts();
+            // The synthetic body announces its object once and tells the checks before a shutter from the reads after it by its own count of
+            // shutters: both are put back, so that the second capture of this rig meets the same body as the first.
+            for (auto& camera : rig.body) {
+                camera.shutters = 0;
+                camera.event_sent = false;
+            }
             const auto done = rig.RunPair();
-            // The trace is cleared before each capture; the bodies' own shutter counts run on over the two captures of one rig.
-            expect(TraceCount(rig.trace, "A:90c0") == 1 && TraceCount(rig.trace, "B:90c0") == 1, "one shutter to each body in this capture");
+            expect(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceCount(rig.trace, "A:90c0") == 1 &&
+                TraceCount(rig.trace, "B:90c0") == 1, "one shutter to each body in this capture");
             expect(TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0"), "A's shutter comes before B's");
             expect(rig.HoldsEmpty(), "no hold is left");
             expect(done.result.kind == WpdAgentV3ResultKind::Composite && done.result.images.size() == 3, "the capture made a composite");
