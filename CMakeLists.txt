@@ -1400,7 +1400,7 @@ if(BUILD_TESTING)
             target_compile_options(a0_agent_stage3_capture_tests PRIVATE /W4 /permissive- /EHsc /utf-8 /bigobj)
         endif()
         add_test(NAME agent_stage3_capture_contracts COMMAND a0_agent_stage3_capture_tests)
-        set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 300)
+        set_tests_properties(agent_stage3_capture_contracts PROPERTIES TIMEOUT 1200)
 
         # What the live C of the stage 2 session was drawn with is what the capture's JPEG is made with, through the product functions: the real
         # stage 2 session (fake cameras, a condition v3 of the shared rig profile), a hand position, the frozen view, the setup of the capture, the

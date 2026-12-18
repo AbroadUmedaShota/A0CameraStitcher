@@ -5908,44 +5908,52 @@ void PlacementNeverChangesWhatTheBodiesAreSent() {
 
 // Item 10 and the frozen copy: the setup that the program makes from the view that was on the screen. A swap that comes after the freeze
 // changes nothing of the capture, the placement of an unreadable record is the condition's own, and a capture goes ahead with each of them.
+// A view whose record could not be read has the condition's own placement whatever placement was asked for, so that view is one input: it is
+// run once (running it for each of the 32 placements ran the same capture 32 times).
 void FrozenSetupKeepsThePlacementAndTheCaptureGoesAhead() {
-    const auto placements = AllPlacementCases();
-    for (const auto& item : placements) {
-        for (const bool unreadable : {false, true}) {
-            AgentCondition condition;   // not a condition that can draw: the setup still carries the placement of the view
-            condition.rig.placement = unreadable ? m2::RigPlacement{} : item.placement;
-            condition.rig.record_state = unreadable ? m2::RigLayoutRecordState::unreadable : m2::RigLayoutRecordState::read;
-            const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt);
-            const std::string said = item.name + (unreadable ? ", unreadable record: " : ", record read: ");
-            Check(setup.composite_placement && setup.composite_placement->placement == condition.rig.placement &&
-                !setup.composite_placement->provisional && !setup.composite_placement->parent_condition_sha256 &&
-                setup.composite_placement->layout_record_unreadable == unreadable,
-                (said + "the setup carries the placement and the state of the record of the view").c_str());
-            Check(setup.geometry.orientation == m2::UniformMountOrientation(condition.rig.placement).value_or(m2::MountOrientation::normal),
-                (said + "the orientation of the pictures is the one of the placement").c_str());
-            Check(!setup.selection.loaded && !setup.position, (said + "a view that cannot draw gives no condition and no position").c_str());
+    struct FrozenCase {
+        std::string name;
+        m2::RigPlacement placement;
+        bool unreadable;
+    };
+    std::vector<FrozenCase> cases;
+    for (const auto& item : AllPlacementCases()) cases.push_back({item.name, item.placement, false});
+    cases.push_back({"any placement asked for", m2::RigPlacement{}, true});
+    for (const auto& item : cases) {
+        const bool unreadable = item.unreadable;
+        AgentCondition condition;   // not a condition that can draw: the setup still carries the placement of the view
+        condition.rig.placement = item.placement;
+        condition.rig.record_state = unreadable ? m2::RigLayoutRecordState::unreadable : m2::RigLayoutRecordState::read;
+        const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt);
+        const std::string said = item.name + (unreadable ? ", unreadable record: " : ", record read: ");
+        Check(setup.composite_placement && setup.composite_placement->placement == condition.rig.placement &&
+            !setup.composite_placement->provisional && !setup.composite_placement->parent_condition_sha256 &&
+            setup.composite_placement->layout_record_unreadable == unreadable,
+            (said + "the setup carries the placement and the state of the record of the view").c_str());
+        Check(setup.geometry.orientation == m2::UniformMountOrientation(condition.rig.placement).value_or(m2::MountOrientation::normal),
+            (said + "the orientation of the pictures is the one of the placement").c_str());
+        Check(!setup.selection.loaded && !setup.position, (said + "a view that cannot draw gives no condition and no position").c_str());
 
-            // A swap pressed after the freeze is a change of the view's copy only: the setup keeps what it was given.
-            auto changed = condition;
-            changed.rig.placement = m2::SwapSides(condition.rig.placement);
-            changed.rig.record_state = m2::RigLayoutRecordState::read;
-            Check(setup.composite_placement->placement == condition.rig.placement && changed.rig.placement != condition.rig.placement,
-                (said + "a later swap does not reach the setup of a capture that was frozen").c_str());
+        // A swap pressed after the freeze is a change of the view's copy only: the setup keeps what it was given.
+        auto changed = condition;
+        changed.rig.placement = m2::SwapSides(condition.rig.placement);
+        changed.rig.record_state = m2::RigLayoutRecordState::read;
+        Check(setup.composite_placement->placement == condition.rig.placement && changed.rig.placement != condition.rig.placement,
+            (said + "a later swap does not reach the setup of a capture that was frozen").c_str());
 
-            // The capture with this setup is the capture of today: both bodies are shot, A then B, and A and B are saved under their own names.
-            OneCameraRig rig;
-            rig.Approve(DefaultBodySettings());
-            rig.setup = setup;
-            rig.ResetCounts();
-            const auto done = rig.RunPair();
-            Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && rig.body[0].shutters == 1 && rig.body[1].shutters == 1 &&
-                TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0") && rig.HoldsEmpty() && done.may_restart &&
-                done.result.images.size() == 2 && done.result.images[0].camera_alias == "CAM-A" && done.result.images[1].camera_alias == "CAM-B",
-                (said + "the pair is captured and saved as it is with today's placement").c_str());
-            for (std::size_t i = 0; i < 2; ++i) {
-                const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
-                Check(synthetic::ReadBytes(original) == rig.body[i].jpeg, (said + "an original is the bytes of its own body").c_str());
-            }
+        // The capture with this setup is the capture of today: both bodies are shot, A then B, and A and B are saved under their own names.
+        OneCameraRig rig;
+        rig.Approve(DefaultBodySettings());
+        rig.setup = setup;
+        rig.ResetCounts();
+        const auto done = rig.RunPair();
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && rig.body[0].shutters == 1 && rig.body[1].shutters == 1 &&
+            TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0") && rig.HoldsEmpty() && done.may_restart &&
+            done.result.images.size() == 2 && done.result.images[0].camera_alias == "CAM-A" && done.result.images[1].camera_alias == "CAM-B",
+            (said + "the pair is captured and saved as it is with today's placement").c_str());
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
+            Check(synthetic::ReadBytes(original) == rig.body[i].jpeg, (said + "an original is the bytes of its own body").c_str());
         }
     }
 }
@@ -6253,8 +6261,10 @@ void TodaysPlacementsKeepTheReportV13() {
             rig.setup = setup;
             rig.ResetCounts();
             const auto done = rig.RunPair();
-            expect(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0") &&
-                rig.HoldsEmpty(), "one shutter to each body, A then B, and no hold left");
+            // The trace is cleared before each capture; the bodies' own shutter counts run on over the two captures of one rig.
+            expect(TraceCount(rig.trace, "A:90c0") == 1 && TraceCount(rig.trace, "B:90c0") == 1, "one shutter to each body in this capture");
+            expect(TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0"), "A's shutter comes before B's");
+            expect(rig.HoldsEmpty(), "no hold is left");
             expect(done.result.kind == WpdAgentV3ResultKind::Composite && done.result.images.size() == 3, "the capture made a composite");
             Made made;
             made.run = rig.last_run;

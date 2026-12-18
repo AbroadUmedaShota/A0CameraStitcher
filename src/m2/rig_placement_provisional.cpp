@@ -106,7 +106,9 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
     try {
         new_raster = recalibration::ProposeRasterForCameras(n, *n_profile, new_slots[0], new_slots[1], raster, seam);
     } catch (const recalibration::RecalibrationRefused& refused) {
-        std::string detail = "raster-" + std::string(recalibration::RefusalCode(refused.GetReason()));
+        // The code of a refusal that already names the raster (raster-too-large, raster-outside-sheet) is not prefixed again.
+        std::string detail(recalibration::RefusalCode(refused.GetReason()));
+        if (!detail.starts_with("raster-")) detail = "raster-" + detail;
         if (!refused.GetSubReason().empty()) detail += "-" + refused.GetSubReason();
         return Refused(ProvisionalRefusal::uncovered, detail);
     } catch (const std::invalid_argument&) {

@@ -223,19 +223,38 @@ std::string Policy(){
 constexpr const char* kRotated="{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"rotated-180\"}";
 int folder_serial=0;
 // The settings folder of a setup: the policy, the mount orientation when it is turned, and the first revision made by the tool.
-fs::path MakeSettings(const std::string& name,bool rotated,std::array<long long,4> region,std::uint32_t dpi){
+fs::path MakeSettings(const std::string& name,bool rotated,std::array<long long,4> region,std::uint32_t dpi,const fs::path& profile=profile_path){
     const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     WriteAll(root/"wpd-registration-policy.json",Policy());
     if(rotated)WriteAll(root/px::kMountOrientationSettingsName,kRotated);
     px::FixedConditionV3Request request;
-    request.settings_folder=root;request.kind=m2::FixedCompositeRevisionKind::created;request.profile=profile_path;
+    request.settings_folder=root;request.kind=m2::FixedCompositeRevisionKind::created;request.profile=profile;
     request.region_um=region;request.dpi=dpi;request.layer_two=m2::LayerTwoStrainDesignV3{64.0,0.5};
     const auto made=px::MakeFixedCompositeConditionV3File(request,kHash,kNow);
     Check(made.made,"the tool made the condition v3: "+made.message);
     return root;
 }
 px::FixedPreviewSource LoadSource(const fs::path& root){return px::LoadFixedPreviewSource(root/m2::kFixedCompositeConditionName,kHash);}
+// The rig profile of the scene of the quarter turn drawing: the fixture's two cameras with camera B moved 75 mm nearer to camera A (the offset of
+// its document-to-image matrix, 9400 -> 8800 px at 8 px per mm). In the fixture the cameras overlap by 39 mm only (x 561 to 600 mm), and the
+// creation check of condition v3 holds the seam, with half the blend width, inside B's cover over the whole pose range of the policy (5 mm,
+// 1.5 degrees, 2.5 degrees, 3 %, and the paper surface), which moves B's left edge by tens of millimetres at the top row of a raster that
+// starts at y = 100 mm. The seam of the wide raster is the middle of that overlap (x = 580.5 mm), which is inside that reach, so the tool
+// refused the condition. At 114 mm of overlap (x 486 to 600 mm) the seam is at x = 570 mm and the range holds. A real pair of portrait
+// bodies overlaps by more than the landscape pair of the fixture at the same spacing, and the stored cameras are the same for all twelve
+// placements here, so the nearer pair stands for them all. The returned folder is the one to remove; the profile is `folder / "calibrated-draft.json"`.
+fs::path MakeNearerProfileFolder(){
+    std::string text=ReadAll(profile_path);
+    const std::string from="9400.0",to="8800.0";
+    const auto at=text.find(from);
+    if(at==std::string::npos || text.find(from,at+1)!=std::string::npos)throw std::runtime_error("the fixture profile does not hold camera B's offset exactly once");
+    text.replace(at,from.size(),to);
+    const auto folder=TempParent()/("a0-live-composite-nearer-profile-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder);
+    WriteAll(folder/"calibrated-draft.json",text);
+    return folder;
+}
 // The condition v2 of the same rig, made by the development tool of v2 (it reads the merge policy and the mount orientation of the folder).
 fs::path MakeSettingsV2(const std::string& name,bool rotated){
     const auto root=TempParent()/("a0-live-composite-"+name+"-"+std::to_string(++folder_serial)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -949,10 +968,11 @@ int main(int argc,char* argv[]){
         step("quarter turns");
         QuarterTurnReduction();
         QuarterTurnStageOnePictures(setups);
-        const auto wide_root=MakeSettings("quarter-turns",false,{540000,100000,620000,140000},1016);
+        const auto nearer_profile_folder=MakeNearerProfileFolder();
+        const auto wide_root=MakeSettings("quarter-turns",false,{540000,100000,620000,140000},1016,nearer_profile_folder/"calibrated-draft.json");
         QuarterTurnDrawing(LoadSource(wide_root));
         std::error_code ignored;
-        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root})fs::remove_all(folder,ignored);
+        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

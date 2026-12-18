@@ -646,7 +646,8 @@ double EdgeOfRun(const Covers& covers,double x0,double direction,double limit){
 // Whether the point is between the two sides of the camera's sensor that run across the rows of the drawing: the stored x only (the
 // stored y is not looked at). With the two mountings of the rig (normal and a half turn) the stored x runs along the drawing's x, so the
 // run of a row under this rule ends at B's left and right sides, never where B's upper or lower side crosses the row. A mounting whose
-// stored x runs along the drawing's y (a camera turned a quarter) would need the other side; RightSidesHold refuses to use it then.
+// stored x runs along the drawing's y (a camera turned a quarter) would need the other side; the callers check on the middle row, for the matrix
+// before and for the matrix after, that this rule finds the end of the whole cover, and use the whole cover when it does not.
 bool CoveredAcross(const render::OutputToCamera& map,double x,double y){
     Point raw{};
     try{if(!map({x,y},raw))return false;}
@@ -1314,6 +1315,10 @@ std::optional<RowsKept> RowsOfBothKeep(const FixedCompositeConditionV3& active,c
         const auto whole=RunOfRow(map_before,middle);
         const auto side=RightSideOfRow(map_before,middle);
         if(!whole || !side || whole->right!=*side)return std::nullopt;
+        // The same for B's new matrix (a camera that was turned a quarter has its sides run to the scan limit): nothing is given up then.
+        const auto whole_after=RunOfRow(map_after,middle);
+        const auto side_after_middle=RightSideOfRow(map_after,middle);
+        if(side_after_middle && (!whole_after || whole_after->right!=*side_after_middle))return std::nullopt;
     }
     std::vector<double> side_before(height,std::numeric_limits<double>::quiet_NaN()),side_after=side_before;
     const auto right_move=[&](const RowSpan& span)->std::optional<std::int64_t>{
@@ -1375,7 +1380,14 @@ render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& ac
     const double middle=static_cast<double>((static_cast<long long>(old.height_pixels)-1)/2);
     const auto whole_middle=RunOfRow(map_old,middle);
     const auto side_middle=RightSideOfRow(map_old,middle);
-    const bool by_sides=whole_middle && side_middle && whole_middle->right==*side_middle;
+    bool by_sides=whole_middle && side_middle && whole_middle->right==*side_middle;
+    // The same has to hold with B's new matrix: a camera that was turned a quarter has its stored x along the drawing's y, so that its sides alone
+    // run to the scan limit on every row and say nothing of where its cover ends. Then the whole cover decides the right edge, for both matrices.
+    if(by_sides){
+        const auto whole_after=RunOfRow(map_new,middle);
+        const auto side_after=RightSideOfRow(map_new,middle);
+        if(side_after && (!whole_after || whole_after->right!=*side_after))by_sides=false;
+    }
     for(std::uint32_t y=0;y<old.height_pixels;++y){
         const double row=static_cast<double>(y);
         if(const auto run=RunOfRow(map_old,row))smallest_old=std::min(smallest_old,run->right);

@@ -53,7 +53,10 @@ inline bool Finite(const a0::m2::render::Point& p) { return std::isfinite(p.x) &
 // not finite. OrientationOf reports the direction of the stored image's x axis over the drawing; a body turned clockwise by one quarter
 // turn reports 90 degrees more for the same drawing, so the mounting is removed as the angle less 90 degrees per quarter turn:
 // TurnClockwiseDegrees with the inverse count (k=2 is `rotation - 180.0`, the expression of before, bit for bit). The tilt and the side
-// that the lens leans to are over the drawing and do not change with the count.
+// that the lens leans to are over the drawing and do not change with the count. For an odd count the stored x axis is the upright picture's
+// y axis, which a tilted lens stretches differently over the drawing, so the value can differ from the upright camera's by up to
+// asin(sin^2(tilt) / (1 + cos^2(tilt))) (0.0126 degrees at 1.2 degrees of tilt, 0.107 degrees at 3.5); with no tilt, or with the lean along an
+// image axis, and for every even count, it does not.
 [[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(
     const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::QuarterTurns turns) {
     using namespace live_orientation_detail;

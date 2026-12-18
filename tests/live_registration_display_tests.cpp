@@ -111,7 +111,8 @@ void Mounting(){
 // Quarter turns (#463 stage 2): a body turned about its optical axis by delta quarter turns (TurnCameraAboutPrincipalPoint) and shown upright
 // by a count that grew by delta is the same camera on the screen. For the sixteen pairs (k, delta), the value of A at calibration for the
 // camera turned by k + delta with the count k + delta is the value for the camera turned by k with the count k, within 1e-6 degree (the turn
-// compared modulo 360). The tilt and the side the lens faces are of the drawing and do not move. The count 2 is the form that takes
+// compared modulo 360), except that for a tilted lens whose lean is not along an image axis two readings of which exactly one has an odd count
+// differ by the coupling below. The tilt and the side the lens faces are of the drawing and do not move. The count 2 is the form that takes
 // rotated-180, bit for bit.
 double TurnDifferenceDegrees(double a,double b){
     double d=std::fmod(a-b,360.0);
@@ -119,28 +120,45 @@ double TurnDifferenceDegrees(double a,double b){
     if(d<=-180.0)d+=360.0;
     return std::abs(d);
 }
+// What the turn of a camera is: the direction of the image's x axis over the drawing (content_registration::OrientationOf). A body turned
+// by one quarter turn has, as its x axis, the upright picture's y axis, and a lens that leans by `tilt` stretches the drawing by 1/cos(tilt)
+// along the side it leans to, so the two image axes are not exactly a right angle apart on the drawing unless the lean lies along one of
+// them (or there is no lean). The two readings of the same camera then differ, for an odd count, by up to the largest departure from a right
+// angle that a stretch of r = 1/cos(tilt) gives between two perpendicular directions: asin((r^2 - 1) / (r^2 + 1)) = asin(sin^2 / (1 + cos^2)).
+// That is 0.0126 degrees at 1.2 degrees of tilt and 0.107 degrees at the 3.5 degrees line. For an even count the two readings are the same
+// straight line seen from either end, and they agree to rounding.
+double CouplingBoundDegrees(double tilt_deg){
+    const double t=tilt_deg*kPi/180.0,s=std::sin(t),c=std::cos(t);
+    return std::asin(s*s/(1.0+c*c))*180.0/kPi;
+}
 void QuarterTurnsOfA(){
-    for(const auto& r:{Mul(Rz(2.0),Rx(1.2)),Mul(Rz(-3.5),Ry(0.8)),Rz(179.5),Rx(0.9),Mat{1,0,0,0,1,0,0,0,1}}){
+    // `aligned`: no lean, or a lean along an image axis, where the readings agree to rounding for every count.
+    struct Case {Mat r;bool aligned;};
+    for(const auto& [r,aligned]:std::vector<Case>{{Mul(Rz(2.0),Rx(1.2)),false},{Mul(Rz(-3.5),Ry(0.8)),false},{Rz(179.5),true},{Rx(0.9),true},
+            {Mat{1,0,0,0,1,0,0,0,1},true}}){
         const auto upright=Camera(r,600,120,1100,false);
         const auto reference=CameraOrientationOfCalibratedA(upright,ex::QuarterTurns{});
         Check(reference.has_value(),"the upright camera gives a value");
         if(!reference)continue;
+        const double coupled=aligned?1e-6:CouplingBoundDegrees(reference->lens_tilt_deg)+1e-6;
         for(int k=0;k<4;++k){
             const auto count=ex::QuarterTurns::Check(k);
             const auto camera=ex::TurnCameraAboutPrincipalPoint(upright,count);
             const auto at_k=CameraOrientationOfCalibratedA(camera,count);
-            Check(at_k && TurnDifferenceDegrees(at_k->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=1e-6 &&
+            Check(at_k && TurnDifferenceDegrees(at_k->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=(count.Odd()?coupled:1e-6) &&
                 Near(at_k->lens_tilt_deg,reference->lens_tilt_deg,1e-6),"a camera turned by k with the count k is the upright camera");
             if(!at_k)continue;
             for(int delta=0;delta<4;++delta){
                 const auto step=ex::QuarterTurns::Check(delta);
+                // The two readings are taken at counts k and k + delta; they differ by the coupling only when exactly one of them is odd.
+                const double tolerance=count.Odd()!=(count+step).Odd()?coupled:1e-6;
                 const auto moved=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count+step);
-                Check(moved && TurnDifferenceDegrees(moved->rotation_clockwise_deg,at_k->rotation_clockwise_deg)<=1e-6 &&
+                Check(moved && TurnDifferenceDegrees(moved->rotation_clockwise_deg,at_k->rotation_clockwise_deg)<=tolerance &&
                     Near(moved->lens_tilt_deg,at_k->lens_tilt_deg,1e-6) && Near(moved->lens_direction.x,at_k->lens_direction.x,1e-6) &&
                     Near(moved->lens_direction.y,at_k->lens_direction.y,1e-6),"(k, delta): the body turned by delta with the count grown by delta");
                 // The same camera with a count that did not grow reads as a turn of delta quarter turns (clockwise on the screen for delta 1).
                 const auto unchanged=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count);
-                Check(unchanged && TurnDifferenceDegrees(unchanged->rotation_clockwise_deg,at_k->rotation_clockwise_deg+90.0*delta)<=1e-6,
+                Check(unchanged && TurnDifferenceDegrees(unchanged->rotation_clockwise_deg,at_k->rotation_clockwise_deg+90.0*delta)<=tolerance,
                     "a body turned and a count left as it was is a turn of the camera");
             }
         }

@@ -309,8 +309,16 @@ void StartOfP0AndP2IsStageOne(const fs::path& normal, const fs::path& turned) {
             return std::find(lines.begin(), lines.end(), expected) - lines.begin();
         };
 
-        // The condition line: the tag is the first eight hex digits of the SHA-256 of the condition file.
-        const auto file = ReadAll(AgentConditionFile(folder));
+        // The condition line: the tag is the first eight hex digits of the SHA-256 of the condition file in force. The development tool of
+        // MakeSettings writes the condition as revision r000001 in the revisions folder (fixed_composite_tool_v3.hpp), and the reader of the
+        // settings takes the newest revision of that chain; no file is written under the name of AgentConditionFile itself.
+        const auto revisions = folder / std::string(m2::kFixedCompositeRevisionFolderName);
+        std::size_t revision_count = 0;
+        for (const auto& entry : fs::directory_iterator(revisions)) revision_count += entry.is_regular_file() ? 1U : 0U;
+        Expect(revision_count == 1U, said + ": the settings folder holds one revision of the condition");
+        Expect(!fs::exists(AgentConditionFile(folder)), said + ": no condition file stands beside the revisions");
+        const auto file = ReadAll(revisions / m2::FixedCompositeRevisionFileName(1));
+        Expect(!file.empty(), said + ": the revision in force is read");
         const std::string condition_line = "C agent_condition result=read condition_tag=" +
             AgentConditionTag(kHash(std::vector<unsigned char>(file.begin(), file.end()))) + " quality_accepted=0";
         const std::string estimate_line = "C agent_live_estimate live_enabled=0 estimate_asked=0 placement_serial=1 quality_accepted=0";

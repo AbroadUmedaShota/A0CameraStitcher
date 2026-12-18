@@ -248,9 +248,9 @@ void MatPath(const SynthSettings& s){
         CHECK(HasCode(RunRecalibrationJobCore(agreeing,same),"mat-grid-unavailable") && same.created==1);
     }
     // Of the 32 placements, every one is tried (stage 2 carries a change of a camera's turn): a placement that the condition can be carried to goes on to
-    // the grid; one whose provisional condition cannot be made (on this side-by-side rig a camera turned a quarter no longer covers the raster) is refused
-    // as unusable with the provisional condition's own reason, before the record folder is made. None throws, none is refused as a turn that is not
-    // carried, and nothing is written to the settings.
+    // the grid; one whose provisional condition cannot be made (the two pictures would not overlap or cover the raster, as the physical geometry of this
+    // synthetic rig says; how many that is depends on the rig and is not fixed here) is refused as unusable with the provisional condition's own reason,
+    // before the record folder is made. None throws, none is refused as a turn that is not carried, and nothing is written to the settings.
     int went_on=0,refused=0;
     for(const auto& layout:AllPlacements()){
         MemorySink sink;

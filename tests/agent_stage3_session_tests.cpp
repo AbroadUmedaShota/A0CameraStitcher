@@ -5156,8 +5156,9 @@ void TestSwapSidesLeavesHoldsAndApprovalAlone() {
 
 // Items 1 and 11 of the safety list, at the session (stage 2 of #463): whichever of the 32 placements the stage 2 session holds, the press table
 // and the capture of the pair are the ones of today's placement. The pair is frozen once with the registered aliases in their registered order
-// (CAM-A, CAM-B), which is the order the shutters are sent in; the placement never reorders them, sends nothing to stage 2, and starts or stops
-// nothing. The placement is set on the fake stage 2 directly (no press of the placement), so that only the placement differs between the runs.
+// (CAM-A, CAM-B), which is the order the shutters are sent in; the placement never reorders them, and adds no press of stage 2 and no start
+// or stop to the capture's own one stop of Live: every placement sends exactly what today's placement sends. The placement is set on the fake
+// stage 2 directly (no press of the placement), so that only the placement differs between the runs.
 void TestPlacementLeavesThePressesAndThePairCaptureAlone() {
     namespace m2 = a0::m2::experimental;
     struct Seen {
@@ -5205,8 +5206,15 @@ void TestPlacementLeavesThePressesAndThePairCaptureAlone() {
     const auto today = run_with(m2::RigPlacement{});
     Check(today.frozen == std::vector<std::vector<std::string>>{kAliases} && today.pair_freezes == 1U && today.one_camera_freezes == 0U,
         "today's placement: the pair is frozen once, with CAM-A then CAM-B");
-    Check(today.capture_allowed && today.stage2_presses == 0U && today.rig_changes == 0U && today.result_images == 2U,
-        "today's placement: the capture is allowed, nothing is pressed in stage 2, the placement is not changed, two originals come back");
+    Check(today.capture_allowed, "today's placement: the capture is allowed before the press");
+    // The pair capture itself stops Live through stage 2 once (the session's StopLive before the freeze); that is the only press that reaches
+    // stage 2, and it is the stop that FakeStage2 counts.
+    Check(today.stops == 1U, "today's placement: Live is stopped once, by the capture's own stop");
+    Check(today.stage2_presses == 1U, "today's placement: the capture's own stop is the only press that reaches stage 2");
+    // The result stays on the screen, so Live is not started again when the capture ends (#449).
+    Check(today.starts == 0U, "today's placement: Live is not started again while the result is on the screen");
+    Check(today.rig_changes == 0U, "today's placement: the placement is not changed");
+    Check(today.result_images == 2U, "today's placement: two originals come back");
     const auto all = AllPlacements();
     for (std::size_t index = 0; index < all.size(); ++index) {
         const auto seen = run_with(all[index]);
@@ -5214,6 +5222,12 @@ void TestPlacementLeavesThePressesAndThePairCaptureAlone() {
         Check(seen.frozen == today.frozen, said + "the pair is frozen with the registered aliases in their registered order");
         Check(seen.presses == today.presses && seen.capture_allowed == today.capture_allowed,
             said + "every press of the table is allowed or refused with the same reason as in today's placement");
+        Check(seen.pair_freezes == today.pair_freezes && seen.one_camera_freezes == today.one_camera_freezes,
+            said + "the pair is frozen as often as in today's placement, and no single camera is frozen");
+        Check(seen.stage2_presses == today.stage2_presses && seen.starts == today.starts && seen.stops == today.stops,
+            said + "the presses of stage 2 and the starts and stops of Live are the ones of today's placement");
+        Check(seen.rig_changes == today.rig_changes, said + "the placement is not changed by the capture");
+        Check(seen.result_images == today.result_images, said + "the same originals come back as in today's placement");
         Check(seen == today, said + "the capture, the freezes, the presses of stage 2 and the starts and stops are the ones of today's placement");
     }
 }
