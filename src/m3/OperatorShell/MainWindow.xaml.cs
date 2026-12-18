@@ -576,7 +576,7 @@ public partial class MainWindow : Window
         eventArgs.Handled = true;
         if (drop is not null && _viewModel.WpdCaptureStage is { } stage)
         {
-            stage.SwapSidesByDropCommand.Execute(drop);
+            stage.DropBand(drop);
         }
     }
 

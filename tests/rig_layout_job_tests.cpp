@@ -415,6 +415,53 @@ void OnePairAfterATurn(){
     CHECK(Snapshot(settings)==before);
 }
 
+// ---- The path of the mat with the bodies turned one odd and one even (#464 H-3) -----------------------------------------------------------------
+// The wide search matches two upright pictures of one shape; one body turned a quarter and the other not give one picture upright and one on its
+// side. Every such placement of the 32 ends early with placement-unusable and the reason sides-differ-in-shape: before the staging folder is made,
+// before any photograph is read (the paths below do not exist), and before the mat is measured or anything is proposed. The settings are not touched.
+void MatPathTurnsDiffer(){
+    std::cout<<"the path of the mat with turns that differ\n";
+    const auto settings=MakeSettings("settings-turns-differ");
+    const auto before=Snapshot(settings);
+    int refused=0,mixed=0,index=0;
+    for(const auto& layout:AllPlacements()){
+        if(layout.left.turns.Odd()==layout.right.turns.Odd())continue;
+        ++mixed;
+        Seen seen;
+        RecalibrationJobRequest request;
+        request.original_a=root/"never-read-a.jpg";request.original_b=root/"never-read-b.jpg";
+        request.sha_a=std::string(64,'a');request.sha_b=std::string(64,'b');
+        request.pair_id="pair-0042";request.measured_at_utc=kMeasuredAt;
+        RecalibrationMatPair mat_pair;
+        mat_pair.original_a=root/"never-read-mat-a.jpg";mat_pair.original_b=root/"never-read-mat-b.jpg";
+        mat_pair.sha_a=std::string(64,'c');mat_pair.sha_b=std::string(64,'d');
+        mat_pair.pair_id="pair-0007";mat_pair.measured_at_utc="2000-01-01T00:00:05Z";
+        request.mat_pair=mat_pair;
+        request.rig_layout=layout;
+        request.settings_folder=settings;request.staging_folder=root/("staging-turns-differ-"+std::to_string(++index));
+        request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
+        request.computation=StandIn(seen);
+        const auto o=RunRecalibrationJob(request);
+        bool named=false;
+        for(const auto& f:o.findings)named=named || (f.code=="placement-unusable" && f.reason=="sides-differ-in-shape");
+        CHECK(named && o.findings.size()==1 && !o.candidate && !fs::exists(request.staging_folder) && o.provisional_sha256.empty());
+        CHECK(o.rig_layout && *o.rig_layout==layout);
+        CHECK(seen.grid_aliases.empty() && seen.proposed==0);
+        bool logged=false;
+        for(const auto& l:o.log_lines)logged=logged || Has(l,"recalibration_placement_refused reason=sides-differ-in-shape");
+        CHECK(logged);
+        bool said=false;
+        for(const auto& l:o.screen_lines)said=said || Has(l,"2 台の向きがそろっていないため");
+        CHECK(said);
+        refused+=named?1:0;
+    }
+    // Of the 32 placements, the 16 whose two counts differ in parity (each body has two odd and two even counts, on either side).
+    CHECK(mixed==16 && refused==mixed);
+    CHECK(Snapshot(settings)==before);
+    // The placements whose two bodies are turned alike are not stopped by this check: the two runs of ThroughTheMatPath above (A on the left,
+    // B on the left, both unturned) go through the whole job.
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -433,6 +480,7 @@ int main(int argc,char** argv){
         Guard("A on the left",[&]{ThroughTheMatPath("a-left",std::nullopt);});
         Guard("B on the left",[&]{ThroughTheMatPath("b-left",PlacedBoth(m2e::RigBody::cam_b,0));});
         Guard("one pair after a turn",[&]{OnePairAfterATurn();});
+        Guard("mat path, turns that differ",[&]{MatPathTurnsDiffer();});
         std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

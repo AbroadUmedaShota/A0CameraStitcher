@@ -4,7 +4,9 @@
 // reads it with (ReadAgentRigRecord and ReadAgentCondition of agent_stage2_condition.hpp), so that the window and the Agent draw the same
 // placement from the same record and condition. The window writes no record of the placement, sends no press of it and has no button for it; a
 // change of the placement is made by the Agent only (stage 3 brings the buttons here). The window's own call gives no reader of the record
-// yet (the root of the settings folder is made by the Agent's calibration alone), so it draws the placement that the condition says.
+// yet (the root of the settings folder is made by the Agent's calibration alone), so the placement it reads is the one that the condition says.
+// The window's merge loop gives the frames with CAM-A at the left, so it draws the joined picture only for a condition that puts CAM-A at the
+// left; for one that puts CAM-B at the left it says why and draws none (#464 H-2, live_composite_frame.hpp: LiveCompositePlacementRefusal).
 //
 // This header holds no window, no lock, no thread and no clock. The one place that the window calls the boundary reader is ReadWindowRig.
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"

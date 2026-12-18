@@ -114,12 +114,45 @@ bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_c
     return SnapshotReducedLivePair(a,b,time_a,time_b,now,a0::m2::experimental::SideTurnsOfMount(orientation),out_a,out_b);
 }
 
+// The detail of the refusal below, for the log (#464 H-2). The skip is orientation_differs, the nearest of FixedCompositeSkip; the detail names
+// the placement.
+inline constexpr std::string_view kLiveCompositePlacementDetail=
+    "placement: the condition puts CAM-B at the left, and the frames are given with CAM-A at the left";
+
+// True when the condition that C would be drawn with puts camera B at the left (a v4 record of such a placement). A v3 record, which says no
+// placement, and a v4 record with camera A at the left are false; so is every source without a condition v3 or v4.
+[[nodiscard]] inline bool LiveConditionPutsCameraBLeft(const FixedPreviewSource& source){
+    if(!source.loaded_v3 || !source.loaded_v3->condition.placement)return false;
+    return a0::m2::experimental::BodyAt(*source.loaded_v3->condition.placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b;
+}
+
+// The choice of a caller that gives the frames with camera A at the left (it gives no placement) for a condition that puts camera B at the left
+// (#464 H-2): C is not drawn, and nothing is planned, so no table is baked and no estimate has a plan to run on. The frames of each camera are
+// still shown by the caller, and a capture is not stopped by it.
+[[nodiscard]] inline FixedPreviewChoice LiveCompositePlacementRefusal(unsigned view_width,unsigned view_height,a0::m2::experimental::SideTurns turns={}){
+    FixedPreviewChoice choice;
+    choice.mode=PreviewCMode::unavailable;
+    choice.plan.view_width=view_width;choice.plan.view_height=view_height;choice.plan.turns=turns;
+    choice.plan.skip=a0::m2::experimental::FixedCompositeSkip::orientation_differs;
+    choice.plan.detail=std::string(kLiveCompositePlacementDetail);
+    return choice;
+}
+// True when `choice` is the refusal above.
+[[nodiscard]] inline bool IsLiveCompositePlacementRefusal(const FixedPreviewChoice& choice){
+    return choice.mode==PreviewCMode::unavailable && choice.plan.skip==a0::m2::experimental::FixedCompositeSkip::orientation_differs &&
+        choice.plan.detail==kLiveCompositePlacementDetail;
+}
+
 // ChoosePreviewC, with S (the correspondence of the live frame and the photograph) given by the caller when it is not the one that the build
 // has. Without `maps` it is ChoosePreviewC itself, which takes S from LiveViewMapsFor, the one place that says where S comes from; this header
 // holds no value of S and no condition on where S comes from. Only a condition v2 or v3 is drawn through S; every other case is
 // ChoosePreviewC's.
+// Without `maps` the caller has not put S in the slots of a placement, so the frames are taken to be given with camera A at the left: a
+// condition that puts camera B at the left is refused (LiveCompositePlacementRefusal). A caller that gives S in the slots of its placement
+// (LiveViewMapsInSlots, through LiveCompositeChoice::Refresh with the placement) gives the frames in that placement's order and is not refused.
 inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a0::m2::experimental::MountOrientation orientation,
     unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    if(!maps && LiveConditionPutsCameraBLeft(source))return LiveCompositePlacementRefusal(view_width,view_height);
     if(!maps || (!source.loaded_v2 && !source.loaded_v3))return ChoosePreviewC(source,orientation,view_width,view_height);
     FixedPreviewChoice choice;
     choice.plan.view_width=view_width;choice.plan.view_height=view_height;
@@ -131,6 +164,7 @@ inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a
 // The same with the quarter turns by side; view_width x view_height is the stored order of the reduced frames (LiveReducedPair).
 inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a0::m2::experimental::SideTurns turns,
     unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    if(!maps && LiveConditionPutsCameraBLeft(source))return LiveCompositePlacementRefusal(view_width,view_height,turns);
     if(!maps || (!source.loaded_v2 && !source.loaded_v3))return ChoosePreviewC(source,turns,view_width,view_height);
     FixedPreviewChoice choice;
     choice.plan.view_width=view_width;choice.plan.view_height=view_height;
@@ -153,6 +187,8 @@ inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a
 
 // How C is drawn depends on the condition and on the size of the reduced frames, not on what the frames show, so it is chosen when the size
 // is first seen or changes and kept while it stays. `maps` (see ChooseLiveComposite) must be the same for every call of one object.
+// `placement` is the placement that the frames are given in (the Agent gives it). A caller that gives none (the development window) gives the
+// frames with camera A at the left, and a condition that puts camera B at the left is refused (LiveCompositePlacementRefusal, #464 H-2).
 struct LiveCompositeChoice {
     std::optional<FixedPreviewChoice> choice;
     unsigned width{},height{};
@@ -164,6 +200,8 @@ struct LiveCompositeChoice {
         if(placement && a0::m2::experimental::BodyAt(*placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b){
             const LiveViewMaps in_slots=LiveViewMapsInSlots(*placement,view_width,view_height,maps);
             choice=ChooseLiveComposite(source,orientation,view_width,view_height,&in_slots);
+        }else if(!placement && LiveConditionPutsCameraBLeft(source)){
+            choice=LiveCompositePlacementRefusal(view_width,view_height);
         }else{
             choice=ChooseLiveComposite(source,orientation,view_width,view_height,maps);
         }
@@ -178,6 +216,8 @@ struct LiveCompositeChoice {
         if(placement && a0::m2::experimental::BodyAt(*placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b){
             const LiveViewMaps in_slots=LiveViewMapsInSlots(*placement,view_width,view_height,maps);
             choice=ChooseLiveComposite(source,side_turns,view_width,view_height,&in_slots);
+        }else if(!placement && LiveConditionPutsCameraBLeft(source)){
+            choice=LiveCompositePlacementRefusal(view_width,view_height,side_turns);
         }else{
             choice=ChooseLiveComposite(source,side_turns,view_width,view_height,maps);
         }

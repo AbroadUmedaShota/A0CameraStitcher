@@ -663,7 +663,44 @@ void WideStartPerSide(const ps::Settings& s){
                  <<" tiles_agreed="<<wide.tiles_agreed<<" correspondences="<<wide.correspondences<<"\n";
         CHECK(!threw);
         CHECK(wide.determined?(wide.correspondences>=2 && wide.reason.empty()):!wide.reason.empty());
+        // #464 H-3: the wide start must find the overlap for today's placement and for both bodies turned by two; the check above alone
+        // would also pass if it gave up with a reason.
+        const std::string_view tag=c.tag;
+        if(tag=="today" || tag=="both-180")CHECK(wide.determined && wide.reason.empty());
     }
+}
+
+// #464 H-3: one body turned by an odd count and the other by an even one. The two upright pictures are not of one shape, and the wide start
+// says so by its own reason (before, the estimator's exception was read as prior-rejected). It does not throw, and it determines nothing.
+void WideStartSidesDifferInShape(const ps::Settings& s){
+    const m2e::RigPlacement mixed{m2e::PlacedCamera{m2e::RigBody::cam_a,m2e::QuarterTurns::Of(0)},m2e::PlacedCamera{m2e::RigBody::cam_b,m2e::QuarterTurns::Of(1)}};
+    rc::Inputs in;
+    std::optional<m2e::ProvisionalCondition> provisional;
+    try{provisional=ProvisionalOf(s,mixed);}
+    catch(const std::exception& error){std::cout<<"  the provisional condition of A 0 / B 1 was refused ("<<error.what()<<"); the placement is set on the condition\n";}
+    if(provisional){
+        in.active=provisional->loaded->condition;
+        in.profile_bytes=provisional->profile_bytes;
+    }else{
+        in.active=s.loaded.condition;
+        in.active.placement=mixed;
+        in.profile_bytes=s.profile;
+    }
+    CHECK(m2e::SideTurnsOfCondition(in.active).left.Count()==0 && m2e::SideTurnsOfCondition(in.active).right.Count()==1);
+    in.active_sha256=s.loaded.file_sha256;
+    const auto binding=m2e::BindFixedCompositeProfileV3(in.active,in.profile_bytes,kHash);
+    const auto left=DrawDocument(binding.parameters.camera_a),right=DrawDocument(binding.parameters.camera_b);
+    in.camera_a=&left;in.camera_b=&right;
+    in.pair_id="pair-0042";in.original_a_sha256=std::string(64,'a');in.original_b_sha256=std::string(64,'b');in.measured_at_utc=kMeasuredAt;
+    in.hash=kHash;in.thread_count=2;in.now=kNow;in.design=cr::kRegistrationDesignDraft;
+    in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
+    bool threw=false;
+    rc::WideStart wide;
+    try{wide=rc::EstimateWideStart(in);}
+    catch(const std::exception& error){threw=true;std::cerr<<"  the wide start threw for A 0 / B 1: "<<error.what()<<'\n';}
+    std::cout<<"T-A7, the wide start, A 0 / B 1: determined="<<(wide.determined?1:0)<<" reason="<<(wide.reason.empty()?"-":wide.reason)<<"\n";
+    CHECK(!threw);
+    CHECK(!wide.determined && wide.reason=="sides-differ-in-shape");
 }
 
 void Guard(const char* name,const std::function<void()>& section){
@@ -691,6 +728,7 @@ int main(int argc,char* argv[]){
         Guard("errors",[&]{Errors(settings);});
         Guard("T-A7 formulas",[]{WideStartFormulas(MakeTurnRigSettings("wide-formulas"));});
         Guard("T-A7 wide start",[]{WideStartPerSide(MakeTurnRigSettings("wide-settings"));});
+        Guard("T-A7 sides differ in shape",[]{WideStartSidesDifferInShape(MakeTurnRigSettings("wide-shape"));});
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";

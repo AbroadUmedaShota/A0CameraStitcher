@@ -266,15 +266,15 @@ internal sealed class WpdAgentTalkV3(
 
     // Every shape also carries the AF area move (#351, #426), the AF frame move of both cameras from the joined picture (#442), the capture
     // of one camera (#351), the hand adjustment of the result (#445), its preview (#446), its put-away (#449) and the read of whether the Agent
-    // sends nothing more (#451), each as one part held here and not as
-    // further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
+    // sends nothing more (#451) and the placement of the two cameras with its swap and turns (#463, #464), each as one part held here
+    // and not as further parts that double the shapes: the read is passed through, and for a client that has no such part it answers
     // UnsupportedOperation without sending anything, which is what an Agent built without it answers. The press goes through the
     // tracking like every other press.
     private class PressTrackingClient(WpdAgentRun<IWpdCameraAgentClientV3> run,
         IWpdCameraAgentClientV3 inner, WpdAgentAnswerTimes times)
         : IWpdCameraAgentClientV3, IWpdAfAreaClient, IWpdAfAreaJoinedClient, IWpdAfAreaMarksClient, IWpdCompositeOverlapClient,
             IWpdOneCameraClient, IWpdResultAdjustClient, IWpdResultPreviewClient, IWpdResultDismissClient, IWpdSendsEndedClient,
-            IWpdResultOriginalsClient
+            IWpdResultOriginalsClient, IWpdRigLayoutClient
     {
         private volatile bool _sendsEndedSaidUnsupported;
 
@@ -402,6 +402,32 @@ internal sealed class WpdAgentTalkV3(
                     ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
                     Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
                 }));
+
+        // A read and not a press (#464): it is passed through without the tracking, and a client that has no such part is answered as an
+        // Agent that refuses the operation. The swap and the two turns are presses and go through the tracking like every other press.
+        public Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default) =>
+            inner is IWpdRigLayoutClient rigLayout
+                ? rigLayout.ReadRigLayoutAsync(cancellationToken)
+                : Task.FromResult(WpdV3Reply<WpdV3RigLayout>.Refused(new WpdV3Refusal
+                {
+                    ResultCode = WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation,
+                    Detail = WpdCameraAgentProtocolV3.RefusalDetails[WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation],
+                }));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(WpdV3SwapSidesPress press, CancellationToken cancellationToken = default) =>
+            inner is IWpdRigLayoutClient rigLayout
+                ? SendAsync(WpdV3Press.SwapSides, () => rigLayout.SwapSidesAsync(press, cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no swap of the sides; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(WpdV3TurnCameraPress press, CancellationToken cancellationToken = default) =>
+            inner is IWpdRigLayoutClient rigLayout
+                ? SendAsync(WpdV3Press.TurnCamera, () => rigLayout.TurnCameraAsync(press, cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no turn of a camera; nothing is pressed on it.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default) =>
+            inner is IWpdRigLayoutClient rigLayout
+                ? SendAsync(WpdV3Press.TurnBoth, () => rigLayout.TurnBothAsync(press, cancellationToken))
+                : throw new InvalidOperationException("The Agent's client has no turn of both cameras; nothing is pressed on it.");
 
         public Task<WpdV3Reply<WpdV3PressResult>> AdjustResultAsync(WpdV3AdjustResultPress press, CancellationToken cancellationToken = default) =>
             inner is IWpdResultAdjustClient adjust

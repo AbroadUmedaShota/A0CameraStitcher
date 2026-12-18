@@ -494,8 +494,9 @@ struct CompositePlacement {
 // FormatRigLayoutRecord plus "\n", and nothing else in it (no calibration mark, no revision number or hash, no path, no digest, no time,
 // no machine or device name, no S):
 //   {"schema":"a0.rig-layout.v1","sequence":2,"left":{"camera":"CAM-B","quarterTurns":0},"right":{"camera":"CAM-A","quarterTurns":0}}
-// Reading at start (ReadRigLayout of the store): only the highest number. When it cannot be used, or a partial is above it, or a number
-// below it is missing, or the folder holds any other name, the state is `unreadable`: the agent starts from the condition's placement
+// Reading at start (ReadRigLayout of the store): only the highest number; a partial file left by a failed write is skipped whatever its
+// number. When the highest cannot be used, or a number below it is missing, or the folder holds any other name, the state is
+// `unreadable`: the agent starts from the condition's placement
 // and keeps screen text 5 up until a new record has been written, and the reports say so; capturing never stops for it. With no record
 // the condition's placement is used; with no condition, the development mount file's count with A left.
 

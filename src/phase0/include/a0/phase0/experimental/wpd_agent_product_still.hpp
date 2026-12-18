@@ -212,6 +212,7 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     if (condition.rig.provisional) composite.parent_condition_sha256 = condition.sha256;
     composite.layout_record_unreadable = condition.rig.RecordUnreadable();
     setup.composite_placement = std::move(composite);
+    setup.placement_uncovered = condition.code == AgentConditionCode::layout_uncovered;
     if (!condition.Read()) return setup;
     if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
 

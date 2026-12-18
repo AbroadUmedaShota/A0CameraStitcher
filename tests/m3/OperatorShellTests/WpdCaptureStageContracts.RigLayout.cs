@@ -22,6 +22,8 @@ internal static partial class WpdCaptureStageContracts
         await RigLayoutAfButtonsFollowTheAliasAsync();
         await RigLayoutDropSendsOneSwapAsync();
         await RigLayoutRefusalShowsTheReadAgainReasonAsync();
+        await RigLayoutDropNotTakenSaysTheReasonAsync();
+        await RigLayoutIsKeptWhenOneReadIsRefusedAsync();
         RigLayoutBandDragModel();
         RigLayoutSideWords();
         await RigLayoutWindowAsync();
@@ -67,6 +69,9 @@ internal static partial class WpdCaptureStageContracts
         // Holds the next read of the layout until the task it gives ends (used once): a read that a state read is in the middle of.
         public Func<Task>? ReadGate { get; set; }
 
+        // A read that the Agent refuses for a reason other than "no such part" (#464 M-10). It wins over Layout while it is set.
+        public WpdV3Refusal? ReadRefusal { get; set; }
+
         public async Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default)
         {
             RigReads++;
@@ -76,6 +81,8 @@ internal static partial class WpdCaptureStageContracts
                 await gate();
             }
 
+            if (ReadRefusal is { } refusal)
+                return WpdV3Reply<WpdV3RigLayout>.Refused(refusal);
             return Layout is { } answer
                 ? WpdV3Reply<WpdV3RigLayout>.Accepted(answer)
                 : WpdV3Reply<WpdV3RigLayout>.Refused(AfUnsupported());
@@ -93,8 +100,8 @@ internal static partial class WpdCaptureStageContracts
                     { Press = WpdV3Press.SwapSides, PressId = "test-press", SeenSerial = seenRigLayoutSerial }));
         }
 
-        // An Agent of stage 1 offers no turn: it refuses both turn presses as unknown. An Agent of stage 2 (OffersTurns) takes TurnCamera.
-        // The screen sends no TurnBoth: the press of both cameras together has no button.
+        // An Agent of stage 1 offers no turn: it refuses both turn presses as unknown. An Agent of stage 2 (OffersTurns) takes TurnCamera
+        // and TurnBoth; the screen sends TurnBoth only for the press of the two buttons beside the swap (#464 M-14).
         public List<WpdV3Press> TurnPresses { get; } = [];
         public bool OffersTurns { get; set; }
         public List<WpdV3TurnCameraPress> TurnCameraPresses { get; } = [];
@@ -115,10 +122,22 @@ internal static partial class WpdCaptureStageContracts
                     { Press = WpdV3Press.TurnCamera, PressId = "test-press", SeenSerial = press.SeenRigLayoutSerial }));
         }
 
+        public List<WpdV3TurnBothPress> TurnBothPresses { get; } = [];
+        public Func<WpdV3TurnBothPress, WpdV3Refusal?>? OnTurnBoth { get; set; }
+        public Action<WpdV3TurnBothPress>? AfterTurnBoth { get; set; }
+
         public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default)
         {
             TurnPresses.Add(WpdV3Press.TurnBoth);
-            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
+            if (!OffersTurns)
+                return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
+            TurnBothPresses.Add(press);
+            var refusal = OnTurnBoth?.Invoke(press);
+            AfterTurnBoth?.Invoke(press);
+            return Task.FromResult(refusal is { } refused
+                ? WpdV3Reply<WpdV3PressResult>.Refused(refused)
+                : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult
+                    { Press = WpdV3Press.TurnBoth, PressId = "test-press", SeenSerial = press.SeenRigLayoutSerial, TurnBoth = press }));
         }
     }
 
@@ -332,6 +351,132 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-rig-layout a refused swap shows the reason read again");
     }
 
+    // #464 M-8: a band dropped on the band of the other camera while the Agent does not allow the swap is not taken, and the person, who has
+    // not seen the button, is told the Agent's reason in the notice. Nothing is sent and the layout is not read again. A drop on the same band,
+    // on a camera that is not in the layout or outside the bands says nothing, as before; so does an Agent that gives no reason.
+    private static async Task RigLayoutDropNotTakenSaysTheReasonAsync()
+    {
+        var client = new RigFake { Layout = RigLayoutOf(3, "CAM-A", "CAM-B", swapAllowed: false, swapReason: "reason-drop-not-now") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var drop = new WpdBandDrop("CAM-A", "CAM-B");
+            Check.False(stage.SwapSidesByDropCommand.CanExecute(drop), "The drop is not taken while the Agent does not allow the swap.");
+            Check.Equal(string.Empty, stage.Notice);
+
+            foreach (var other in new[] { new WpdBandDrop("CAM-A", "CAM-A"), new WpdBandDrop("CAM-A", "CAM-X"), new WpdBandDrop("CAM-X", "CAM-B") })
+            {
+                stage.DropBand(other);
+                await OneSettleAsync();
+                Check.Equal(string.Empty, stage.Notice);
+            }
+
+            var readsBefore = client.RigReads;
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal("reason-drop-not-now", stage.Notice);
+            Check.Equal(0, client.SwapPresses.Count);
+            Check.Equal(readsBefore, client.RigReads);
+            Check.Equal(0, client.FocusAliases.Count);
+            Check.Equal(0, client.Calls.Count);
+            Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(stage)));
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        // An Agent that does not allow the swap and gives no reason: the drop says nothing.
+        var silent = new RigFake { Layout = RigLayoutOf(4, "CAM-A", "CAM-B", swapAllowed: false, swapReason: string.Empty) };
+        var (silentStage, silentRoot) = AfStage(silent);
+        try
+        {
+            await AfPollAsync(silent, silentStage);
+            silentStage.DropBand(new WpdBandDrop("CAM-A", "CAM-B"));
+            await OneSettleAsync();
+            Check.Equal(string.Empty, silentStage.Notice);
+            Check.Equal(0, silent.SwapPresses.Count);
+        }
+        finally
+        {
+            silentStage.Close();
+            silentRoot.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout a drop that is not taken tells the Agent's reason and sends nothing");
+    }
+
+    // #464 M-10: a read of the layout that the Agent refuses for a reason other than "no such part" does not send the screen back to the old
+    // order for that pass once a layout has been read. The headings, the angle, the order and the target of the AF button stay as the last
+    // answer had them. Before any read, and for "no such part", the screen is as it was.
+    private static async Task RigLayoutIsKeptWhenOneReadIsRefusedAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(5, "CAM-B", "CAM-A", leftTurns: 1, turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+            Check.Equal(90.0, AfPane(stage, "CAM-B").PictureAngle);
+
+            client.ReadRefusal = OnePressNotAllowed("busy-now", "busy-sentence");
+            await AfPollAsync(client, stage);
+            Check.True(stage.IsRigLayoutAvailable, "The layout of the last answer is kept while one read is refused.");
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+            Check.Equal("heading-left-CAM-B", AfPane(stage, "CAM-B").HeadingText);
+            Check.Equal("heading-right-CAM-A", AfPane(stage, "CAM-A").HeadingText);
+            Check.Equal(90.0, AfPane(stage, "CAM-B").PictureAngle);
+            Check.Equal("line-5", stage.RigLayoutLine);
+            Check.True(stage.IsRigLayoutTurnOffered && stage.SwapSidesCommand.CanExecute(null), "The buttons stay.");
+
+            // The AF button of the left goes to the camera that is shown at the left, as before the refused read.
+            Check.True(stage.AfOneCommand.CanExecute("Left"), "The left AF button can be pressed.");
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal("CAM-B", string.Join(",", client.FocusAliases));
+
+            // The next read that is answered is the answer.
+            client.ReadRefusal = null;
+            client.Layout = RigLayoutOf(6, "CAM-A", "CAM-B");
+            await AfPollAsync(client, stage);
+            Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(stage)));
+            Check.Equal("line-6", stage.RigLayoutLine);
+
+            // "No such part" is still the old screen, also after a layout was read.
+            client.Layout = null;
+            await AfPollAsync(client, stage);
+            Check.False(stage.IsRigLayoutAvailable, "A read refused as unsupported leaves no layout.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        // Before any layout has been read, a refused read leaves none, and is made again at the next pass.
+        var fresh = new RigFake { ReadRefusal = OnePressNotAllowed("busy-now", "busy-sentence"), Layout = RigLayoutOf(1, "CAM-B", "CAM-A") };
+        var (freshStage, freshRoot) = AfStage(fresh);
+        try
+        {
+            await AfPollAsync(fresh, freshStage);
+            Check.False(freshStage.IsRigLayoutAvailable, "No layout is kept when none has been read.");
+            Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(freshStage)));
+            fresh.ReadRefusal = null;
+            await AfPollAsync(fresh, freshStage);
+            Check.True(freshStage.IsRigLayoutAvailable, "The read is made again at the next pass.");
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(freshStage)));
+        }
+        finally
+        {
+            freshStage.Close();
+            freshRoot.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout one refused read keeps the layout of the last answer");
+    }
+
     // One drag makes at most one drop, and only on the band of the other camera.
     private static void RigLayoutBandDragModel()
     {
@@ -443,6 +588,10 @@ internal static partial class WpdCaptureStageContracts
         await RigTurnSendsOnePressAsync();
         await RigTurnRefusalShowsTheReadAgainReasonAsync();
         await RigTurnChangedSerialSendsNothingAsync();
+        await RigTurnBothSendsOnePressAsync();
+        await RigTurnBothRefusalShowsTheReadAgainReasonAsync();
+        await RigTurnBothChangedSerialSendsNothingAsync();
+        await RigTurnBothIsNotOfferedWithoutTheTurnAsync();
         RigTurnSources();
         await RigTurnWindowAsync();
     }
@@ -744,7 +893,7 @@ internal static partial class WpdCaptureStageContracts
 
             // A turn is not a swap, and nothing else is sent: no swap, no press of both cameras together, no AF, no other press.
             Check.Equal(0, client.SwapPresses.Count);
-            Check.False(client.TurnPresses.Contains(WpdV3Press.TurnBoth), "The press of both cameras together is never sent.");
+            Check.False(client.TurnPresses.Contains(WpdV3Press.TurnBoth), "The press of one camera does not send the press of both cameras together.");
             Check.Equal(0, client.FocusAliases.Count);
             Check.Equal(0, client.Calls.Count);
         }
@@ -821,9 +970,199 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-rig-turn a press against a layout that changed before it went out sends nothing");
     }
 
+    // #464 M-14: one press of a both-cameras button sends one TurnBoth with the serial that was on the screen and the direction of the button,
+    // and the layout is read again once in the same hold. Nothing else is sent: no turn of one camera, no swap, no AF.
+    private static async Task RigTurnBothSendsOnePressAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(7, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var clockwise = stage.TurnBothClockwiseCommand;
+            var counterclockwise = stage.TurnBothCounterclockwiseCommand;
+            Check.True(clockwise.CanExecute(null) && counterclockwise.CanExecute(null), "Both buttons can be pressed while the Agent allows the turn.");
+
+            var readsBefore = client.RigReads;
+            client.AfterTurnBoth = _ => client.Layout = RigLayoutOf(8, "CAM-A", "CAM-B", leftTurns: 1, rightTurns: 1, turnAllowed: true);
+            clockwise.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnBothPresses.Count);
+            Check.True(client.TurnBothPresses[0] is { SeenRigLayoutSerial: 7, Direction: WpdV3TurnDirection.Clockwise },
+                "The press names the serial on the screen and Clockwise.");
+            Check.Equal(readsBefore + 1, client.RigReads);
+            Check.Equal(90.0, AfPane(stage, "CAM-A").PictureAngle);
+            Check.Equal(90.0, AfPane(stage, "CAM-B").PictureAngle);
+            Check.Equal(string.Empty, stage.Notice);
+
+            await AfPollAsync(client, stage);
+            client.AfterTurnBoth = _ => client.Layout = RigLayoutOf(9, "CAM-A", "CAM-B", turnAllowed: true);
+            counterclockwise.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(2, client.TurnBothPresses.Count);
+            Check.True(client.TurnBothPresses[1] is { SeenRigLayoutSerial: 8, Direction: WpdV3TurnDirection.Counterclockwise },
+                "The other button names the serial now on the screen and Counterclockwise.");
+            Check.Equal(0.0, AfPane(stage, "CAM-A").PictureAngle);
+            Check.Equal(0.0, AfPane(stage, "CAM-B").PictureAngle);
+
+            Check.Equal(0, client.TurnCameraPresses.Count);
+            Check.Equal(0, client.SwapPresses.Count);
+            Check.Equal(0, client.FocusAliases.Count);
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn one press of both cameras sends one turn of both and reads the layout again once");
+    }
+
+    // A turn of both cameras that the Agent refuses is told in the sentence the Agent gives when its layout is read again, and is not sent again.
+    private static async Task RigTurnBothRefusalShowsTheReadAgainReasonAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(4, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            client.OnTurnBoth = _ => OnePressNotAllowed("seenSerialChanged", "refusal-sentence");
+            client.AfterTurnBoth = _ => client.Layout = RigLayoutOf(5, "CAM-A", "CAM-B", turnAllowed: false, turnReason: "reason-turn-both-read-again");
+            stage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnBothPresses.Count);
+            Check.Equal("reason-turn-both-read-again", stage.Notice);
+            Check.Equal("reason-turn-both-read-again", stage.TurnCameraReason);
+            Check.True(stage.IsRigLayoutTurnOffered, "The buttons stay while the Agent does not allow the turn.");
+            Check.False(stage.TurnBothClockwiseCommand.CanExecute(null) || stage.TurnBothCounterclockwiseCommand.CanExecute(null),
+                "The turn of both cameras cannot be pressed while the Agent does not allow it.");
+
+            // A press that the screen no longer offers sends nothing.
+            stage.TurnBothCounterclockwiseCommand.Execute(null);
+            await AfPollAsync(client, stage);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnBothPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn a refused turn of both shows the reason read again and is not sent again");
+    }
+
+    // A press made while a state read holds the Agent waits for it; when that read brings a new layout, the press is for a layout that is no
+    // longer on the screen, and nothing is sent.
+    private static async Task RigTurnBothChangedSerialSendsNothingAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(20, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ReadGate = () => gate.Task;
+            client.States.Enqueue(State("state-live-ready"));
+            var poll = stage.PollOnceAsync();
+            Check.True(stage.TurnBothClockwiseCommand.CanExecute(null), "The turn of both cameras can be pressed while a state read is under way.");
+            stage.TurnBothClockwiseCommand.Execute(null);
+            client.Layout = RigLayoutOf(21, "CAM-B", "CAM-A", turnAllowed: true);
+            gate.SetResult();
+            await poll;
+            await OneSettleAsync();
+            Check.True(client.ReadGate is null, "The read of the layout was held while the press waited.");
+            Check.Equal(0, client.TurnBothPresses.Count);
+            Check.True(stage.TurnBothClockwiseCommand.CanExecute(null), "The turn can be pressed again on the layout now on the screen.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn a turn of both against a layout that changed before it went out sends nothing");
+    }
+
+    // An Agent that answers no turn, or no layout, offers no turn of both cameras and is sent nothing; an Agent that does not allow the turn
+    // is sent nothing either. An older Agent that answers a turn but refuses TurnBoth as unknown is sent the one press and nothing more.
+    private static async Task RigTurnBothIsNotOfferedWithoutTheTurnAsync()
+    {
+        var noTurn = new RigFake { OffersTurns = true, Layout = RigLayoutOf(1, "CAM-A", "CAM-B") };
+        var (noTurnStage, noTurnRoot) = AfStage(noTurn);
+        try
+        {
+            await AfPollAsync(noTurn, noTurnStage);
+            Check.False(noTurnStage.IsRigLayoutTurnOffered, "An Agent that answers no turn offers none.");
+            Check.False(noTurnStage.TurnBothClockwiseCommand.CanExecute(null) || noTurnStage.TurnBothCounterclockwiseCommand.CanExecute(null),
+                "No turn of both cameras is taken without the turn.");
+            noTurnStage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(0, noTurn.TurnPresses.Count);
+        }
+        finally
+        {
+            noTurnStage.Close();
+            noTurnRoot.Delete(recursive: true);
+        }
+
+        var plain = new FakeClient();
+        var (plainStage, plainRoot) = AfStage(plain);
+        try
+        {
+            await AfPollAsync(plain, plainStage);
+            Check.False(plainStage.TurnBothClockwiseCommand.CanExecute(null), "A client without the layout offers no turn of both cameras.");
+            plainStage.TurnBothCounterclockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(0, plain.Calls.Count);
+        }
+        finally
+        {
+            plainStage.Close();
+            plainRoot.Delete(recursive: true);
+        }
+
+        var notAllowed = new RigFake { OffersTurns = true, Layout = RigLayoutOf(2, "CAM-A", "CAM-B", turnAllowed: false, turnReason: "reason-turn-both-now") };
+        var (notAllowedStage, notAllowedRoot) = AfStage(notAllowed);
+        try
+        {
+            await AfPollAsync(notAllowed, notAllowedStage);
+            Check.Equal("reason-turn-both-now", notAllowedStage.TurnCameraReason);
+            Check.False(notAllowedStage.TurnBothClockwiseCommand.CanExecute(null), "The turn of both cameras is not taken while the Agent does not allow it.");
+            notAllowedStage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(0, notAllowed.TurnPresses.Count);
+        }
+        finally
+        {
+            notAllowedStage.Close();
+            notAllowedRoot.Delete(recursive: true);
+        }
+
+        var older = new RigFake { OffersTurns = false, Layout = RigLayoutOf(3, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (olderStage, olderRoot) = AfStage(older);
+        try
+        {
+            await AfPollAsync(older, olderStage);
+            olderStage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal("TurnBoth", string.Join(",", older.TurnPresses));
+            Check.Equal(0, older.TurnBothPresses.Count);
+            Check.Equal(0, older.SwapPresses.Count);
+        }
+        finally
+        {
+            olderStage.Close();
+            olderRoot.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn the turn of both cameras is not offered without the turn and is not sent when the Agent does not allow it");
+    }
+
     // The sources: the check made inside the hold of the press does not ask whether the screen is busy (the press itself is what is busy
-    // there), the press is held to the serial on the screen, the screen sends no turn of both cameras, the two buttons are written once, and
-    // only the cameras' own pictures are turned (the joined picture is not).
+    // there), the press is held to the serial on the screen, the turn of both cameras is sent from one place made the same way, the buttons
+    // are written once, and only the cameras' own pictures are turned (the joined picture is not).
     private static void RigTurnSources()
     {
         var code = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdCaptureStageViewModel.cs"));
@@ -834,11 +1173,23 @@ internal static partial class WpdCaptureStageContracts
             "The check inside the hold does not ask whether the screen is busy.");
         Check.True(code.Contains("canSend: () => CanSendTurnCamera(alias) && _rigLayout?.RigLayoutSerial == seenSerial", StringComparison.Ordinal),
             "The turn is sent only against the serial that was on the screen.");
-        Check.False(code.Contains("TurnBothAsync(", StringComparison.Ordinal), "The screen sends no turn of both cameras together.");
+
+        // The press of both cameras together (#464 M-14) is made like the turn of one camera: one place sends it, against the serial on the
+        // screen, and the check inside the hold does not ask whether the screen is busy.
+        Check.Equal(1, code.Split("((IWpdRigLayoutClient)client).TurnBothAsync(").Length - 1);
+        Check.True(code.Contains("canSend: () => CanSendTurnBoth() && _rigLayout?.RigLayoutSerial == seenSerial", StringComparison.Ordinal),
+            "The turn of both cameras is sent only against the serial that was on the screen.");
+        var bothStart = code.IndexOf("private bool CanSendTurnBoth(", StringComparison.Ordinal);
+        Check.True(bothStart >= 0, "The check inside the hold of the turn of both cameras is one place.");
+        var bothBody = code[bothStart..code.IndexOf(';', bothStart)];
+        Check.False(bothBody.Contains("_busy", StringComparison.Ordinal) || bothBody.Contains("ReadyForAgentPress", StringComparison.Ordinal),
+            "The check inside the hold of the turn of both cameras does not ask whether the screen is busy.");
 
         var markup = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"));
         Check.Equal(1, markup.Split("Content=\"右に 90° 回す\"").Length - 1);
         Check.Equal(1, markup.Split("Content=\"左に 90° 回す\"").Length - 1);
+        Check.Equal(1, markup.Split("Content=\"2 台とも右に 90° 回す\"").Length - 1);
+        Check.Equal(1, markup.Split("Content=\"2 台とも左に 90° 回す\"").Length - 1);
         // Each camera's own picture is turned in two places (the picture without the AF frame, and the one with it), by the angle of the
         // layout alone; no other place of the window binds that angle.
         Check.Equal(2, markup.Split("<RotateTransform Angle=\"{Binding PictureAngle}\" />").Length - 1);
@@ -948,6 +1299,34 @@ internal static partial class WpdCaptureStageContracts
             Check.True(button.IsEnabled, "The button can be pressed while the Agent allows the turn.");
         }
 
+        // The buttons of both cameras together (#464 M-14): next to the swap button, outside the panes and the bands, named by their own words
+        // and bound to their own commands.
+        var swapButton = VisualDescendants<Button>(window).Single(button => AutomationProperties.GetAutomationId(button) == "WpdSwapSides");
+        var bothButtons = new[]
+        {
+            (Id: "WpdTurnBothClockwise", Words: "2 台とも右に 90° 回す", Command: stage.TurnBothClockwiseCommand),
+            (Id: "WpdTurnBothCounterclockwise", Words: "2 台とも左に 90° 回す", Command: stage.TurnBothCounterclockwiseCommand),
+        };
+        foreach (var (id, words, command) in bothButtons)
+        {
+            var found = RigTurnButtons(window, id);
+            Check.Equal(1, found.Length);
+            var button = found[0];
+            Check.True(Equals(button.Content, words), $"The button reads '{words}'.");
+            Check.True(ReferenceEquals(button.Command, command), "The button is bound to the command of the turn of both cameras.");
+            Check.True(ReferenceEquals(VisualTreeHelper.GetParent(button), VisualTreeHelper.GetParent(swapButton)), "The button is beside the swap button.");
+            Check.False(RigIsInsideBand(button), "The button is outside the heading bands.");
+            Check.True(button.IsEnabled, "The button can be pressed while the Agent allows the turn.");
+        }
+
+        // The row they are in is above both views, so the view of the joined picture shows them as well.
+        stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+        Check.Equal(1, RigTurnButtons(window, "WpdTurnBothClockwise").Length);
+        Check.Equal(1, RigTurnButtons(window, "WpdTurnBothCounterclockwise").Length);
+        stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        await AfPollAsync(client, stage);
+        window.UpdateLayout();
+
         // The picture of the camera with a quarter turn is turned with its frames and grid; the other is drawn as it always was.
         var pictures = VisualDescendants<Grid>(window)
             .Where(grid => AutomationProperties.GetAutomationId(grid) == "WpdAfPicture" && grid.IsVisible).ToArray();
@@ -1043,12 +1422,18 @@ internal static partial class WpdCaptureStageContracts
         Check.True(refused.All(button => !button.IsEnabled && Equals(button.ToolTip, "reason-turn-window") &&
                                          AutomationProperties.GetHelpText(button) == "reason-turn-window"),
             "The buttons cannot be pressed and give the Agent's reason as it came.");
+        var bothRefused = RigTurnButtons(window, "WpdTurnBothClockwise").Concat(RigTurnButtons(window, "WpdTurnBothCounterclockwise")).ToArray();
+        Check.Equal(2, bothRefused.Length);
+        Check.True(bothRefused.All(button => !button.IsEnabled && Equals(button.ToolTip, "reason-turn-window") &&
+                                             AutomationProperties.GetHelpText(button) == "reason-turn-window"),
+            "The buttons of both cameras cannot be pressed and give the Agent's reason as it came.");
 
         // An Agent without the turn: no button, and nothing turned.
         client.Layout = RigLayoutOf(3, "CAM-A", "CAM-B", leftTurns: 1);
         await AfPollAsync(client, stage);
         window.UpdateLayout();
         Check.Equal(0, RigTurnButtons(window, "WpdTurnClockwise").Length + RigTurnButtons(window, "WpdTurnCounterclockwise").Length);
+        Check.Equal(0, RigTurnButtons(window, "WpdTurnBothClockwise").Length + RigTurnButtons(window, "WpdTurnBothCounterclockwise").Length);
         Check.True(turnedCell is not null && (turnedCell.LayoutTransform is null || turnedCell.LayoutTransform.Value.IsIdentity),
             "The picture is drawn as it always was for an Agent without the turn.");
 

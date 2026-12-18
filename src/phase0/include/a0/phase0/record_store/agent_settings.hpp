@@ -121,11 +121,11 @@ SettingsPublished PublishRigLayoutExclusive(const TrustedSettingsRoot& root, con
 // read the records below it and it does not look into the bytes (the caller parses them and compares the sequence in them with
 // newest_number).
 //   none:       the folder is not there, or is there and empty. Nothing was read.
-//   read:       the names are l000001.json to l<newest_number>.json with no gap, nothing else is in the folder (a partial file of a number
-//               up to the newest is a leftover of a failed write and is skipped), the highest record is a plain file of 1 byte to 1 KiB,
-//               and `bytes` are its bytes.
+//   read:       the names are l000001.json to l<newest_number>.json with no gap, nothing else is in the folder (a partial file of any
+//               number is a leftover of a failed write and is skipped, so a failed write never stops the next one), the highest record
+//               is a plain file of 1 byte to 1 KiB, and `bytes` are its bytes.
 //   unreadable: any other state of the folder (a name that is not a record or a partial of one, a number missing below the highest, a
-//               partial file above the highest, a link, a folder in place of a record, more than 1 KiB, a failure of the system).
+//               link, a folder in place of a record, more than 1 KiB, a failure of the system).
 //               newest_number is the highest record number that was seen (0 when none), `bytes` are empty.
 enum class RigLayoutFolderState { none, read, unreadable };
 struct RigLayoutFolder {

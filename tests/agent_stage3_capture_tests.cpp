@@ -6320,8 +6320,9 @@ void UndrawablePlacementStillSavesTheOriginals() {
         condition.rig.placement == placement && condition.turns == m2::SideTurnsOf(placement),
         "a placement that cannot be drawn is said, with its counts, and nothing is drawn");
     const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt);
-    Check(setup.composite_placement && setup.composite_placement->placement == placement && !setup.selection.loaded && !setup.position,
-        "the setup carries the placement and no condition");
+    Check(setup.composite_placement && setup.composite_placement->placement == placement && !setup.selection.loaded && !setup.position &&
+            setup.placement_uncovered,
+        "the setup carries the placement, no condition, and that none can be made for the placement");
     rig.setup = setup;
     rig.ResetCounts();
     const auto done = rig.RunPair();
@@ -6342,8 +6343,22 @@ void UndrawablePlacementStillSavesTheOriginals() {
         "a placement that cannot be drawn: no composite is written and no remake is offered");
     Check(std::ranges::find(done.result.choices, WpdAgentV3Choice::Retake) != done.result.choices.end(),
         "a placement that cannot be drawn: a retake is offered");
-    Check(LineCount(rig.lines, "stage=merge outcome=skipped reason=no_condition") == 1,
-        "a placement that cannot be drawn: the log says once that there was no condition to compose with");
+    Check(LineCount(rig.lines, "stage=merge outcome=skipped reason=layout_uncovered") == 1 &&
+            LineCount(rig.lines, "stage=merge outcome=skipped reason=no_condition") == 0,
+        "a placement that cannot be drawn: the log says once that the placement has no condition, and not that the condition was not read");
+    // #464 M-9: the rows name the placement and the calibration of the capture screen; they do not send the person to the development screen.
+    const auto row_of = [&](std::string_view kind) {
+        const auto found = std::ranges::find_if(done.result.rows, [&](const auto& row) { return row.kind == kind; });
+        return found == done.result.rows.end() ? std::string() : found->text;
+    };
+    Check(row_of("result") == rig_layout_text::kResultPlacementUncoveredDraft &&
+            row_of("calibrate") == rig_layout_text::kResultPlacementUncoveredNextDraft,
+        "a placement that cannot be drawn: the result says that the originals are saved and what to do about the placement");
+    for (const auto& row : capture_stage_text::DescribeResult(capture_stage_text::ResultReason::NoCondition))
+        Check(std::ranges::none_of(done.result.rows, [&](const auto& shown) { return shown.text == row.text; }),
+            "a placement that cannot be drawn: no row of the condition that could not be read is shown");
+    Check(std::ranges::find(done.result.choices, WpdAgentV3Choice::Calibrate) != done.result.choices.end(),
+        "a placement that cannot be drawn: the calibration is offered");
 }
 
 // Item 8 with quarter turns: the remake draws with the placement and the provisional mark of the capture. A report of another placement of the

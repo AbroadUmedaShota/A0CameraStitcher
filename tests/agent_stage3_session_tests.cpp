@@ -169,6 +169,10 @@ struct FakeLive {
     std::uint64_t rig_serial{1};
     std::vector<a0::m2::experimental::RigPlacement> rig_changes;
     bool rig_saved{true};
+    // The record of the placement could not be read when the stage 2 session started (#464 M-2), and a check of a hand step runs (the
+    // scene of the estimate, #464 M-7). FakeStage2Rig says them; the other fakes never do.
+    bool rig_record_unreadable{false};
+    bool rig_hand_busy{false};
     unsigned stage2_presses{};
 };
 
@@ -312,7 +316,8 @@ struct FakeRigChange {
 class FakeStage2Rig : public FakeStage2 {
 public:
     using FakeStage2::FakeStage2;
-    FakeRigView RigView() { return {live_.rig_placement, true, false, false, live_.rig_serial}; }
+    FakeRigView RigView() { return {live_.rig_placement, true, false, live_.rig_record_unreadable, live_.rig_serial}; }
+    bool HandBusy() const { return live_.rig_hand_busy; }
     FakeRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& placement) {
         live_.rig_changes.push_back(placement);
         live_.rig_placement = placement;
@@ -4893,6 +4898,14 @@ WpdAgentV3RigLayout ReadRigLayout(AnyDispatcher& dispatcher) {
     return read.layout;
 }
 
+// The reason that the answer to rigLayout gives now for a refused exchange and turn (#464 M-7): the sentence of the scene, the same for both.
+template<class Rig>
+void ExpectRigReason(Rig& rig, std::string_view sentence, const std::string& what) {
+    const auto layout = ReadRigLayout(*rig.dispatcher);
+    Check(!layout.swap_sides.allowed && layout.swap_sides.reason == sentence && layout.turn.has_value() && *layout.turn == layout.swap_sides,
+        what + ": the exchange and the turns are offered as refused, with the sentence of the scene");
+}
+
 // A turn press of the placement that the session must refuse with `code`, and that changes nothing.
 template<class Rig>
 void ExpectTurnRefused(Rig& rig, const RigStep& step, Code code, const std::string& what, std::optional<std::uint32_t> serial = std::nullopt) {
@@ -4952,8 +4965,9 @@ void TestTurnsAreTakenAndSendNothing() {
             rig.live.camera = camera;
             ExpectTurnRefused(rig, turn_b, Code::CaptureRunning, "a turn while Live starts or stops");
             ExpectTurnRefused(rig, turn_both, Code::CaptureRunning, "both turned while Live starts or stops");
-            Check(ReadRigLayout(*rig.dispatcher).turn == WpdAgentV3RigLayoutChange{false, std::string(rig_layout_text::kChangeRefusedReason)},
-                "the turns are offered as refused, with the approved sentence 4");
+            // #464 M-7: the start and the stop of Live have a sentence of their own (sentence 4 is for a capture, a calibration and the settings).
+            Check(ReadRigLayout(*rig.dispatcher).turn == WpdAgentV3RigLayoutChange{false, std::string(rig_layout_text::kChangeRefusedLiveDraft)},
+                "the turns are offered as refused, with the sentence of the start and the stop of Live");
         }
         {
             SettingsProbe probe;
@@ -4997,10 +5011,13 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         Check(!rig.Send(Press::CapturePair), "a pair capture is taken");
         Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::StoppingLive, "the capture waits for Live to close");
         ExpectSwapRefused(rig, Code::CaptureRunning, "while Live closes for a capture");
+        // #464 M-7: Live stops here as well, and the capture's sentence 4 comes first.
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while Live closes for a capture");
         rig.live.finish_live_close = true;
         WaitForRig(rig, [&] { return held.load() != nullptr; }, "the worker of the capture");
         Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::Capturing, "the capture is shooting");
         ExpectSwapRefused(rig, Code::CaptureRunning, "while the capture shoots");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while the capture shoots");
         held.load()->stage.store(WpdAgentV3CaptureStatus::Composing);
         Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::Composing, "the capture is composing");
         ExpectSwapRefused(rig, Code::CaptureRunning, "while the capture composes");
@@ -5011,6 +5028,8 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         gate.notify_all();
         (void)rig.Settle();
         ExpectSwapRefused(rig, Code::CaptureRunning, "while the result of the capture is on the screen");
+        // #464 M-7: the result waits for a person; the sentence says what to do, not that a capture runs.
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedResultDraft, "while the result of the capture is on the screen");
     }
     {   // A capture of one camera.
         RigStageRig rig;
@@ -5038,6 +5057,7 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         gate.notify_all();
         (void)rig.Settle();
         ExpectSwapRefused(rig, Code::CaptureRunning, "while the result of one camera is on the screen");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedResultDraft, "while the result of one camera is on the screen");
     }
     {   // The cameras are being prepared for the import (the recording destination).
         std::mutex gate_mutex;
@@ -5057,6 +5077,7 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         rig.live.frame_age_ms.reset();
         Check(!rig.Send(Press::PrepareRecordingDestination), "the preparation of the recording destination is taken");
         ExpectSwapRefused(rig, Code::CaptureRunning, "while the recording destination is prepared");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while the recording destination is prepared");
         {
             const std::lock_guard lock(gate_mutex);
             release = true;
@@ -5078,7 +5099,17 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
             RigStageRig rig;
             rig.live.camera = camera;
             ExpectSwapRefused(rig, Code::CaptureRunning, camera == WpdAgentCameraState::Starting ? "while Live starts" : "while Live stops");
+            ExpectRigReason(rig, rig_layout_text::kChangeRefusedLiveDraft, camera == WpdAgentCameraState::Starting ? "while Live starts" : "while Live stops");
         }
+    }
+    {   // A check of a hand step runs (the scene of the estimate, #464 M-7): refused with the same code, said with the sentence of the alignment.
+        RigStageRig rig;
+        rig.live.rig_hand_busy = true;
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while a check of a hand step runs");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while a check of a hand step runs");
+        rig.live.rig_hand_busy = false;
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "the exchange is taken again when the check has ended");
     }
     {   // A focus press is under way.
         bool focus_busy = false;
@@ -5087,6 +5118,7 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         });
         focus_busy = true;
         ExpectSwapRefused(rig, Code::CaptureRunning, "while a focus press is under way");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedFocusDraft, "while a focus press is under way");
         focus_busy = false;
         Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
             "the exchange is taken again when the focus press has ended");
@@ -5102,9 +5134,11 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
         // settingsWriteHold where the reader requires cameraHold, and the state would not be valid.
         probe.busy = true;
         ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the settings screen reads or writes");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while the settings screen reads or writes");
         probe.busy = false;
         probe.holds_capture = true;
         ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the settings screen holds capture");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while the settings screen holds capture");
         probe.holds_capture = false;
         Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
             "the exchange is taken again when the settings screen is idle");
@@ -5114,6 +5148,43 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
             boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::optional<std::string_view>("incomplete"), true); };
         });
         ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the record of an earlier write holds capture");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "while the record of an earlier write holds capture");
+    }
+}
+
+// #464 M-2: the note of the record. While the record of the earlier placement could not be read, nothing is written, so a press that is
+// taken is lost at the next start: sentence 5 is then followed by the draft that says so. Sentence 5 alone before any press; a readable record
+// whose write failed keeps the draft of a write that failed, as before.
+void TestRigRecordNoteAfterPressesThatAreNotKept() {
+    {
+        RigStageRig rig;
+        rig.live.rig_record_unreadable = true;
+        rig.live.rig_saved = false;
+        Check(ReadRigLayout(*rig.dispatcher).record_note == rig_layout_text::kRecordUnreadableNote,
+            "an unreadable record before any press: sentence 5 alone");
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "the exchange is taken while the record cannot be read");
+        const auto note = ReadRigLayout(*rig.dispatcher).record_note;
+        Check(note == rig_layout_text::RecordUnreadableNoteAfterPress(), "after a press that was not written: sentence 5 and the draft");
+        Check(note.rfind(rig_layout_text::kRecordUnreadableNote, 0) == 0U && note.find(rig_layout_text::kRecordNotKeptDraft) != std::string::npos,
+            "sentence 5 is kept as it is, and the draft follows it");
+        Check(IsWpdAgentV3DisplayText(note), "the note is a text that the pipe shows");
+        const auto turned = SendRigStep(*rig.dispatcher, RigStep{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Clockwise},
+            static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence);
+        Check(turned.success && ReadRigLayout(*rig.dispatcher).record_note == rig_layout_text::RecordUnreadableNoteAfterPress(),
+            "a turn of both that was not written either keeps the same note");
+    }
+    {
+        RigStageRig rig;
+        rig.live.rig_saved = false;
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "the exchange is taken while the record is readable");
+        Check(ReadRigLayout(*rig.dispatcher).record_note == rig_layout_text::kRecordWriteFailedDraft,
+            "a readable record whose write failed: the draft of a write that failed, as before");
+        rig.live.rig_saved = true;
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success &&
+                  ReadRigLayout(*rig.dispatcher).record_note.empty(),
+            "a press that was written takes the note away");
     }
 }
 
@@ -5281,6 +5352,7 @@ int main(int argc, char** argv) {
         TestSwapSidesTakenSendsNothing();
         TestTurnsAreTakenAndSendNothing();
         TestSwapSidesIsRefusedWhereTheCamerasAreHeld();
+        TestRigRecordNoteAfterPressesThatAreNotKept();
         TestSwapSidesLeavesHoldsAndApprovalAlone();
         TestPlacementLeavesThePressesAndThePairCaptureAlone();
         return 0;

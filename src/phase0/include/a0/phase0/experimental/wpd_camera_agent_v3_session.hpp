@@ -2018,6 +2018,20 @@ private:
         return words;
     }
 
+    // The reason of a refused exchange or turn by the scene that refuses it (#464 M-7): the approved sentence 4 for a capture, a remake, a
+    // calibration and the camera settings, a draft of its own for the others. Never empty for a refusal.
+    static std::string_view RigChangeRefusedReason(WpdAgentRigPressScene scene) noexcept {
+        switch (scene) {
+        case WpdAgentRigPressScene::result: return rig_layout_text::kChangeRefusedResultDraft;
+        case WpdAgentRigPressScene::live: return rig_layout_text::kChangeRefusedLiveDraft;
+        case WpdAgentRigPressScene::alignment: return rig_layout_text::kChangeRefusedAlignmentDraft;
+        case WpdAgentRigPressScene::focus: return rig_layout_text::kChangeRefusedFocusDraft;
+        case WpdAgentRigPressScene::none:
+        case WpdAgentRigPressScene::capture_calibration_settings: break;
+        }
+        return rig_layout_text::kChangeRefusedReason;
+    }
+
     // The facts that the press of the placement is judged by (wpd_agent_rig_layout_press.hpp). Reads only: nothing is sent or changed.
     WpdAgentRigPressFacts RigPressFacts() {
         WpdAgentRigPressFacts facts;
@@ -2030,10 +2044,10 @@ private:
         facts.focus_busy = FocusBusy();
         facts.result_open = capture_result_.has_value();
         facts.settings_busy = SettingsBusy() || SettingsWriteBlocked();
-        facts.live_changing = LiveRestartBlocked();
+        facts.close_unconfirmed = LiveRestartBlocked();
         const auto base = stage2_.State();
         if (const auto* live = std::get_if<WpdAgentV2StatePayload>(&base)) {
-            facts.live_changing = facts.live_changing || std::ranges::any_of(live->cameras, [](const auto& camera) {
+            facts.live_changing = std::ranges::any_of(live->cameras, [](const auto& camera) {
                 return camera.state == WpdAgentCameraState::Starting || camera.state == WpdAgentCameraState::Stopping;
             });
         }
@@ -2068,11 +2082,16 @@ public:
             layout.calibrated = view.calibrated;
             if (!view.calibrated)
                 layout.line = std::string(view.uncovered ? rig_layout_text::kCannotDrawLine : rig_layout_text::kNotCalibratedLine);
-            if (view.record_unreadable) layout.record_note = std::string(rig_layout_text::kRecordUnreadableNote);
+            // While the record could not be read nothing is written (ChangeRigLayout of stage 2), so a press taken in this run leaves the note of a
+            // write that failed: sentence 5 is then followed by the draft that the placement now is not kept (#464 M-2).
+            if (view.record_unreadable)
+                layout.record_note = rig_record_note_.empty() ? std::string(rig_layout_text::kRecordUnreadableNote)
+                                                              : rig_layout_text::RecordUnreadableNoteAfterPress();
             else layout.record_note = rig_record_note_;
-            const bool allowed = RigLayoutChangeAllowed(RigPressFacts());
+            const auto facts = RigPressFacts();
+            const bool allowed = RigLayoutChangeAllowed(facts);
             layout.swap_sides.allowed = allowed;
-            if (!allowed) layout.swap_sides.reason = std::string(rig_layout_text::kChangeRefusedReason);
+            if (!allowed) layout.swap_sides.reason = std::string(RigChangeRefusedReason(RigLayoutPressScene(facts)));
             // A turn is taken exactly when an exchange is, and is refused with the same sentence.
             if (SupportsRigLayoutTurn()) layout.turn = layout.swap_sides;
         }

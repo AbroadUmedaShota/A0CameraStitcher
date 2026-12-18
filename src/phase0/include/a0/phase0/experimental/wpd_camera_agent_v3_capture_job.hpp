@@ -125,6 +125,9 @@ struct WpdAgentStillCaptureSetup {
     // drawn is the provisional one (and N's SHA-256 then), and whether the record of the placement could not be read. Empty only for a setup that was
     // not made from a frozen view. The report of the capture carries it (NeedsPlacementInReport); every later step reads it from here, never from the session.
     std::optional<a0::m2::experimental::CompositePlacement> composite_placement;
+    // No condition is loaded because none can be made for the placement of the frozen view (the condition's code layout-uncovered), not
+    // because the condition could not be read: the result says so with the sentences of the placement (#464 M-9).
+    bool placement_uncovered{false};
 };
 
 // What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,

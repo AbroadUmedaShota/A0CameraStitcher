@@ -21,7 +21,10 @@
 //    and a record that could not be read is not written over;
 //  - S of the two frames in the order of the picture (the S of the camera that took each frame);
 //  - a swapped placement is the same for the development window's reader (ReadWindowRig) and the Agent's (ReadAgentCondition): the same
-//    placement, the same drawn condition and the same plan, and without a record both give today's placement and the condition file itself.
+//    placement, the same drawn condition and the same plan, and without a record both give today's placement and the condition file itself;
+//  - what is drawn (#464 H-2): the window's call (no placement, the frames with CAM-A at the left) refuses a condition that puts CAM-B at the
+//    left and draws nothing, the Agent's call (with the placement) draws it as before, and today's condition gives both the same picture;
+//  - a partial file that a write of the record left does not stop the next press from writing the record (#464 M-2).
 // The maker of the provisional condition is the product's: MakeProvisionalCondition with the raster and the seam of the calibration.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
@@ -111,6 +114,7 @@ void PressJudgement() {
         {"capturing", &WpdAgentRigPressFacts::capturing}, {"remake", &WpdAgentRigPressFacts::remake_running},
         {"calibration", &WpdAgentRigPressFacts::calibration_open}, {"estimate", &WpdAgentRigPressFacts::estimate_busy},
         {"live changing", &WpdAgentRigPressFacts::live_changing}, {"focus", &WpdAgentRigPressFacts::focus_busy},
+        {"close unconfirmed", &WpdAgentRigPressFacts::close_unconfirmed},
         {"result", &WpdAgentRigPressFacts::result_open}};
     for (const auto& [name, member] : blocking) {
         auto facts = quiet;
@@ -151,7 +155,7 @@ void RecordReader() {
         {"a key that is not known", FolderWithText(1, "{\"schema\":\"a0.rig-layout.v1\",\"sequence\":1,\"extra\":1}")},
         {"a number that is not the file's", FolderWithText(2, valid)},
         {"a gap in the numbers (the store's word)", FolderUnreadable(3)},
-        {"a partial above the newest (the store's word)", FolderUnreadable(2)},
+        {"a record that is not a plain file (the store's word)", FolderUnreadable(2)},
         {"a file that is not a record (the store's word)", FolderUnreadable(0)},
         {"empty bytes", FolderWithText(1, {})}};
     for (const auto& [name, folder] : unreadable) {
@@ -578,6 +582,29 @@ void FailedWriteKeepsThePlacementInMemory(const fs::path& folder) {
     CHECK(!none->session.ChangeRigLayout(kBLeft).saved && none->session.RigView().placement == kBLeft);
 }
 
+// #464 M-2: a write of record 2 that stopped part way left l000002.json.<tag>.partial beside l000001.json. The store skips the leftover and
+// reads record 1 (rig_layout_store_tests.cpp, TestLeftoverPartialDoesNotStopTheNextWrite), so the reader of the Agent answers `read` with
+// number 1, as it is given here. The record is not unreadable, so a press still writes: the next record is number 2, and the one after is 3.
+// This program does not link the store; the store's own answer for that folder is fixed by the store's test.
+void LeftoverPartialStillLetsAPressWrite(const fs::path& folder) {
+    ClearLog();
+    WriterLog writes;
+    auto agent = MakeAgent(folder, ReaderOf(FolderRead(1, kToday)), writes.Writer());
+    const auto view = agent->session.RigView();
+    CHECK(view.placement == kToday && !view.record_unreadable);
+    const auto change = agent->session.ChangeRigLayout(kBLeft);
+    CHECK(change.saved && change.number == 2 && writes.Count() == 1);
+    if (writes.Count() == 1) {
+        std::lock_guard lock(writes.mutex);
+        CHECK(writes.calls[0].first == 2);
+        const auto parsed = m2::ParseRigLayoutRecord(writes.calls[0].second);
+        CHECK(parsed.sequence == 2 && parsed.placement == kBLeft);
+    }
+    CHECK(!agent->session.RigView().record_unreadable && agent->session.RigView().placement == kBLeft);
+    const auto back = agent->session.ChangeRigLayout(kToday);
+    CHECK(back.saved && back.number == 3 && writes.Count() == 2);
+}
+
 void ReadingTheViewChangesNothing(const fs::path& folder) {
     // A read of the placement sends and writes nothing: the view is the same before and after a state read.
     auto agent = MakeAgent(folder);
@@ -647,6 +674,91 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
         CHECK(window.condition.code == AgentConditionCode::layout_uncovered && !window.condition.source.loaded_v3 && !agent.source.loaded_v3);
     }
 
+    // #464 H-2: what the window and the Agent draw, not only the plans. The development window gives the frames with CAM-A at the left and no
+    // placement (LiveCompositeChoice::Refresh without one, as its merge loop calls it); the Agent gives the frames in the order of its placement
+    // and the placement with them. The world's two frames stand for CAM-A's and CAM-B's.
+    LiveFramePixels frame_a{kFrameWidth, kFrameHeight, {}}, frame_b{kFrameWidth, kFrameHeight, {}};
+    {
+        std::lock_guard lock(world.mutex);
+        frame_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+        frame_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+    }
+    const auto a_left = ReduceLivePair(frame_a, frame_b, m2::MountOrientation::normal);
+    const auto b_left = ReduceLivePair(frame_b, frame_a, m2::SideTurnsOf(kBLeft));
+    {
+        // The condition file of the folder as a record v4 that puts CAM-B at the left with both cameras at 0 (the refusal reads the placement of the
+        // record only, so the cameras of the profile do not matter here).
+        auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+        CHECK(source.loaded_v3.has_value());
+        if (source.loaded_v3) {
+            source.loaded_v3->condition.orientation = m2::MountOrientation::normal;
+            source.loaded_v3->condition.placement = kBLeft;
+            CHECK(LiveConditionPutsCameraBLeft(source));
+            // The window's call: refused before any plan is made, the reason is orientation_differs and the detail names the placement.
+            LiveCompositeChoice window_way;
+            CHECK(window_way.Refresh(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+            CHECK(window_way.choice && IsLiveCompositePlacementRefusal(*window_way.choice));
+            if (window_way.choice) {
+                CHECK(window_way.choice->mode == PreviewCMode::unavailable && window_way.choice->plan.skip == m2::FixedCompositeSkip::orientation_differs);
+                CHECK(!window_way.choice->plan.live && !window_way.choice->plan.mapped);   // nothing to bake and nothing to estimate on
+                const auto drawn = DrawLiveComposite(*window_way.choice, a_left.a, a_left.b);
+                CHECK(drawn.outcome == LiveCompositeOutcome::unavailable && drawn.pixels.bytes.empty());
+                CHECK(drawn.skip == m2::FixedCompositeSkip::orientation_differs);
+                CHECK(drawn.text == LiveCompositeUtf8Of(FixedPreviewUnavailableText(m2::FixedCompositeSkip::orientation_differs)));
+            }
+            CHECK(!window_way.Refresh(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));   // kept for the same size
+            // The same through the form with the counts by side, and through ChooseLiveComposite without S.
+            LiveCompositeChoice window_turns;
+            CHECK(window_turns.Refresh(source, m2::SideTurns{}, a_left.view_width, a_left.view_height));
+            CHECK(window_turns.choice && IsLiveCompositePlacementRefusal(*window_turns.choice));
+            CHECK(IsLiveCompositePlacementRefusal(ChooseLiveComposite(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height, nullptr)));
+            CHECK(IsLiveCompositePlacementRefusal(ChooseLiveComposite(source, m2::SideTurns{}, a_left.view_width, a_left.view_height, nullptr)));
+            // Given S but no placement (a test's or a host's own S): still refused by the choice.
+            const auto nominal = LiveViewMapsFor(a_left.view_width, a_left.view_height);
+            LiveCompositeChoice given_maps;
+            CHECK(given_maps.Refresh(source, m2::SideTurns{}, a_left.view_width, a_left.view_height, &nominal));
+            CHECK(given_maps.choice && IsLiveCompositePlacementRefusal(*given_maps.choice));
+            // The Agent's call with the placement is not refused by it.
+            LiveCompositeChoice agent_way;
+            CHECK(agent_way.Refresh(source, m2::SideTurnsOf(kBLeft), b_left.view_width, b_left.view_height, nullptr, &kBLeft));
+            CHECK(agent_way.choice && !IsLiveCompositePlacementRefusal(*agent_way.choice));
+        }
+    }
+    if (agent.Read()) {
+        // The condition that the Agent draws for CAM-B at the left (the provisional one): the Agent's way draws as it did, the window's way is refused.
+        CHECK(LiveConditionPutsCameraBLeft(agent.source));
+        const auto in_slots = LiveViewMapsInSlots(kBLeft, b_left.view_width, b_left.view_height, nullptr);
+        const auto direct = ChooseLiveComposite(agent.source, m2::SideTurnsOf(kBLeft), b_left.view_width, b_left.view_height, &in_slots);
+        LiveCompositeChoice agent_way;
+        CHECK(agent_way.Refresh(agent.source, m2::SideTurnsOf(kBLeft), b_left.view_width, b_left.view_height, nullptr, &kBLeft));
+        CHECK(agent_way.choice && !IsLiveCompositePlacementRefusal(*agent_way.choice) && agent_way.choice->mode == direct.mode);
+        if (agent_way.choice && direct.mode == PreviewCMode::fixed_composite) {
+            const auto by_agent = DrawLiveComposite(*agent_way.choice, b_left.a, b_left.b);
+            const auto by_direct = DrawLiveComposite(direct, b_left.a, b_left.b);
+            CHECK(by_agent.outcome == LiveCompositeOutcome::drawn && by_agent.pixels.bytes == by_direct.pixels.bytes);
+        }
+        LiveCompositeChoice window_way;
+        CHECK(window_way.Refresh(agent.source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+        CHECK(window_way.choice && IsLiveCompositePlacementRefusal(*window_way.choice));
+    }
+    {
+        // Today's condition: the window's call and the Agent's call give the same choice and the same picture, and neither is the refusal.
+        const auto today = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+        CHECK(!LiveConditionPutsCameraBLeft(today));
+        LiveCompositeChoice window_way, agent_way;
+        CHECK(window_way.Refresh(today, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+        CHECK(agent_way.Refresh(today, m2::SideTurns{}, a_left.view_width, a_left.view_height, nullptr, &kToday));
+        CHECK(window_way.choice && agent_way.choice);
+        if (window_way.choice && agent_way.choice) {
+            CHECK(!IsLiveCompositePlacementRefusal(*window_way.choice) && !IsLiveCompositePlacementRefusal(*agent_way.choice));
+            CHECK(window_way.choice->mode == PreviewCMode::fixed_composite && agent_way.choice->mode == PreviewCMode::fixed_composite);
+            const auto by_window = DrawLiveComposite(*window_way.choice, a_left.a, a_left.b);
+            const auto by_agent = DrawLiveComposite(*agent_way.choice, a_left.a, a_left.b);
+            CHECK(by_window.outcome == LiveCompositeOutcome::drawn && by_agent.outcome == LiveCompositeOutcome::drawn);
+            CHECK(by_window.pixels.bytes == by_agent.pixels.bytes && by_window.seam_column == by_agent.seam_column);
+        }
+    }
+
     // The words of the window follow the placement; for today's they are the words it has always had.
     CHECK(WindowCameraHeading(kBLeft, 0) == "CAM-A（右）" && WindowCameraHeading(kBLeft, 1) == "CAM-B（左）");
     CHECK(WindowCameraHeading(kToday, 0) == "CAM-A（左）" && WindowCameraHeading(kToday, 1) == "CAM-B（右）");
@@ -699,6 +811,8 @@ int main(int argc, char* argv[]) {
         TwelvePlacementsByChange(normal);
         step("a failed write keeps the placement in memory");
         FailedWriteKeepsThePlacementInMemory(normal);
+        step("a leftover partial still lets a press write");
+        LeftoverPartialStillLetsAPressWrite(normal);
         step("a read of the placement sends nothing");
         ReadingTheViewChangesNothing(normal);
         step("a frozen view keeps the placement and the old serial is stale");

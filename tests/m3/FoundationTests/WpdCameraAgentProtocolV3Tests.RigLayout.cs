@@ -847,4 +847,78 @@ static partial class WpdCameraAgentClientV3Tests
         var secondId = JsonNode.Parse(transport.Requests[before + 1])!["payload"]!["pressId"]!.GetValue<string>();
         Check.True(firstId != secondId, "The press ID of a new press is a new one.");
     }
+
+    // The swap and the two turns make the Agent rebuild the Live View lanes, as a Live View start does (#464), so they wait as long as a start
+    // and not as long as a read. Which wait a call has is told by which of two clients lets it go: in the first the wait of a press is the
+    // short one, so the three end with the client's own timeout; in the second the wait of a read is the short one, and the three are still
+    // waiting when the test stops them. The read of the placement keeps the wait of a read.
+    public static async Task RigLayoutPressesWaitAsLongAsALiveStartAsync()
+    {
+        var quick = TimeSpan.FromMilliseconds(100);
+        var long5 = TimeSpan.FromMinutes(5);
+        var calls = new (string Name, Func<IWpdRigLayoutClient, CancellationToken, Task> Call)[]
+        {
+            ("SwapSides", (rig, token) => rig.SwapSidesAsync(new WpdV3SwapSidesPress { SeenRigLayoutSerial = 1 }, token)),
+            ("TurnCamera", (rig, token) => rig.TurnCameraAsync(
+                new WpdV3TurnCameraPress { SeenRigLayoutSerial = 1, CameraAlias = "CAM-A", Direction = WpdV3TurnDirection.Clockwise }, token)),
+            ("TurnBoth", (rig, token) => rig.TurnBothAsync(
+                new WpdV3TurnBothPress { SeenRigLayoutSerial = 1, Direction = WpdV3TurnDirection.Clockwise }, token)),
+        };
+
+        var quickPress = await AcceptedClientAsync(
+            new HelloThenHangingTransport(),
+            pressIdFactory: new CountingPressIds().Next,
+            requestTimeout: long5,
+            pressTimeout: quick,
+            stage3PressTimeout: long5);
+        foreach (var (name, call) in calls)
+        {
+            try
+            {
+                await call(quickPress, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
+                throw new InvalidOperationException($"{name} got an answer from a transport that holds it.");
+            }
+            catch (TimeoutException exception) when (exception.Message.Contains("did not answer in time", StringComparison.Ordinal))
+            {
+                // Expected: the wait of a press ran out, and the caller did not cancel.
+            }
+        }
+
+        Check.False(quickPress.IsDistrusted, "A wait that ran out is not the Agent's fault.");
+
+        var quickRead = await AcceptedClientAsync(
+            new HelloThenHangingTransport(),
+            pressIdFactory: new CountingPressIds().Next,
+            requestTimeout: quick,
+            pressTimeout: long5,
+            stage3PressTimeout: quick);
+        var held = new List<(string Name, Task Task, CancellationTokenSource Source)>();
+        foreach (var (name, call) in calls)
+        {
+            var source = new CancellationTokenSource();
+            held.Add((name, call(quickRead, source.Token), source));
+        }
+
+        // The read of the placement waits as a read does: it ends with the client's own timeout in the same client.
+        try
+        {
+            await ((IWpdRigLayoutClient)quickRead).ReadRigLayoutAsync().WaitAsync(TimeSpan.FromSeconds(60));
+            throw new InvalidOperationException("The read got an answer from a transport that holds it.");
+        }
+        catch (TimeoutException exception) when (exception.Message.Contains("did not answer in time", StringComparison.Ordinal))
+        {
+            // Expected.
+        }
+
+        await Task.Delay(400);
+        foreach (var (name, task, source) in held)
+        {
+            Check.False(task.IsCompleted, $"{name} ended although its wait is the one of a start.");
+            source.Cancel();
+            await Check.ThrowsAsync<OperationCanceledException>(() => task);
+            source.Dispose();
+        }
+
+        Check.False(quickRead.IsDistrusted, "A wait that ran out is not the Agent's fault.");
+    }
 }

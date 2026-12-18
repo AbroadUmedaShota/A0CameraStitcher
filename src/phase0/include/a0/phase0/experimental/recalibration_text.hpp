@@ -449,6 +449,9 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     // The placement of the two cameras (#463): the placement changed between the two pairs or is not one that the path of one pair serves, and
     // the condition of the placement in force could not be made. The sentences are the placement's own.
     if(c=="placement-changed")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementChangedDraft);
+    // One body turned by an odd count and the other by an even one (#464 H-3): named, for the job's own check and for the wide search alike.
+    if((c=="placement-unusable" || c=="no-overlap") && r=="sides-differ-in-shape")
+        return RecalibrationSentenceOfLine(rig_layout_text::kPlacementTurnsDifferDraft);
     if(c=="placement-unusable")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementUnusableDraft);
     // The computation's refusals.
     // `no-overlap` is the wide search's alone: it did not find the overlap of the two photographs. The reason is the wide search's.

@@ -30,8 +30,9 @@ inline constexpr std::string_view kCannotDrawLine =
     "この並び・向きでは、つないだ映像を作れません。カメラごとの表示で確かめ、「設置・校正」で校正してください";
 // 3. The row of a result that was taken with a placement that was not calibrated.
 inline constexpr std::string_view kResultNotCalibratedRow = "校正していない並び・向きで撮りました。ずれているかもしれません";
-// 4. The reason when a swap or a turn is refused while a capture, a calibration or a camera setting is in progress (also used while the
-//    estimate, the AF, the start and the stop of Live and the result screen hold the cameras).
+// 4. The reason when a swap or a turn is refused while a capture (its preparation included), a remake, a calibration or a camera setting is
+//    in progress. The estimate, the AF, the start and the stop of Live and the result screen have their own sentences (the drafts below,
+//    #464 M-7); when one of these and one of the scenes of this sentence hold together, this sentence is said.
 inline constexpr std::string_view kChangeRefusedReason = "撮影・校正・カメラの設定の途中は、入れ替えと回転はできません";
 // 5. The note when the record of the earlier placement could not be read.
 inline constexpr std::string_view kRecordUnreadableNote = "前の並びの記録が読めなかったので、校正の時の並びで始めました";
@@ -67,6 +68,36 @@ inline constexpr std::string_view kRemakeRefusedDraft = "撮った時と並び�
 // Draft wording; to be confirmed by the owner. The form that names the body after the word of its side.
 inline constexpr std::string_view kAliasOpen = "（";
 inline constexpr std::string_view kAliasClose = "）";
+// Draft wording; to be confirmed by the owner. The reasons of a refused swap or turn by scene (#464 M-7), for the scenes that end by
+// themselves or by one action of a person: an estimate or the check of a hand step, the start or the stop of Live, a focus press, and a
+// result on the screen. The scenes of a capture, a remake, a calibration and the camera settings keep the approved sentence 4.
+inline constexpr std::string_view kChangeRefusedAlignmentDraft = "位置合わせの途中です。終わると、入れ替えと回転ができます";
+inline constexpr std::string_view kChangeRefusedLiveDraft = "ライブの開始・停止の途中です。終わると、入れ替えと回転ができます";
+inline constexpr std::string_view kChangeRefusedFocusDraft = "AF の途中です。終わると、入れ替えと回転ができます";
+inline constexpr std::string_view kChangeRefusedResultDraft = "結果の画面を閉じると、入れ替えと回転ができます";
+// Draft wording; to be confirmed by the owner. Said after sentence 5 when, while the record of the earlier placement could not be read, a press
+// of the placement was taken in this run of the camera agent and could not be written (#464 M-2): the placement now is lost at the next start.
+inline constexpr std::string_view kRecordNotKeptDraft = "入れ替えと回転は、次に開く時まで覚えられません";
+// Draft wording; to be confirmed by the owner. Shown when a calibration is refused because one body is turned by an odd count of quarter
+// turns and the other by an even one (#464 H-3): the two pictures stand one upright and one on its side, and the wide search cannot match
+// them. The finding is `placement-unusable` with the reason `sides-differ-in-shape`.
+inline constexpr std::string_view kPlacementTurnsDifferDraft =
+    "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してから、「設置・校正」をやり直してください";
+// Draft wording; to be confirmed by the owner. The labels of the buttons that turn both bodies by one quarter turn (the press TurnBoth),
+// placed beside the button of sentence 6 that exchanges the sides (#464 M-14).
+inline constexpr std::string_view kTurnBothRightButtonDraft = "2 台とも右に 90° 回す";
+inline constexpr std::string_view kTurnBothLeftButtonDraft = "2 台とも左に 90° 回す";
+// Draft wording; to be confirmed by the owner. The two rows of the result of a capture taken at a placement for which no condition can be
+// made (the condition's code `layout-uncovered`, #464 M-9): the originals are saved, no composite is made. They take the place of the rows
+// that say that the condition could not be read, which send the person to the development screen.
+inline constexpr std::string_view kResultPlacementUncoveredDraft = "原画像は保存しました。この並び・向きでは、つないだ画像を作れませんでした";
+inline constexpr std::string_view kResultPlacementUncoveredNextDraft = "並び・向きを戻すか、「設置・校正」で校正してください";
+
+// Sentence 5 followed by kRecordNotKeptDraft: the note when the record could not be read and a press taken since could not be written either.
+// Sentence 5 itself is not changed; the draft follows it after a full stop.
+[[nodiscard]] inline std::string RecordUnreadableNoteAfterPress() {
+    return std::string(kRecordUnreadableNote) + "。" + std::string(kRecordNotKeptDraft);
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The words of a side
@@ -139,10 +170,13 @@ inline constexpr std::string_view kRightCameraWord = "右のカメラ";
 }
 
 // The head of the columns of the camera settings panel: the word of each body's own column. The panel keeps its columns in alias order
-// (CAM-A first); only the words in brackets follow the placement. "左・基準" is the left body, which is the reference.
+// (CAM-A first); only the words in brackets follow the placement. "基準" stays only on CAM-A on the left, the panel's own head (the copy
+// button of the panel is "B を A に揃える" by alias, so CAM-A is the column the other is made like). CAM-B on the left is "左" alone, so that
+// the column that the copy writes is never named the reference (#464 M-6).
 [[nodiscard]] inline std::string BodyColumnWord(const a0::m2::experimental::RigPlacement& placement, a0::m2::experimental::RigBody body) {
     using namespace a0::m2::experimental;
-    return SideOf(placement, body) == RigSide::left ? "左・基準" : "右";
+    if (SideOf(placement, body) != RigSide::left) return "右";
+    return body == RigBody::cam_a ? "左・基準" : "左";
 }
 
 // The two sentences of the recording destination preparation while it runs (the body that is prepared first is CAM-B, whatever the sides).

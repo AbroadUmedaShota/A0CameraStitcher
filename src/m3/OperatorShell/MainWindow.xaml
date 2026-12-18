@@ -1450,6 +1450,18 @@
                                                                 ToolTip="{Binding SwapSidesReason}" ToolTipService.ShowOnDisabled="True"
                                                                 AutomationProperties.HelpText="{Binding SwapSidesReason}"
                                                                 Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <!-- 2 台まとめて回す（#463）: カメラ用プログラムが回転を答えた時だけ出す。押すと 2 台の回転を 1 回で送る（カメラごとの［右に 90° 回す］［左に 90° 回す］を 2 台分押すのと同じ向き）。
+                                                             押せるかどうかと押せない理由は、カメラごとの回転と同じカメラ用プログラムの答え（turn.allowed・turn.reason）。理由はツールチップと読み上げに出す。 -->
+                                                        <Button x:Name="WpdCaptureStage_TurnBothClockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                Content="2 台とも右に 90° 回す" Command="{Binding TurnBothClockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothClockwise"
+                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}"
+                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <Button x:Name="WpdCaptureStage_TurnBothCounterclockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                Content="2 台とも左に 90° 回す" Command="{Binding TurnBothCounterclockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothCounterclockwise"
+                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}"
+                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     </StackPanel>
                                                     <!-- マス目（#459）: 映像の上に格子を出して、図面がまっすぐ置けているかを見る。表示だけで、撮影・出力・判定には使わない。
                                                          ［マス目］は出す・消す（G キー・メニュー「表示」の「マス目」と同じ 1 つのスイッチ）、［設定］は小さい吹き出しを開く。 -->

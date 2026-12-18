@@ -402,6 +402,20 @@ if (args is ["--wpd-close-when-sends-ended"])
         return 1;
     }
 }
+if (args is ["--wpd-rig-layout-client"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutClientAsync);
+        Console.WriteLine("PASS the client that the lifecycle hands to the screen carries the placement part: the read is passed through and is not a press, the swap and the two turns are counted as presses, and a client without the part is answered as an Agent without it and sent nothing (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the placement part of the lifecycle's client: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-agent-lifecycle"])
 {
     try

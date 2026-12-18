@@ -924,6 +924,14 @@ inline void Compose(const WpdAgentStillCaptureRequest& request, const records::R
     const WpdAgentStillCaptureBoundaries& io, std::optional<WpdAgentRemakeBasis>* remake = nullptr) {
     if (!request.setup.selection.loaded ||
         !std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*request.setup.selection.loaded)) {
+        if (request.setup.placement_uncovered) {
+            // The condition was read; none can be made for this placement. The rows and the choice have the kinds of the rows below.
+            LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"}, {"reason", "layout_uncovered"}});
+            result.rows.push_back({"result", std::string(rig_layout_text::kResultPlacementUncoveredDraft)});
+            result.rows.push_back({"calibrate", std::string(rig_layout_text::kResultPlacementUncoveredNextDraft)});
+            result.choices.push_back(WpdAgentV3Choice::Calibrate);
+            return;
+        }
         LogWpdCapture(io.log, {{"stage", "merge"}, {"outcome", "skipped"}, {"reason", "no_condition"}});
         AppendRows(result, ResultReason::NoCondition);
         result.choices.push_back(WpdAgentV3Choice::Calibrate);

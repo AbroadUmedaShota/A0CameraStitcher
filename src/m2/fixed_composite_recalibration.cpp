@@ -394,6 +394,14 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
     if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
     const render::BgrImage& oriented_a=turned_a?*turned_a:a;
     const render::BgrImage& oriented_b=turned_b?*turned_b:b;
+    // One side turned by an odd count and the other by an even one (#464 H-3): the two upright pictures are not of one shape, and the overlap
+    // estimator matches only pictures of one shape. Said by its own reason rather than by the estimator's exception (which was read as
+    // prior-rejected), for the callers that do not stop such a placement before (the job does, with placement-unusable). Two sides turned
+    // alike give two pictures of the shape they had, so nothing here changes for them.
+    if(turns.left.Odd()!=turns.right.Odd() && (oriented_a.width!=oriented_b.width || oriented_a.height!=oriented_b.height)){
+        out.reason="sides-differ-in-shape";
+        return out;
+    }
 
     // The prior: where the calibrated mappings put the middle of the overlap, as a translation of B to A.
     int prior_x=0,prior_y=0;

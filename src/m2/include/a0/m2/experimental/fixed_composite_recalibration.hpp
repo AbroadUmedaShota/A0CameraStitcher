@@ -135,7 +135,8 @@ struct Inputs {
 };
 
 // R1. `determined` false: no start. `reason` is the overlap estimator's reason code (no-tiles, insufficient-tiles, outside-image,
-// tied-starts) or `no-correspondence` / `fit-failed` / `prior-rejected`.
+// tied-starts) or `no-correspondence` / `fit-failed` / `prior-rejected`, or `sides-differ-in-shape` when one side is turned by an odd
+// count of quarter turns and the other by an even one (the two pictures then differ in shape and no overlap is searched).
 struct WideStart {
     bool determined{};
     std::string reason;

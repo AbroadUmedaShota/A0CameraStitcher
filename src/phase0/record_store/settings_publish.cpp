@@ -125,7 +125,6 @@ RigLayoutFolder ReadRigLayoutFolder(const TrustedSettingsRoot& root) {
     detail::RequireReparseFreeDirectory(root.Path(), folder);
 
     std::vector<std::uint32_t> numbers;
-    std::uint32_t newest_partial = 0;
     for (const auto& entry : fs::directory_iterator(folder)) {
         const std::string name = entry.path().filename().string();
         detail::CheckPathLength(entry.path());
@@ -134,8 +133,12 @@ RigLayoutFolder ReadRigLayoutFolder(const TrustedSettingsRoot& root) {
             const auto entry_status = entry.symlink_status(entry_error);
             if (entry_error || entry_status.type() != fs::file_type::regular || detail::IsReparsePoint(entry.path())) return found;
             numbers.push_back(number);
-        } else if (const std::uint32_t partial = RigLayoutNumberOfPartial(name); partial != 0) {
-            if (partial > newest_partial) newest_partial = partial;
+        } else if (RigLayoutNumberOfPartial(name) != 0) {
+            // A partial file of any number is skipped and not counted. A record appears only when PlaceNew moves its partial
+            // to the record's name, so a partial that is still there is the remainder of a write that did not finish, and the
+            // highest record is still the layout in force. The next write of the same number uses a new random tag, so the
+            // remainder does not stand in its way.
+            continue;
         } else {
             return found;
         }
@@ -147,8 +150,6 @@ RigLayoutFolder ReadRigLayoutFolder(const TrustedSettingsRoot& root) {
     found.newest_number = newest;
     // No number is missing below the highest (the names are distinct, so a count equal to the highest means 1..highest).
     if (numbers.size() != newest) return found;
-    // A partial file above the highest record is a write that did not finish: the layout is not known.
-    if (newest_partial > newest) return found;
     if (newest == 0) {
         found.state = RigLayoutFolderState::none;
         return found;

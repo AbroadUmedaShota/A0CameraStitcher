@@ -258,11 +258,14 @@ void TestUnreadableKinds() {
         Check(found.newest_number == 3U, "and the highest number seen is reported");
     }
     {
+        // #464 M-2: a record appears only when its partial is moved to its name, so a partial above the highest is the remainder of
+        // a write that did not finish. It is skipped like any other partial, and the highest record is read.
         SettingsFixture fixture;
         make(fixture, 2);
         PlaceFile(fixture.Folder() / "l000003.json.0123456789abcdef.partial", "{");
         const RigLayoutFolder found = ReadRigLayout(fixture.Root());
-        Check(found.state == RigLayoutFolderState::unreadable && found.bytes.empty(), "a partial file above the highest is unreadable");
+        Check(found.state == RigLayoutFolderState::read && found.newest_number == 2U && found.bytes == RecordBytes(2),
+            "a partial file above the highest is a leftover that is skipped");
     }
     {
         SettingsFixture fixture;
@@ -326,11 +329,46 @@ void TestUnreadableKinds() {
         Check(Publish(fixture.Root(), 1, RecordBytes(1)) == SettingsPublished::placed, "and the first record can be placed in it");
     }
     {
-        // A partial file of number 1 and no record: a first write that did not finish. The folder is not trusted.
+        // #464 M-2: a partial file of number 1 and no record is a first write that did not finish. No record was placed, so the
+        // folder holds no record, and the first record can still be placed beside the leftover.
         SettingsFixture fixture;
         fs::create_directories(fixture.Folder());
         PlaceFile(fixture.Folder() / "l000001.json.0123456789abcdef.partial", "{");
-        Check(ReadRigLayout(fixture.Root()).state == RigLayoutFolderState::unreadable, "a partial file above the highest of an empty folder is unreadable");
+        const RigLayoutFolder found = ReadRigLayout(fixture.Root());
+        Check(found.state == RigLayoutFolderState::none && found.newest_number == 0U && found.bytes.empty(),
+            "a partial file of an otherwise empty folder is a leftover: the folder holds no record");
+        Check(Publish(fixture.Root(), 1, RecordBytes(1)) == SettingsPublished::placed, "and the first record is placed beside it");
+        const RigLayoutFolder after = ReadRigLayout(fixture.Root());
+        Check(after.state == RigLayoutFolderState::read && after.newest_number == 1U && after.bytes == RecordBytes(1), "and then read");
+    }
+    {
+        // #464 M-2: the partial of a malformed name is still a file with another name, whatever the leftover rule.
+        SettingsFixture fixture;
+        make(fixture, 1);
+        PlaceFile(fixture.Folder() / "l000002.json.0123456789abcde.partial", "{");
+        Check(ReadRigLayout(fixture.Root()).state == RigLayoutFolderState::unreadable, "a partial with a short tag is unreadable");
+    }
+}
+
+void TestLeftoverPartialDoesNotStopTheNextWrite() {
+    // #464 M-2: a write of record 2 that stopped after its partial was written left l000002.json.<tag>.partial. The highest record
+    // (1) is still read, and the next write of number 2 is placed with a tag of its own; the leftover is neither read nor removed.
+    SettingsFixture fixture;
+    const TrustedSettingsRoot root = fixture.Root();
+    Publish(root, 1, RecordBytes(1));
+    const fs::path leftover = fixture.Folder() / "l000002.json.0123456789abcdef.partial";
+    PlaceFile(leftover, "{\"half");
+    {
+        const RigLayoutFolder found = ReadRigLayout(root);
+        Check(found.state == RigLayoutFolderState::read && found.newest_number == 1U && found.bytes == RecordBytes(1),
+            "with a leftover partial of number 2 the record 1 is read");
+    }
+    Check(Publish(root, 2, RecordBytes(2)) == SettingsPublished::placed, "and the next record, number 2, is placed");
+    Check(ReadAll(fixture.Folder() / RecordName(2)) == RecordBytes(2), "with its own bytes");
+    Check(Exists(leftover) && ReadAll(leftover) == Bytes("{\"half"), "and the leftover stays as it was");
+    {
+        const RigLayoutFolder found = ReadRigLayout(root);
+        Check(found.state == RigLayoutFolderState::read && found.newest_number == 2U && found.bytes == RecordBytes(2), "then record 2 is read");
     }
 }
 
@@ -399,6 +437,7 @@ int main() {
         TestSecondWithoutFirst();
         TestLengths();
         TestUnreadableKinds();
+        TestLeftoverPartialDoesNotStopTheNextWrite();
         TestReadWritesNothing();
         TestWriteTouchesOnlyItsFolder();
         TestJunctionAndFolderChain();

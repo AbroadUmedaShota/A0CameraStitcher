@@ -126,8 +126,13 @@ std::string ConditionFileSha256(){
 }
 // The one place the window calls the boundary reader of the placement. The window gives no reader of the record and no maker of a provisional
 // condition yet: the root of the settings folder that the record is read under is made by the Agent's calibration alone (the store's one maker,
-// whose callers are not increased here), so the window draws the placement that the condition itself says. A line is logged only when the
-// placement is not the condition's own, no composite can be made for it, or the record could not be read; today's placement logs nothing new.
+// whose callers are not increased here), so the placement read is the one that the condition itself says. The headings follow it. The merge loop
+// gives the frames with CAM-A at the left (cameras[0] first) and gives no placement to LiveCompositeChoice::Refresh, so C is drawn only for a
+// condition that puts CAM-A at the left; for a condition that puts CAM-B at the left (a v4 record) C is not drawn, its reason is shown and logged
+// as for any condition that C cannot be drawn with (reason=orientation-differs detail=placement), no estimate is asked for (PrepareLiveRuntime
+// makes no runtime), and the frames of each camera and the pair capture go on (#464 H-2). Drawing such a placement is stage 3's work. A line is
+// logged here only when the placement is not the condition's own, no composite can be made for it, or the record could not be read; today's
+// placement logs nothing new.
 void ReadWindowPlacement(const std::filesystem::path& folder){
     window_rig.reset();
     window_rig=a0::phase0::experimental::ReadWindowRig(folder,[](const std::vector<unsigned char>& bytes){return a0::phase0::Sha256Hex(bytes);},{});
@@ -225,6 +230,12 @@ void PrepareLiveRuntime(){
     live_runtime.reset();
     struct LayoutRefresh {~LayoutRefresh(){RefreshHandLayout();}} layout_refresh; // the hand buttons come and go with the runtime
     if(!fixed_source.loaded_v3)return;
+    // #464 H-2: a condition that puts CAM-B at the left is not drawn by this window (the merge loop gives the frames with CAM-A at the left), so no
+    // estimate is asked for it: no runtime is made. The position carried from the session before stays in live_placement_carry.
+    if(LiveConditionPutsCameraBLeft(fixed_source)){
+        Log("C live_registration_session skipped=placement live_enabled=0 estimate_asked=0 follow_up=0 quality_accepted=0");
+        return;
+    }
     const auto& loaded=*fixed_source.loaded_v3;
     try{
         // The configuration is made by live_hand_lane.hpp (LiveRuntimeConfigFor), the one place that the operator app's camera agent makes it as well: a
@@ -298,7 +309,11 @@ void LogPreviewChoice(const FixedPreviewChoice& choice){
         // Where S of the live view came from (nominal or measured), never its values (live_view_frame_map.hpp).
         if(plan.lens_aware)line<<' '<<LiveViewMapLogFields(plan.view_maps);
     }
-    else if(choice.mode==PreviewCMode::unavailable)line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
+    else if(choice.mode==PreviewCMode::unavailable){
+        line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
+        // #464 H-2: the condition puts CAM-B at the left and the window gives the frames with CAM-A at the left. Only this refusal adds the field.
+        if(IsLiveCompositePlacementRefusal(choice))line<<" detail=placement";
+    }
     Log(line.str());
 }
 #if defined(A0_ENABLE_WPD_SETTINGS_WRITE)

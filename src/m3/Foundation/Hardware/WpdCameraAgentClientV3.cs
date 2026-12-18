@@ -836,7 +836,8 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateSwapSidesPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.SwapSides, PressId = pressId, SwapSides = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+        // The Agent rebuilds the Live View lanes for the new placement, as it does for a Live View start, so the wait is the one of a start (#464).
+        return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>
@@ -858,7 +859,8 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateTurnCameraPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.TurnCamera, PressId = pressId, TurnCamera = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+        // The Agent rebuilds the Live View lanes for the new placement, as it does for a Live View start, so the wait is the one of a start (#464).
+        return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>As <see cref="TurnCameraAsync"/>.</summary>
@@ -872,7 +874,8 @@ public sealed class WpdCameraAgentClientV3 :
         var pressId = NewUnusedPressId();
         var request = WpdCameraAgentProtocolV3Codec.CreateTurnBothPressRequest(requestId, pressId, press);
         var sent = new WpdV3PressResult { Press = WpdV3Press.TurnBoth, PressId = pressId, TurnBoth = press };
-        return ExchangePressAsync(request, _requestTimeout, requestId, sent, hello, cancellationToken);
+        // The Agent rebuilds the Live View lanes for the new placement, as it does for a Live View start, so the wait is the one of a start (#464).
+        return ExchangePressAsync(request, _pressTimeout, requestId, sent, hello, cancellationToken);
     }
 
     /// <summary>

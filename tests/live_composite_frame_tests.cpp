@@ -909,6 +909,56 @@ void QuarterTurnDrawing(const px::FixedPreviewSource& loaded){
     }
 }
 
+// #464 H-2: a caller that gives no placement (the development window) gives the frames with camera A at the left. For each of the twelve
+// placements, a condition that puts camera B at the left is refused by that caller (orientation_differs with the detail of the placement,
+// nothing planned, nothing drawn), whatever the counts; a condition with camera A at the left gives that caller the choice it had before (the
+// same as ChoosePreviewC), and the caller that gives the placement is never refused.
+void NoPlacementRefusesCameraBLeft(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"NoPlacementRefusesCameraBLeft: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto [a,b]=FramesOf(kScenes[1]);
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="NoPlacementRefusesCameraBLeft #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const bool b_left=placement.left.body==m2::RigBody::cam_b;
+        Check(px::LiveConditionPutsCameraBLeft(source)==b_left,label+": the side of camera B is read from the record");
+        const auto pair=px::ReduceLivePair(a,b,turns);
+        px::LiveCompositeChoice without_placement;
+        Check(without_placement.Refresh(source,turns,pair.view_width,pair.view_height),label+": chosen without a placement");
+        px::LiveCompositeChoice with_maps;
+        Check(with_maps.Refresh(source,turns,pair.view_width,pair.view_height,&maps),label+": chosen with S and without a placement");
+        if(!without_placement.choice || !with_maps.choice)continue;
+        if(b_left){
+            for(const auto* choice:{&*without_placement.choice,&*with_maps.choice}){
+                Check(px::IsLiveCompositePlacementRefusal(*choice) && choice->mode==px::PreviewCMode::unavailable,label+": refused");
+                Check(choice->plan.skip==m2::FixedCompositeSkip::orientation_differs && !choice->plan.mapped && !choice->plan.live,label+": nothing planned");
+                Check(choice->plan.turns==turns && choice->plan.view_width==pair.view_width,label+": the counts and the size of the refusal");
+                const auto frame=px::DrawLiveComposite(*choice,pair.a,pair.b);
+                Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.pixels.bytes.empty() &&
+                    frame.skip==m2::FixedCompositeSkip::orientation_differs,label+": nothing drawn, and the reason is said");
+            }
+            Check(px::IsLiveCompositePlacementRefusal(px::ChooseLiveComposite(source,turns,pair.view_width,pair.view_height)),label+": refused without S");
+            if(const auto mount=m2::UniformMountOrientation(placement))
+                Check(px::IsLiveCompositePlacementRefusal(px::ChooseLiveComposite(source,*mount,pair.view_width,pair.view_height)),label+": refused by the form of one orientation");
+        }else{
+            // Camera A at the left: what ChoosePreviewC gives, as before.
+            const auto before=px::ChoosePreviewC(source,turns,pair.view_width,pair.view_height);
+            Check(!px::IsLiveCompositePlacementRefusal(*without_placement.choice) && without_placement.choice->mode==before.mode &&
+                without_placement.choice->plan.skip==before.plan.skip,label+": the choice of before");
+            Check(!px::IsLiveCompositePlacementRefusal(*with_maps.choice),label+": not refused with S");
+        }
+        // The caller that gives the placement (the Agent) is never refused by it.
+        px::LiveCompositeChoice with_placement;
+        Check(with_placement.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement) && with_placement.choice &&
+            !px::IsLiveCompositePlacementRefusal(*with_placement.choice),label+": not refused with the placement");
+    }
+    // A record v3 (no placement) is never refused.
+    Check(!px::LiveConditionPutsCameraBLeft(loaded) && !px::LiveConditionPutsCameraBLeft(px::FixedPreviewSource{}),"a record without a placement is not camera B at the left");
+}
+
 // #0 and #4 through the forms that take counts: the pixels of the code before the move (the reference of DrawnPictures), byte for byte.
 void QuarterTurnStageOnePictures(const std::vector<Setup>& setups){
     for(const auto& c:setups){
@@ -971,6 +1021,8 @@ int main(int argc,char* argv[]){
         const auto nearer_profile_folder=MakeNearerProfileFolder();
         const auto wide_root=MakeSettings("quarter-turns",false,{540000,100000,620000,140000},1016,nearer_profile_folder/"calibrated-draft.json");
         QuarterTurnDrawing(LoadSource(wide_root));
+        step("no placement refuses camera B at the left");
+        NoPlacementRefusesCameraBLeft(LoadSource(wide_root));
         std::error_code ignored;
         for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

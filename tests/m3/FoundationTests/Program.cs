@@ -270,6 +270,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("WPD dual v3 client reads the placement, or the refusal of an Agent without it (#463)", WpdCameraAgentClientV3Tests.RigLayoutIsReadOrRefusedAsUnsupportedAsync),
     ("WPD dual v3 client sends each placement press once and the turns are refused as unknown (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressesAreSentOnceAndTheTurnsAreRefusedAsUnknownAsync),
     ("WPD dual v3 client does not send a placement press again after a transport failure (#463)", WpdCameraAgentClientV3Tests.RigLayoutPressIsNotSentAgainAfterATransportFailureAsync),
+    ("WPD dual v3 client waits for the swap and the turns as long as for a Live View start (#464)", WpdCameraAgentClientV3Tests.RigLayoutPressesWaitAsLongAsALiveStartAsync),
     ("WPD dual v3 one-camera capture names and tables are the names of the agreement (#351)", WpdCameraAgentProtocolV3Tests.OneCameraNamesAndTablesAreTheNamesOfTheAgreementAsync),
     ("WPD dual v3 oneCameraCapture request has an empty payload (#351)", WpdCameraAgentProtocolV3Tests.OneCameraRequestHasAnEmptyPayloadAsync),
     ("WPD dual v3 CaptureOne press requests are written field for field (#351)", WpdCameraAgentProtocolV3Tests.CaptureOnePressRequestsAreWrittenFieldForFieldAsync),

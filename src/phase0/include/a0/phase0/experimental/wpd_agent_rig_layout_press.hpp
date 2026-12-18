@@ -30,8 +30,10 @@ struct WpdAgentRigPressFacts {
     bool calibration_open{false};
     // An estimate is asked for or runs, or a check of a hand step runs.
     bool estimate_busy{false};
-    // The start or the stop of Live View is under way, or a close was not confirmed.
+    // The start or the stop of Live View is under way.
     bool live_changing{false};
+    // A close of the cameras after a capture or after the settings screen was not confirmed (Live is not started again in this process).
+    bool close_unconfirmed{false};
     // A focus press owns a camera.
     bool focus_busy{false};
     // A result is on the screen.
@@ -49,11 +51,28 @@ enum class WpdAgentRigPressDecision { Accept, CaptureRunning, SettingsWriteHold,
 // answer that the `swapSides` entry of the placement gives for its `allowed`.
 [[nodiscard]] constexpr bool RigLayoutPressBlocked(const WpdAgentRigPressFacts& facts) noexcept {
     return facts.preparing || facts.capturing || facts.remake_running || facts.calibration_open || facts.estimate_busy ||
-        facts.live_changing || facts.focus_busy || facts.result_open;
+        facts.live_changing || facts.close_unconfirmed || facts.focus_busy || facts.result_open;
 }
 
-// The decision, in this order: a capture, a calibration, an estimate, a start or stop of Live, a focus press or a result on the screen
-// (captureRunning); the settings screen (settingsWriteHold); a press made against another placement than the one now (seenSerialChanged).
+// The scene that a refused press of the placement is said by (#464 M-7). It chooses the sentence of the reason only: the refusal code stays
+// the one DecideRigLayoutPress gives. The scenes of the approved sentence 4 (a capture or its preparation, a remake, a calibration, the
+// settings screen, a close that was not confirmed) come first; then the result on the screen, which waits for a person; then the start or
+// the stop of Live, the estimate or the check of a hand step, and a focus press, which end by themselves. `none` when the press is allowed.
+enum class WpdAgentRigPressScene { none, capture_calibration_settings, result, live, alignment, focus };
+
+[[nodiscard]] constexpr WpdAgentRigPressScene RigLayoutPressScene(const WpdAgentRigPressFacts& facts) noexcept {
+    if (facts.preparing || facts.capturing || facts.remake_running || facts.calibration_open || facts.settings_busy ||
+        facts.close_unconfirmed)
+        return WpdAgentRigPressScene::capture_calibration_settings;
+    if (facts.result_open) return WpdAgentRigPressScene::result;
+    if (facts.live_changing) return WpdAgentRigPressScene::live;
+    if (facts.estimate_busy) return WpdAgentRigPressScene::alignment;
+    if (facts.focus_busy) return WpdAgentRigPressScene::focus;
+    return WpdAgentRigPressScene::none;
+}
+
+// The decision, in this order: a capture, a calibration, an estimate, a start or stop of Live, a close that was not confirmed, a focus press
+// or a result on the screen (captureRunning); the settings screen (settingsWriteHold); a press made against another placement than the one now (seenSerialChanged).
 [[nodiscard]] constexpr WpdAgentRigPressDecision DecideRigLayoutPress(const WpdAgentRigPressFacts& facts) noexcept {
     if (RigLayoutPressBlocked(facts)) return WpdAgentRigPressDecision::CaptureRunning;
     if (facts.settings_busy) return WpdAgentRigPressDecision::SettingsWriteHold;
