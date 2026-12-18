@@ -590,11 +590,11 @@ void WideStartFormulas(const ps::Settings& s){
         const auto counts=m2e::SideTurnsOfCondition(turned);
         CHECK(counts.left.Count()==2 && counts.right.Count()==2 && counts.left==counts.right);
     }
-    render::BgrImage small{7,5,std::vector<std::uint8_t>(7*5*3)};
-    for(std::size_t i=0;i<small.bgr.size();++i)small.bgr[i]=static_cast<std::uint8_t>((i*37+11)%251);
-    const auto two=m2e::TurnImage(small,m2e::QuarterTurns::Of(2)),stage1=HalfTurnStage1(small);
+    render::BgrImage tiny{7,5,std::vector<std::uint8_t>(7*5*3)};
+    for(std::size_t i=0;i<tiny.bgr.size();++i)tiny.bgr[i]=static_cast<std::uint8_t>((i*37+11)%251);
+    const auto two=m2e::TurnImage(tiny,m2e::QuarterTurns::Of(2)),stage1=HalfTurnStage1(tiny);
     CHECK(two.width==stage1.width && two.height==stage1.height && two.bgr==stage1.bgr);
-    CHECK(m2e::TurnImage(small,m2e::QuarterTurns::Of(0)).bgr==small.bgr);
+    CHECK(m2e::TurnImage(tiny,m2e::QuarterTurns::Of(0)).bgr==tiny.bgr);
     const std::vector<render::Point> differences{{-12.25,3.5},{5.5,-7.25},{3359.4999999999995,1.5},{0.0,-0.0},{-1e-300,2.5e7},{-0.5,0.5}};
     for(const auto& d:differences){
         // Stage 1: dx=-dx; dy=-dy for rotated-180, nothing otherwise.
