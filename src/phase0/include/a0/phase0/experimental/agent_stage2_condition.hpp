@@ -201,7 +201,9 @@ struct AgentCondition {
     AgentConditionCode code{AgentConditionCode::absent};
     // Set when code is `read`: the reader's answer, with the condition v3 in loaded_v3.
     FixedPreviewSource source;
-    // The mount orientation of the settings folder (an absent file is normal, as in the development preview).
+    // The mount orientation of the settings folder (an absent file is normal, as in the development preview), or the one MountOrientation
+    // of the placement in force (normal when its two counts cannot be written as one). For the log only: nothing is turned with it; every
+    // part that turns a picture reads `turns`.
     a0::m2::experimental::MountOrientation mount{a0::m2::experimental::MountOrientation::normal};
     // The SHA-256 of the condition file, for comparison only (empty unless read).
     std::string sha256;
@@ -211,6 +213,9 @@ struct AgentCondition {
     // The placement in force and the condition that is drawn. `sha256` stays the SHA-256 of the condition file on disk (N); the condition that
     // is drawn is source.loaded_v3, whose file_sha256 is rig.drawing_sha256 (N's own when the placement is the condition's).
     AgentRigState rig;
+    // The quarter turns of the two placed cameras by side, which every part that turns a picture reads: SideTurnsOf(rig.placement) for a
+    // condition v3 (and for the provisional condition of a placement that is not N's), SideTurnsOfMount(mount) otherwise.
+    a0::m2::experimental::SideTurns turns{};
 
     [[nodiscard]] bool Read() const noexcept { return code == AgentConditionCode::read && source.loaded_v3.has_value(); }
 };
@@ -264,6 +269,7 @@ struct AgentCondition {
             try {
                 const auto mount = LoadMountOrientationSettings(folder / kMountOrientationSettingsName);
                 if (mount) result.mount = *mount;
+                result.turns = m2::SideTurnsOfMount(result.mount);
             } catch (...) {
                 result = AgentCondition{};
                 result.rig.record_state = record.state;
@@ -309,10 +315,13 @@ struct AgentCondition {
                     result.rig.refusal = std::move(refusal);
                     result.rig.drawing_sha256.clear();
                     result.mount = m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal);
+                    result.turns = m2::SideTurnsOf(placement);
                     return result;
                 }
             }
+            // `mount` is for the log only (normal for counts that differ or are odd); the pictures are turned by `turns`.
             result.mount = m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal);
+            result.turns = m2::SideTurnsOf(placement);
             if (result.source.loaded_v3->profile.parameters.layout == a0::m2::StitchLayout::camera_a_left_camera_b_right)
                 result.camera_order = std::vector<std::string>{std::string(m2::AliasAt(placement, m2::RigSide::left)),
                     std::string(m2::AliasAt(placement, m2::RigSide::right))};

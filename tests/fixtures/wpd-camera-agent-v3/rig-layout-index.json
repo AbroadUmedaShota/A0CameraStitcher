@@ -61,6 +61,14 @@
       "response": "rig-layout-turned.response.json"
     },
     {
+      "id": "rig-layout-opposite",
+      "kind": "accept",
+      "operation": "rigLayout",
+      "resultCode": "RigLayout",
+      "request": "rig-layout-opposite.request.json",
+      "response": "rig-layout-opposite.response.json"
+    },
+    {
       "id": "rig-layout-unsupported",
       "kind": "refuse",
       "operation": "rigLayout",
@@ -361,6 +369,28 @@
       "response": "turn-camera-refuse-capture-running.response.json",
       "press": "TurnCamera",
       "pressCode": "captureRunning",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-camera-refuse-seen-serial-changed",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "turn-camera-refuse-seen-serial-changed.request.json",
+      "response": "turn-camera-refuse-seen-serial-changed.response.json",
+      "press": "TurnCamera",
+      "pressCode": "seenSerialChanged",
+      "turnOffered": true
+    },
+    {
+      "id": "turn-both-refuse-settings-write-hold",
+      "kind": "refuse",
+      "operation": "press",
+      "resultCode": "PressNotAllowed",
+      "request": "turn-both-refuse-settings-write-hold.request.json",
+      "response": "turn-both-refuse-settings-write-hold.response.json",
+      "press": "TurnBoth",
+      "pressCode": "settingsWriteHold",
       "turnOffered": true
     }
   ]

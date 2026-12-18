@@ -18,12 +18,16 @@
 #include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/preview_merge_policy.hpp"
 #include "a0/phase0/experimental/preview_mount_settings.hpp"
+#include "live_turn_reference.hpp"
+#include "rig_turn_cases.hpp"
 #include "synthetic_live_view_maps.hpp"
 #include <Windows.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -701,6 +705,215 @@ void IncludesOfTheHeader(const fs::path& root){
     }
     std::cout<<"include closure: "<<closure.size()<<" repository files, "<<dirty<<" with a word of the Agent's check, a #if or a window word\n";
 }
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// The source of a condition v3 calibrated with `placement`, in the record's one form for it (orientation alone for the placements that one
+// MountOrientation says with camera A at the left, the placement otherwise). The cameras of the profile are the loaded ones for every placement.
+px::FixedPreviewSource SourceAt(const px::FixedPreviewSource& loaded,const m2::RigPlacement& placement){
+    auto source=loaded;
+    if(!source.loaded_v3)return source;
+    auto& condition=source.loaded_v3->condition;
+    if(m2::IsMountOrientationPlacement(placement)){condition.orientation=*m2::UniformMountOrientation(placement);condition.placement.reset();}
+    else{condition.orientation=m2::MountOrientation::normal;condition.placement=placement;}
+    return source;
+}
+
+// The reduction by side: each frame turned by the count of its side, the stored size kept; #0 and #4 are the reduction of stage 1 byte for byte;
+// two stored sizes that differ give the size 0 x 0 and still the two frames.
+void QuarterTurnReduction(){
+    const auto a=TexturedFrame(1281,855,1),b=TexturedFrame(1281,855,2);
+    const auto small_a=px::ReduceLiveFrame(a),small_b=px::ReduceLiveFrame(b);
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto turns=m2::SideTurnsOf(kTwelvePlacements[i]);
+        const std::string label="QuarterTurnReduction #"+std::to_string(i);
+        const auto pair=px::ReduceLivePair(a,b,turns);
+        Check(pair.view_width==small_a.width && pair.view_height==small_a.height,label+": the stored size");
+        Check(SameImage(pair.a,m2::TurnImage(small_a,turns.left)) && SameImage(pair.b,m2::TurnImage(small_b,turns.right)),label+": each side by its count");
+        Check(pair.a.width==m2::TurnedSize(small_a.width,small_a.height,turns.left).width && pair.b.height==m2::TurnedSize(small_b.width,small_b.height,turns.right).height,
+            label+": the turned size");
+        const render::BgrImage untouched{3,2,std::vector<std::uint8_t>(18,7)};
+        render::BgrImage snap_a=untouched,snap_b=untouched;
+        const SteadyTime now=SteadyTime{}+std::chrono::hours(1);
+        Check(px::SnapshotReducedLivePair(a,b,now,now,now,turns,snap_a,snap_b) && SameImage(snap_a,pair.a) && SameImage(snap_b,pair.b),label+": the snapshot");
+        if(i==0 || i==4){
+            const auto orientation=i==0?m2::MountOrientation::normal:m2::MountOrientation::rotated_180;
+            const auto reference=live_turn_reference::OrientPair(small_a,small_b,orientation);
+            const auto by_mount=px::ReduceLivePair(a,b,orientation);
+            Check(SameImage(pair.a,reference.a) && SameImage(pair.b,reference.b) && SameImage(by_mount.a,reference.a) && SameImage(by_mount.b,reference.b),
+                label+": the reduction of stage 1");
+        }
+    }
+    const auto other=TexturedFrame(1280,848,2);
+    const auto turns8=m2::SideTurnsOf(kTwelvePlacements[8]);
+    const auto differing=px::ReduceLivePair(a,other,turns8);
+    const auto small_other=px::ReduceLiveFrame(other);
+    CHECK(small_other.width!=small_a.width && differing.view_width==0 && differing.view_height==0);
+    CHECK(SameImage(differing.a,m2::TurnImage(small_a,turns8.left)) && SameImage(differing.b,m2::TurnImage(small_other,turns8.right)));
+}
+
+// A sheet of nine round marks, painted into the stored live frame of each camera by its own projection and S: the brightness of a pixel is a
+// Gaussian of the distance, on the paper, of the pixel from the middle of the mark (the camera's local scale inverted at the middle), so a mark
+// is round on the paper and its middle is where the camera puts it. 640 x 424 is the live size that S acts on; the background is 100.
+constexpr std::array<double,3> kMarkX{550.0,580.0,610.0};
+constexpr std::array<double,3> kMarkY{108.0,120.0,132.0};
+constexpr double kMarkSigmaMm=1.6;
+px::LiveFramePixels MarkedFrame(const render::CameraProjection& camera,const m2::StillToLiveMapping& map,unsigned w,unsigned h){
+    std::vector<double> level(static_cast<std::size_t>(w)*h,100.0);
+    const auto stored=[&](double x,double y){
+        render::Point raw{};
+        if(!render::TryProjectDocument(camera,{x,y},raw))throw std::runtime_error("a mark is not projected");
+        return render::Point{raw.x*map.scale_x+map.offset_x,raw.y*map.scale_y+map.offset_y};
+    };
+    for(const double mx:kMarkX)for(const double my:kMarkY){
+        const auto c=stored(mx,my),px_=stored(mx+0.5,my),nx=stored(mx-0.5,my),py=stored(mx,my+0.5),ny=stored(mx,my-0.5);
+        // d stored / d paper (per mm), and its inverse.
+        const double j00=px_.x-nx.x,j01=py.x-ny.x,j10=px_.y-nx.y,j11=py.y-ny.y;
+        const double det=j00*j11-j01*j10;
+        if(!(std::abs(det)>0))throw std::runtime_error("a mark has no scale");
+        const double i00=j11/det,i01=-j01/det,i10=-j10/det,i11=j00/det;
+        const int reach=static_cast<int>(std::ceil(6.0*kMarkSigmaMm*std::max({std::abs(j00),std::abs(j01),std::abs(j10),std::abs(j11)})))+1;
+        for(int v=static_cast<int>(c.y)-reach;v<=static_cast<int>(c.y)+reach;++v)for(int u=static_cast<int>(c.x)-reach;u<=static_cast<int>(c.x)+reach;++u){
+            if(u<0 || v<0 || u>=static_cast<int>(w) || v>=static_cast<int>(h))continue;
+            const double du=u-c.x,dv=v-c.y;
+            const double ex=i00*du+i01*dv,ey=i10*du+i11*dv;
+            level[static_cast<std::size_t>(v)*w+u]+=150.0*std::exp(-(ex*ex+ey*ey)/(2*kMarkSigmaMm*kMarkSigmaMm));
+        }
+    }
+    px::LiveFramePixels frame{w,h,std::vector<std::uint8_t>(static_cast<std::size_t>(w)*h*4,0)};
+    for(std::size_t i=0;i<level.size();++i){
+        const auto value=static_cast<std::uint8_t>(std::clamp(std::lround(level[i]),0L,255L));
+        frame.bytes[i*4]=frame.bytes[i*4+1]=frame.bytes[i*4+2]=value;
+    }
+    return frame;
+}
+// The weighted middle of the brightness above the background in a window of the picture.
+std::optional<render::Point> MarkMiddle(const px::LiveFramePixels& picture,double x,double y,double reach){
+    double sum=0,sx=0,sy=0;
+    for(int v=static_cast<int>(std::floor(y-reach));v<=static_cast<int>(std::ceil(y+reach));++v)
+        for(int u=static_cast<int>(std::floor(x-reach));u<=static_cast<int>(std::ceil(x+reach));++u){
+            if(u<0 || v<0 || u>=static_cast<int>(picture.width) || v>=static_cast<int>(picture.height))return std::nullopt;
+            const double weight=std::max(0.0,static_cast<double>(picture.bytes[(static_cast<std::size_t>(v)*picture.width+u)*4])-105.0);
+            sum+=weight;sx+=weight*u;sy+=weight*v;
+        }
+    if(!(sum>0))return std::nullopt;
+    return render::Point{sx/sum,sy/sum};
+}
+
+// T-B5: for the twelve placements, the picture of C drawn from the frames as they are turned on the screen puts each of nine marks of the
+// paper where the JPEG's drawing has it (the point of the paper on the condition's raster, at the scale of C), within one pixel of C; the
+// click of a mark gives the camera of its side and the pixel of that camera's frame in the stored order. The frames of a placement with
+// camera B at the left are painted with S of camera B there (the slots of the picture). A count that the condition was not made with, and a
+// pair whose stored sizes differ, are not drawn and throw nothing.
+void QuarterTurnDrawing(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"QuarterTurnDrawing: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto& raster=loaded.loaded_v3->condition.raster;
+    const double sx=w/7360.0,pitch_live=(25.4/raster.dpi)/sx;
+    const double left_mm=raster.region_um.left/1000.0,top_mm=raster.region_um.top/1000.0;
+    const double reach=6.0/pitch_live;   // 6 mm of the paper, half the distance between two marks
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="QuarterTurnDrawing #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto& profile=source.loaded_v3->profile.parameters;
+        const auto in_slots=px::LiveViewMapsInSlots(placement,w,h,&maps);
+        const auto frame_left=MarkedFrame(profile.camera_a,in_slots.camera_a,w,h),frame_right=MarkedFrame(profile.camera_b,in_slots.camera_b,w,h);
+        const auto pair=px::ReduceLivePair(frame_left,frame_right,turns);
+        Check(pair.view_width==w && pair.view_height==h,label+": the stored size");
+        px::LiveCompositeChoice selection;
+        Check(selection.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement),label+": chosen");
+        Check(!selection.Refresh(source,turns,pair.view_width,pair.view_height,&maps,&placement),label+": kept for the same size and counts");
+        if(!selection.choice || selection.choice->mode!=px::PreviewCMode::fixed_composite){
+            Check(false,label+": drawn with the condition");
+            if(selection.choice)std::cerr<<"  "<<selection.choice->plan.detail<<'\n';
+            continue;
+        }
+        const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+        Check(frame.outcome==px::LiveCompositeOutcome::drawn,label+": drawn");
+        if(frame.outcome!=px::LiveCompositeOutcome::drawn)continue;
+        const auto geometry=px::LiveCompositeGeometryOf(selection.choice->plan,placement);
+        Check(geometry.has_value(),label+": the geometry of the click");
+        if(turns!=m2::SideTurns{})Check(!px::LiveCompositeGeometryOf(selection.choice->plan,m2::RigPlacement{}),label+": a click with other counts is refused");
+        double worst=0;
+        int found=0;
+        for(const double mx:kMarkX)for(const double my:kMarkY){
+            const render::Point expected{(mx-left_mm)/pitch_live-0.5,(my-top_mm)/pitch_live-0.5};
+            const auto middle=MarkMiddle(frame.pixels,expected.x,expected.y,reach);
+            if(!middle)continue;
+            ++found;
+            worst=std::max(worst,std::hypot(middle->x-expected.x,middle->y-expected.y));
+            if(!geometry)continue;
+            // The click of the mark: the pixel of the frame of each camera that shows it, in the stored order (the frame is the JPEG here).
+            const auto cx=static_cast<std::uint32_t>(std::lround(expected.x)),cy=static_cast<std::uint32_t>(std::lround(expected.y));
+            const render::Point paper{left_mm+(cx+.5)*pitch_live,top_mm+(cy+.5)*pitch_live};
+            for(const auto side:{px::LiveCompositeSide::First,px::LiveCompositeSide::Second}){
+                const auto point=px::LiveCompositeToJpeg(*geometry,side,cx,cy,w,h);
+                if(point.kind!=px::LiveCompositePointKind::Shown)continue;
+                const bool first=side==px::LiveCompositeSide::First;
+                render::Point raw{};
+                if(!render::TryProjectDocument(first?profile.camera_a:profile.camera_b,paper,raw)){Check(false,label+": the mark is projected");continue;}
+                const auto& map=first?in_slots.camera_a:in_slots.camera_b;
+                const double u=raw.x*map.scale_x+map.offset_x,v=raw.y*map.scale_y+map.offset_y;
+                Check(std::abs(double(point.x)-u)<=1.0 && std::abs(double(point.y)-v)<=1.0,label+": the click is the stored pixel of the camera of its side");
+                Check(px::LiveCompositeAliasAt(*geometry,side)==m2::RigBodyAlias(first?placement.left.body:placement.right.body),label+": the alias of the side");
+            }
+        }
+        Check(found==9 && worst<=1.0,label+": the marks are where the JPEG has them (worst "+std::to_string(worst)+" px of C)");
+    }
+    // Counts that the condition was not made with: chosen again, not drawn, nothing thrown.
+    {
+        const auto source=SourceAt(loaded,kTwelvePlacements[8]);
+        const auto [a,b]=FramesOf(kScenes[1]);
+        const auto pair=px::ReduceLivePair(a,b,m2::SideTurnsOf(kTwelvePlacements[8]));
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[8]),pair.view_width,pair.view_height,&maps,&kTwelvePlacements[8]));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        CHECK(selection.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[9]),pair.view_width,pair.view_height,&maps,&kTwelvePlacements[9]));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable && selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+        const auto turned=px::ReduceLivePair(a,b,m2::SideTurnsOf(kTwelvePlacements[9]));
+        if(selection.choice){
+            const auto frame=px::DrawLiveComposite(*selection.choice,turned.a,turned.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::orientation_differs && frame.pixels.bytes.empty());
+        }
+        // Two stored sizes that differ: the size 0 x 0, a refusal of the size, and the frames are still there.
+        const auto differing=px::ReduceLivePair(TexturedFrame(640,424,1),TexturedFrame(640,427,2),m2::SideTurnsOf(kTwelvePlacements[8]));
+        CHECK(differing.view_width==0 && differing.view_height==0 && !differing.a.bgr.empty() && !differing.b.bgr.empty());
+        px::LiveCompositeChoice none;
+        CHECK(none.Refresh(source,m2::SideTurnsOf(kTwelvePlacements[8]),differing.view_width,differing.view_height,&maps,&kTwelvePlacements[8]));
+        CHECK(none.choice && none.choice->mode==px::PreviewCMode::unavailable && none.choice->plan.skip==m2::FixedCompositeSkip::size_differs);
+        if(none.choice){
+            const auto frame=px::DrawLiveComposite(*none.choice,differing.a,differing.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs);
+        }
+    }
+}
+
+// #0 and #4 through the forms that take counts: the pixels of the code before the move (the reference of DrawnPictures), byte for byte.
+void QuarterTurnStageOnePictures(const std::vector<Setup>& setups){
+    for(const auto& c:setups){
+        if(!c.registered)continue;
+        const auto turns=m2::SideTurnsOfMount(c.orientation);
+        for(const auto& scene:kScenes){
+            const std::string label=std::string("QuarterTurnStageOnePictures ")+c.label+" "+scene.name;
+            const auto [a,b]=FramesOf(scene);
+            const unsigned reduced_width=scene.width>640?scene.width/2:scene.width,reduced_height=scene.width>640?scene.height/2:scene.height;
+            const auto given=synthetic_live_view_maps::SyntheticD810Maps(reduced_width,reduced_height);
+            const auto reference=ReferenceDraw(c.source,c.orientation,a,b,&given);
+            if(reference.choice.mode!=px::PreviewCMode::fixed_composite){Check(false,label+": the reference draws");continue;}
+            const auto pair=px::ReduceLivePair(a,b,turns);
+            Check(pair.view_width==reduced_width && pair.view_height==reduced_height && SameImage(pair.a,reference.small_a) && SameImage(pair.b,reference.small_b),
+                label+": the pair");
+            px::LiveCompositeChoice selection;
+            CHECK(selection.Refresh(c.source,turns,pair.view_width,pair.view_height,&given));
+            if(!selection.choice){Check(false,label+": chosen");continue;}
+            const auto frame=px::DrawLiveComposite(*selection.choice,pair.a,pair.b);
+            Check(frame.outcome==px::LiveCompositeOutcome::drawn && SameBytes(frame.pixels,reference.picture) && frame.seam_column==reference.seam_column,
+                label+": the pixels of the code before the move");
+        }
+    }
+}
 }
 
 int main(int argc,char* argv[]){
@@ -733,8 +946,13 @@ int main(int argc,char* argv[]){
         step("baked plan");BakedPlan(normal_root);
         step("choice");ChoiceKeepsItsSize(normal_root);
         step("not drawn");NotDrawn(normal_root,rotated_root);
+        step("quarter turns");
+        QuarterTurnReduction();
+        QuarterTurnStageOnePictures(setups);
+        const auto wide_root=MakeSettings("quarter-turns",false,{540000,100000,620000,140000},1016);
+        QuarterTurnDrawing(LoadSource(wide_root));
         std::error_code ignored;
-        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root})fs::remove_all(folder,ignored);
+        for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

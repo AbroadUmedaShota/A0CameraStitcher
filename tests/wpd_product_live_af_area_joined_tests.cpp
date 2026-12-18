@@ -12,6 +12,7 @@
 // The cameras are fakes with a real focus turn each; nothing is sent (the AF count is the number of times the focus turn reaches the send).
 #include "a0/phase0/experimental/wpd_product_live_af_area.hpp"
 #include "a0/phase0/experimental/wpd_product_live_af_area_joined_session.hpp"
+#include "rig_turn_cases.hpp"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -643,6 +644,67 @@ void BLeftPressGoesToTheCameraOfThatSide(){
             "a press on another picture is taken, reserves no move for any body and sends nothing");
     }
 }
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// T-B7: the picture above with each side's frame turned by the count of its side (the table value of MakeGeometry turned by TurnPoint over the
+// stored size 640 x 400). A press on it gives each body the place that the same press gives on the picture of the same bodies with no turn: the
+// pixel of that body's JPEG in the stored order, and the alias of the side it stands on.
+LiveCompositeGeometry MakeTurnedGeometry(const m2::RigPlacement& placement){
+    auto geometry=MakeGeometry();
+    const auto turns=m2::SideTurnsOf(placement);
+    auto mapped=std::make_shared<m2::MappedFixedSeamInput>(*geometry.tables);
+    mapped->camera_a=[k=turns.left](render::Point p,render::Point& out){
+        if(p.x>=200.0 || p.y>=95.0)return false;
+        out=m2::TurnPoint({p.x*3.0+0.5,p.y*4.0},640,400,k);return true;
+    };
+    mapped->camera_b=[k=turns.right](render::Point p,render::Point& out){
+        if(p.x<100.0 || p.y>=95.0)return false;
+        out=m2::TurnPoint({(p.x-100.0)*3.0,p.y*4.0},640,400,k);return true;
+    };
+    geometry.tables=mapped;geometry.placement=placement;geometry.turns=turns;
+    return geometry;
+}
+JoinedPressOfBodies JoinedPressOnGeometry(const LiveCompositeGeometry& geometry,std::uint32_t x,std::uint32_t y){
+    const std::vector<std::string> aliases{"CAM-A","CAM-B"};
+    std::array<std::unique_ptr<Cam>,2> cams{std::make_unique<Cam>("CAM-A"),std::make_unique<Cam>("CAM-B")};
+    JoinedStage stage{cams};
+    auto shown=MakeShown();
+    shown.geometry=geometry;
+    JoinedPressOfBodies out;
+    out.press=ReserveProductLiveAfAreaJoinedCore(ProductLiveAfAreaJoinedVisitor(stage,aliases,geometry.placement),shown,ClickAt(x,y),true,Clock::now(),out.record);
+    for(std::size_t body=0;body<2;++body){
+        out.reserved[body]=cams[body]->turn.View(Clock::now()).af_area;
+        if(out.reserved[body])(void)RunMove(*cams[body],ProductLiveAfAreaEnd::Placed,&out.spot[body]);
+    }
+    return out;
+}
+void TurnedPressGoesToTheStoredPixel(){
+    const struct{std::uint32_t x,y;}places[]{{20,20},{50,10},{100,10},{120,60},{150,30},{199,94},{250,20}};
+    for(const std::size_t index:{std::size_t{2},std::size_t{10}}){
+        const auto& placement=kTwelvePlacements[index];
+        const std::string label="#"+std::to_string(index)+": ";
+        // The same bodies on the same sides with no turn.
+        const m2::RigPlacement unturned{m2::PlacedCamera{placement.left.body,m2::QuarterTurns{}},m2::PlacedCamera{placement.right.body,m2::QuarterTurns{}}};
+        auto upright=MakeGeometry();upright.placement=unturned;
+        const auto turned=MakeTurnedGeometry(placement);
+        check(LiveCompositeAliasAt(turned,LiveCompositeSide::First)==m2::RigBodyAlias(placement.left.body) &&
+            LiveCompositeAliasAt(turned,LiveCompositeSide::Second)==m2::RigBodyAlias(placement.right.body),(label+"the alias of each side").c_str());
+        for(const auto& place:places){
+            for(const auto side:{LiveCompositeSide::First,LiveCompositeSide::Second}){
+                const auto want=LiveCompositeToJpeg(upright,side,place.x,place.y,kJpegW,kJpegH);
+                const auto got=LiveCompositeToJpeg(turned,side,place.x,place.y,kJpegW,kJpegH);
+                check(got.kind==want.kind && got.x==want.x && got.y==want.y && got.column==want.column,(label+"the pixel of the JPEG in the stored order").c_str());
+            }
+            const auto want=JoinedPressOnGeometry(upright,place.x,place.y);
+            const auto got=JoinedPressOnGeometry(turned,place.x,place.y);
+            check(got.press==want.press && got.press==ProductLiveAfAreaPress::Reserved && got.reserved==want.reserved,(label+"the same bodies are moved").c_str());
+            for(std::size_t body=0;body<2;++body)
+                if(want.reserved[body])check(SameSpot(got.spot[body],want.spot[body]),(label+"each body is given the place of the picture with no turn").c_str());
+            for(std::size_t side=0;side<2;++side)
+                check(got.record.cameras[side].point==want.record.cameras[side].point,(label+"what each side shows").c_str());
+        }
+    }
+}
 }
 
 int main(){
@@ -660,6 +722,7 @@ int main(){
     AnswerOfTheJoinedMove();
     BLeftPicture();
     BLeftPressGoesToTheCameraOfThatSide();
+    TurnedPressGoesToTheStoredPixel();
     std::cout<<"live af area joined: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures==0?0:1;
 }

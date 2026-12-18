@@ -1,33 +1,59 @@
 // The calibration with the cameras placed another way (#463; recalibration_job_core.hpp): the placement checks that stop the job before it
 // makes anything, the path of one pair that never writes for a changed placement, the start from the provisional condition on the path of the
-// mat, and the record of the placement. The computation is not run: the checks come before any original is read, and the job that is let
-// through stops at `mat-grid-unavailable` (no measurement is given), so the whole file runs in seconds. Camera and window free; the settings
-// are temporary folders. Argument 1 is the shared rig profile v2 fixture folder.
+// mat, and the record of the placement. Most checks do not run the computation: they come before any original is read, and the job that is let
+// through stops at `mat-grid-unavailable` (no measurement is given). Camera and window free; the settings are temporary folders. Argument 1 is
+// the shared rig profile v2 fixture folder.
+//
+// Stage 2 (quarter turns) adds two groups:
+//   R1  the path of the mat after a quarter turn (kTwelvePlacements [2], [3], [8]): the job starts from the provisional condition made from
+//       revision 1 in today's placement, the grid of each body is read with the provisional camera of that body, and the candidate is a
+//       revision v4 of the new placement whose parent is revision 1's file. The mat photographs are drawn here with the provisional camera of
+//       each body and a small shift of the mat; the grid is read by a stand-in that finds the drawn squares where the projection it is given
+//       puts them (the grid measurement library is not linked to this test). A blank mat is refused without a throw, and the refusal's log
+//       line names the placement.
+//   T-A7 the wide start per side: stage 1's formulas (copied below) against the per-side ones for counts 0 and 2, bit for bit, and the wide
+//       start itself on a drawn document for today's placement, both cameras turned 180 degrees, [2] and [8]: no throw, and either matched
+//       points or the reason.
 // Every size, count and text below is a value of this test; the rig is synthetic.
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
+#include "a0/phase0/experimental/recalibration_job.hpp"
 #include "a0/common/protocol_json.hpp"
+#include "a0/m2/document_render.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
+#include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
+#include "a0/m2/experimental/fixed_composite_profile_common.hpp"
+#include "a0/m2/experimental/fixed_composite_recalibration.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/rig_placement.hpp"
+#include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "rig_turn_cases.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 using namespace a0::phase0::experimental;
 namespace m2e=a0::m2::experimental;
+namespace rc=a0::m2::experimental::recalibration;
+namespace cr=a0::m2::experimental::content_registration;
+namespace render=a0::m2::render;
 namespace ps=a0::phase0::experimental::pair_synthetic;
 namespace json=a0::common::protocol_json;
 namespace fs=std::filesystem;
@@ -49,8 +75,10 @@ bool HasCode(const RecalibrationJobOutcome& o,const std::string& code){
 const m2e::FixedCompositeSha256 kHash=ps::Hash();
 const auto kNow=std::chrono::system_clock::time_point{std::chrono::sys_days{std::chrono::year{2000}/1/1}+std::chrono::hours(12)};
 constexpr const char* kMeasuredAt="2000-01-01T00:00:00Z";
+constexpr const char* kRecord="{\"schema\":\"test-record\"}";
 
 std::string ReadAll(const fs::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
+std::vector<unsigned char> Bytes(const std::string& text){return std::vector<unsigned char>(text.begin(),text.end());}
 // Every file of a folder, by relative name, with its bytes: two snapshots are equal when nothing was added, removed or changed.
 std::map<std::string,std::string> Snapshot(const fs::path& folder){
     std::map<std::string,std::string> files;
@@ -68,9 +96,21 @@ fs::path TempParent(){
     return fs::temp_directory_path();
 }
 fs::path root;
+fs::path NewFolder(const std::string& name){const auto path=root/name;fs::create_directories(path);return path;}
 
 struct JsonFailure {[[noreturn]] static void Fail(std::string_view,std::string_view){throw std::invalid_argument("test json");}};
 json::JsonValue Tree(const std::string& text){return json::BasicJsonParser<JsonFailure>(text).Parse();}
+const json::JsonValue& At(const json::JsonValue& v,const char* key){return v.object.at(key);}
+render::Matrix3 MatrixOfProfile(const json::JsonValue& profile,const std::string& alias){
+    const auto& rows=At(At(At(At(profile,"cameras"),alias.c_str()),"projection"),"documentToImage").array;
+    render::Matrix3 m{};
+    for(size_t r=0;r<3;++r)for(size_t c=0;c<3;++c)m[r*3+c]=std::stod(rows[r].array[c].string);
+    return m;
+}
+bool SameMatrix(const render::Matrix3& a,const render::Matrix3& b,double tolerance){
+    for(std::size_t i=0;i<9;++i)if(!(std::abs(a[i]-b[i])<=tolerance*std::max(1.0,std::abs(b[i]))))return false;
+    return true;
+}
 
 std::string fixture;
 
@@ -98,16 +138,9 @@ SynthSettings MakeSettings(const std::string& name){
 m2e::RigPlacement PlacedBoth(m2e::RigBody left,int turns){
     return m2e::RigPlacement{m2e::PlacedCamera{left,m2e::QuarterTurns::Check(turns)},m2e::PlacedCamera{m2e::OtherBody(left),m2e::QuarterTurns::Check(turns)}};
 }
-std::vector<m2e::RigPlacement> AllPlacements(){
-    std::vector<m2e::RigPlacement> all;
-    for(const auto left:{m2e::RigBody::cam_a,m2e::RigBody::cam_b})
-        for(int l=0;l<4;++l)for(int r=0;r<4;++r)
-            all.push_back(m2e::RigPlacement{m2e::PlacedCamera{left,m2e::QuarterTurns::Check(l)},m2e::PlacedCamera{m2e::OtherBody(left),m2e::QuarterTurns::Check(r)}});
-    return all;
-}
 
 int staging_number=0;
-// The originals are named but never read: every check of this file stops the job before the first original is opened.
+// The originals are named but never read: every check that uses this request stops the job before the first original is opened.
 RecalibrationJobRequest Request(const SynthSettings& s,bool mat_pair){
     RecalibrationJobRequest r;
     r.original_a=root/"not-read-a.jpg";r.original_b=root/"not-read-b.jpg";
@@ -210,25 +243,35 @@ void MatPath(const SynthSettings& s){
         agreeing.rig_layout=b_left;agreeing.rig_layout_at_mat=b_left;
         CHECK(HasCode(RunRecalibrationJobCore(agreeing,same),"mat-grid-unavailable") && same.created==1);
     }
-    // Of the 32 placements, the one of the condition and the swap with the same turns go on; every other is refused as unusable before the record
-    // folder is made (stage 1 carries no change of a camera's turn), and nothing is written.
+    // Of the 32 placements, every one is tried (stage 2 carries a change of a camera's turn): a placement that the condition can be carried to goes on to
+    // the grid; one whose provisional condition cannot be made (on this side-by-side rig a camera turned a quarter no longer covers the raster) is refused
+    // as unusable with the provisional condition's own reason, before the record folder is made. None throws, none is refused as a turn that is not
+    // carried, and nothing is written to the settings.
     int went_on=0,refused=0;
     for(const auto& layout:AllPlacements()){
         MemorySink sink;
         auto request=Request(s,true);
         request.rig_layout=layout;
-        const auto o=RunRecalibrationJobCore(request,sink);
-        if(layout==n || layout==b_left){
+        std::optional<RecalibrationJobOutcome> o;
+        try{o=RunRecalibrationJobCore(request,sink);}
+        catch(const std::exception& error){std::cerr<<"  the job threw for "<<m2e::RigLayoutLogFields(layout)<<": "<<error.what()<<'\n';}
+        CHECK(o.has_value());
+        if(!o)continue;
+        if(HasCode(*o,"mat-grid-unavailable")){
             ++went_on;
-            CHECK(HasCode(o,"mat-grid-unavailable") && sink.created==1);
+            CHECK(sink.created==1 && !HasCode(*o,"placement-unusable"));
+            CHECK(layout==n || (o->provisional_sha256.size()==64 && HasLine(sink.log,"recalibration_provisional_start provisional_sha256=")));
         }else{
             ++refused;
-            CHECK(HasCode(o,"placement-unusable") && !o.candidate && !o.ready && sink.created==0 && sink.records.empty() && o.provisional_sha256.empty());
+            CHECK(layout!=n && layout!=b_left);
+            CHECK(HasCode(*o,"placement-unusable") && !o->candidate && !o->ready && sink.created==0 && sink.records.empty() && o->provisional_sha256.empty());
             CHECK(HasLine(sink.log,"recalibration_provisional_refused reason=") && !fs::exists(request.staging_folder));
-            for(const auto& f:o.findings)if(f.code=="placement-unusable")CHECK(f.reason=="turn-not-supported");
+            for(const auto& f:o->findings)
+                if(f.code=="placement-unusable")CHECK(f.reason!="turn-not-supported" && (f.reason=="uncovered" || f.reason=="invalid"));
         }
     }
-    CHECK(went_on==2 && refused==30);
+    std::cout<<"the 32 placements on the side-by-side rig: "<<went_on<<" went on to the grid, "<<refused<<" refused as unusable\n";
+    CHECK(went_on+refused==32 && went_on>=2);
     CHECK(Snapshot(s.folder)==before);
 }
 
@@ -244,19 +287,421 @@ void Errors(const SynthSettings& s){
         CHECK(threw && sink.created==0 && sink.records.empty());
     }
 }
+
+// ==== R1: the path of the mat after a quarter turn =======================================================================================
+// A rig whose two cameras look at the raster near their principal points, so that a camera turned a quarter about its optical axis still sees
+// the whole raster: A's principal point is at X = 620 mm, B's at X = 680 mm, both at Y = 240 mm (10 pixels per mm, no distortion). Revision 1
+// is in today's placement (A on the left, both unturned).
+std::string TurnRigText(){
+    using ps::detail::WithMatrix;
+    return WithMatrix(WithMatrix(fixture,0,{10,0,-2520.5,0,10,55.5}),1,{10,0,-3120.5,0,10,55.5});
+}
+// 180 mm x 160 mm at 254 DPI (1800 x 1600 pixels); the seam column 900 is X = 650 mm.
+render::OutputRaster TurnRigRaster(){return ps::Raster(560000,100000,740000,260000,254);}
+ps::Settings MakeTurnRigSettings(const std::string& name){
+    return ps::MakeSettings(root/name,TurnRigText(),m2e::MountOrientation::normal,TurnRigRaster());
+}
+
+// The provisional condition that the job makes for `layout` from the revision in force (the same inputs as the job's: its default raster and seam).
+m2e::ProvisionalCondition ProvisionalOf(const ps::Settings& s,const m2e::RigPlacement& layout){
+    const RecalibrationJobRequest defaults;
+    const auto made=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    if(!made.condition)throw std::runtime_error("the provisional condition was refused: "+std::string(m2e::ProvisionalRefusalCode(*made.refusal))+" "+made.detail);
+    return *made.condition;
+}
+// Its cameras in alias order ([0] CAM-A, [1] CAM-B).
+std::array<render::CameraProjection,2> CamerasByAlias(const m2e::ProvisionalCondition& p,const m2e::RigPlacement& layout){
+    const auto binding=m2e::BindFixedCompositeProfileV3(p.loaded->condition,p.profile_bytes,kHash);
+    const std::array<render::CameraProjection,2> slots{binding.parameters.camera_a,binding.parameters.camera_b};
+    return m2e::ToRegistered(layout,slots);
+}
+
+// The mat: 25 points of the document (mm), drawn as white squares of 7 x 7 pixels on grey. The drawing is shifted on the document by a quarter of a
+// millimetre (about 3 pixels): the cameras were not put back exactly where the provisional condition says.
+constexpr std::uint8_t kMatBackground=120;
+constexpr int kPairGrey[2]{90,170};
+const render::Point kMatShift{0.25,-0.15};
+std::vector<render::Point> MatPoints(){
+    std::vector<render::Point> points;
+    for(int j=0;j<5;++j)for(int i=0;i<5;++i)points.push_back(render::Point{580.0+35.0*i,120.0+30.0*j});
+    return points;
+}
+render::BgrImage DrawMat(const render::CameraProjection& camera){
+    auto image=ps::Flat(kMatBackground);
+    const long long width=static_cast<long long>(ps::kWidth),height=static_cast<long long>(ps::kHeight);
+    for(const auto& d:MatPoints()){
+        render::Point raw{};
+        if(!render::TryProjectDocument(camera,render::Point{d.x+kMatShift.x,d.y+kMatShift.y},raw))continue;
+        const long long cx=std::llround(raw.x),cy=std::llround(raw.y);
+        for(long long y=cy-3;y<=cy+3;++y)
+            for(long long x=cx-3;x<=cx+3;++x){
+                if(x<0 || y<0 || x>=width || y>=height)continue;
+                const std::size_t at=(static_cast<std::size_t>(y)*ps::kWidth+static_cast<std::size_t>(x))*3;
+                image.bgr[at]=image.bgr[at+1]=image.bgr[at+2]=255;
+            }
+    }
+    return image;
+}
+// The distance from where the projection puts a mat point to the middle of the drawn square found within 20 pixels of it; nullopt when none is found.
+std::optional<double> SquareResidual(const render::BgrImage& picture,const render::CameraProjection& projection,render::Point d){
+    render::Point p{};
+    if(!render::TryProjectDocument(projection,d,p))return std::nullopt;
+    const long long px=std::llround(p.x),py=std::llround(p.y);
+    const long long width=static_cast<long long>(picture.width),height=static_cast<long long>(picture.height);
+    double sx=0,sy=0;unsigned n=0;
+    for(long long y=py-20;y<=py+20;++y)
+        for(long long x=px-20;x<=px+20;++x){
+            if(x<0 || y<0 || x>=width || y>=height)continue;
+            if(picture.bgr[(static_cast<std::size_t>(y)*picture.width+static_cast<std::size_t>(x))*3+1]>200){sx+=static_cast<double>(x);sy+=static_cast<double>(y);++n;}
+        }
+    if(n<10)return std::nullopt;
+    return std::hypot(sx/n-p.x,sy/n-p.y);
+}
+
+// One reading per body, as the stage 1 test of the swap has them (a function of the body, never of the side).
+rc::MatGridReading ReadingOf(std::size_t body){
+    const double d=static_cast<double>(body)+1.0;
+    rc::MatGridReading r;
+    r.measured=true;
+    r.lattice_to_plane={0.0101*d,0.00031*d,-0.2127*d,-0.00027*d,0.0099*d,-0.1043*d,0.000001*d,-0.0000007*d,1.0};
+    r.tilt_deg_by_method={1.25*d,1.3*d,1.21*d};
+    r.tilt_deg=1.25*d;
+    r.method_spread_deg=0.0937*d;
+    r.fit=rc::ProfileFit{0.41*d,1.73*d,static_cast<unsigned>(2000+body)};
+    r.visible_fraction=0.35*d;
+    r.lines={static_cast<unsigned>(21+body),static_cast<unsigned>(17+body)};
+    r.settle_step_px=0.0123*d;
+    for(int k=0;k<5+static_cast<int>(body);++k)r.nodes.push_back(rc::mat::IntersectionNode{k-2,3*k-1,rc::mat::Point{0.01*k*d-0.07,-0.02*k*d+0.031}});
+    return r;
+}
+// What the stand-ins saw.
+struct TurnSeen {
+    std::vector<std::string> aliases;
+    std::vector<render::Matrix3> matrices;      // the projection the grid of each photograph was read with, in the order asked
+    std::array<unsigned,2> found{0,0};          // squares found, by body
+    std::array<double,2> largest_px{-1,-1};     // the largest distance from a predicted point to its square, by body
+    int proposed=0;
+    std::string active_sha;
+};
+// The candidate that the mat path would make, from the same public pieces the real one calls (as the stage 1 test of the swap builds it): the
+// matrices are the provisional condition's, in slots, the left one 20 pixels further along its image's x.
+rc::Proposal ProposeTurned(const rc::Inputs& in,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>& mat_sha){
+    const auto placement=m2e::PlacementOfCondition(in.active);
+    const auto parent_profile=Tree(in.profile_bytes);
+    std::array<render::Matrix3,2> matrices{MatrixOfProfile(parent_profile,std::string(m2e::AliasAt(placement,m2e::RigSide::left))),
+        MatrixOfProfile(parent_profile,std::string(m2e::AliasAt(placement,m2e::RigSide::right)))};
+    matrices[0][2]+=20;
+    rc::MatProvenance provenance;
+    provenance.provenance_id="pair-mat-0123456789abcdef";provenance.measured_at_utc=in.measured_at_utc;
+    provenance.input_sha256=mat_sha;provenance.fit={readings[0].fit,readings[1].fit};
+    const auto profile=rc::MatProfileText(in.profile_bytes,matrices,provenance,placement);
+    const std::string record_sha=in.hash(Bytes(kRecord));
+    m2e::FixedCompositeV3Request request;
+    request.profile_file=m2e::FixedCompositeProfileFileName(in.hash(Bytes(profile)));request.profile_bytes=profile;
+    request.policy_sha256=in.active.source.policy_sha256;
+    request.sequence=in.active.revision.sequence+1;request.parent_sha256=in.active_sha256;
+    request.change.kind=m2e::FixedCompositeRevisionKind::recalibrated;request.change.report_sha256=record_sha;request.change.pair_id=in.pair_id;
+    request.orientation=in.active.orientation;request.placement=in.active.placement;request.raster=in.active.raster;
+    request.seam_column=in.active.seam.column;request.seam_origin=m2e::FixedSeamOrigin::operator_set;
+    request.registration=in.active.registration;request.seam_gate=in.active.seam_gate;request.revision_rules=in.active.revision_rules;
+    const auto condition=m2e::MakeFixedCompositeConditionV3(request,in.now,in.hash,[](const m2e::FixedCompositeConditionV3&,const m2e::FixedCompositeProfileBinding&){});
+    auto text=m2e::FormatFixedCompositeConditionV3(condition)+"\n";
+    auto sha=in.hash(Bytes(text));
+    auto binding=m2e::BindFixedCompositeProfileV3(condition,profile,in.hash);
+    rc::Proposal p;
+    p.candidate=rc::Candidate{profile,request.profile_file,condition,std::move(text),std::move(sha),std::move(binding),m2e::CreationCheckDetailsV3{}};
+    p.wide_performed=true;p.wide.determined=true;p.wide.tiles_agreed=21;p.wide.correspondences=14;
+    p.wide.pose=cr::PoseParameters{0,0,0.8,30.0,-1.7,0};p.wide.residual_rms_mm=1.25;p.wide.residual_max_mm=3.5;
+    p.fine_raster=in.active.raster;
+    p.estimate.state=cr::RegistrationState::verified;p.estimate.has_estimate=true;
+    p.estimate_record_text=kRecord;p.estimate_record_sha256=record_sha;
+    p.verification.performed=true;p.verification.limit_px=in.active.registration.limits.convergence_px;
+    p.verification.state=cr::RegistrationState::verified;p.verification.passed=true;
+    p.mat=rc::MatReport{};
+    rc::PaperShift shift;shift.state=rc::PaperShiftState::measured;
+    p.mat->paper_shift=shift;
+    p.ready=true;
+    return p;
+}
+RecalibrationComputation TurnStandIn(TurnSeen& seen){
+    RecalibrationComputation c;
+    // The grid is read where the projection it is given puts the mat's points: a photograph drawn with another camera, or turned the other way,
+    // has no square there and is refused.
+    c.measure_grid=[&seen](const render::BgrImage& picture,std::string_view alias,const render::CameraProjection& projection){
+        const std::size_t body=alias=="CAM-A"?0:1;
+        seen.aliases.emplace_back(alias);
+        seen.matrices.push_back(projection.document_to_image);
+        double largest=0;unsigned found=0;
+        for(const auto& d:MatPoints())
+            if(const auto r=SquareResidual(picture,projection,d)){++found;largest=std::max(largest,*r);}
+        seen.found[body]=found;seen.largest_px[body]=largest;
+        if(found<20 || largest>8){rc::MatGridReading refused;refused.measured=false;refused.refusal="test-grid-not-found";return refused;}
+        return ReadingOf(body);
+    };
+    c.propose_from_mat=[&seen](const rc::Inputs& in,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>& mat_sha,std::int64_t){
+        ++seen.proposed;
+        seen.active_sha=in.active_sha256;
+        return ProposeTurned(in,readings,mat_sha);
+    };
+    return c;
+}
+RecalibrationJobRequest TurnRequest(const ps::Settings& s,const std::string& tag,const ps::Frames& pair,const ps::Frames& mat,
+    const std::optional<m2e::RigPlacement>& layout,TurnSeen& seen){
+    RecalibrationJobRequest request;
+    request.original_a=pair.a;request.original_b=pair.b;request.pair_id="pair-0042";request.measured_at_utc=kMeasuredAt;
+    RecalibrationMatPair mat_pair;
+    mat_pair.original_a=mat.a;mat_pair.original_b=mat.b;mat_pair.pair_id="pair-0007";mat_pair.measured_at_utc="2000-01-01T00:00:05Z";
+    request.mat_pair=mat_pair;
+    request.rig_layout=layout;
+    request.settings_folder=s.folder;request.staging_folder=root/("turn-staging-"+tag);
+    request.hash=kHash;request.live_view_stopped=true;request.thread_count=2;request.now=kNow;
+    request.computation=TurnStandIn(seen);
+    return request;
+}
+
+void MatPathAfterATurn(const std::string& tag,const m2e::RigPlacement& layout){
+    std::cout<<"R1, the mat path after a turn, "<<tag<<": "<<m2e::RigLayoutLogFields(layout)<<"\n";
+    const auto s=MakeTurnRigSettings("turn-settings-"+tag);
+    const auto& parent=s.loaded;
+    CHECK(m2e::PlacementOfCondition(parent.condition)==m2e::RigPlacement{});
+    const auto provisional=ProvisionalOf(s,layout);
+    const auto cameras=CamerasByAlias(provisional,layout);
+    // The provisional camera of each body is revision 1's camera on that side turned about its principal point by the side's count (revision 1 has
+    // none; the two lenses of the fixture are the same, so the carried matrix is revision 1's own).
+    {
+        const auto n_binding=m2e::BindFixedCompositeProfileV3(parent.condition,s.profile,kHash);
+        const std::array<render::CameraProjection,2> n_slots{n_binding.parameters.camera_a,n_binding.parameters.camera_b};
+        for(std::size_t body=0;body<2;++body){
+            const auto side=m2e::SideOf(layout,m2e::RigBodyAtRegisteredIndex(body));
+            const auto want=m2e::TurnCameraAboutPrincipalPoint(n_slots[m2e::SlotOf(side)],m2e::TurnsAt(layout,side));
+            CHECK(SameMatrix(cameras[body].document_to_image,want.document_to_image,1e-12));
+        }
+    }
+    const auto mat=ps::WriteFrames(NewFolder("turn-mat-"+tag),DrawMat(cameras[0]),DrawMat(cameras[1]));
+    const auto pair=ps::WriteFrames(NewFolder("turn-pair-"+tag),ps::Flat(static_cast<std::uint8_t>(kPairGrey[0])),ps::Flat(static_cast<std::uint8_t>(kPairGrey[1])));
+    TurnSeen seen;
+    const auto request=TurnRequest(s,tag,pair,mat,layout,seen);
+    const auto before=Snapshot(s.folder);
+    const auto o=RunRecalibrationJob(request);
+    CHECK(Snapshot(s.folder)==before);   // the job reads the settings and writes nothing there
+
+    // The grid of each body was read with that body's provisional camera, on the photograph in its stored order, and the squares were where that
+    // camera puts them (within the shift of the mat).
+    CHECK(seen.aliases==std::vector<std::string>({"CAM-A","CAM-B"}) && seen.matrices.size()==2);
+    if(seen.matrices.size()==2)
+        for(std::size_t body=0;body<2;++body){
+            CHECK(SameMatrix(seen.matrices[body],cameras[body].document_to_image,0.0));
+            CHECK(seen.found[body]==25 && seen.largest_px[body]>0.5 && seen.largest_px[body]<8);
+        }
+    if(!o.candidate){
+        for(const auto& f:o.findings)std::cerr<<"  finding "<<f.code<<" "<<f.reason<<'\n';
+        CHECK(o.candidate.has_value());
+        return;
+    }
+    const auto& candidate=*o.candidate;
+    const std::string left(m2e::AliasAt(layout,m2e::RigSide::left)),right(m2e::AliasAt(layout,m2e::RigSide::right));
+    // 1. The path of the mat made a proposal.
+    CHECK(seen.proposed==1 && o.mat_grid.has_value() && o.mat_grid && o.mat_grid->reading[0].measured && o.mat_grid->reading[1].measured);
+    // 2. The candidate's placement is the new one, written as v4 (none of the three can be said with one MountOrientation).
+    CHECK(m2e::PlacementOfCondition(candidate.condition)==layout && candidate.condition.placement==std::optional<m2e::RigPlacement>(layout));
+    CHECK(candidate.condition.orientation==m2e::MountOrientation::normal);
+    // 3. The parent is revision 1's file, never the provisional condition.
+    CHECK(candidate.condition.revision.sequence==2 && candidate.condition.revision.parent_sha256==std::optional<std::string>(parent.file_sha256));
+    CHECK(o.parent_sha256==parent.file_sha256 && seen.active_sha==parent.file_sha256);
+    CHECK(o.provisional_sha256==provisional.provisional_sha256 && o.provisional_sha256!=parent.file_sha256);
+    CHECK(candidate.condition.revision.parent_sha256!=std::optional<std::string>(provisional.provisional_sha256));
+    // 4. v4 writes the counts by body, and the roles by the side each body is on.
+    const std::string counts="\"mountQuarterTurns\":{\"CAM-A\":"+std::to_string(m2e::TurnsOf(layout,m2e::RigBody::cam_a).Count())+
+        ",\"CAM-B\":"+std::to_string(m2e::TurnsOf(layout,m2e::RigBody::cam_b).Count())+"}";
+    CHECK(Has(candidate.text,"\"schema\":\"a0.fixed-composite-condition.v4\"") && Has(candidate.text,counts) && !Has(candidate.text,"mountOrientation"));
+    CHECK(Has(candidate.text,"\"referenceCamera\":\""+left+"\",\"targetCamera\":\""+right+"\""));
+    // The candidate profile carries no count: its order and version follow the body on the left alone (U7).
+    {
+        const auto profile=Tree(candidate.profile_bytes);
+        CHECK(At(At(profile,"documentPlane"),"cameraOrder").string==std::string(m2e::ProfileCameraOrderFor(layout)));
+        CHECK(At(profile,"schemaVersion").string==(layout.left.body==m2e::RigBody::cam_b?"2.1.0":"2.0.0"));
+        CHECK(!Has(candidate.profile_bytes,"QuarterTurns") && !Has(candidate.profile_bytes,"quarterTurns"));
+    }
+    // The record of the job and its log name the placement and the provisional condition.
+    {
+        const auto text=ReadAll(request.staging_folder/"recalibration-report.json");
+        CHECK(Has(text,"\"rigLayout\":"+m2e::RigPlacementJson(layout)) && Has(text,"\"provisionalConditionSha256\":\""+o.provisional_sha256+"\""));
+        CHECK(At(At(Tree(text),"parent"),"revisionSha256").string==parent.file_sha256);
+        CHECK(HasLine(o.log_lines,"recalibration_rig_layout "+m2e::RigLayoutLogFields(layout)+" condition_layout_differs=1"));
+        CHECK(HasLine(o.log_lines,"recalibration_provisional_start provisional_sha256="+o.provisional_sha256));
+        CHECK(!HasLine(o.log_lines,"recalibration_mat_grid_refused"));
+    }
+    // The sample is the composite of the candidate, reported with the candidate's placement (v14), not marked provisional.
+    {
+        const auto review=request.staging_folder/"review"/"uncalibrated-review.json";
+        CHECK(fs::exists(review));
+        if(fs::exists(review)){
+            const auto saved=m2e::LoadSavedStillReview(review);
+            CHECK(saved.placement.has_value());
+            if(saved.placement)CHECK(saved.placement->placement==layout && !saved.placement->provisional);
+            CHECK(Has(ReadAll(review),"\"a0.uncalibrated-still-review.v14\""));
+        }
+    }
+}
+
+// A blank mat after a turn: the job does not throw; it refuses with the reading's own reason, and the refusal's log line (ASCII, one line) names
+// the placement. Today's placement gives no such line.
+void BlankMatAfterATurn(){
+    std::cout<<"R1, a blank mat after a turn\n";
+    const auto s=MakeTurnRigSettings("turn-settings-blank");
+    const auto mat=ps::WriteFrames(NewFolder("turn-mat-blank"),ps::Flat(kMatBackground),ps::Flat(kMatBackground));
+    const auto pair=ps::WriteFrames(NewFolder("turn-pair-blank"),ps::Flat(static_cast<std::uint8_t>(kPairGrey[0])),ps::Flat(static_cast<std::uint8_t>(kPairGrey[1])));
+    const auto before=Snapshot(s.folder);
+    for(const auto& layout:std::array<std::optional<m2e::RigPlacement>,2>{kTwelvePlacements[2],std::nullopt}){
+        const bool turned=layout.has_value();
+        TurnSeen seen;
+        const auto request=TurnRequest(s,turned?"blank-turned":"blank-today",pair,mat,layout,seen);
+        std::optional<RecalibrationJobOutcome> o;
+        try{o=RunRecalibrationJob(request);}
+        catch(const std::exception& error){std::cerr<<"  the job threw: "<<error.what()<<'\n';}
+        CHECK(o.has_value());
+        if(!o)continue;
+        CHECK(!o->candidate && seen.proposed==0 && HasCode(*o,"mat-grid-not-measured"));
+        for(const auto& f:o->findings)if(f.code=="mat-grid-not-measured")CHECK(f.reason=="test-grid-not-found");
+        CHECK(o->facts.mat_grid_refused[0] && o->facts.mat_grid_refused[1]);
+        if(turned){
+            CHECK(o->provisional_sha256.size()==64);
+            const std::string line="recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=a refusal=test-grid-not-found";
+            CHECK(HasLine(o->log_lines,line) && HasLine(o->log_lines,"recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(*layout)+" camera=b"));
+            for(const auto& l:o->log_lines)
+                if(Has(l,"recalibration_mat_grid_refused"))
+                    CHECK(std::all_of(l.begin(),l.end(),[](char c){return static_cast<unsigned char>(c)>=0x20 && static_cast<unsigned char>(c)<0x7f;}));
+        }else{
+            CHECK(!HasLine(o->log_lines,"recalibration_mat_grid_refused") && !HasLine(o->log_lines,"rig_left="));
+        }
+    }
+    CHECK(Snapshot(s.folder)==before);
+}
+
+// ==== T-A7: the wide start per side ======================================================================================================
+std::uint64_t Bits(double v){std::uint64_t b=0;std::memcpy(&b,&v,sizeof b);return b;}
+bool SameBits(render::Point a,render::Point b){return Bits(a.x)==Bits(b.x) && Bits(a.y)==Bits(b.y);}
+// Stage 1's half turn of a picture, copied: the order of the pixels reversed.
+render::BgrImage HalfTurnStage1(const render::BgrImage& image){
+    render::BgrImage out{image.width,image.height,std::vector<std::uint8_t>(image.bgr.size())};
+    const std::size_t pixels=static_cast<std::size_t>(image.width)*image.height;
+    for(std::size_t i=0;i<pixels;++i)
+        for(std::size_t c=0;c<3;++c)out.bgr[i*3+c]=image.bgr[(pixels-1-i)*3+c];
+    return out;
+}
+// The three steps of the wide start that the per-side counts changed, against stage 1's expressions (copied): the turn of the two pictures, the
+// prior and the tiles carried back to the stored order. With these equal for counts 0 and 2 the function is stage 1's for today's two placements.
+void WideStartFormulas(const ps::Settings& s){
+    std::cout<<"T-A7, the formulas of the wide start\n";
+    // Stage 1 read the turn from the orientation; the per-side counts of the same two conditions say the same.
+    CHECK(m2e::SideTurnsOfCondition(s.loaded.condition)==m2e::SideTurns{});
+    {
+        auto turned=s.loaded.condition;
+        turned.orientation=m2e::MountOrientation::rotated_180;
+        const auto counts=m2e::SideTurnsOfCondition(turned);
+        CHECK(counts.left.Count()==2 && counts.right.Count()==2 && counts.left==counts.right);
+    }
+    render::BgrImage small{7,5,std::vector<std::uint8_t>(7*5*3)};
+    for(std::size_t i=0;i<small.bgr.size();++i)small.bgr[i]=static_cast<std::uint8_t>((i*37+11)%251);
+    const auto two=m2e::TurnImage(small,m2e::QuarterTurns::Of(2)),stage1=HalfTurnStage1(small);
+    CHECK(two.width==stage1.width && two.height==stage1.height && two.bgr==stage1.bgr);
+    CHECK(m2e::TurnImage(small,m2e::QuarterTurns::Of(0)).bgr==small.bgr);
+    const std::vector<render::Point> differences{{-12.25,3.5},{5.5,-7.25},{3359.4999999999995,1.5},{0.0,-0.0},{-1e-300,2.5e7},{-0.5,0.5}};
+    for(const auto& d:differences){
+        // Stage 1: dx=-dx; dy=-dy for rotated-180, nothing otherwise.
+        const render::Point stage1_turned{-d.x,-d.y};
+        CHECK(SameBits(m2e::TurnVector(d,m2e::QuarterTurns::Of(2)),stage1_turned) && SameBits(m2e::TurnVector(d,m2e::QuarterTurns::Of(0)),d));
+        CHECK(std::lround(m2e::TurnVector(d,m2e::QuarterTurns::Of(2)).x)==std::lround(-d.x));
+    }
+    const std::uint32_t width=ps::kWidth,height=ps::kHeight;
+    const double w=static_cast<double>(width),h=static_cast<double>(height);
+    std::vector<render::Point> tiles=differences;
+    tiles.push_back({0,0});tiles.push_back({7359,4911});tiles.push_back({-0.5,-0.5});tiles.push_back({3679.25,2455.75});
+    for(const auto& ia:tiles){
+        // Stage 1: ia={w-1-ia.x,h-1-ia.y} for rotated-180 (w, h: A's size; B's is the same).
+        const render::Point stage1_back{w-1-ia.x,h-1-ia.y};
+        CHECK(SameBits(m2e::UnturnPoint(ia,width,height,m2e::QuarterTurns::Of(2)),stage1_back) && SameBits(m2e::UnturnPoint(ia,width,height,m2e::QuarterTurns::Of(0)),ia));
+    }
+}
+
+// The document as one camera stores it: a texture of half-millimetre cells (the same for every camera), looked up through the inverse of the
+// camera's matrix (the turn rig has no distortion, so the matrix alone maps the document to the pixels).
+std::uint8_t Texture(double x_mm,double y_mm){
+    const auto i=static_cast<std::int64_t>(std::floor(x_mm*2)),j=static_cast<std::int64_t>(std::floor(y_mm*2));
+    std::uint64_t k=static_cast<std::uint64_t>(i)*0x9E3779B97F4A7C15ull^static_cast<std::uint64_t>(j)*0xC2B2AE3D27D4EB4Full;
+    k^=k>>29;k*=0xBF58476D1CE4E5B9ull;k^=k>>32;
+    return static_cast<std::uint8_t>(40+k%176);
+}
+render::BgrImage DrawDocument(const render::CameraProjection& camera){
+    const auto& m=camera.document_to_image;
+    // The inverse of the 3 x 3 matrix by its adjugate.
+    const std::array<double,9> adj{m[4]*m[8]-m[5]*m[7],m[2]*m[7]-m[1]*m[8],m[1]*m[5]-m[2]*m[4],
+                                   m[5]*m[6]-m[3]*m[8],m[0]*m[8]-m[2]*m[6],m[2]*m[3]-m[0]*m[5],
+                                   m[3]*m[7]-m[4]*m[6],m[1]*m[6]-m[0]*m[7],m[0]*m[4]-m[1]*m[3]};
+    auto image=ps::Flat(0);
+    for(std::uint32_t y=0;y<ps::kHeight;++y)
+        for(std::uint32_t x=0;x<ps::kWidth;++x){
+            const double u=static_cast<double>(x),v=static_cast<double>(y);
+            const double wd=adj[6]*u+adj[7]*v+adj[8];
+            const std::uint8_t value=Texture((adj[0]*u+adj[1]*v+adj[2])/wd,(adj[3]*u+adj[4]*v+adj[5])/wd);
+            const std::size_t at=(static_cast<std::size_t>(y)*ps::kWidth+x)*3;
+            image.bgr[at]=image.bgr[at+1]=image.bgr[at+2]=value;
+        }
+    return image;
+}
+void WideStartPerSide(const ps::Settings& s){
+    struct Case {const char* tag;std::optional<m2e::RigPlacement> layout;};
+    const std::array<Case,4> cases{{{"today",std::nullopt},{"both-180",kTwelvePlacements[4]},{"twelve-2",kTwelvePlacements[2]},{"twelve-8",kTwelvePlacements[8]}}};
+    for(const auto& c:cases){
+        std::optional<m2e::ProvisionalCondition> provisional;
+        if(c.layout)provisional=ProvisionalOf(s,*c.layout);
+        rc::Inputs in;
+        in.active=provisional?provisional->loaded->condition:s.loaded.condition;
+        in.profile_bytes=provisional?provisional->profile_bytes:s.profile;
+        in.active_sha256=s.loaded.file_sha256;
+        const auto binding=m2e::BindFixedCompositeProfileV3(in.active,in.profile_bytes,kHash);
+        // The two pictures in slots (the left one first), each drawn with the camera of its side.
+        const auto left=DrawDocument(binding.parameters.camera_a),right=DrawDocument(binding.parameters.camera_b);
+        in.camera_a=&left;in.camera_b=&right;
+        in.pair_id="pair-0042";in.original_a_sha256=std::string(64,'a');in.original_b_sha256=std::string(64,'b');in.measured_at_utc=kMeasuredAt;
+        in.hash=kHash;in.thread_count=2;in.now=kNow;in.design=cr::kRegistrationDesignDraft;
+        in.layer_two=m2e::LayerTwoStrainDesignV3{m2e::parallax_correction::kParallaxDesignDraft.weight_falloff_px,m2e::parallax_correction::kParallaxDesignDraft.maximum_strain};
+        bool threw=false;
+        rc::WideStart wide;
+        try{wide=rc::EstimateWideStart(in);}
+        catch(const std::exception& error){threw=true;std::cerr<<"  the wide start threw for "<<c.tag<<": "<<error.what()<<'\n';}
+        std::cout<<"T-A7, the wide start, "<<c.tag<<": determined="<<(wide.determined?1:0)<<" reason="<<(wide.reason.empty()?"-":wide.reason)
+                 <<" tiles_agreed="<<wide.tiles_agreed<<" correspondences="<<wide.correspondences<<"\n";
+        CHECK(!threw);
+        CHECK(wide.determined?(wide.correspondences>=2 && wide.reason.empty()):!wide.reason.empty());
+    }
+}
+
+void Guard(const char* name,const std::function<void()>& section){
+    try{section();}
+    catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
+}
 }
 
 int main(int argc,char* argv[]){
     try{
         if(argc!=2)throw std::invalid_argument("expected the shared rig profile v2 fixture folder");
+        ps::detail::Hr(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
         fixture=ReadAll(fs::path(argv[1])/"calibrated-draft.json");
         if(fixture.empty())throw std::runtime_error("the fixture profile is missing");
         root=TempParent()/("a0-recal-rig-layout-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         fs::create_directories(root);
+        // R1 first: the path of the mat after a quarter turn.
+        Guard("R1 twelve-2",[]{MatPathAfterATurn("twelve-2",kTwelvePlacements[2]);});
+        Guard("R1 twelve-3",[]{MatPathAfterATurn("twelve-3",kTwelvePlacements[3]);});
+        Guard("R1 twelve-8",[]{MatPathAfterATurn("twelve-8",kTwelvePlacements[8]);});
+        Guard("R1 blank mat",[]{BlankMatAfterATurn();});
         const auto settings=MakeSettings("settings");
-        OnePairPath(settings);
-        MatPath(settings);
-        Errors(settings);
+        Guard("one pair",[&]{OnePairPath(settings);});
+        Guard("mat path",[&]{MatPath(settings);});
+        Guard("errors",[&]{Errors(settings);});
+        Guard("T-A7 formulas",[]{WideStartFormulas(MakeTurnRigSettings("wide-formulas"));});
+        Guard("T-A7 wide start",[]{WideStartPerSide(MakeTurnRigSettings("wide-settings"));});
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";

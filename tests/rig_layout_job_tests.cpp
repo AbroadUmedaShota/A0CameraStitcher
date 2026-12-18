@@ -22,6 +22,7 @@
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "rig_turn_cases.hpp"
 
 #include <algorithm>
 #include <array>
@@ -384,6 +385,36 @@ void ThroughTheMatPath(const std::string& tag,const std::optional<m2e::RigPlacem
     }
 }
 
+// ---- The path of one pair after a quarter turn (#463 stage 2) --------------------------------------------------------------------------------
+// The path of one pair rewrites the target's block alone, so it runs only for the condition's own placement and one that the older formats say. Every
+// one of the 32 placements that is not IsMountOrientationPlacement (odd counts, counts that differ, B on the left) is refused with placement-changed
+// before anything is read or made; so is today's other placement (both turned 180 degrees), which is not the condition's.
+void OnePairAfterATurn(){
+    std::cout<<"the path of one pair after a turn\n";
+    const auto settings=MakeSettings("settings-one-pair-turns");
+    const auto before=Snapshot(settings);
+    int refused=0,not_mount=0,index=0;
+    for(const auto& layout:AllPlacements()){
+        if(layout==m2e::RigPlacement{})continue;
+        not_mount+=m2e::IsMountOrientationPlacement(layout)?0:1;
+        RecalibrationJobRequest request;
+        request.original_a=root/"never-read-a.jpg";request.original_b=root/"never-read-b.jpg";
+        request.sha_a=std::string(64,'a');request.sha_b=std::string(64,'b');
+        request.pair_id="pair-0042";request.measured_at_utc=kMeasuredAt;
+        request.rig_layout=layout;
+        request.settings_folder=settings;request.staging_folder=root/("staging-one-pair-"+std::to_string(++index));
+        request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
+        const auto o=RunRecalibrationJob(request);
+        bool changed=false;
+        for(const auto& f:o.findings)changed=changed || f.code=="placement-changed";
+        CHECK(changed && !o.candidate && !fs::exists(request.staging_folder) && o.provisional_sha256.empty());
+        CHECK(o.rig_layout && *o.rig_layout==layout);
+        refused+=changed?1:0;
+    }
+    CHECK(refused==31 && not_mount==30);
+    CHECK(Snapshot(settings)==before);
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -401,6 +432,7 @@ int main(int argc,char** argv){
         // The same job, today's placement and the swapped one: the same logic, each value under the alias of its own body.
         Guard("A on the left",[&]{ThroughTheMatPath("a-left",std::nullopt);});
         Guard("B on the left",[&]{ThroughTheMatPath("b-left",PlacedBoth(m2e::RigBody::cam_b,0));});
+        Guard("one pair after a turn",[&]{OnePairAfterATurn();});
         std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

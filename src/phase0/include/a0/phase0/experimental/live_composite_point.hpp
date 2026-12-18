@@ -5,10 +5,12 @@
 //
 // Forward: a pixel (x, y) of the picture of C -> the pixel of the full JPEG of one of the two sources that shows it.
 //   1. the table of that source gives a position in the oriented, reduced frame (the table's own value, bit for bit what C is drawn from);
-//   2. the position must be finite and lie inside the reduced frame, as the renderer reads it. This is decided on the real value, before
-//      any whole number is made of it;
-//   3. when the frame was turned by 180 degrees, back to the stored order: (view_width - 1 - u, view_height - 1 - v);
+//   2. the position must be finite and lie inside the reduced frame of that side as it was turned (TurnedSize of the stored size with the
+//      side's quarter turns), as the renderer reads it. This is decided on the real value, before any whole number is made of it;
+//   3. back to the stored order with the side's quarter turns: UnturnPoint(position, view_width, view_height, k) (k=2 is
+//      (view_width - 1 - u, view_height - 1 - v), the 180 degrees of before, bit for bit);
 //   4. times the divisor of the reduction (LiveReducedDivisor), rounded, kept inside the JPEG.
+// The JPEG and view_width x view_height are in the stored order of the camera's pixels, whatever the side's count.
 // A pixel that the source does not show: the nearest column on the same row, towards the seam, where it does show (the table's value of
 // such a pixel is never used). A row without one gives nothing.
 //
@@ -47,8 +49,10 @@ inline constexpr unsigned kLiveFrameReducedDimension=640;
 }
 
 // What the picture of C was drawn with, as far as the way back needs it. `tables` is the plan's pair of coordinate tables (A's first, the
-// one drawn at the left); `view_*` the size of the reduced frames that the tables point into; `turned` that those frames were turned by 180
-// degrees; `seam_column` the column of the seam in the picture.
+// one drawn at the left); `view_*` the size of the reduced frames that the tables point into, in their stored order; `seam_column` the column
+// of the seam in the picture. `turns` are the quarter turns of the two sides that the frames were turned by; `turned` is the older form of
+// it (both sides by 180 degrees), kept for a geometry that is written by hand: the counts in effect are `turns` when either is not zero,
+// otherwise two quarter turns on each side when `turned` is set (LiveCompositeTurnsInEffect).
 struct LiveCompositeGeometry {
     std::uint32_t output_width{},output_height{};
     unsigned view_width{},view_height{};
@@ -58,15 +62,25 @@ struct LiveCompositeGeometry {
     // The placement of the two cameras that the picture was drawn with: the first source is the camera at the left of it, the second the one at
     // the right. A camera's alias is AliasAt(placement, side), the one place that says which camera a side is.
     a0::m2::experimental::RigPlacement placement{};
+    a0::m2::experimental::SideTurns turns{};
 };
 
+// The quarter turns by side that a geometry's tables point into (see LiveCompositeGeometry).
+[[nodiscard]] inline a0::m2::experimental::SideTurns LiveCompositeTurnsInEffect(const LiveCompositeGeometry& geometry){
+    if(geometry.turns!=a0::m2::experimental::SideTurns{} || !geometry.turned)return geometry.turns;
+    const auto half=a0::m2::experimental::QuarterTurns::Check(2);
+    return a0::m2::experimental::SideTurns{half,half};
+}
+
 // The geometry of a plan that a picture was drawn with. Nothing for a plan that draws no picture, that has no tables, or that is not a
-// registered one (only the registered plan says whether the frames were turned).
+// registered one (only the registered plan says how the frames were turned), and nothing when the counts of `placement` are not the
+// ones that the plan's tables were made with (a click is then refused, as for a picture that is not the one shown).
 [[nodiscard]] inline std::optional<LiveCompositeGeometry> LiveCompositeGeometryOf(const FixedPreviewPlan& plan,
     const a0::m2::experimental::RigPlacement& placement={}){
     if(plan.skip || !plan.mapped || !plan.live || !plan.output_width || !plan.output_height || !plan.view_width || !plan.view_height)
         return std::nullopt;
     if(plan.mapped->width!=plan.output_width || plan.mapped->height!=plan.output_height)return std::nullopt;
+    if(a0::m2::experimental::SideTurnsOf(placement)!=plan.live->turns)return std::nullopt;
     LiveCompositeGeometry geometry;
     geometry.output_width=plan.output_width;geometry.output_height=plan.output_height;
     geometry.view_width=plan.view_width;geometry.view_height=plan.view_height;
@@ -74,6 +88,7 @@ struct LiveCompositeGeometry {
     geometry.turned=plan.live->turned;
     geometry.tables=plan.mapped;
     geometry.placement=placement;
+    geometry.turns=plan.live->turns;
     return geometry;
 }
 
@@ -101,8 +116,15 @@ struct LiveCompositeJpegPoint {
 
 namespace live_composite_point_detail {
 
+// The quarter turns of `side` of the picture.
+[[nodiscard]] inline a0::m2::experimental::QuarterTurns SideTurnsAt(const LiveCompositeGeometry& geometry,LiveCompositeSide side){
+    const auto turns=LiveCompositeTurnsInEffect(geometry);
+    return side==LiveCompositeSide::First?turns.left:turns.right;
+}
+
 // The position in the oriented, reduced frame that the table of `side` gives for the pixel (x, y), when it gives one that the renderer
-// can read: finite, and inside the reduced frame. The inside test is the renderer's (x < view_width, y < view_height on the real value).
+// can read: finite, and inside the reduced frame of that side as it was turned. The inside test is the renderer's (x < width, y < height
+// of TurnedSize(view_width, view_height, k), on the real value).
 [[nodiscard]] inline std::optional<a0::m2::render::Point> TablePosition(const LiveCompositeGeometry& geometry,LiveCompositeSide side,
     std::uint32_t x,std::uint32_t y){
     if(!geometry.tables || x>=geometry.output_width || y>=geometry.output_height)return std::nullopt;
@@ -113,17 +135,19 @@ namespace live_composite_point_detail {
     try{gives=table({static_cast<double>(x),static_cast<double>(y)},position);}
     catch(...){return std::nullopt;}
     if(!gives || !std::isfinite(position.x) || !std::isfinite(position.y))return std::nullopt;
-    if(!(position.x>=0) || !(position.y>=0) || !(position.x<static_cast<double>(geometry.view_width)) ||
-        !(position.y<static_cast<double>(geometry.view_height)))return std::nullopt;
+    const auto size=a0::m2::experimental::TurnedSize(geometry.view_width,geometry.view_height,SideTurnsAt(geometry,side));
+    if(!(position.x>=0) || !(position.y>=0) || !(position.x<static_cast<double>(size.width)) ||
+        !(position.y<static_cast<double>(size.height)))return std::nullopt;
     return position;
 }
 
-// The pixel of the JPEG of a position that lies inside the reduced frame. The reduced frame is the JPEG with every divisor-th pixel, so the
-// stored-order position times the divisor is the JPEG position.
-[[nodiscard]] inline LiveCompositeJpegPoint JpegPixelOf(const LiveCompositeGeometry& geometry,const a0::m2::render::Point& position,
-    unsigned divisor,unsigned jpeg_width,unsigned jpeg_height){
-    double u=position.x,v=position.y;
-    if(geometry.turned){u=static_cast<double>(geometry.view_width)-1.0-u;v=static_cast<double>(geometry.view_height)-1.0-v;}
+// The pixel of the JPEG of a position that lies inside the oriented reduced frame of a side turned by `turns`. The position goes back to the
+// stored order (UnturnPoint); the reduced frame is the JPEG with every divisor-th pixel, so the stored-order position times the divisor is the
+// JPEG position.
+[[nodiscard]] inline LiveCompositeJpegPoint JpegPixelOf(const LiveCompositeGeometry& geometry,a0::m2::experimental::QuarterTurns turns,
+    const a0::m2::render::Point& position,unsigned divisor,unsigned jpeg_width,unsigned jpeg_height){
+    const auto stored=a0::m2::experimental::UnturnPoint(position,geometry.view_width,geometry.view_height,turns);
+    double u=stored.x,v=stored.y;
     u=std::clamp(u,0.0,static_cast<double>(geometry.view_width)-1.0);
     v=std::clamp(v,0.0,static_cast<double>(geometry.view_height)-1.0);
     const auto pixel=[divisor](double value,unsigned size){
@@ -149,8 +173,9 @@ namespace live_composite_point_detail {
     if(jpeg_width<1 || jpeg_height<1 || !geometry.view_width || !geometry.view_height)return none;
     const unsigned divisor=LiveReducedDivisor(jpeg_width,jpeg_height);
     if(jpeg_width/divisor!=geometry.view_width || jpeg_height/divisor!=geometry.view_height)return none;
+    const auto turns=SideTurnsAt(geometry,side);
     if(const auto position=TablePosition(geometry,side,x,y)){
-        auto point=JpegPixelOf(geometry,*position,divisor,jpeg_width,jpeg_height);
+        auto point=JpegPixelOf(geometry,turns,*position,divisor,jpeg_width,jpeg_height);
         point.kind=LiveCompositePointKind::Shown;
         point.column=x;
         return point;
@@ -161,7 +186,7 @@ namespace live_composite_point_detail {
     const long long step=x<geometry.seam_column?1:-1;
     for(long long column=static_cast<long long>(x)+step;column>=0 && column<static_cast<long long>(geometry.output_width);column+=step){
         if(const auto position=TablePosition(geometry,side,static_cast<std::uint32_t>(column),y)){
-            auto point=JpegPixelOf(geometry,*position,divisor,jpeg_width,jpeg_height);
+            auto point=JpegPixelOf(geometry,turns,*position,divisor,jpeg_width,jpeg_height);
             point.kind=LiveCompositePointKind::Edge;
             point.column=static_cast<std::uint32_t>(column);
             return point;
@@ -240,10 +265,11 @@ namespace live_composite_point_detail {
     if(left>=jpeg_width || top>=jpeg_height || width>jpeg_width-left || height>jpeg_height-top)return std::nullopt;
     const unsigned divisor=LiveReducedDivisor(jpeg_width,jpeg_height);
     if(jpeg_width/divisor!=geometry.view_width || jpeg_height/divisor!=geometry.view_height)return std::nullopt;
+    // A position of the JPEG (stored order) to the oriented frame of the side: the reduction, then the side's quarter turns.
+    const auto turns=SideTurnsAt(geometry,side);
     const auto oriented=[&](double jx,double jy){
-        double u=jx/static_cast<double>(divisor),v=jy/static_cast<double>(divisor);
-        if(geometry.turned){u=static_cast<double>(geometry.view_width)-1.0-u;v=static_cast<double>(geometry.view_height)-1.0-v;}
-        return a0::m2::render::Point{u,v};
+        const a0::m2::render::Point stored{jx/static_cast<double>(divisor),jy/static_cast<double>(divisor)};
+        return a0::m2::experimental::TurnPoint(stored,geometry.view_width,geometry.view_height,turns);
     };
     const double right=static_cast<double>(left)+width-1,bottom=static_cast<double>(top)+height-1;
     const auto middle=NearestOutputPixel(geometry,side,oriented((static_cast<double>(left)+right)/2.0,(static_cast<double>(top)+bottom)/2.0));
@@ -276,9 +302,15 @@ using LiveCompositeOverlapRows=std::vector<a0::m2::experimental::MappedOverlapRo
     const std::uint32_t seam=plan.view.seam_column;
     if(seam>=plan.output_width)return nullptr;
     try{
-        a0::m2::render::BgrImage blank{plan.view_width,plan.view_height,{}};
-        blank.bgr.assign(static_cast<std::size_t>(plan.view_width)*plan.view_height*3,0);
-        auto rows=a0::m2::experimental::MappedFixedSeamBand(blank,blank,*plan.mapped);
+        // One blank frame per side, of that side's turned size (the plan's counts; a v1 plan has none).
+        const auto blank_of=[&](a0::m2::experimental::QuarterTurns turns){
+            const auto size=a0::m2::experimental::TurnedSize(plan.view_width,plan.view_height,turns);
+            a0::m2::render::BgrImage blank{size.width,size.height,{}};
+            blank.bgr.assign(static_cast<std::size_t>(size.width)*size.height*3,0);
+            return blank;
+        };
+        const auto blank_a=blank_of(plan.turns.left),blank_b=blank_of(plan.turns.right);
+        auto rows=a0::m2::experimental::MappedFixedSeamBand(blank_a,blank_b,*plan.mapped);
         if(rows.size()!=plan.output_height)return nullptr;
         for(const auto& row:rows)
             if(row.first>seam || row.end<=seam || row.end>plan.output_width)return nullptr;

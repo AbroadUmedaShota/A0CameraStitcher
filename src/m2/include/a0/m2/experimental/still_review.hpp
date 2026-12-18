@@ -30,6 +30,15 @@ struct PreviewReviewGeometry {
     std::uint64_t revision{};
     MountOrientation orientation{MountOrientation::normal};
 };
+// The geometry a review request and a saved review carry (the name the quarter-turn functions below use).
+using ReviewGeometry = PreviewReviewGeometry;
+// The count each original is turned by for the estimator and the remake: the placement's when there is one, otherwise
+// QuarterTurnsOf(geometry.orientation) for both bodies. `body` is the original's own camera (CAM-A's original is turned by CAM-A's
+// count whichever side it is on). The registered composite (condition v3/v4) never turns an original; it maps the stored order.
+[[nodiscard]] inline QuarterTurns ReviewTurnsOfBody(const ReviewGeometry& geometry, const std::optional<CompositePlacement>& placement, RigBody body) {
+    if (placement) return TurnsOf(placement->placement, body);
+    return QuarterTurnsOf(geometry.orientation);
+}
 // Approximate normalized-frame translation only. Optical field-of-view
 // equivalence has NOT been measured. Never produces a rig profile or approval.
 inline render::PairRenderParameters ScalePreviewReviewGeometry(

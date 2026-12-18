@@ -1036,7 +1036,14 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 log_line(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
                     " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
                     " nodes="+std::to_string(r.nodes.size()));
-                if(!r.measured){find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;}
+                if(!r.measured){
+                    find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;
+                    // A placement that is not the condition's: the refusal says on one line which way the cameras were placed and turned, so
+                    // that a grid that could not be read after a turn is told apart from one that could not be read at all. Today's
+                    // placement logs nothing more.
+                    if(placement_differs)
+                        log_line("recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(layout)+" camera="+(i?"b":"a")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal));
+                }
             }
             out.mat_grid=std::move(grid);
             if(refused)return finish();
@@ -1169,7 +1176,10 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 const auto selected=rc::SelectionOfCandidate(*out.candidate);
                 // The registered composite does not use these values: they are fixed numbers, the same as the window's smoke passes. (A pair capture
                 // records the live view's values.)
-                m2e::PreviewReviewGeometry geometry{460,307,229,3,11,out.candidate->condition.orientation};
+                // The candidate's counts by side: the one orientation they can be said with (normal for counts it cannot say; the review then
+                // takes the candidate's own placement, which a v4 candidate carries, and reports it as v14).
+                const auto candidate_turns=m2e::SideTurnsOfCondition(out.candidate->condition);
+                m2e::PreviewReviewGeometry geometry{460,307,229,3,11,m2e::UniformMountOrientationOfTurns(candidate_turns).value_or(m2e::MountOrientation::normal)};
                 m2e::StillReviewRequest review{a,b,review_folder,shas[0],shas[1],out.pair_id,geometry,Clock::now()+request.sample_window};
                 composed=ComposePairWithSelection(selected,std::move(review),std::nullopt);
             }

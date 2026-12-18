@@ -418,8 +418,9 @@ void ValidateFixedCompositeConditionV3(const FixedCompositeConditionV3& c){
         if(!IsValidPlacement(p))Reject("placement names one camera on both sides");
         if(IsMountOrientationPlacement(p))Reject("placement is one that mountOrientation says (it is written as v3)");
         if(!IsSupportedPlacement(p))Reject("placement is not supported yet");
+        // One state, one hash: orientation is the MountOrientation the two counts can be said with, and normal when they cannot.
         const auto uniform=UniformMountOrientation(p);
-        if(!uniform || *uniform!=c.orientation)Reject("orientation is not the placement's quarter turns");
+        if(uniform.value_or(MountOrientation::normal)!=c.orientation)Reject("orientation is not the placement's quarter turns");
     }
     // Exact micrometre/DPI/pixel arithmetic and the decoded-pixel ceiling.
     render::ValidateOutputRaster(c.raster);
@@ -490,10 +491,9 @@ FixedCompositeConditionV3 ParseFixedCompositeConditionV3(std::string_view text){
         const auto count_b=ParseQuarterTurnCount(At(turns,"CAM-B"),"mountQuarterTurns.CAM-B");
         RigPlacement placement{PlacedCamera{*reference,*reference==RigBody::cam_a?count_a:count_b},
             PlacedCamera{*target,*target==RigBody::cam_a?count_a:count_b}};
-        // Until stage 2 the two bodies are turned alike, so the older orientation member still says what the turns are.
-        const auto uniform=UniformMountOrientation(placement);
-        if(!uniform)Reject("the two cameras are turned differently");
-        c.orientation=*uniform;
+        // The older orientation member says the turns only when one MountOrientation can; otherwise it is normal and the counts are
+        // read from the placement (SideTurnsOfCondition).
+        c.orientation=UniformMountOrientation(placement).value_or(MountOrientation::normal);
         c.placement=placement;
     }else{
         const auto orientation=ParseMountOrientation(Str(At(root,"mountOrientation"),"mountOrientation"));

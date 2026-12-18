@@ -61,7 +61,7 @@ struct WpdAgentV3RigLayout {
     // The sentence about an unreadable record of an earlier placement; empty when there is none.
     std::string record_note;
     WpdAgentV3RigLayoutChange swap_sides;
-    // Empty when the turns are not offered (stage 1 of #463).
+    // Empty when the turns are not offered (an Agent from before stage 2 of #463); otherwise allowed exactly when swap_sides is.
     std::optional<WpdAgentV3RigLayoutChange> turn;
     friend bool operator==(const WpdAgentV3RigLayout&, const WpdAgentV3RigLayout&) = default;
 };

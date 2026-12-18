@@ -59,6 +59,36 @@ private:
     return std::nullopt;
 }
 
+// The counts of the two placed cameras by side. Slot 0 is the left (the reference, the members named camera_a of the geometry),
+// slot 1 the right (the target, camera_b).
+struct SideTurns {
+    QuarterTurns left{};
+    QuarterTurns right{};
+    friend constexpr bool operator==(const SideTurns&, const SideTurns&) noexcept = default;
+};
+// 0: left, 1: right, otherwise std::invalid_argument.
+[[nodiscard]] constexpr QuarterTurns TurnsOfSlot(const SideTurns& turns, std::size_t slot) {
+    if (slot == 0) return turns.left;
+    if (slot == 1) return turns.right;
+    throw std::invalid_argument("slot outside 0..1");
+}
+// Both sides QuarterTurnsOf(orientation): what a v3 condition, the development mount file and the older functions that take one
+// MountOrientation say.
+[[nodiscard]] constexpr SideTurns SideTurnsOfMount(MountOrientation orientation) {
+    const QuarterTurns turns = QuarterTurnsOf(orientation);
+    return SideTurns{turns, turns};
+}
+// The one MountOrientation both counts can be written as: equal and 0 or 2; nullopt otherwise.
+[[nodiscard]] constexpr std::optional<MountOrientation> UniformMountOrientationOfTurns(const SideTurns& turns) noexcept {
+    if (turns.left != turns.right) return std::nullopt;
+    return MountOrientationOfTurns(turns.left);
+}
+// `turns` when it is set, otherwise SideTurnsOfMount(mount): how a structure that keeps an older MountOrientation and a newer optional
+// SideTurns says the counts in effect.
+[[nodiscard]] constexpr SideTurns SideTurnsOr(const std::optional<SideTurns>& turns, MountOrientation mount) {
+    return turns ? *turns : SideTurnsOfMount(mount);
+}
+
 // The direction of a turn press: clockwise adds one quarter turn, counterclockwise takes one away (the screen's turn-right and
 // turn-left buttons). The protocol and the layout record write the names below.
 enum class TurnDirection { clockwise, counterclockwise };

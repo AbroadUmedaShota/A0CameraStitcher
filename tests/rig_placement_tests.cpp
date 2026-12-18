@@ -8,6 +8,7 @@
 #include "a0/m2/experimental/rig_placement.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "a0/phase0/experimental/pair_review_synthetic.hpp"
+#include "rig_turn_cases.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,13 +71,6 @@ fs::path NewFolder(const std::string& name){
 
 std::string draft,blank;
 
-std::vector<RigPlacement> AllPlacements(){
-    std::vector<RigPlacement> all;
-    for(const auto left:{RigBody::cam_a,RigBody::cam_b})
-        for(int l=0;l<4;++l)for(int r=0;r<4;++r)
-            all.push_back(RigPlacement{PlacedCamera{left,QuarterTurns::Check(l)},PlacedCamera{OtherBody(left),QuarterTurns::Check(r)}});
-    return all;
-}
 RigPlacement PlacedBoth(RigBody left,int turns){
     return RigPlacement{PlacedCamera{left,QuarterTurns::Check(turns)},PlacedCamera{OtherBody(left),QuarterTurns::Check(turns)}};
 }
@@ -109,9 +103,11 @@ void Algebra(){
         CHECK(AliasAt(p,RigSide::left)==(a_left?"CAM-A":"CAM-B") && AliasAt(p,RigSide::right)==(a_left?"CAM-B":"CAM-A"));
         CHECK(SideOf(p,RigBody::cam_a)==(a_left?RigSide::left:RigSide::right) && SideOf(p,RigBody::cam_b)==(a_left?RigSide::right:RigSide::left));
         CHECK(TurnsOf(p,RigBody::cam_a)==(a_left?p.left.turns:p.right.turns) && TurnsOf(p,RigBody::cam_b)==(a_left?p.right.turns:p.left.turns));
-        // Which placements the older forms and stage 1 carry.
+        // Which placements the older forms carry; stage 2 carries every valid one (odd counts and counts that differ included).
         const bool uniform=p.left.turns==p.right.turns && CountIsZeroOrTwo(p.left.turns);
-        CHECK(IsSupportedPlacement(p)==uniform);
+        CHECK(IsSupportedPlacement(p));
+        CHECK(SideTurnsOf(p)==(SideTurns{p.left.turns,p.right.turns}));
+        CHECK(UniformMountOrientationOfTurns(SideTurnsOf(p))==UniformMountOrientation(p));
         CHECK(IsMountOrientationPlacement(p)==(uniform && a_left));
         CHECK(UniformMountOrientation(p).has_value()==uniform);
         supported+=IsSupportedPlacement(p)?1:0;mount+=IsMountOrientationPlacement(p)?1:0;
@@ -140,7 +136,7 @@ void Algebra(){
         auto four=p;for(int i=0;i<4;++i)four=TurnCamera(four,RigBody::cam_b,TurnDirection::clockwise);
         CHECK(four==p);
     }
-    CHECK(supported==4 && mount==2);
+    CHECK(supported==32 && mount==2);
     // The default value is today's placement with no turn, and it is the one MountOrientation::normal says.
     CHECK(RigPlacement{}==PlacementOfMountOrientation(MountOrientation::normal) && RigPlacement{}==PlacedBoth(RigBody::cam_a,0));
     CHECK(PlacementOfMountOrientation(MountOrientation::rotated_180)==PlacedBoth(RigBody::cam_a,2));
@@ -160,7 +156,73 @@ void Algebra(){
     CHECK(SlotOf(RigSide::left)==0u && SlotOf(RigSide::right)==1u && SideOfSlot(0)==RigSide::left && SideOfSlot(1)==RigSide::right);
     REJECT(SideOfSlot(2));
     REJECT(RigBodyAtRegisteredIndex(2));
-    CHECK(!kQuarterTurnPlacementsSupported);
+    CHECK(kQuarterTurnPlacementsSupported);
+    // The twelve placements of the tests of stage 2, in their order, and the 32.
+    CHECK(kTwelvePlacements[0]==RigPlacement{} && kTwelvePlacements[1]==PlacedBoth(RigBody::cam_b,0) && kTwelvePlacements[4]==PlacedBoth(RigBody::cam_a,2));
+    CHECK(kTwelvePlacements[8]==(RigPlacement{PlacedCamera{RigBody::cam_a,QuarterTurns::Check(1)},PlacedCamera{RigBody::cam_b,QuarterTurns::Check(3)}}));
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        CHECK(IsValidPlacement(kTwelvePlacements[i]) && IsSupportedPlacement(kTwelvePlacements[i]));
+        for(std::size_t j=0;j<i;++j)CHECK(kTwelvePlacements[i]!=kTwelvePlacements[j]);
+    }
+    const auto all32=AllPlacements();
+    for(std::size_t i=0;i<all32.size();++i)for(std::size_t j=0;j<i;++j)CHECK(all32[i]!=all32[j]);
+}
+
+// ---- Section 1b. The turn of a camera about its principal point ----------------------------------------------------------------------
+render::Point Projected(const render::CameraProjection& camera,render::Point d){
+    render::Point p{};
+    if(!render::TryProjectDocument(camera,d,p))Check(false,"a test point is projected");
+    return p;
+}
+void TurnAboutPrincipalPoint(){
+    // A camera of the test: 10 pixels per mm, a small tilt (h20, h21) and a translation; no distortion and fx = fy.
+    const render::CameraProjection plain(render::CameraIntrinsics{10000,10000,3679.5,2455.5},render::LensDistortion{0,0,0,0,0},
+        render::Matrix3{10.0,0.25,-2520.5,-0.125,10.0,55.5,0.00002,-0.00001,1.0});
+    // No turn: the camera bit for bit.
+    const auto same=TurnCameraAboutPrincipalPoint(plain,QuarterTurns::Check(0));
+    CHECK(same.document_to_image==plain.document_to_image && same.intrinsics.fx_pixels==plain.intrinsics.fx_pixels && same.distortion.k1==plain.distortion.k1);
+    std::vector<render::Point> points;
+    for(int j=0;j<5;++j)for(int i=0;i<5;++i)points.push_back(render::Point{560.0+45.0*i,100.0+40.0*j});
+    for(int count=1;count<4;++count){
+        const auto delta=QuarterTurns::Check(count);
+        const auto turned=TurnCameraAboutPrincipalPoint(plain,delta);
+        CHECK(turned.document_to_image[8]==1.0 && turned.intrinsics.cx_pixels==plain.intrinsics.cx_pixels && turned.distortion.k1==plain.distortion.k1);
+        // project(turned, d) - c == UnturnVector(project(plain, d) - c, delta), within 1e-9 pixels, for 25 document points.
+        bool agree=true;
+        for(const auto& d:points){
+            const auto before=Projected(plain,d),after=Projected(turned,d);
+            const auto want=UnturnVector(render::Point{before.x-3679.5,before.y-2455.5},delta);
+            agree=agree && std::abs(after.x-3679.5-want.x)<=1e-9 && std::abs(after.y-2455.5-want.y)<=1e-9;
+        }
+        CHECK(agree);
+        // Four turns of a quarter are no turn; a turn and its inverse are no turn (to the rounding of the arithmetic).
+        auto four=plain;for(int i=0;i<4;++i)four=TurnCameraAboutPrincipalPoint(four,QuarterTurns::Check(1));
+        auto back=TurnCameraAboutPrincipalPoint(turned,delta.Inverse());
+        bool round=true;
+        for(std::size_t i=0;i<9;++i)
+            round=round && std::abs(four.document_to_image[i]-plain.document_to_image[i])<=1e-9*std::max(1.0,std::abs(plain.document_to_image[i])) &&
+                std::abs(back.document_to_image[i]-plain.document_to_image[i])<=1e-9*std::max(1.0,std::abs(plain.document_to_image[i]));
+        CHECK(round);
+    }
+    // fx != fy and a radial distortion: the same rule on the normalized coordinates ((pixel - c) / f, per axis).
+    const render::CameraProjection lens(render::CameraIntrinsics{10000,9800,3700.25,2440.75},render::LensDistortion{-0.05,0.02,0,0,0},
+        render::Matrix3{10.0,0.25,-2520.5,-0.125,10.0,55.5,0.00002,-0.00001,1.0});
+    for(int count=1;count<4;++count){
+        const auto delta=QuarterTurns::Check(count);
+        const auto turned=TurnCameraAboutPrincipalPoint(lens,delta);
+        bool agree=true;
+        for(const auto& d:points){
+            const auto before=Projected(lens,d),after=Projected(turned,d);
+            const render::Point n_before{(before.x-3700.25)/10000.0,(before.y-2440.75)/9800.0};
+            const render::Point n_after{(after.x-3700.25)/10000.0,(after.y-2440.75)/9800.0};
+            const auto want=UnturnVector(n_before,delta);
+            agree=agree && std::abs(n_after.x-want.x)<=1e-12 && std::abs(n_after.y-want.y)<=1e-12;
+        }
+        CHECK(agree);
+    }
+    // A camera that cannot be turned is refused.
+    REJECT(TurnCameraAboutPrincipalPoint(render::CameraProjection(render::CameraIntrinsics{0,10000,1,1},render::LensDistortion{0,0,0,0,0},plain.document_to_image),QuarterTurns::Check(1)));
+    REJECT(TurnCameraAboutPrincipalPoint(render::CameraProjection(render::CameraIntrinsics{10000,-1,1,1},render::LensDistortion{0,0,0,0,0},plain.document_to_image),QuarterTurns::Check(1)));
 }
 
 // ---- Section 2. The placement as JSON and in logs -------------------------------------------------------------------------------
@@ -315,20 +377,37 @@ void Conditions(){
         REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"approval\":\"unapproved\",","\"approval\":\"unapproved\",\"mountOrientation\":\"normal\",")));   // both forms
         REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"referenceCamera\":\"CAM-B\",\"targetCamera\":\"CAM-A\"","\"referenceCamera\":\"CAM-A\",\"targetCamera\":\"CAM-B\"")));   // A left: v3 says it
         REJECT(ParseFixedCompositeConditionV3(Replace(text,"a0.fixed-composite-condition.v4","a0.fixed-composite-condition.v3")));
-        // The writer: one turn that is not carried yet, turns that differ, an orientation that is not the placement's, a profile of the other order.
+        // The writer: an orientation that is not the placement's, a profile of the other order.
         auto bad_orientation=PlacedRequest(p);bad_orientation.orientation=turns==0?MountOrientation::rotated_180:MountOrientation::normal;
         REJECT(Make(bad_orientation));
         auto a_profile=PlacedRequest(p);a_profile.profile_bytes=draft;
         REJECT(Make(a_profile));
     }
     {
+        // Stage 2: counts that differ and odd counts are written as v4, with the orientation normal (no one MountOrientation says them); any other
+        // orientation is refused, so that one placement has one record.
         auto unequal=PlacedRequest(PlacedBoth(RigBody::cam_b,0));
         unequal.placement=RigPlacement{PlacedCamera{RigBody::cam_b,QuarterTurns::Check(0)},PlacedCamera{RigBody::cam_a,QuarterTurns::Check(2)}};
+        unequal.orientation=MountOrientation::normal;
+        const auto unequal_made=Make(unequal);
+        CHECK(unequal_made.placement && *unequal_made.placement==*unequal.placement && unequal_made.orientation==MountOrientation::normal);
+        CHECK(Contains(FormatFixedCompositeConditionV3(unequal_made),"\"mountQuarterTurns\":{\"CAM-A\":2,\"CAM-B\":0}"));
+        CHECK(SideTurnsOfCondition(unequal_made)==(SideTurns{QuarterTurns::Check(0),QuarterTurns::Check(2)}));
+        unequal.orientation=MountOrientation::rotated_180;
         REJECT(Make(unequal));
         for(const int turns:{1,3}){
-            auto odd=PlacedRequest(PlacedBoth(RigBody::cam_b,0));
-            odd.placement=PlacedBoth(RigBody::cam_b,turns);
-            REJECT(Make(odd));
+            for(const auto left:{RigBody::cam_a,RigBody::cam_b}){
+                auto odd=PlacedRequest(PlacedBoth(left,turns));
+                CHECK(odd.orientation==MountOrientation::normal);
+                const auto c=Make(odd);
+                const auto text=FormatFixedCompositeConditionV3(c);
+                CHECK(c.placement && *c.placement==PlacedBoth(left,turns) && FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v4");
+                CHECK(Contains(text,"\"mountQuarterTurns\":{\"CAM-A\":"+std::to_string(turns)+",\"CAM-B\":"+std::to_string(turns)+"}") && !Contains(text,"mountOrientation"));
+                const auto back=ParseFixedCompositeConditionV3(text);
+                CHECK(back.placement && *back.placement==PlacedBoth(left,turns) && back.orientation==MountOrientation::normal && FormatFixedCompositeConditionV3(back)==text);
+                odd.orientation=MountOrientation::rotated_180;
+                REJECT(Make(odd));
+            }
         }
         // A v3 request (no placement) with the profile of the other order.
         auto crossed=Request(BLeftOf(draft));
@@ -409,13 +488,47 @@ void Provisional(const fs::path&){
     REJECT(MakeProvisionalCondition(n,profile,RigPlacement{PlacedCamera{RigBody::cam_a,QuarterTurns{}},PlacedCamera{RigBody::cam_a,QuarterTurns{}}},
         rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash));
     REJECT(MakeProvisionalCondition(n,profile,b_left,rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,FixedCompositeSha256{}));
-    // Stage 1 carries no turn: a placement whose count differs from N's is a refusal, not an exception, and says why.
+    // Stage 2 carries a change of count: every other placement is tried with the turned cameras. On this side-by-side rig a camera turned a quarter
+    // may no longer cover the raster; that is a refusal (uncovered or invalid), never an exception and never turn-not-supported, and the same inputs give
+    // the same outcome.
     for(const auto& placement:AllPlacements()){
-        if(placement==RigPlacement{} || placement==b_left)continue;
-        const auto refused=MakeProvisionalCondition(n,profile,placement,rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash);
-        CHECK(!refused.condition && refused.refusal==ProvisionalRefusal::turn_not_supported);
-        CHECK(refused.detail.find('\\')==std::string::npos && refused.detail.find(":/")==std::string::npos);   // no path in the detail
+        if(placement==RigPlacement{})continue;
+        ProvisionalOutcome outcome_of,again;
+        try{
+            outcome_of=MakeProvisionalCondition(n,profile,placement,rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash);
+            again=MakeProvisionalCondition(n,profile,placement,rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash);
+        }catch(const std::exception& error){
+            Check(false,("the provisional condition threw for "+RigLayoutLogFields(placement)+": "+error.what()).c_str());
+            continue;
+        }
+        CHECK(outcome_of.condition.has_value()!=outcome_of.refusal.has_value());
+        CHECK(!outcome_of.refusal || *outcome_of.refusal!=ProvisionalRefusal::turn_not_supported);
+        CHECK(outcome_of.detail.find('\\')==std::string::npos && outcome_of.detail.find(":/")==std::string::npos);   // no path in the detail
+        CHECK(again.refusal==outcome_of.refusal && again.detail==outcome_of.detail);
+        if(outcome_of.condition && again.condition){
+            const auto& c=outcome_of.condition->loaded->condition;
+            CHECK(again.condition->provisional_sha256==outcome_of.condition->provisional_sha256 && again.condition->profile_bytes==outcome_of.condition->profile_bytes);
+            CHECK(PlacementOfCondition(c)==placement && SideTurnsOfCondition(c)==SideTurnsOf(placement) && outcome_of.condition->parent_sha256==n.file_sha256);
+            CHECK(c.orientation==UniformMountOrientation(placement).value_or(MountOrientation::normal));
+            CHECK(c.placement.has_value()==!IsMountOrientationPlacement(placement));
+            // The profile carries no count: its order and version follow the body on the left alone (U7).
+            const auto parsed=RigProfileV2::Parse(outcome_of.condition->profile_bytes);
+            CHECK(parsed.CameraBLeft()==(BodyAt(placement,RigSide::left)==RigBody::cam_b));
+            CHECK(Contains(outcome_of.condition->profile_bytes,"\"cameraOrder\":\""+std::string(ProfileCameraOrderFor(placement))+"\""));
+            CHECK(!Contains(outcome_of.condition->profile_bytes,"uarterTurns"));
+            // Each side's matrix is N's on that side turned about the principal point by the side's count (the two lenses of the fixture are the same).
+            const auto n_binding=BindFixedCompositeProfileV3(n.condition,profile,kHash);
+            const auto binding=BindFixedCompositeProfileV3(c,outcome_of.condition->profile_bytes,kHash);
+            const std::array<render::CameraProjection,2> n_slots{n_binding.parameters.camera_a,n_binding.parameters.camera_b};
+            const std::array<render::CameraProjection,2> new_slots{binding.parameters.camera_a,binding.parameters.camera_b};
+            for(std::size_t slot=0;slot<2;++slot){
+                const auto want=TurnCameraAboutPrincipalPoint(n_slots[slot],TurnsAt(placement,SideOfSlot(slot)));
+                CHECK(NearlyEqual(new_slots[slot].document_to_image,want.document_to_image,1e-9));
+            }
+        }
     }
+    // The swap alone (the counts of N) keeps stage 1's provisional condition: the expectations above for b_left are stage 1's.
+    CHECK(kTwelvePlacements[1]==b_left);
     CHECK(ProvisionalRefusalCode(ProvisionalRefusal::turn_not_supported)=="turn-not-supported" && ProvisionalRefusalCode(ProvisionalRefusal::uncovered)=="uncovered" &&
         ProvisionalRefusalCode(ProvisionalRefusal::invalid)=="invalid");
     std::error_code ignored;fs::remove_all(settings,ignored);
@@ -432,8 +545,18 @@ void Provisional(const fs::path&){
             CHECK(c.placement && *c.placement==PlacedBoth(RigBody::cam_b,2) && c.orientation==MountOrientation::rotated_180);
             CHECK(Contains(FormatFixedCompositeConditionV3(c),"\"mountQuarterTurns\":{\"CAM-A\":2,\"CAM-B\":2}"));
         }
+        // Both bodies turned back by a half turn and swapped: the half turn about the principal point of this lens (the middle of the picture) is
+        // the half turn of the pixels, so each side's matrix is the unturned rig's matrix of that side.
         const auto unturned=MakeProvisionalCondition(turned.loaded,turned_profile,PlacedBoth(RigBody::cam_b,0),rc::RasterPlacement::keep,rc::SeamPlacement::keep_previous,kHash);
-        CHECK(!unturned.condition && unturned.refusal==ProvisionalRefusal::turn_not_supported);
+        CHECK(unturned.condition.has_value() && !unturned.refusal);
+        if(unturned.condition){
+            const auto& c=unturned.condition->loaded->condition;
+            CHECK(c.placement && *c.placement==PlacedBoth(RigBody::cam_b,0) && c.orientation==MountOrientation::normal);
+            CHECK(Contains(FormatFixedCompositeConditionV3(c),"\"mountQuarterTurns\":{\"CAM-A\":0,\"CAM-B\":0}"));
+            const auto upright=NormalisedMatrices(ps::ProfileText(draft,false),c.raster);
+            const auto after=NormalisedMatrices(unturned.condition->profile_bytes,c.raster);
+            CHECK(NearlyEqual(after[0],upright[0],1e-9) && NearlyEqual(after[1],upright[1],1e-9));
+        }
         fs::remove_all(turned_settings,ignored);
     }
 }
@@ -516,7 +639,7 @@ int main(int argc,char* argv[]){
         const fs::path fixtures=argv[1];
         draft=ReadAll(fixtures/"calibrated-draft.json");blank=ReadAll(fixtures/"template.json");
         if(draft.empty() || blank.empty())throw std::runtime_error("fixture profiles are missing");
-        Algebra();Json();Profiles(fixtures);Conditions();Provisional(fixtures);ProfileTextPerBody();CompositePlacements();
+        Algebra();TurnAboutPrincipalPoint();Json();Profiles(fixtures);Conditions();Provisional(fixtures);ProfileTextPerBody();CompositePlacements();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

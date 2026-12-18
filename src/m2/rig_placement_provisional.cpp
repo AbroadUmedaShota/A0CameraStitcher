@@ -50,12 +50,6 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
     const RigPlacement placed_in_n = PlacementOfCondition(n);
     if (placement == placed_in_n) throw std::invalid_argument("provisional condition: the placement is the one of the revision in force");
 
-    // Stage 1 carries no change of a camera's turn: each side keeps the count it had in N (a swap carries the counts with the bodies, and both
-    // are alike, so nothing differs). Stage 2 replaces this with the turn of the camera about its principal point.
-    for (const RigSide side : {RigSide::left, RigSide::right})
-        if (TurnsAt(placement, side) != TurnsAt(placed_in_n, side)) return Refused(ProvisionalRefusal::turn_not_supported, "turn-not-supported");
-    const auto uniform = UniformMountOrientation(placement);
-    if (!uniform) return Refused(ProvisionalRefusal::turn_not_supported, "turn-not-supported");
 
     // N's profile, bound again from the bytes the caller gives: what is carried over is what N's hash names.
     std::optional<FixedCompositeProfileBinding> n_profile;
@@ -67,7 +61,9 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
     const render::DocumentRenderParameters& parent = n_profile->parameters;
 
     // Per side of the new placement: the lens of the body that is there now, and N's matrix on that side (the target's with N's base pose baked
-    // in) carried to the new lens: H = K_new * inverse(K_old) * H_old, scaled so that h22 = 1.
+    // in) carried to the new lens: H = K_new * inverse(K_old) * H_old, scaled so that h22 = 1. Then the body is turned about its principal
+    // point by the difference of the side's count from N's (TurnCameraAboutPrincipalPoint, K_new * R(delta) * inverse(K_new)), which makes the
+    // whole step K_new * R(delta) * inverse(K_old) * H_old. A side whose count did not change keeps the carried matrix bit for bit.
     const std::array<render::CameraProjection, 2> n_slots{parent.camera_a, parent.camera_b};
     const auto n_by_alias = AliasValuesOfSlots(placed_in_n, n_slots);
     std::array<render::Matrix3, 2> current;
@@ -87,6 +83,16 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
         h[8] = 1.0;
         for (const double v : h)
             if (!std::isfinite(v)) return Refused(ProvisionalRefusal::invalid, "carried-matrix");
+        const QuarterTurns delta = TurnsAt(placement, side) - TurnsAt(placed_in_n, side);
+        if (delta.Count() != 0) {
+            try {
+                h = TurnCameraAboutPrincipalPoint(render::CameraProjection(lens.intrinsics, lens.distortion, h), delta).document_to_image;
+            } catch (const std::invalid_argument&) {
+                return Refused(ProvisionalRefusal::invalid, "turned-matrix");
+            }
+            for (const double v : h)
+                if (!std::isfinite(v)) return Refused(ProvisionalRefusal::invalid, "turned-matrix");
+        }
         carried[slot] = h;
     }
     const std::array<render::CameraProjection, 2> new_slots{
@@ -143,7 +149,7 @@ ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV
     condition.source.profile_file_sha256 = hash(Bytes(profile_text));
     condition.source.profile_file = FixedCompositeProfileFileName(condition.source.profile_file_sha256);
     condition.source.profile_fingerprint_sha256 = fingerprint;
-    condition.orientation = *uniform;
+    condition.orientation = UniformMountOrientation(placement).value_or(MountOrientation::normal);
     condition.placement = IsMountOrientationPlacement(placement) ? std::nullopt : std::optional<RigPlacement>(placement);
     condition.raster = new_raster;
     condition.seam = {seam_column, seam_origin};

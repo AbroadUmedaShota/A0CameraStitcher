@@ -1058,8 +1058,8 @@ struct WpdAgentV3OptionalParts {
     bool composite_overlap{false};
     bool result_originals{false};
     // (#463) `rig_layout` offers the operation `rigLayout` and the press SwapSides. `rig_layout_turn` offers the presses TurnCamera and
-    // TurnBoth; it has no operation, and an Agent offers it with `rig_layout` (the caller's rule). Both are off in stage 1 of #463 for
-    // the turns, so those presses are refused as a press that is not known, as an Agent without them answers.
+    // TurnBoth; it has no operation, and an Agent offers it with `rig_layout` (the caller's rule). The Agent offers the turns from stage 2
+    // of #463; when `rig_layout_turn` is off, those presses are refused as a press that is not known, as an older Agent answers.
     bool rig_layout{false};
     bool rig_layout_turn{false};
 };

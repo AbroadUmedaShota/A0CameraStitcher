@@ -491,7 +491,8 @@ public:
     // exactly as StartLive begins them (the lane is waited for, the hand stage is closed, the runtime of the session goes, the condition is
     // read again with the placement given). The position machine is not carried by hand: the condition it draws with changed, so the machine
     // puts P back to the condition's position and its serial goes on from the number it had (a press made against the picture before is stale).
-    // Nothing is sent to a camera. The caller has judged the press (wpd_agent_rig_layout_press.hpp).
+    // Nothing is sent to a camera. The caller has judged the press (wpd_agent_rig_layout_press.hpp). A swap and a turn of one camera or of both
+    // come here alike: the record holds the counts with the sides, and the condition read again gives the counts the pictures are turned by.
     AgentRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& next){
         namespace m2=a0::m2::experimental;
         EnsureRigRecord();
@@ -667,6 +668,7 @@ private:
         // given. A condition that has a live estimate is never given an estimate that goes unchecked (a missing check throws there).
         LiveRuntimeSetup setup;
         setup.mount=condition_->mount;
+        setup.turns=condition_->turns;
         std::optional<std::uint64_t> serial_before;
         if(placement_carry_){
             setup.placement=placement_carry_;
@@ -698,6 +700,7 @@ private:
         AgentCompositeLane::Config lane;
         lane.source=condition_->source;
         lane.mount=condition_->mount;
+        lane.turns=condition_->turns;
         lane.placement=condition_->rig.placement;
         lane.runtime=runtime_;
         lane.frames=[this,placement=condition_->rig.placement]{return ReadFramesInSlots(placement);};

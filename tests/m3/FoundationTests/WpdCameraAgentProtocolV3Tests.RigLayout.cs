@@ -146,7 +146,7 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.True(layout.Line.Length > 0, "The sentence under the pictures is given.");
         Check.Equal(string.Empty, layout.RecordNote);
         Check.True(layout.SwapSides.Allowed && layout.SwapSides.Reason.Length == 0, "The swap is allowed with no reason.");
-        Check.True(layout.Turn is null, "The turns are not offered in stage 1.");
+        Check.True(layout.Turn is null, "The turns are not offered by an Agent from before stage 2.");
 
         // The other form of the answer: calibrated, a note about the record, the swap refused with its reason, the turns offered and refused.
         var other = RigLayoutPayload();
@@ -549,6 +549,29 @@ static partial class WpdCameraAgentProtocolV3Tests
                     Check.Equal(payload["line"]!.GetValue<string>(), reply.Value.Line);
                     Check.Equal(payload["swapSides"]!["allowed"]!.GetValue<bool>(), reply.Value.SwapSides.Allowed);
                     Check.Equal(payload["turn"] is null, reply.Value.Turn is null);
+                    // Every field, as the C++ reader reads the same file (wpd_camera_agent_rig_layout_protocol_tests.cpp).
+                    Check.Equal(payload["left"]!["quarterTurns"]!.GetValue<int>(), reply.Value.Left.QuarterTurns);
+                    Check.Equal(payload["left"]!["heading"]!.GetValue<string>(), reply.Value.Left.Heading);
+                    Check.Equal(payload["right"]!["camera"]!.GetValue<string>(), reply.Value.Right.Camera);
+                    Check.Equal(payload["right"]!["heading"]!.GetValue<string>(), reply.Value.Right.Heading);
+                    Check.Equal(payload["recordNote"]!.GetValue<string>(), reply.Value.RecordNote);
+                    Check.Equal(payload["swapSides"]!["reason"]!.GetValue<string>(), reply.Value.SwapSides.Reason);
+                    if (payload["turn"] is JsonObject turn)
+                    {
+                        Check.Equal(turn["allowed"]!.GetValue<bool>(), reply.Value.Turn!.Allowed);
+                        Check.Equal(turn["reason"]!.GetValue<string>(), reply.Value.Turn.Reason);
+                    }
+
+                    if (id == "rig-layout-opposite")
+                    {
+                        // The two bodies turned the opposite ways ([10] of the twelve placements): the counts stay with their sides.
+                        Check.True(
+                            reply.Value.Left is { Camera: "CAM-B", QuarterTurns: 1, Heading: "左: CAM-B" } &&
+                            reply.Value.Right is { Camera: "CAM-A", QuarterTurns: 3, Heading: "右: CAM-A" } &&
+                            reply.Value.RigLayoutSerial == 5 && !reply.Value.Calibrated && reply.Value.Line.Length > 0 &&
+                            reply.Value.SwapSides.Allowed && reply.Value.Turn is { Allowed: true },
+                            "rig-layout-opposite: B on the left by 1, A on the right by 3, not calibrated, both changes allowed.");
+                    }
                 }
                 else
                 {
@@ -741,7 +764,7 @@ static partial class WpdCameraAgentClientV3Tests
         }
     }
 
-    // SwapSides is one request with its own press ID and the serial that the person saw. An Agent of stage 1 refuses the turns as unknown
+    // SwapSides is one request with its own press ID and the serial that the person saw. An Agent from before stage 2 refuses the turns as unknown
     // presses, which the client hands on as a refusal (the screen then shows no turn). A turn names a camera of hello only.
     public static async Task RigLayoutPressesAreSentOnceAndTheTurnsAreRefusedAsUnknownAsync()
     {
@@ -776,7 +799,7 @@ static partial class WpdCameraAgentClientV3Tests
         Check.SequenceEqual(new[] { "press", "pressId", "rigLayoutSerial" }, written.Select(pair => pair.Key));
         Check.False(client.IsDistrusted, "A press that was accepted does not distrust the Agent.");
 
-        // A turn of an Agent of stage 1: UnknownPress, handed on as a refusal, and the press ID it used is spent.
+        // A turn of an Agent from before stage 2: UnknownPress, handed on as a refusal, and the press ID it used is spent.
         var turnedCamera = await rig.TurnCameraAsync(new WpdV3TurnCameraPress
         {
             SeenRigLayoutSerial = 3,

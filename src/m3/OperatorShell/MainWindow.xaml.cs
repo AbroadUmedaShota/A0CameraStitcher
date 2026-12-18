@@ -613,6 +613,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        // The position is in the grid's own coordinates, which are the pixels of the JPEG as the camera sent it. A picture drawn turned
+        // (#463) is turned by the grid's layout transform, which GetPosition takes back, so the click reaches the same pixel either way.
         var position = eventArgs.GetPosition(picture);
         eventArgs.Handled = true;
         stage.AfClickCommand.Execute(new WpdAfClick(pane.Alias, position.X, position.Y));

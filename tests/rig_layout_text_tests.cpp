@@ -52,6 +52,10 @@ void TestApprovedSentences() {
     Check(words::kResultNotCalibratedRow == "校正していない並び・向きで撮りました。ずれているかもしれません",
         "sentence 3: the row of a result taken with a placement that was not calibrated");
     Check(words::kChangeRefusedReason == "撮影・校正・カメラの設定の途中は、入れ替えと回転はできません", "sentence 4: the reason a change is refused");
+    // From stage 2 the reason of a refused turn (rigLayout.turn.reason) is this same sentence: it names the exchange and the turn alike, and
+    // no other sentence is added for the turns.
+    Check(words::kChangeRefusedReason.find("入れ替え") != std::string_view::npos && words::kChangeRefusedReason.find("回転") != std::string_view::npos,
+        "sentence 4 says both the exchange and the turn");
     Check(words::kRecordUnreadableNote == "前の並びの記録が読めなかったので、校正の時の並びで始めました", "sentence 5: the note of an unreadable record");
     Check(words::kSwapSidesButton == "左右を入れ替える" && words::kTurnRightButton == "右に 90° 回す" && words::kTurnLeftButton == "左に 90° 回す",
         "sentence 6: the three buttons");

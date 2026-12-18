@@ -1,4 +1,5 @@
-// The placement of the two cameras (#463, stage 1: exchanging the two sides) in the stage 2 Camera Agent, on fake cameras and temporary settings
+// The placement of the two cameras (#463: exchanging the two sides, and from stage 2 turning each camera by quarter turns) in the stage 2
+// Camera Agent, on fake cameras and temporary settings
 // folders only (no real settings folder is read or written; the writer of the record is a function of this test).
 //
 // Fixed here:
@@ -26,6 +27,7 @@
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/wpd_agent_rig_layout_press.hpp"
 #include "a0/phase0/experimental/wpd_window_rig_read.hpp"
+#include "rig_turn_cases.hpp"
 
 namespace {
 const m2::RigPlacement kToday{};
@@ -156,7 +158,8 @@ void RecordReader() {
     }
     const auto threw = ReadAgentRigRecord([]() -> AgentRigLayoutFolder { throw std::runtime_error("a path that is not to be said"); });
     CHECK(threw.state == State::unreadable && !threw.placement);
-    // Of the 32 placements (the side of A, the turns of the left and the right) only the four that turn both cameras alike are used in stage 1.
+    // Of the 32 placements (the side of A, the turns of the left and the right) every one is used from stage 2 on (stage 1 used only the four
+    // that turn both cameras alike).
     int used = 0, refused = 0;
     for (const bool a_left : {true, false})
         for (std::uint8_t left_turns = 0; left_turns < 4; ++left_turns)
@@ -173,7 +176,7 @@ void RecordReader() {
                     CHECK(!m2::IsSupportedPlacement(placement));
                 }
             }
-    CHECK(used == 4 && refused == 28);
+    CHECK(used == 32 && refused == 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -410,6 +413,59 @@ void ChangeBackFromAPlacementThatCannotBeDrawn(const fs::path& folder) {
     StopAndWait(*agent);
 }
 
+// Stage 2 of #463: each of the twelve placements, changed to as a press of the placement changes it, is remembered with the counts of each
+// side, turns the pictures by those counts, and is not calibrated unless it is the condition's own: the condition in force is the provisional
+// one, or none can be drawn and the placement says so. The change back to the condition's placement reads N again. A change looks for no
+// body and makes no camera.
+void TwelvePlacementsByChange(const fs::path& folder) {
+    ClearLog();
+    WriterLog writes;
+    auto agent = MakeAgent(folder, {}, writes.Writer());
+    const auto first = StartAndDraw(*agent);
+    CHECK(first.has_value());
+    if (!first) return;
+    const int discovered = world.discover_calls.load(), made = world.cameras_made.load();
+    std::uint64_t serial = agent->session.RigView().serial;
+    for (std::size_t index = 0; index < kTwelvePlacements.size(); ++index) {
+        const auto& target = kTwelvePlacements[index];
+        const std::string said = "placement [" + std::to_string(index) + "]";
+        const auto change = agent->session.ChangeRigLayout(target);
+        Expect(change.saved && change.number == index + 1 && change.serial == serial + 1,
+            said + ": the record is written with the next number and the serial moves by one");
+        serial = change.serial;
+        {
+            std::lock_guard lock(writes.mutex);
+            Expect(writes.calls.size() == index + 1, said + ": one record per change");
+            if (!writes.calls.empty()) {
+                const auto parsed = m2::ParseRigLayoutRecord(writes.calls.back().second);
+                Expect(parsed.placement == target, said + ": the record holds the sides and the count of each");
+            }
+        }
+        Expect(LogHas(m2::RigLayoutLogFields(target) + " number=" + std::to_string(index + 1)), said + ": the change is logged with each side's count");
+        const auto view = agent->session.RigView();
+        Expect(view.placement == target && view.serial == serial, said + ": the view says the placement and its serial");
+        const auto condition = agent->session.ConditionInForce();
+        Expect(condition.has_value(), said + ": a condition is in force");
+        if (!condition) continue;
+        Expect(condition->turns == m2::SideTurnsOf(target), said + ": the pictures are turned by the count of each side");
+        if (target == kToday) {
+            Expect(view.calibrated && condition->Read() && !condition->rig.provisional, said + ": the condition's own placement is calibrated");
+        } else {
+            Expect(!view.calibrated, said + ": a placement that is not the condition's own is not calibrated");
+            Expect((condition->Read() && condition->rig.provisional && !view.uncovered) ||
+                       (condition->code == AgentConditionCode::layout_uncovered && view.uncovered),
+                said + ": the provisional condition is drawn, or none can be drawn and the placement says so");
+        }
+    }
+    Expect(LogHas("rig_left=CAM-B rig_left_turns=1 rig_right=CAM-A rig_right_turns=3"), "the log of placement [10] says each side's own count");
+    (void)agent->session.ChangeRigLayout(kToday);
+    const auto back = agent->session.ConditionInForce();
+    CHECK(back && back->Read() && !back->rig.provisional && back->turns == m2::SideTurns{});
+    CHECK(agent->session.RigView().calibrated && !agent->session.RigView().uncovered);
+    CHECK(world.discover_calls.load() == discovered && world.cameras_made.load() == made);
+    StopAndWait(*agent);
+}
+
 void FailedWriteKeepsThePlacementInMemory(const fs::path& folder) {
     WriterLog writes;
     writes.result = false;
@@ -546,6 +602,8 @@ int main(int argc, char* argv[]) {
         ChangeOfThePlacement(normal);
         step("the change back from a placement that cannot be drawn");
         ChangeBackFromAPlacementThatCannotBeDrawn(normal);
+        step("the twelve placements by a change");
+        TwelvePlacementsByChange(normal);
         step("a failed write keeps the placement in memory");
         FailedWriteKeepsThePlacementInMemory(normal);
         step("a read of the placement sends nothing");

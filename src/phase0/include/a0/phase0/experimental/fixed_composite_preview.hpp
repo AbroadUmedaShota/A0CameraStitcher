@@ -5,6 +5,7 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
 #include "a0/m2/experimental/registration_pose.hpp"
 #include "a0/m2/experimental/seam_blend.hpp"
@@ -140,6 +141,10 @@ struct FixedPreviewPlan {
     // Condition v2 and v3: S of the two cameras that the coordinate tables were made with, and where it came from (live_view_frame_map.hpp).
     // Not set for v1, whose C keeps the nominal scale.
     LiveViewMaps view_maps;
+    // Condition v2 and v3: the quarter turns of the two sides (left: camera_a, right: camera_b) that the coordinate tables were made with.
+    // view_width x view_height is the stored order of the reduced frames; the frame of a side is TurnedSize(view_width, view_height, k).
+    // Zero for v1.
+    a0::m2::experimental::SideTurns turns{};
 };
 
 // Scales the condition to a view of view_width x view_height (the oriented,
@@ -201,7 +206,11 @@ inline FixedPreviewPlan PlanFixedPreview(const a0::m2::experimental::FixedCompos
 //   output pixel (i,j) -> document point (left+(i+0.5)p_C, top+(j+0.5)p_C) mm
 //     -> raw pixel of the full-size capture (the lens coefficients, render::TryProjectDocument)
 //     -> pixel of the live view stored order: S(u,v) = (scale_x*u+offset_x, scale_y*v+offset_y), S of that camera (LiveViewOfRaw)
-//     -> pixel of the oriented live view: (vw-1-u, vh-1-v) under rotated-180, else unchanged
+//     -> pixel of the oriented live view: TurnPoint(u, v, vw, vh, k) with k the quarter turns of that side (quarter_turn.hpp; k=2 is
+//        (vw-1-u, vh-1-v), the rotated-180 of before, bit for bit)
+//
+// vw x vh is the size of the reduced frames in their stored order, the same for both cameras; the frame of a side after its turn is
+// TurnedSize(vw, vh, k), so the two sides of one picture may differ in width and height (a body turned by an odd count).
 //
 // S is per camera (CAM-A and CAM-B have their own), and LiveViewMapsFor (live_view_frame_map.hpp) is the only place that says what it is:
 // the nominal S (the live view shows the whole capture, scale = view size / capture size, no offset: the assumption of the v1 C, #401)
@@ -254,26 +263,39 @@ inline a0::m2::render::Point LiveViewOfRaw(const a0::m2::experimental::StillToLi
     if(turned)live={right-live.x,bottom-live.y};
     return live;
 }
+// The same step with the quarter turns of the side: S in the stored order, then TurnPoint over the stored size view_width x view_height.
+// k=2 gives the numbers of the form above with right = view_width-1 and bottom = view_height-1, bit for bit (quarter_turn.hpp writes
+// W-1-x as static_cast<double>(W)-1.0-x). The form above keeps its own body because it is given the last indices, not the size.
+inline a0::m2::render::Point LiveViewOfRaw(const a0::m2::experimental::StillToLiveMapping& map,a0::m2::render::Point raw,std::uint32_t view_width,
+    std::uint32_t view_height,a0::m2::experimental::QuarterTurns turns){
+    const a0::m2::render::Point live{raw.x*map.scale_x+map.offset_x,raw.y*map.scale_y+map.offset_y};
+    return a0::m2::experimental::TurnPoint(live,view_width,view_height,turns);
+}
 
 // The mapping of one camera for the grid: output pixel (x,y), passed as its integer index, to the
 // pixel of the oriented live frame. camera is the calibrated projection of the profile (a copy is
 // held). Throws std::invalid_argument, when called, where the projection is not representable.
-// map: S of this camera (live = scale * raw + offset, stored order); its live size is the view's. turned: the live frame was rotated by
-// 180 degrees.
+// map: S of this camera (live = scale * raw + offset, stored order); its live size is the view's (the stored order). turns: the quarter
+// turns of the side the camera stands on.
 inline a0::m2::render::OutputToCamera LiveViewOutputToCamera(const a0::m2::render::CameraProjection& camera,const FixedPreviewGrid& grid,
-    const a0::m2::experimental::StillToLiveMapping& map,unsigned view_width,unsigned view_height,bool turned){
+    const a0::m2::experimental::StillToLiveMapping& map,unsigned view_width,unsigned view_height,a0::m2::experimental::QuarterTurns turns){
     if(!view_width || !view_height || map.live.width!=view_width || map.live.height!=view_height || !map.still.width || !map.still.height ||
         !std::isfinite(map.scale_x) || !std::isfinite(map.scale_y) || !(map.scale_x>0) || !(map.scale_y>0) ||
         !std::isfinite(map.offset_x) || !std::isfinite(map.offset_y))
         throw std::invalid_argument("invalid live view scale");
-    const double right=static_cast<double>(view_width)-1,bottom=static_cast<double>(view_height)-1;
-    return [camera,grid,map,right,bottom,turned](a0::m2::render::Point output,a0::m2::render::Point& live){
+    const std::uint32_t width=view_width,height=view_height;
+    return [camera,grid,map,width,height,turns](a0::m2::render::Point output,a0::m2::render::Point& live){
         const a0::m2::render::Point document{grid.left_mm+(output.x+.5)*grid.pitch_mm,grid.top_mm+(output.y+.5)*grid.pitch_mm};
         a0::m2::render::Point raw{};
         if(!a0::m2::render::TryProjectDocument(camera,document,raw))throw std::invalid_argument("document projection is not numerically representable");
-        live=LiveViewOfRaw(map,raw,right,bottom,turned);
+        live=LiveViewOfRaw(map,raw,width,height,turns);
         return true;
     };
+}
+// turned: the live frame was rotated by 180 degrees (two quarter turns).
+inline a0::m2::render::OutputToCamera LiveViewOutputToCamera(const a0::m2::render::CameraProjection& camera,const FixedPreviewGrid& grid,
+    const a0::m2::experimental::StillToLiveMapping& map,unsigned view_width,unsigned view_height,bool turned){
+    return LiveViewOutputToCamera(camera,grid,map,view_width,view_height,a0::m2::experimental::QuarterTurns::Check(turned?2:0));
 }
 
 // A mapping evaluated once for every output pixel and kept: reading it returns what the mapping
@@ -302,12 +324,18 @@ inline a0::m2::render::OutputToCamera TableOutputToCamera(std::shared_ptr<const 
     };
 }
 
-// The pair of direct mappings of the grid (A and B), not baked. For a plan this is what the table holds.
+// The pair of direct mappings of the grid (A and B), not baked. For a plan this is what the table holds. camera_a (the left side) takes
+// turns.left, camera_b (the right side) turns.right.
+inline a0::m2::experimental::MappedFixedSeamInput LiveViewMappedInput(const a0::m2::render::DocumentRenderParameters& profile,
+    const FixedPreviewGrid& grid,const LiveViewMaps& maps,unsigned view_width,unsigned view_height,a0::m2::experimental::SideTurns turns){
+    return {grid.width,grid.height,
+        LiveViewOutputToCamera(profile.camera_a,grid,maps.camera_a,view_width,view_height,turns.left),
+        LiveViewOutputToCamera(profile.camera_b,grid,maps.camera_b,view_width,view_height,turns.right)};
+}
 inline a0::m2::experimental::MappedFixedSeamInput LiveViewMappedInput(const a0::m2::render::DocumentRenderParameters& profile,
     const FixedPreviewGrid& grid,const LiveViewMaps& maps,unsigned view_width,unsigned view_height,bool turned){
-    return {grid.width,grid.height,
-        LiveViewOutputToCamera(profile.camera_a,grid,maps.camera_a,view_width,view_height,turned),
-        LiveViewOutputToCamera(profile.camera_b,grid,maps.camera_b,view_width,view_height,turned)};
+    const auto turns=a0::m2::experimental::QuarterTurns::Check(turned?2:0);
+    return LiveViewMappedInput(profile,grid,maps,view_width,view_height,a0::m2::experimental::SideTurns{turns,turns});
 }
 
 // What the lens-aware planner needs of a condition record: the profile's cameras, the output raster, the seam and the mount
@@ -319,32 +347,65 @@ struct LensPreviewCondition {
     std::uint32_t seam_column{};
     a0::m2::experimental::FixedSeamOrigin seam_origin{a0::m2::experimental::FixedSeamOrigin::band_center_provisional};
     std::optional<std::string> profile_id;
+    // The quarter turns by side that the condition was calibrated with. Not set: both sides are `orientation`. The counts in effect are
+    // SideTurnsOr(turns, orientation).
+    std::optional<a0::m2::experimental::SideTurns> turns;
 };
-// Camera B's mapping on C's grid, for a C whose B is not B's calibrated mapping. Empty: the calibrated mapping. map is S of camera B.
+// Camera B's mapping on C's grid, for a C whose B is not B's calibrated mapping. Empty: the calibrated mapping. map is S of camera B,
+// turns the quarter turns of the right side (camera B's slot).
 using PreviewBMapper=std::function<a0::m2::render::OutputToCamera(const FixedPreviewGrid& grid,const a0::m2::experimental::StillToLiveMapping& map,
-    unsigned view_width,unsigned view_height,bool turned)>;
+    unsigned view_width,unsigned view_height,a0::m2::experimental::QuarterTurns turns)>;
 // The two coordinate tables of a plan, for a caller that bakes B again (the table of A never changes in a session).
 struct PreviewTables {
     std::shared_ptr<const std::vector<a0::m2::render::Point>> camera_a,camera_b;
 };
 
-// Plans the lens-aware C of a condition record for a view of view_width x view_height (the oriented, reduced live frames, equal
-// for A and B). `orientation` is the mount orientation of the running C; a condition made for the other one is refused. Never
-// throws for a condition: a refusal is in plan.skip, and C is drawn only if a trial render over the whole grid succeeds.
+namespace fixed_preview_detail {
+// The frame of one side after its turn: flat grey of TurnedSize(view_width, view_height, turns). Coverage depends on the geometry only,
+// so flat frames decide the fit and the trial render.
+inline a0::m2::render::BgrImage FlatTurnedFrame(unsigned view_width,unsigned view_height,a0::m2::experimental::QuarterTurns turns){
+    const auto size=a0::m2::experimental::TurnedSize(view_width,view_height,turns);
+    return a0::m2::render::BgrImage{size.width,size.height,std::vector<std::uint8_t>(static_cast<size_t>(size.width)*size.height*3,128)};
+}
+// A point inside the frame of one side after its turn.
+inline bool InsideTurnedFrame(const a0::m2::render::Point& p,unsigned view_width,unsigned view_height,a0::m2::experimental::QuarterTurns turns){
+    const auto size=a0::m2::experimental::TurnedSize(view_width,view_height,turns);
+    return p.x>=0 && p.y>=0 && p.x<size.width && p.y<size.height;
+}
+inline std::string SideTurnsText(const a0::m2::experimental::SideTurns& turns){
+    return "L"+std::to_string(turns.left.Count())+" R"+std::to_string(turns.right.Count());
+}
+// The detail of orientation_differs: the words of before when both can be said with one MountOrientation, the counts by side otherwise.
+inline std::string TurnsDifferDetail(const a0::m2::experimental::SideTurns& condition,const a0::m2::experimental::SideTurns& live){
+    namespace m2=a0::m2::experimental;
+    const auto condition_mount=m2::UniformMountOrientationOfTurns(condition),live_mount=m2::UniformMountOrientationOfTurns(live);
+    if(condition_mount && live_mount)return std::string("condition ")+m2::MountOrientationName(*condition_mount)+", live "+m2::MountOrientationName(*live_mount);
+    return "condition turns "+SideTurnsText(condition)+", live turns "+SideTurnsText(live);
+}
+}
+
+// Plans the lens-aware C of a condition record for reduced live frames whose stored order is view_width x view_height (equal for A
+// and B). live_turns are the quarter turns by side of the running C; a condition made for other counts is refused. Each side's frame
+// is turned by its own count, so the frame of a side is TurnedSize(view_width, view_height, k): the inside checks and the flat frames of
+// the trial are made per side. The scale sx is of the stored order. Never throws for a condition: a refusal is in plan.skip, and C is
+// drawn only if a trial render over the whole grid succeeds.
 // The condition v2 (PlanFixedPreviewV2) and the condition v3 (PlanFixedPreviewV3) share this body; map_b and tables are the
-// only differences. maps is S of the two cameras (LiveViewMapsFor, or a value of a test): the tables are made with it, and the
-// plan keeps it (plan.view_maps).
-inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& condition,a0::m2::experimental::MountOrientation orientation,
+// only differences. maps is S of the two cameras in the slots of the picture (LiveViewMapsFor, or a value of a test): the tables are
+// made with it, and the plan keeps it (plan.view_maps).
+inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& condition,a0::m2::experimental::SideTurns live_turns,
     unsigned view_width,unsigned view_height,const LiveViewMaps& maps,const PreviewBMapper& map_b,PreviewTables* tables){
     namespace m2=a0::m2::experimental;
     using m2::FixedCompositeSkip;
     FixedPreviewPlan plan;
-    plan.lens_aware=true;plan.view_width=view_width;plan.view_height=view_height;
+    plan.lens_aware=true;plan.view_width=view_width;plan.view_height=view_height;plan.turns=live_turns;
     plan.capture_seam_column=condition.seam_column;plan.seam_origin=condition.seam_origin;plan.profile_id=condition.profile_id;
     // A refused plan holds no table.
     const auto refuse=[&](FixedCompositeSkip skip,std::string detail){plan.skip=skip;plan.detail=std::move(detail);plan.mapped.reset();return plan;};
-    if(condition.orientation!=orientation)
-        return refuse(FixedCompositeSkip::orientation_differs,std::string("condition ")+m2::MountOrientationName(condition.orientation)+", live "+m2::MountOrientationName(orientation));
+    m2::SideTurns condition_turns{};
+    try{condition_turns=m2::SideTurnsOr(condition.turns,condition.orientation);}
+    catch(const std::invalid_argument& error){return refuse(FixedCompositeSkip::condition_invalid,error.what());}
+    if(condition_turns!=live_turns)
+        return refuse(FixedCompositeSkip::orientation_differs,fixed_preview_detail::TurnsDifferDetail(condition_turns,live_turns));
     if(!view_width || !view_height || view_width>kFixedPreviewMaximumDimension || view_height>kFixedPreviewMaximumDimension)
         return refuse(FixedCompositeSkip::size_differs,"view "+std::to_string(view_width)+"x"+std::to_string(view_height));
     const double sx=static_cast<double>(view_width)/static_cast<double>(a0::m2::kD810SensorWidthPixels);
@@ -353,29 +414,28 @@ inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& conditi
     try{plan.settings=ScaleSeamBlendSettings(m2::kSeamBlendDesign,sx,sx);plan.color=FeatheredColorMatch(sx,sx);plan.grid=MakeFixedPreviewGrid(*condition.raster,sx);}
     catch(const std::invalid_argument& error){return refuse(FixedCompositeSkip::size_differs,error.what());}
     plan.output_width=plan.grid.width;plan.output_height=plan.grid.height;
-    const bool turned=orientation==m2::MountOrientation::rotated_180;
     try{
         const auto& parameters=*condition.parameters;
-        const auto direct_a=LiveViewOutputToCamera(parameters.camera_a,plan.grid,maps.camera_a,view_width,view_height,turned);
-        const auto direct_b=map_b?map_b(plan.grid,maps.camera_b,view_width,view_height,turned)
-            :LiveViewOutputToCamera(parameters.camera_b,plan.grid,maps.camera_b,view_width,view_height,turned);
+        const auto direct_a=LiveViewOutputToCamera(parameters.camera_a,plan.grid,maps.camera_a,view_width,view_height,live_turns.left);
+        const auto direct_b=map_b?map_b(plan.grid,maps.camera_b,view_width,view_height,live_turns.right)
+            :LiveViewOutputToCamera(parameters.camera_b,plan.grid,maps.camera_b,view_width,view_height,live_turns.right);
         const auto table_a=BakeOutputToCamera(direct_a,plan.output_width,plan.output_height);
         const auto table_b=BakeOutputToCamera(direct_b,plan.output_width,plan.output_height);
         plan.mapped=std::make_shared<const m2::MappedFixedSeamInput>(m2::MappedFixedSeamInput{plan.output_width,plan.output_height,
             TableOutputToCamera(table_a,plan.output_width,plan.output_height),TableOutputToCamera(table_b,plan.output_width,plan.output_height)});
         if(tables){tables->camera_a=table_a;tables->camera_b=table_b;}
     }catch(const std::exception& error){return refuse(FixedCompositeSkip::condition_invalid,error.what());}
-    // Coverage depends on the geometry only, so flat frames decide the fit and the trial render.
-    const a0::m2::render::BgrImage flat{view_width,view_height,std::vector<std::uint8_t>(static_cast<size_t>(view_width)*view_height*3,128)};
+    // One flat frame per side, of that side's turned size.
+    const auto flat_a=fixed_preview_detail::FlatTurnedFrame(view_width,view_height,live_turns.left);
+    const auto flat_b=fixed_preview_detail::FlatTurnedFrame(view_width,view_height,live_turns.right);
     // An output pixel that neither camera shows (the condition, edited by hand, asks for more than the cameras see) is a size
     // problem, as in the JPEG path; without this a row with nothing in it would read as a seam outside the overlap.
     try{
         for(std::uint32_t j=0;j<plan.output_height;++j)for(std::uint32_t i=0;i<plan.output_width;++i){
             const a0::m2::render::Point output{static_cast<double>(i),static_cast<double>(j)};
             a0::m2::render::Point raw_a{},raw_b{};
-            const auto inside=[&](const a0::m2::render::Point& p){return p.x>=0 && p.y>=0 && p.x<view_width && p.y<view_height;};
-            const bool a_shows=plan.mapped->camera_a(output,raw_a) && inside(raw_a);
-            const bool b_shows=plan.mapped->camera_b(output,raw_b) && inside(raw_b);
+            const bool a_shows=plan.mapped->camera_a(output,raw_a) && fixed_preview_detail::InsideTurnedFrame(raw_a,view_width,view_height,live_turns.left);
+            const bool b_shows=plan.mapped->camera_b(output,raw_b) && fixed_preview_detail::InsideTurnedFrame(raw_b,view_width,view_height,live_turns.right);
             if(!a_shows && !b_shows)return refuse(FixedCompositeSkip::size_differs,"output pixel ("+std::to_string(i)+","+std::to_string(j)+") is shown by neither camera");
         }
     }catch(const std::invalid_argument& error){return refuse(FixedCompositeSkip::size_differs,error.what());}
@@ -388,10 +448,10 @@ inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& conditi
         const long long column=target+offset;
         if(column<0 || column>=static_cast<long long>(plan.output_width))continue;
         bool fits=false;
-        try{fits=m2::CanRenderMappedFixedSeam(flat,flat,*plan.mapped,static_cast<std::uint32_t>(column),plan.settings);}
+        try{fits=m2::CanRenderMappedFixedSeam(flat_a,flat_b,*plan.mapped,static_cast<std::uint32_t>(column),plan.settings);}
         catch(const std::invalid_argument&){fits=false;} // a row without A and B: nothing fits
         if(!fits)continue;
-        try{(void)m2::RenderMappedFixedSeam(flat,flat,*plan.mapped,static_cast<std::uint32_t>(column),plan.settings);}
+        try{(void)m2::RenderMappedFixedSeam(flat_a,flat_b,*plan.mapped,static_cast<std::uint32_t>(column),plan.settings);}
         catch(const std::invalid_argument& error){ // a sample covered by neither camera at this size
             return refuse(FixedCompositeSkip::size_differs,error.what());
         }
@@ -400,15 +460,25 @@ inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& conditi
     }
     return refuse(FixedCompositeSkip::seam_outside_overlap,"scaled seam column "+std::to_string(target)+" of "+std::to_string(plan.output_width));
 }
+// The same with one mount orientation for both sides (both counts QuarterTurnsOf(orientation)).
+inline FixedPreviewPlan PlanLensAwarePreview(const LensPreviewCondition& condition,a0::m2::experimental::MountOrientation orientation,
+    unsigned view_width,unsigned view_height,const LiveViewMaps& maps,const PreviewBMapper& map_b,PreviewTables* tables){
+    return PlanLensAwarePreview(condition,a0::m2::experimental::SideTurnsOfMount(orientation),view_width,view_height,maps,map_b,tables);
+}
 
 // Plans the lens-aware C of a loaded condition v2 (see PlanLensAwarePreview). S is LiveViewMapsFor(view_width,view_height); only a test
-// passes `maps` (to put a value of S that the build does not have into the plan).
+// passes `maps` (to put a value of S that the build does not have into the plan). A condition v2 has one mount orientation for both
+// sides, so live counts that it cannot say are refused (orientation_differs).
 inline FixedPreviewPlan PlanFixedPreviewV2(const a0::m2::experimental::LoadedFixedCompositeConditionV2& loaded,
-    a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    a0::m2::experimental::SideTurns live_turns,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
     const auto& condition=loaded.condition;
     const LensPreviewCondition source{&loaded.profile.parameters,&condition.raster,condition.orientation,condition.seam.column,condition.seam.origin,
-        loaded.profile.profile_id};
-    return PlanLensAwarePreview(source,orientation,view_width,view_height,maps?*maps:LiveViewMapsFor(view_width,view_height),{},nullptr);
+        loaded.profile.profile_id,std::nullopt};
+    return PlanLensAwarePreview(source,live_turns,view_width,view_height,maps?*maps:LiveViewMapsFor(view_width,view_height),{},nullptr);
+}
+inline FixedPreviewPlan PlanFixedPreviewV2(const a0::m2::experimental::LoadedFixedCompositeConditionV2& loaded,
+    a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    return PlanFixedPreviewV2(loaded,a0::m2::experimental::SideTurnsOfMount(orientation),view_width,view_height,maps);
 }
 
 // ---- The registered C (condition v3, #417 LC; docs/design/fixed-composite-registration.md 4 "the live C", addendum 11.21) ----
@@ -421,9 +491,9 @@ inline FixedPreviewPlan PlanFixedPreviewV2(const a0::m2::experimental::LoadedFix
 //     -> G(p) Pi(pi) of that point                                                              (B only; A is the calibrated mapping)
 //     -> raw pixel of the full-size capture (the lens coefficients, render::TryProjectDocument)
 //     -> pixel of the live view, stored order: S of camera B (scale*raw+offset, no half-pixel shift added to it; LiveViewOfRaw)
-//     -> pixel of the oriented live view: (vw-1-u, vh-1-v) under rotated-180, else unchanged
+//     -> pixel of the oriented live view: TurnPoint over vw x vh with the right side's quarter turns (k=2: (vw-1-u, vh-1-v))
 //
-// The mount orientation is the flip of the last step and is not applied to p or pi: the pose is B's in the stored (raw) frame, so
+// The mount orientation is the turn of the last step and is not applied to p or pi: the pose is B's in the stored (raw) frame, so
 // the same physical movement gives the same pose for either mounting. The surface origin (x0, y0) of Pi is the JPEG's: the
 // middle of the condition's seam column on the condition's raster (SurfaceOriginMm), not a point of C's grid, so that pi means the
 // same thing in C and in the JPEG.
@@ -451,14 +521,26 @@ struct LiveRegistrationContext {
     // The tables in force: A's (made once for the session) and B's (made for `baked`).
     std::shared_ptr<const std::vector<a0::m2::render::Point>> table_a,table_b;
     a0::m2::experimental::RegisteredMapping baked;
+    // The quarter turns by side that the tables are made with (camera B is the right side: turns.right). view_width x view_height is the
+    // stored order. `turned` is kept for older readers: true exactly when both sides are turned by 180 degrees; nothing of the drawing
+    // reads it.
+    a0::m2::experimental::SideTurns turns{};
     LiveRegistrationContext(const a0::m2::render::DocumentRenderParameters& profile,const a0::m2::render::OutputRaster& condition_raster,
         std::uint32_t condition_seam_column,const FixedPreviewGrid& preview_grid,const a0::m2::experimental::StillToLiveMapping& map_b,
-        unsigned width,unsigned height,bool flipped,const a0::m2::experimental::RegisteredMapping& fixed_mapping)
+        unsigned width,unsigned height,a0::m2::experimental::SideTurns side_turns,const a0::m2::experimental::RegisteredMapping& fixed_mapping)
         :camera_b(profile.camera_b),model_b(profile.camera_b),
          centre_a(a0::m2::experimental::content_registration::PoseModel(profile.camera_a).Centre({})),
          origin_mm(a0::m2::experimental::content_registration::SurfaceOriginMm(condition_raster,condition_seam_column)),
          raster(condition_raster),seam_column(condition_seam_column),grid(preview_grid),view_map(map_b),view_width(width),
-         view_height(height),turned(flipped),fixed(fixed_mapping),baked(fixed_mapping){}
+         view_height(height),turned(side_turns.left==a0::m2::experimental::QuarterTurns::Check(2) && side_turns.right==a0::m2::experimental::QuarterTurns::Check(2)),
+         fixed(fixed_mapping),baked(fixed_mapping),turns(side_turns){}
+    // flipped: both live frames were rotated by 180 degrees (two quarter turns on each side).
+    LiveRegistrationContext(const a0::m2::render::DocumentRenderParameters& profile,const a0::m2::render::OutputRaster& condition_raster,
+        std::uint32_t condition_seam_column,const FixedPreviewGrid& preview_grid,const a0::m2::experimental::StillToLiveMapping& map_b,
+        unsigned width,unsigned height,bool flipped,const a0::m2::experimental::RegisteredMapping& fixed_mapping)
+        :LiveRegistrationContext(profile,condition_raster,condition_seam_column,preview_grid,map_b,width,height,
+            a0::m2::experimental::SideTurns{a0::m2::experimental::QuarterTurns::Check(flipped?2:0),a0::m2::experimental::QuarterTurns::Check(flipped?2:0)},
+            fixed_mapping){}
 };
 
 // The document homography of a mapping (document mm to document mm), or nullopt for the identity (no pose and no surface). Throws
@@ -495,15 +577,15 @@ inline std::optional<a0::m2::render::Matrix3> LiveDocumentHomography(const LiveR
 inline a0::m2::render::OutputToCamera LiveViewRegisteredOutputToCamera(const LiveRegistrationContext& context,
     const a0::m2::experimental::RegisteredMapping& mapping){
     const auto h=LiveDocumentHomography(context,mapping);
-    if(!h)return LiveViewOutputToCamera(context.camera_b,context.grid,context.view_map,context.view_width,context.view_height,context.turned);
-    const double right=static_cast<double>(context.view_width)-1,bottom=static_cast<double>(context.view_height)-1;
-    return [camera=context.camera_b,grid=context.grid,map=context.view_map,right,bottom,turned=context.turned,g=*h](
+    if(!h)return LiveViewOutputToCamera(context.camera_b,context.grid,context.view_map,context.view_width,context.view_height,context.turns.right);
+    const std::uint32_t width=context.view_width,height=context.view_height;
+    return [camera=context.camera_b,grid=context.grid,map=context.view_map,width,height,turns=context.turns.right,g=*h](
         a0::m2::render::Point output,a0::m2::render::Point& live){
         const a0::m2::render::Point document{grid.left_mm+(output.x+.5)*grid.pitch_mm,grid.top_mm+(output.y+.5)*grid.pitch_mm};
         a0::m2::render::Point moved{},raw{};
         if(!a0::m2::render::TryTransform(g,document,moved))return false;
         if(!a0::m2::render::TryProjectDocument(camera,moved,raw))throw std::invalid_argument("document projection is not numerically representable");
-        live=LiveViewOfRaw(map,raw,right,bottom,turned);
+        live=LiveViewOfRaw(map,raw,width,height,turns);
         return true;
     };
 }
@@ -511,17 +593,24 @@ inline a0::m2::render::OutputToCamera LiveViewRegisteredOutputToCamera(const Liv
 // Plans the C of a loaded condition v3: the fixed mapping {p_b, no surface} is drawn until a registration is baked in
 // (RebakePreviewB). Refusals are the v2 C's. plan.live is set for a plan that is drawn. registration.live (the limits of the live
 // estimate, in C's pixels) being null means C is never registered: LiveRegistrationDisabledReason names it.
+// live_turns are the quarter turns by side of the running C; the condition's are SideTurnsOfCondition(loaded.condition), and other
+// counts are refused (orientation_differs). The profile's camera_a and camera_b and the slots of `maps` are the left and the right side.
 inline FixedPreviewPlan PlanFixedPreviewV3(const a0::m2::experimental::LoadedFixedCompositeConditionV3& loaded,
-    a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    a0::m2::experimental::SideTurns live_turns,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
     const auto& condition=loaded.condition;
+    // A record whose counts cannot be read keeps none here; the planner then reads `orientation` and refuses what it cannot say.
+    std::optional<a0::m2::experimental::SideTurns> condition_turns;
+    try{condition_turns=a0::m2::experimental::SideTurnsOfCondition(condition);}catch(const std::exception&){condition_turns.reset();}
     const LensPreviewCondition source{&loaded.profile.parameters,&condition.raster,condition.orientation,condition.seam.column,condition.seam.origin,
-        loaded.profile.profile_id};
+        loaded.profile.profile_id,condition_turns};
     const a0::m2::experimental::RegisteredMapping fixed{condition.base_pose,{},std::nullopt};
     std::shared_ptr<LiveRegistrationContext> context;
     PreviewTables tables;
-    auto plan=PlanLensAwarePreview(source,orientation,view_width,view_height,maps?*maps:LiveViewMapsFor(view_width,view_height),
-        [&](const FixedPreviewGrid& grid,const a0::m2::experimental::StillToLiveMapping& map_b,unsigned width,unsigned height,bool turned){
-            context=std::make_shared<LiveRegistrationContext>(loaded.profile.parameters,condition.raster,condition.seam.column,grid,map_b,width,height,turned,fixed);
+    auto plan=PlanLensAwarePreview(source,live_turns,view_width,view_height,maps?*maps:LiveViewMapsFor(view_width,view_height),
+        [&](const FixedPreviewGrid& grid,const a0::m2::experimental::StillToLiveMapping& map_b,unsigned width,unsigned height,
+            a0::m2::experimental::QuarterTurns){
+            context=std::make_shared<LiveRegistrationContext>(loaded.profile.parameters,condition.raster,condition.seam.column,grid,map_b,width,height,
+                live_turns,fixed);
             return LiveViewRegisteredOutputToCamera(*context,fixed);
         },&tables);
     if(plan.skip || !context)return plan;
@@ -529,6 +618,10 @@ inline FixedPreviewPlan PlanFixedPreviewV3(const a0::m2::experimental::LoadedFix
     if(condition.registration.live)context->live_limits=condition.registration.live->limits;
     plan.live=std::move(context);
     return plan;
+}
+inline FixedPreviewPlan PlanFixedPreviewV3(const a0::m2::experimental::LoadedFixedCompositeConditionV3& loaded,
+    a0::m2::experimental::MountOrientation orientation,unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    return PlanFixedPreviewV3(loaded,a0::m2::experimental::SideTurnsOfMount(orientation),view_width,view_height,maps);
 }
 
 // "live-registration-disabled" for a v3 plan whose condition has no registration.live; empty for any other plan.
@@ -559,19 +652,19 @@ inline LiveRebakeResult RebakePreviewB(const FixedPreviewPlan& plan,const a0::m2
         auto mapped=std::make_shared<const m2::MappedFixedSeamInput>(m2::MappedFixedSeamInput{plan.output_width,plan.output_height,
             plan.mapped->camera_a,TableOutputToCamera(table_b,plan.output_width,plan.output_height)});
         // The same checks as the plan's, on the seam column in force: every sample is shown by a camera, the seam and half the
-        // blend width lie in the overlap, and a trial render over the whole grid succeeds.
-        const auto inside=[&](const a0::m2::render::Point& p){return p.x>=0 && p.y>=0 && p.x<plan.view_width && p.y<plan.view_height;};
+        // blend width lie in the overlap, and a trial render over the whole grid succeeds. Each side is checked in its own turned size.
+        const auto& turns=context.turns;
         for(std::uint32_t j=0;j<plan.output_height;++j)for(std::uint32_t i=0;i<plan.output_width;++i){
             const a0::m2::render::Point output{static_cast<double>(i),static_cast<double>(j)};
             a0::m2::render::Point raw_a{},raw_b{};
-            const bool a_shows=mapped->camera_a(output,raw_a) && inside(raw_a);
-            const bool b_shows=mapped->camera_b(output,raw_b) && inside(raw_b);
+            const bool a_shows=mapped->camera_a(output,raw_a) && fixed_preview_detail::InsideTurnedFrame(raw_a,plan.view_width,plan.view_height,turns.left);
+            const bool b_shows=mapped->camera_b(output,raw_b) && fixed_preview_detail::InsideTurnedFrame(raw_b,plan.view_width,plan.view_height,turns.right);
             if(!a_shows && !b_shows)throw std::invalid_argument("output pixel ("+std::to_string(i)+","+std::to_string(j)+") is shown by neither camera");
         }
-        const a0::m2::render::BgrImage flat{plan.view_width,plan.view_height,
-            std::vector<std::uint8_t>(static_cast<size_t>(plan.view_width)*plan.view_height*3,128)};
-        if(!m2::CanRenderMappedFixedSeam(flat,flat,*mapped,plan.view.seam_column,plan.settings))throw std::invalid_argument("the seam column is no longer inside the overlap");
-        (void)m2::RenderMappedFixedSeam(flat,flat,*mapped,plan.view.seam_column,plan.settings);
+        const auto flat_a=fixed_preview_detail::FlatTurnedFrame(plan.view_width,plan.view_height,turns.left);
+        const auto flat_b=fixed_preview_detail::FlatTurnedFrame(plan.view_width,plan.view_height,turns.right);
+        if(!m2::CanRenderMappedFixedSeam(flat_a,flat_b,*mapped,plan.view.seam_column,plan.settings))throw std::invalid_argument("the seam column is no longer inside the overlap");
+        (void)m2::RenderMappedFixedSeam(flat_a,flat_b,*mapped,plan.view.seam_column,plan.settings);
         auto next=std::make_shared<LiveRegistrationContext>(context);
         next->table_b=table_b;next->baked=mapping;
         result.plan.mapped=std::move(mapped);result.plan.live=std::move(next);result.ok=true;
@@ -609,14 +702,17 @@ inline double LiveMappingDifferencePx(const FixedPreviewPlan& plan,const a0::m2:
 }
 
 // One frame pair of C. A and B are the oriented, reduced live frames of the
-// size the plan was made for. The colour match (the ratio of each channel, B, G
+// size the plan was made for: each side TurnedSize(view_width, view_height, k) with the plan's count of that side (for a v1 plan and
+// for counts 0 and 2 the view size itself). The colour match (the ratio of each channel, B, G
 // and R; the brightness ratio when the paper pixels cannot be measured) is
 // measured here, in every call, from these two frames; the mapping and the seam
 // column never move.
 inline a0::m2::experimental::SeamBlendResult RenderFixedPreview(const FixedPreviewPlan& plan,
     const a0::m2::render::BgrImage& a,const a0::m2::render::BgrImage& b){
     if(plan.skip)throw std::invalid_argument("fixed composite preview has no plan");
-    if(a.width!=plan.view_width || a.height!=plan.view_height || b.width!=plan.view_width || b.height!=plan.view_height)
+    const auto size_a=a0::m2::experimental::TurnedSize(plan.view_width,plan.view_height,plan.turns.left);
+    const auto size_b=a0::m2::experimental::TurnedSize(plan.view_width,plan.view_height,plan.turns.right);
+    if(a.width!=size_a.width || a.height!=size_a.height || b.width!=size_b.width || b.height!=size_b.height)
         throw std::invalid_argument("frames differ from the planned view size");
     if(plan.lens_aware){
         if(!plan.mapped)throw std::invalid_argument("fixed composite preview has no mapping");
@@ -693,6 +789,35 @@ inline FixedPreviewChoice ChoosePreviewC(const FixedPreviewSource& source,a0::m2
     }
     choice.plan=PlanFixedPreview(source.loaded->condition,orientation,view_width,view_height);
     choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
+    return choice;
+}
+// The same with the quarter turns by side of the running C (view_width x view_height in the stored order). A condition v1 or v2 has
+// one mount orientation for both sides: live counts that one MountOrientation cannot say are refused (orientation_differs). Counts that
+// it can say give what the form above gives for that orientation.
+inline FixedPreviewChoice ChoosePreviewC(const FixedPreviewSource& source,a0::m2::experimental::SideTurns turns,
+    unsigned view_width,unsigned view_height){
+    if(source.loaded_v3){
+        FixedPreviewChoice choice;
+        choice.plan=PlanFixedPreviewV3(*source.loaded_v3,turns,view_width,view_height);
+        choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
+        return choice;
+    }
+    if(const auto mount=a0::m2::experimental::UniformMountOrientationOfTurns(turns))return ChoosePreviewC(source,*mount,view_width,view_height);
+    FixedPreviewChoice choice;
+    choice.plan.view_width=view_width;choice.plan.view_height=view_height;choice.plan.turns=turns;
+    if(source.loaded_v2){
+        choice.plan=PlanFixedPreviewV2(*source.loaded_v2,turns,view_width,view_height);
+        choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
+        return choice;
+    }
+    if(!source.loaded){
+        if(source.reason==a0::m2::experimental::FixedCompositeSkip::condition_absent)return choice;
+        choice.mode=PreviewCMode::unavailable;choice.plan.skip=source.reason;choice.plan.detail=source.detail;
+        return choice;
+    }
+    choice.mode=PreviewCMode::unavailable;choice.plan.skip=a0::m2::experimental::FixedCompositeSkip::orientation_differs;
+    choice.plan.detail=std::string("condition ")+a0::m2::experimental::MountOrientationName(source.loaded->condition.orientation)+", live turns "+
+        fixed_preview_detail::SideTurnsText(turns);
     return choice;
 }
 

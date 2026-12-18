@@ -360,6 +360,20 @@ if (args is ["--wpd-live-grid"])
         return 1;
     }
 }
+if (args is ["--wpd-rig-turn"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigTurnAsync);
+        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was (windows, never resized); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the turn of a camera's picture: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-af-buttons"])
 {
     try

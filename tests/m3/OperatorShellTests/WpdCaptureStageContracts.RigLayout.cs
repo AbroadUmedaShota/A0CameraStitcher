@@ -1,8 +1,11 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation.Hardware;
 using A0CameraStitcher.M3.OperatorShell;
+using A0CameraStitcher.M3.OperatorShell.Controls;
 using A0CameraStitcher.M3.OperatorShell.ViewModels;
 
 // The place of the two cameras in the joined picture (#463). The screen arranges its panes by the Agent's answer (rigLayout), shows its
@@ -22,22 +25,36 @@ internal static partial class WpdCaptureStageContracts
         RigLayoutBandDragModel();
         RigLayoutSideWords();
         await RigLayoutWindowAsync();
+        await RigTurnAllAsync();
+    }
+
+    // The groups that the turn of a camera's picture touches, run alone (--wpd-rig-turn). The windows are not resized, so the group runs on
+    // a screen of any width.
+    public static async Task RunRigTurnAsync()
+    {
+        await RigLayoutAllAsync();
+        await MagnifierAllAsync();
+        await AfAreaWindowAsync();
+        await LiveGridPerCameraWindowAsync();
     }
 
     // The one place that makes an answer of rigLayout: the names of the answer's parts are used here and nowhere else in this group.
-    private static WpdV3RigLayout RigLayoutOf(int serial, string left, string right, bool swapAllowed = true, string swapReason = "") => new()
+    // The turn (stage 2): turnAllowed null is an Agent that offers no turn (turn is null); a value is the Agent's turn.allowed.
+    private static WpdV3RigLayout RigLayoutOf(int serial, string left, string right, bool swapAllowed = true, string swapReason = "",
+        int leftTurns = 0, int rightTurns = 0, bool? turnAllowed = null, string turnReason = "") => new()
     {
         RigLayoutSerial = serial,
-        Left = new WpdV3RigLayoutSide { Camera = left, QuarterTurns = 0, Heading = $"heading-left-{left}" },
-        Right = new WpdV3RigLayoutSide { Camera = right, QuarterTurns = 0, Heading = $"heading-right-{right}" },
+        Left = new WpdV3RigLayoutSide { Camera = left, QuarterTurns = leftTurns, Heading = $"heading-left-{left}" },
+        Right = new WpdV3RigLayoutSide { Camera = right, QuarterTurns = rightTurns, Heading = $"heading-right-{right}" },
         Calibrated = false,
         Line = $"line-{serial}",
         RecordNote = $"record-note-{serial}",
         SwapSides = new WpdV3RigLayoutChange { Allowed = swapAllowed, Reason = swapReason },
+        Turn = turnAllowed is { } allowed ? new WpdV3RigLayoutChange { Allowed = allowed, Reason = turnReason } : null,
     };
 
     // A client that has the layout. Nothing set: the Agent has none and refuses the read as unsupported.
-    private sealed class RigFake : FakeClient, IWpdRigLayoutClient
+    private class RigFake : FakeClient, IWpdRigLayoutClient
     {
         public WpdV3RigLayout? Layout { get; set; }
         public int RigReads { get; private set; }
@@ -47,12 +64,21 @@ internal static partial class WpdCaptureStageContracts
         // What the Agent holds after a press: set by the test, as the Agent changes its own answer.
         public Action<int>? AfterSwap { get; set; }
 
-        public Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default)
+        // Holds the next read of the layout until the task it gives ends (used once): a read that a state read is in the middle of.
+        public Func<Task>? ReadGate { get; set; }
+
+        public async Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default)
         {
             RigReads++;
-            return Task.FromResult(Layout is { } answer
+            if (ReadGate is { } gate)
+            {
+                ReadGate = null;
+                await gate();
+            }
+
+            return Layout is { } answer
                 ? WpdV3Reply<WpdV3RigLayout>.Accepted(answer)
-                : WpdV3Reply<WpdV3RigLayout>.Refused(AfUnsupported()));
+                : WpdV3Reply<WpdV3RigLayout>.Refused(AfUnsupported());
         }
 
         public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(WpdV3SwapSidesPress press, CancellationToken cancellationToken = default)
@@ -67,13 +93,26 @@ internal static partial class WpdCaptureStageContracts
                     { Press = WpdV3Press.SwapSides, PressId = "test-press", SeenSerial = seenRigLayoutSerial }));
         }
 
-        // Stage 1 offers no turn: the Agent refuses both turn presses as unknown, and the screen sends none of them.
+        // An Agent of stage 1 offers no turn: it refuses both turn presses as unknown. An Agent of stage 2 (OffersTurns) takes TurnCamera.
+        // The screen sends no TurnBoth: the press of both cameras together has no button.
         public List<WpdV3Press> TurnPresses { get; } = [];
+        public bool OffersTurns { get; set; }
+        public List<WpdV3TurnCameraPress> TurnCameraPresses { get; } = [];
+        public Func<WpdV3TurnCameraPress, WpdV3Refusal?>? OnTurn { get; set; }
+        public Action<WpdV3TurnCameraPress>? AfterTurn { get; set; }
 
         public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(WpdV3TurnCameraPress press, CancellationToken cancellationToken = default)
         {
             TurnPresses.Add(WpdV3Press.TurnCamera);
-            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
+            if (!OffersTurns)
+                return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(DismissUnknownPress()));
+            TurnCameraPresses.Add(press);
+            var refusal = OnTurn?.Invoke(press);
+            AfterTurn?.Invoke(press);
+            return Task.FromResult(refusal is { } refused
+                ? WpdV3Reply<WpdV3PressResult>.Refused(refused)
+                : WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult
+                    { Press = WpdV3Press.TurnCamera, PressId = "test-press", SeenSerial = press.SeenRigLayoutSerial }));
         }
 
         public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default)
@@ -385,5 +424,635 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-rig-layout the window shows the bands and the button only with a layout");
+    }
+
+    // ---- the turn of one camera's picture (stage 2) ----
+    // The Agent answers how many clockwise quarter turns each side is shown with and whether a turn may be pressed now. The screen draws each
+    // camera's own picture at that angle (the joined picture is not turned), turns the AF frames, the grid and the callout with it, takes a
+    // click back to the pixel of the JPEG as the camera sent it, and sends one TurnCamera for one press. An Agent that answers no turn keeps
+    // the screen as it was. The sentences below are test data, not the Agent's wording.
+
+    private static async Task RigTurnAllAsync()
+    {
+        RigTurnClickReachesTheStoredPixel();
+        RigTurnPlainPictureAndItsGridStayInThePane();
+        RigTurnAnglesFollowTheAnswer();
+        await RigTurnFixturesAsync();
+        await RigTurnTwelvePlacementsAsync();
+        await RigTurnOfAnAgentWithoutItAsync();
+        await RigTurnSendsOnePressAsync();
+        await RigTurnRefusalShowsTheReadAgainReasonAsync();
+        await RigTurnChangedSerialSendsNothingAsync();
+        RigTurnSources();
+        await RigTurnWindowAsync();
+    }
+
+    // The pixel of the picture as the camera sent it (width x height) that is shown at (u, v) of the picture drawn turned by k clockwise
+    // quarter turns: the rule of the Agent's quarter turn (UnturnPoint of quarter_turn.hpp), written out here so that the screen is held to it.
+    private static (int X, int Y) RigUnturnPoint(int k, int u, int v, int width, int height) => k switch
+    {
+        0 => (u, v),
+        1 => (v, height - 1 - u),
+        2 => (width - 1 - u, height - 1 - v),
+        3 => (width - 1 - v, u),
+        _ => throw new ArgumentOutOfRangeException(nameof(k)),
+    };
+
+    private static bool RigSameRect(Rect expected, Rect actual, double tolerance) =>
+        Math.Abs(expected.X - actual.X) <= tolerance && Math.Abs(expected.Y - actual.Y) <= tolerance &&
+        Math.Abs(expected.Width - actual.Width) <= tolerance && Math.Abs(expected.Height - actual.Height) <= tolerance;
+
+    private static bool RigInside(Rect inner, double width, double height, double tolerance) =>
+        inner.Left >= -tolerance && inner.Top >= -tolerance && inner.Right <= width + tolerance && inner.Bottom <= height + tolerance;
+
+    // R3 (click): a grid of the JPEG's pixels turned by k quarter turns with its layout transform, in a viewbox, in a landscape pane. The
+    // middle of every shown pixel taken back into the grid's own coordinates (the map the window's click reads with GetPosition) is the middle
+    // of the pixel the quarter turn put there, so the click reaches that pixel of the JPEG. The turned grid fits the pane and keeps its shape.
+    private static void RigTurnClickReachesTheStoredPixel()
+    {
+        const int width = 640;
+        const int height = 424;
+        for (var k = 0; k < 4; k++)
+        {
+            var picture = new Grid { Width = width, Height = height, UseLayoutRounding = false };
+            if (k != 0)
+                picture.LayoutTransform = new RotateTransform(90.0 * k);
+            var pane = new Grid { Width = 600, Height = 300 };
+            pane.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = picture });
+            pane.Measure(new Size(600, 300));
+            pane.Arrange(new Rect(0, 0, 600, 300));
+            pane.UpdateLayout();
+
+            var turnedWidth = k % 2 == 0 ? width : height;
+            var turnedHeight = k % 2 == 0 ? height : width;
+            var shown = picture.TransformToAncestor(pane).TransformBounds(new Rect(0, 0, width, height));
+            Check.True(Math.Abs(shown.Width / shown.Height - (double)turnedWidth / turnedHeight) < 1e-6,
+                $"k={k}: the picture is shown {turnedWidth} by {turnedHeight} in shape; it is {shown}.");
+            Check.True(RigInside(shown, 600, 300, 0.5), $"k={k}: the turned picture stays inside the landscape pane; it is {shown}.");
+
+            var scale = shown.Width / turnedWidth;
+            var points = new[]
+            {
+                (0, 0), (turnedWidth - 1, 0), (0, turnedHeight - 1), (turnedWidth - 1, turnedHeight - 1), (turnedWidth / 2, turnedHeight / 2), (100, 50),
+            };
+            foreach (var (u, v) in points)
+            {
+                var onScreen = new Point(shown.X + (u + 0.5) * scale, shown.Y + (v + 0.5) * scale);
+                var local = pane.TranslatePoint(onScreen, picture);
+                var (x, y) = RigUnturnPoint(k, u, v, width, height);
+                Check.True(Math.Abs(local.X - (x + 0.5)) < 0.5 && Math.Abs(local.Y - (y + 0.5)) < 0.5,
+                    $"k={k}: the shown pixel ({u}, {v}) is the pixel ({x}, {y}) of the JPEG; the grid reads {local}.");
+                Check.True(WpdAfClickPixel.FromJpegPosition(local.X, local.Y, width, height) == new WpdAfPixel(x, y),
+                    $"k={k}: a click on the shown pixel ({u}, {v}) is sent as the pixel ({x}, {y}).");
+            }
+        }
+
+        Console.WriteLine("  wpd-rig-turn a click on a turned picture reaches the pixel of the JPEG as it was sent, for every quarter turn");
+    }
+
+    // R3 (grid, fit): a plain picture (Stretch=Uniform) and its grid in one turned grid, in a landscape cell. The picture stays inside the
+    // cell and is drawn standing for an odd quarter turn, and the grid is laid over exactly the part the picture fills.
+    private static void RigTurnPlainPictureAndItsGridStayInThePane()
+    {
+        var bitmap = BitmapSource.Create(640, 424, 96, 96, PixelFormats.Gray8, null, new byte[640 * 424], 640);
+        bitmap.Freeze();
+        for (var k = 0; k < 4; k++)
+        {
+            var image = new Image { Source = bitmap, Stretch = Stretch.Uniform };
+            var overlay = new GridLinesOverlay { FitsPicture = true, PictureSource = bitmap, Columns = 4, Rows = 4, LineBrush = Brushes.White };
+            var turned = new Grid();
+            if (k != 0)
+                turned.LayoutTransform = new RotateTransform(90.0 * k);
+            turned.Children.Add(image);
+            turned.Children.Add(overlay);
+            var cell = new Grid { Width = 600, Height = 300 };
+            cell.Children.Add(turned);
+            cell.Measure(new Size(600, 300));
+            cell.Arrange(new Rect(0, 0, 600, 300));
+            cell.UpdateLayout();
+
+            var drawn = image.TransformToAncestor(cell).TransformBounds(new Rect(image.RenderSize));
+            Check.True(drawn.Width > 0 && drawn.Height > 0 && RigInside(drawn, 600, 300, 0.5), $"k={k}: the plain picture stays inside the cell; it is {drawn}.");
+            Check.True(k % 2 == 0 ? drawn.Width > drawn.Height : drawn.Height > drawn.Width, $"k={k}: the picture is drawn in the turned shape; it is {drawn}.");
+
+            var fit = GridLineLayout.FitRect(new Size(overlay.ActualWidth, overlay.ActualHeight), new Size(bitmap.Width, bitmap.Height));
+            var fitInCell = overlay.TransformToAncestor(cell).TransformBounds(fit);
+            Check.True(RigSameRect(drawn, fitInCell, 0.5), $"k={k}: the grid covers the picture exactly: the picture is at {drawn}, the grid at {fitInCell}.");
+            Check.True(overlay.LayoutNow() is { } now && Math.Abs(now.Origin.X - fit.X) < 1e-9 && Math.Abs(now.Origin.Y - fit.Y) < 1e-9 && now.Set.Lines.Count > 0,
+                $"k={k}: the lines start at the picture's corner in the turned grid.");
+        }
+
+        Console.WriteLine("  wpd-rig-turn a turned plain picture and its grid stay in a landscape pane and cover each other");
+    }
+
+    // The angle of each camera's picture is the Agent's quarter turns of its side, only while the Agent offers the turn.
+    private static void RigTurnAnglesFollowTheAnswer()
+    {
+        var offered = WpdRigLayoutView.From(RigLayoutOf(1, "CAM-B", "CAM-A", leftTurns: 1, rightTurns: 3, turnAllowed: true));
+        Check.Equal(1, offered.QuarterTurnsOf("CAM-B"));
+        Check.Equal(3, offered.QuarterTurnsOf("CAM-A"));
+        Check.Equal(0, offered.QuarterTurnsOf("CAM-X"));
+        Check.Equal(0, offered.QuarterTurnsOf(null));
+        Check.Equal(90.0, offered.PictureAngleOf("CAM-B"));
+        Check.Equal(270.0, offered.PictureAngleOf("CAM-A"));
+        Check.Equal(0.0, offered.PictureAngleOf("CAM-X"));
+        Check.True(offered.TurnOffered && offered.TurnAllowed && offered.TurnReason.Length == 0, "A turn the Agent allows is offered with no reason.");
+
+        var none = WpdRigLayoutView.From(RigLayoutOf(1, "CAM-B", "CAM-A", leftTurns: 1, rightTurns: 3));
+        Check.False(none.TurnOffered || none.TurnAllowed, "An answer without the turn offers none.");
+        Check.True(none.PictureAngleOf("CAM-B") == 0 && none.PictureAngleOf("CAM-A") == 0, "An answer without the turn turns no picture.");
+
+        var refused = WpdRigLayoutView.From(RigLayoutOf(1, "CAM-A", "CAM-B", turnAllowed: false, turnReason: "reason-turn"));
+        Check.True(refused.TurnOffered && !refused.TurnAllowed, "A turn the Agent does not allow is offered and not allowed.");
+        Check.Equal("reason-turn", refused.TurnReason);
+
+        Console.WriteLine("  wpd-rig-turn the angle of a picture is the Agent's quarter turns of its side");
+    }
+
+    private static WpdV3RigLayout RigFixture(string name, string requestId) =>
+        WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponse(Fixture(name), requestId, ["CAM-A", "CAM-B"]).Value!;
+
+    // The shared answers of the Agent: no turn, both turned three times, each turned its own way, and a turn not allowed with its reason.
+    private static async Task RigTurnFixturesAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigFixture("rig-layout", "wd-9101") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            Check.True(stage.IsRigLayoutAvailable && !stage.IsRigLayoutTurnOffered, "An answer whose turn is null offers no turn button.");
+            Check.True(stage.Panes.All(pane => pane.PictureAngle == 0), "An answer whose turn is null turns no picture.");
+            Check.False(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A") || stage.TurnCameraCounterclockwiseCommand.CanExecute("CAM-B"),
+                "No turn can be pressed.");
+            Check.Equal(string.Empty, stage.TurnCameraReason);
+
+            var turned = RigFixture("rig-layout-turned", "wd-9103");
+            client.Layout = turned;
+            await AfPollAsync(client, stage);
+            Check.True(stage.IsRigLayoutTurnOffered, "An answer with the turn offers the buttons.");
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+            Check.Equal(270.0, AfPane(stage, "CAM-B").PictureAngle);
+            Check.Equal(270.0, AfPane(stage, "CAM-A").PictureAngle);
+            Check.Equal(turned.Left.Heading, AfPane(stage, "CAM-B").HeadingText);
+            Check.True(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A") && stage.TurnCameraCounterclockwiseCommand.CanExecute("CAM-B"),
+                "Both turns can be pressed while the Agent allows them.");
+            Check.Equal(string.Empty, stage.TurnCameraReason);
+
+            client.Layout = RigFixture("rig-layout-opposite", "wd-9106");
+            await AfPollAsync(client, stage);
+            Check.Equal(90.0, AfPane(stage, "CAM-B").PictureAngle);
+            Check.Equal(270.0, AfPane(stage, "CAM-A").PictureAngle);
+
+            var calibrated = RigFixture("rig-layout-calibrated", "wd-9102");
+            client.Layout = calibrated;
+            await AfPollAsync(client, stage);
+            Check.True(stage.IsRigLayoutTurnOffered, "A turn that is not allowed keeps its buttons.");
+            Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(stage)));
+            Check.True(stage.Panes.All(pane => pane.PictureAngle == 0), "No picture is turned at no quarter turn.");
+            Check.False(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A") || stage.TurnCameraCounterclockwiseCommand.CanExecute("CAM-B"),
+                "No turn can be pressed while the Agent does not allow it.");
+            Check.Equal(calibrated.Turn!.Reason, stage.TurnCameraReason);
+            Check.Equal(0, client.TurnPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn the shared answers are drawn at their angles and offer the buttons as they say");
+    }
+
+    // The twelve placements of the two cameras (left / right, quarter turns): each pane is in its place and drawn at its own angle.
+    private static async Task RigTurnTwelvePlacementsAsync()
+    {
+        (string Left, int LeftTurns, string Right, int RightTurns)[] placements =
+        [
+            ("CAM-A", 0, "CAM-B", 0), ("CAM-B", 0, "CAM-A", 0), ("CAM-A", 1, "CAM-B", 1), ("CAM-B", 1, "CAM-A", 1),
+            ("CAM-A", 2, "CAM-B", 2), ("CAM-B", 2, "CAM-A", 2), ("CAM-A", 3, "CAM-B", 3), ("CAM-B", 3, "CAM-A", 3),
+            ("CAM-A", 1, "CAM-B", 3), ("CAM-A", 3, "CAM-B", 1), ("CAM-B", 1, "CAM-A", 3), ("CAM-B", 3, "CAM-A", 1),
+        ];
+        var client = new RigFake { OffersTurns = true };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            for (var index = 0; index < placements.Length; index++)
+            {
+                var (left, leftTurns, right, rightTurns) = placements[index];
+                client.Layout = RigLayoutOf(index + 1, left, right, leftTurns: leftTurns, rightTurns: rightTurns, turnAllowed: true);
+                await AfPollAsync(client, stage);
+                Check.Equal($"{left},{right}", string.Join(",", RigPaneAliases(stage)));
+                Check.Equal(90.0 * leftTurns, AfPane(stage, left).PictureAngle);
+                Check.Equal(90.0 * rightTurns, AfPane(stage, right).PictureAngle);
+                Check.Equal($"heading-left-{left}", AfPane(stage, left).HeadingText);
+                Check.Equal($"heading-right-{right}", AfPane(stage, right).HeadingText);
+                Check.True(stage.TurnCameraClockwiseCommand.CanExecute(left) && stage.TurnCameraCounterclockwiseCommand.CanExecute(right),
+                    $"Placement {index}: the turn of each camera can be pressed.");
+            }
+
+            Check.Equal(0, client.TurnPresses.Count);
+            Check.Equal(0, client.SwapPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn the twelve placements put each camera in its place at its own angle");
+    }
+
+    // An Agent that answers no turn, and an Agent with no layout at all: no button, no angle, nothing sent.
+    private static async Task RigTurnOfAnAgentWithoutItAsync()
+    {
+        var client = new RigFake { Layout = RigLayoutOf(1, "CAM-B", "CAM-A") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            Check.False(stage.IsRigLayoutTurnOffered, "No turn is offered.");
+            Check.True(stage.Panes.All(pane => pane.PictureAngle == 0), "No picture is turned.");
+            Check.Equal(string.Empty, stage.TurnCameraReason);
+            Check.False(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A") || stage.TurnCameraCounterclockwiseCommand.CanExecute("CAM-B"),
+                "No turn can be pressed.");
+            stage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            stage.TurnCameraCounterclockwiseCommand.Execute("CAM-B");
+            await OneSettleAsync();
+            Check.Equal(0, client.TurnPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        var plain = new RigFake();
+        var (plainStage, plainRoot) = AfStage(plain);
+        try
+        {
+            await AfPollAsync(plain, plainStage);
+            Check.False(plainStage.IsRigLayoutTurnOffered, "An Agent without the layout offers no turn.");
+            Check.True(plainStage.Panes.All(pane => pane.PictureAngle == 0), "An Agent without the layout turns no picture.");
+            plainStage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            await OneSettleAsync();
+            Check.Equal(0, plain.TurnPresses.Count);
+        }
+        finally
+        {
+            plainStage.Close();
+            plainRoot.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn an Agent without the turn keeps the screen as it was and is sent nothing");
+    }
+
+    // One press sends one TurnCamera with the serial that was on the screen, the camera of the pane and the direction of the button, and the
+    // layout is read again once in the same hold. The press goes out although the press itself has made the screen busy. A turn is not a swap.
+    private static async Task RigTurnSendsOnePressAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(7, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var clockwise = stage.TurnCameraClockwiseCommand;
+            var counterclockwise = stage.TurnCameraCounterclockwiseCommand;
+            Check.True(clockwise.CanExecute("CAM-A") && counterclockwise.CanExecute("CAM-B"), "Each camera's turn can be pressed.");
+            Check.False(clockwise.CanExecute("CAM-X") || clockwise.CanExecute(null), "A camera that is not in the layout has no turn.");
+
+            var readsBefore = client.RigReads;
+            client.AfterTurn = _ => client.Layout = RigLayoutOf(8, "CAM-A", "CAM-B", leftTurns: 1, turnAllowed: true);
+            clockwise.Execute("CAM-A");
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnCameraPresses.Count);
+            Check.True(client.TurnCameraPresses[0] is { SeenRigLayoutSerial: 7, CameraAlias: "CAM-A", Direction: WpdV3TurnDirection.Clockwise },
+                "The press names the serial on the screen, the camera of the pane and Clockwise.");
+            Check.Equal(readsBefore + 1, client.RigReads);
+            Check.Equal(90.0, AfPane(stage, "CAM-A").PictureAngle);
+            Check.Equal(0.0, AfPane(stage, "CAM-B").PictureAngle);
+            Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(stage)));
+            Check.Equal(string.Empty, stage.Notice);
+
+            await AfPollAsync(client, stage);
+            client.AfterTurn = _ => client.Layout = RigLayoutOf(9, "CAM-A", "CAM-B", leftTurns: 1, rightTurns: 3, turnAllowed: true);
+            counterclockwise.Execute("CAM-B");
+            await OneSettleAsync();
+            Check.Equal(2, client.TurnCameraPresses.Count);
+            Check.True(client.TurnCameraPresses[1] is { SeenRigLayoutSerial: 8, CameraAlias: "CAM-B", Direction: WpdV3TurnDirection.Counterclockwise },
+                "The other button names the other camera and Counterclockwise.");
+            Check.Equal(270.0, AfPane(stage, "CAM-B").PictureAngle);
+
+            // A turn is not a swap, and nothing else is sent: no swap, no press of both cameras together, no AF, no other press.
+            Check.Equal(0, client.SwapPresses.Count);
+            Check.False(client.TurnPresses.Contains(WpdV3Press.TurnBoth), "The press of both cameras together is never sent.");
+            Check.Equal(0, client.FocusAliases.Count);
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn one press sends one turn of that camera and reads the layout again once");
+    }
+
+    // A turn that the Agent refuses is told in the sentence the Agent gives when its layout is read again, and is not sent again.
+    private static async Task RigTurnRefusalShowsTheReadAgainReasonAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(4, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            client.OnTurn = _ => OnePressNotAllowed("seenSerialChanged", "refusal-sentence");
+            client.AfterTurn = _ => client.Layout = RigLayoutOf(5, "CAM-A", "CAM-B", turnAllowed: false, turnReason: "reason-turn-read-again");
+            stage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnCameraPresses.Count);
+            Check.Equal("reason-turn-read-again", stage.Notice);
+            Check.Equal("reason-turn-read-again", stage.TurnCameraReason);
+            Check.True(stage.IsRigLayoutTurnOffered, "The buttons stay while the Agent does not allow the turn.");
+            Check.False(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A"), "The turn cannot be pressed while the Agent does not allow it.");
+
+            await AfPollAsync(client, stage);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnCameraPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn a refused turn shows the reason read again and is not sent again");
+    }
+
+    // A press made while a state read holds the Agent waits for it; when that read brings a new layout, the press is for a layout that is no
+    // longer on the screen, and nothing is sent.
+    private static async Task RigTurnChangedSerialSendsNothingAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(20, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ReadGate = () => gate.Task;
+            client.States.Enqueue(State("state-live-ready"));
+            var poll = stage.PollOnceAsync();
+            Check.True(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A"), "The turn can be pressed while a state read is under way.");
+            stage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            client.Layout = RigLayoutOf(21, "CAM-B", "CAM-A", turnAllowed: true);
+            gate.SetResult();
+            await poll;
+            await OneSettleAsync();
+            Check.True(client.ReadGate is null, "The read of the layout was held while the press waited.");
+            Check.Equal(0, client.TurnCameraPresses.Count);
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+            Check.True(stage.TurnCameraClockwiseCommand.CanExecute("CAM-A"), "The turn can be pressed again on the layout now on the screen.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-turn a press against a layout that changed before it went out sends nothing");
+    }
+
+    // The sources: the check made inside the hold of the press does not ask whether the screen is busy (the press itself is what is busy
+    // there), the press is held to the serial on the screen, the screen sends no turn of both cameras, the two buttons are written once, and
+    // only the cameras' own pictures are turned (the joined picture is not).
+    private static void RigTurnSources()
+    {
+        var code = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdCaptureStageViewModel.cs"));
+        var start = code.IndexOf("private bool CanSendTurnCamera(", StringComparison.Ordinal);
+        Check.True(start >= 0, "The check inside the hold of the turn is one place.");
+        var body = code[start..code.IndexOf(';', start)];
+        Check.False(body.Contains("_busy", StringComparison.Ordinal) || body.Contains("ReadyForAgentPress", StringComparison.Ordinal),
+            "The check inside the hold does not ask whether the screen is busy.");
+        Check.True(code.Contains("canSend: () => CanSendTurnCamera(alias) && _rigLayout?.RigLayoutSerial == seenSerial", StringComparison.Ordinal),
+            "The turn is sent only against the serial that was on the screen.");
+        Check.False(code.Contains("TurnBothAsync(", StringComparison.Ordinal), "The screen sends no turn of both cameras together.");
+
+        var markup = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml"));
+        Check.Equal(1, markup.Split("Content=\"右に 90° 回す\"").Length - 1);
+        Check.Equal(1, markup.Split("Content=\"左に 90° 回す\"").Length - 1);
+        Check.Equal(2, markup.Split("Style=\"{StaticResource WpdPaneTurnStyle}\"").Length - 1);
+        var joined = markup.IndexOf("AutomationProperties.AutomationId=\"WpdJoinedPicture\"", StringComparison.Ordinal);
+        Check.True(joined >= 0, "The joined picture is in the window.");
+        var tag = markup[markup.LastIndexOf('<', joined)..markup.IndexOf('>', joined)];
+        Check.False(tag.Contains("WpdPaneTurnStyle", StringComparison.Ordinal) || tag.Contains("LayoutTransform", StringComparison.Ordinal),
+            "The joined picture is not turned.");
+
+        Console.WriteLine("  wpd-rig-turn the sources send one turn against the serial on the screen and turn only the cameras' own pictures");
+    }
+
+    // A client that has the layout with the turn and the AF area, for the window: each camera's picture is laid out in its JPEG's pixels.
+    private sealed class RigAfFake : RigFake, IWpdAfAreaClient
+    {
+        public WpdV3AfArea? Answer { get; set; }
+        public List<WpdV3AfAreaPress> AfPresses { get; } = [];
+
+        public Task<WpdV3Reply<WpdV3AfArea>> ReadAfAreaAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Answer is { } answer
+                ? WpdV3Reply<WpdV3AfArea>.Accepted(answer)
+                : WpdV3Reply<WpdV3AfArea>.Refused(AfUnsupported()));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> MoveAfAreaAsync(WpdV3AfAreaPress press, CancellationToken cancellationToken = default)
+        {
+            AfPresses.Add(press);
+            return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Accepted(new WpdV3PressResult
+                { Press = WpdV3Press.MoveAfArea, PressId = "test-press", AfArea = press }));
+        }
+    }
+
+    private static T RigAncestor<T>(DependencyObject element) where T : DependencyObject
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is T found)
+                return found;
+        }
+
+        throw new InvalidOperationException($"No {typeof(T).Name} holds the element.");
+    }
+
+    private static bool RigIsInsideBand(DependencyObject element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is Border border && AutomationProperties.GetAutomationId(border) == "WpdPaneBand")
+                return true;
+        }
+
+        return false;
+    }
+
+    private static Button[] RigTurnButtons(Window window, string automationId) =>
+        VisualDescendants<Button>(window).Where(button => AutomationProperties.GetAutomationId(button) == automationId && button.IsVisible).ToArray();
+
+    // The position in a camera's picture grid of the middle of the shown pixel (u, v), the picture being shown turnedWidth pixels wide: the
+    // place on the screen taken back into the grid's own coordinates, as the window's click handler reads it (GetPosition on the grid).
+    private static Point RigClickAt(Grid picture, int turnedWidth, int u, int v)
+    {
+        var viewbox = RigAncestor<Viewbox>(picture);
+        var shown = picture.TransformToAncestor(viewbox).TransformBounds(new Rect(0, 0, picture.Width, picture.Height));
+        var scale = shown.Width / turnedWidth;
+        return viewbox.TranslatePoint(new Point(shown.X + (u + 0.5) * scale, shown.Y + (v + 0.5) * scale), picture);
+    }
+
+    // The window: the two buttons of each pane outside the heading band, named by their own words and tied to the heading, the camera's picture
+    // turned with its frames and grid, a click on it reaching the pixel of the JPEG, the callout turned with it, the plain picture and its
+    // grid turned together, the reason of a turn not allowed on the buttons, and no button and no turn for an Agent without the turn.
+    // No button is pressed and nothing is sent but one AF click of each camera, as a person's click would.
+    private static async Task RigTurnWindowAsync()
+    {
+        var client = new RigAfFake
+        {
+            OffersTurns = true,
+            Answer = AfAnswer("af-area-ready"),
+            Layout = RigLayoutOf(1, "CAM-A", "CAM-B", leftTurns: 1, turnAllowed: true),
+            FrameFor = AfFrames(),
+        };
+        client.AcceptHello();
+        var root = Directory.CreateTempSubdirectory("a0-wpd-rig-turn-window-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        await using var rig = await MagnifierShowAsync(stage, root, async () =>
+        {
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+            await AfPollAsync(client, stage);
+        }, keepMouseAway: true);
+        var window = rig.Window;
+
+        // The buttons.
+        var clockwise = RigTurnButtons(window, "WpdTurnClockwise");
+        var counterclockwise = RigTurnButtons(window, "WpdTurnCounterclockwise");
+        Check.Equal(2, clockwise.Length);
+        Check.Equal(2, counterclockwise.Length);
+        var named = clockwise.Select(one => (Button: one, Words: "右に 90° 回す", Command: stage.TurnCameraClockwiseCommand))
+            .Concat(counterclockwise.Select(one => (Button: one, Words: "左に 90° 回す", Command: stage.TurnCameraCounterclockwiseCommand)));
+        foreach (var (button, words, command) in named)
+        {
+            var pane = (WpdLivePaneViewModel)button.DataContext;
+            Check.True(Equals(button.Content, words) && AutomationProperties.GetName(button) == words, $"The button reads '{words}' and is named so.");
+            Check.True(ReferenceEquals(button.Command, command) && Equals(button.CommandParameter, pane.Alias),
+                "The button sends the turn of its own pane's camera.");
+            Check.True(AutomationProperties.GetLabeledBy(button) is TextBlock heading && heading.Text == pane.HeadingText,
+                "The button is tied to the heading of its pane.");
+            Check.False(RigIsInsideBand(button), "The button is outside the heading band, so a press on it starts no drag.");
+            Check.True(button.IsEnabled, "The button can be pressed while the Agent allows the turn.");
+        }
+
+        // The picture of the camera with a quarter turn is turned with its frames and grid; the other is drawn as it always was.
+        var pictures = VisualDescendants<Grid>(window)
+            .Where(grid => AutomationProperties.GetAutomationId(grid) == "WpdAfPicture" && grid.IsVisible).ToArray();
+        Check.Equal(2, pictures.Length);
+        var turned = pictures.Single(grid => ((WpdLivePaneViewModel)grid.DataContext).Alias == "CAM-A");
+        var straight = pictures.Single(grid => ((WpdLivePaneViewModel)grid.DataContext).Alias == "CAM-B");
+        Check.True(turned.LayoutTransform is RotateTransform { Angle: 90.0 }, "The picture of the camera turned once is drawn turned by 90 degrees.");
+        Check.True(straight.LayoutTransform is null || straight.LayoutTransform.Value.IsIdentity, "The picture of the camera at no turn is not transformed.");
+        Check.True(turned.Width == 640 && turned.Height == 424, "The turned grid is still the size of the JPEG as it was sent.");
+        var dock = RigAncestor<DockPanel>(turned);
+        Check.True(RigInside(turned.TransformToAncestor(dock).TransformBounds(new Rect(0, 0, 640, 424)), dock.ActualWidth, dock.ActualHeight, 0.5),
+            "The turned picture stays inside its pane.");
+
+        // The callout of the turned picture is turned with it; the other one is not.
+        MagnifierRequireShowsAndGoes(rig, turned, new Point(300, 200), "turned camera picture");
+        Check.True(WpdPictureMagnifier.Update(turned, new Point(300, 200)), "The callout is shown over the turned picture.");
+        Check.True(rig.Surface.Fill is VisualBrush { RelativeTransform: RotateTransform { Angle: 90.0 } }, "The callout of the turned picture is turned by 90 degrees.");
+        Check.True(WpdPictureMagnifier.Update(straight, new Point(300, 200)), "The callout is shown over the other picture.");
+        Check.True(rig.Surface.Fill is VisualBrush shownStraight && (shownStraight.RelativeTransform is null || shownStraight.RelativeTransform.Value.IsIdentity),
+            "The callout of the picture at no turn is not turned.");
+        WpdPictureMagnifier.Release(straight);
+
+        // The grid of the turned picture covers the turned picture.
+        stage.LiveGrid.IsShown = true;
+        window.UpdateLayout();
+        var overlay = turned.Children.OfType<GridLinesOverlay>().Single();
+        var image = turned.Children.OfType<Image>().Single();
+        var overlayOnScreen = overlay.TransformToAncestor(window).TransformBounds(new Rect(0, 0, overlay.ActualWidth, overlay.ActualHeight));
+        var imageOnScreen = image.TransformToAncestor(window).TransformBounds(new Rect(image.RenderSize));
+        Check.True(RigSameRect(imageOnScreen, overlayOnScreen, 0.5), $"The grid covers the turned picture: the picture is at {imageOnScreen}, the grid at {overlayOnScreen}.");
+        Check.True(imageOnScreen.Height > imageOnScreen.Width, "The picture turned once is drawn standing.");
+        Check.True(overlay.LayoutNow() is { } gridNow && gridNow.Set.Lines.Count > 0, "The grid has lines on the turned picture.");
+
+        // A click on the turned picture reaches the pixel of the JPEG the turn put there; on the other picture it is the shown pixel.
+        var turnedClick = RigClickAt(turned, 424, 100, 50);
+        Check.True(WpdAfClickPixel.FromJpegPosition(turnedClick.X, turnedClick.Y, 640, 424) == new WpdAfPixel(50, 323),
+            $"The shown pixel (100, 50) of the picture turned once is the pixel (50, 323) of the JPEG; the grid reads {turnedClick}.");
+        stage.AfClickCommand.Execute(new WpdAfClick("CAM-A", turnedClick.X, turnedClick.Y));
+        await OneSettleAsync();
+        Check.Equal(1, client.AfPresses.Count);
+        Check.True(client.AfPresses[0] is { CameraAlias: "CAM-A", X: 50, Y: 323, FrameWidth: 640, FrameHeight: 424 },
+            "The AF click of the turned picture is sent in the pixels of the JPEG as it was sent.");
+        await AfPollAsync(client, stage);
+        var straightClick = RigClickAt(straight, 640, 100, 50);
+        Check.True(WpdAfClickPixel.FromJpegPosition(straightClick.X, straightClick.Y, 640, 424) == new WpdAfPixel(100, 50),
+            $"The shown pixel (100, 50) of the picture at no turn is the same pixel of the JPEG; the grid reads {straightClick}.");
+        stage.AfClickCommand.Execute(new WpdAfClick("CAM-B", straightClick.X, straightClick.Y));
+        await OneSettleAsync();
+        Check.Equal(2, client.AfPresses.Count);
+        Check.True(client.AfPresses[1] is { CameraAlias: "CAM-B", X: 100, Y: 50 }, "The AF click of the picture at no turn is the pixel it was.");
+
+        // The plain picture (an Agent without the AF area) and its grid are turned together, and the grid covers the picture.
+        client.Answer = null;
+        stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+        stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        await AfPollAsync(client, stage);
+        window.UpdateLayout();
+        Check.True(stage.Panes.All(pane => pane.IsPlainPictureVisible && pane.IsImageVisible), "The plain pictures are on screen.");
+        var plain = VisualDescendants<GridLinesOverlay>(window).Where(candidate => candidate.IsVisible && candidate.PictureSource is not null).ToArray();
+        Check.Equal(2, plain.Length);
+        Grid? turnedCell = null;
+        foreach (var plainOverlay in plain)
+        {
+            var wrapper = (Grid)plainOverlay.Parent;
+            var cell = (Grid)wrapper.Parent;
+            var plainImage = cell.Children.OfType<Image>().Single();
+            var alias = ((WpdLivePaneViewModel)wrapper.DataContext).Alias;
+            var source = plainOverlay.PictureSource!;
+            var fit = GridLineLayout.FitRect(new Size(plainOverlay.ActualWidth, plainOverlay.ActualHeight), new Size(source.Width, source.Height));
+            var fitOnScreen = plainOverlay.TransformToAncestor(window).TransformBounds(fit);
+            var drawn = plainImage.TransformToAncestor(window).TransformBounds(new Rect(plainImage.RenderSize));
+            Check.True(RigSameRect(drawn, fitOnScreen, 1.5), $"{alias}: the grid covers the plain picture: the picture is at {drawn}, the grid at {fitOnScreen}.");
+            Check.True(alias == "CAM-A" ? drawn.Height > drawn.Width : drawn.Width > drawn.Height, $"{alias}: the plain picture is drawn at its own angle.");
+            Check.True(RigInside(cell.TransformToAncestor(RigAncestor<DockPanel>(cell)).TransformBounds(new Rect(cell.RenderSize)),
+                RigAncestor<DockPanel>(cell).ActualWidth, RigAncestor<DockPanel>(cell).ActualHeight, 0.5), $"{alias}: the plain picture stays inside its pane.");
+            if (alias == "CAM-A")
+            {
+                turnedCell = cell;
+                Check.True(cell.LayoutTransform is RotateTransform { Angle: 90.0 }, "The plain picture and its grid are turned together.");
+                Check.True(WpdPictureMagnifier.Update(plainImage, new Point(plainImage.RenderSize.Width / 2, plainImage.RenderSize.Height / 2)),
+                    "The callout is shown over the turned plain picture.");
+                Check.True(rig.Surface.Fill is VisualBrush { RelativeTransform: RotateTransform { Angle: 90.0 } }, "The callout of the turned plain picture is turned.");
+                WpdPictureMagnifier.Release(plainImage);
+            }
+        }
+
+        // A turn the Agent does not allow: the buttons stay and cannot be pressed, and say the Agent's reason.
+        client.Layout = RigLayoutOf(2, "CAM-A", "CAM-B", leftTurns: 1, turnAllowed: false, turnReason: "reason-turn-window");
+        await AfPollAsync(client, stage);
+        window.UpdateLayout();
+        var refused = RigTurnButtons(window, "WpdTurnClockwise").Concat(RigTurnButtons(window, "WpdTurnCounterclockwise")).ToArray();
+        Check.Equal(4, refused.Length);
+        Check.True(refused.All(button => !button.IsEnabled && Equals(button.ToolTip, "reason-turn-window") &&
+                                         AutomationProperties.GetHelpText(button) == "reason-turn-window"),
+            "The buttons cannot be pressed and give the Agent's reason as it came.");
+
+        // An Agent without the turn: no button, and nothing turned.
+        client.Layout = RigLayoutOf(3, "CAM-A", "CAM-B", leftTurns: 1);
+        await AfPollAsync(client, stage);
+        window.UpdateLayout();
+        Check.Equal(0, RigTurnButtons(window, "WpdTurnClockwise").Length + RigTurnButtons(window, "WpdTurnCounterclockwise").Length);
+        Check.True(turnedCell is not null && (turnedCell.LayoutTransform is null || turnedCell.LayoutTransform.Value.IsIdentity),
+            "The picture is drawn as it always was for an Agent without the turn.");
+
+        Check.Equal(0, client.TurnPresses.Count);
+        Check.Equal(0, client.SwapPresses.Count);
+        Check.Equal(0, client.Calls.Count);
+
+        Console.WriteLine("  wpd-rig-turn the window turns each camera's picture, frames, grid and callout together and takes a click back to the JPEG");
     }
 }

@@ -193,11 +193,36 @@ void Images(){
         REJECT((void)TurnImage(broken,kAll[1]));
     }
 }
+
+// The counts by side (stage 2): slot 0 is the left, slot 1 the right; one MountOrientation only for equal counts of 0 or 2.
+void SidesOfTurns(){
+    for(const auto left:kAll)for(const auto right:kAll){
+        const SideTurns turns{left,right};
+        CHECK(TurnsOfSlot(turns,0)==left && TurnsOfSlot(turns,1)==right);
+        REJECT(TurnsOfSlot(turns,2));
+        REJECT(TurnsOfSlot(turns,static_cast<std::size_t>(-1)));
+        const auto uniform=UniformMountOrientationOfTurns(turns);
+        if(left==right && !left.Odd()){
+            CHECK(uniform==MountOrientationOfTurns(left));
+            CHECK(SideTurnsOfMount(*uniform)==turns);
+        }else CHECK(!uniform);
+        // Set: the counts as they are, whatever the orientation beside them; unset: the orientation for both.
+        for(const auto mount:{MountOrientation::normal,MountOrientation::rotated_180}){
+            CHECK(SideTurnsOr(std::optional<SideTurns>(turns),mount)==turns);
+            CHECK(SideTurnsOr(std::nullopt,mount)==SideTurnsOfMount(mount));
+        }
+        CHECK((turns==SideTurns{left,right}) && (left==right || !(turns==SideTurns{right,left})));
+    }
+    CHECK(SideTurnsOfMount(MountOrientation::normal)==(SideTurns{kAll[0],kAll[0]}));
+    CHECK(SideTurnsOfMount(MountOrientation::rotated_180)==(SideTurns{kAll[2],kAll[2]}));
+    CHECK(SideTurns{}==(SideTurns{kAll[0],kAll[0]}));
+    REJECT(SideTurnsOfMount(static_cast<MountOrientation>(7)));
+}
 }
 
 int main(){
     try{
-        Counts();Sizes();Points();Vectors();Angles();Images();
+        Counts();Sizes();Points();Vectors();Angles();Images();SidesOfTurns();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

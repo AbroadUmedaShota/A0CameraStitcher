@@ -199,6 +199,9 @@ public:
         // A camera-free test only: finds the overlap rows of a plan in place of LiveCompositeOverlapOf (it may fail, throw or count its
         // calls). The product leaves it empty.
         std::function<std::shared_ptr<const LiveCompositeOverlapRows>(const FixedPreviewPlan&)> overlap_of;
+        // The quarter turns of the two placed cameras by side, which the frames are turned by. Empty: both `mount`. The counts in effect are
+        // SideTurnsOr(turns, mount).
+        std::optional<a0::m2::experimental::SideTurns> turns;
     };
 
     explicit AgentCompositeLane(Config config) : config_(std::move(config)) {
@@ -327,13 +330,15 @@ public:
             view_.status_text = AgentCompositeWaitingText();
             return;
         }
-        const auto reduced = ReduceLivePair(pair->a, pair->b, config_.mount);
+        // Each frame is turned by its side's count; the plan is chosen for the stored order of the reduced frames (the same for both).
+        const auto turns = a0::m2::experimental::SideTurnsOr(config_.turns, config_.mount);
+        const auto reduced = ReduceLivePair(pair->a, pair->b, turns);
         const LiveViewMaps* maps = config_.view_maps ? &*config_.view_maps : nullptr;
-        if (choice_.Refresh(config_.source, config_.mount, reduced.a.width, reduced.a.height, maps, &config_.placement)) {
+        if (choice_.Refresh(config_.source, turns, reduced.view_width, reduced.view_height, maps, &config_.placement)) {
             const auto& chosen = *choice_.choice;
             if (chosen.mode == PreviewCMode::fixed_composite && chosen.plan.live) config_.runtime->PublishBase(chosen.plan);
             else config_.runtime->ClearBase();
-            std::string line = "C agent_composite_plan width=" + std::to_string(reduced.a.width) + " height=" + std::to_string(reduced.a.height) +
+            std::string line = "C agent_composite_plan width=" + std::to_string(reduced.view_width) + " height=" + std::to_string(reduced.view_height) +
                 " mode=" + (chosen.mode == PreviewCMode::fixed_composite ? "fixed-composite" : "unavailable");
             if (chosen.mode == PreviewCMode::fixed_composite) {
                 line += " " + LiveViewMapLogFields(chosen.plan.view_maps);
@@ -470,8 +475,16 @@ private:
         frames.snapshot = [this](a0::m2::render::BgrImage& a, a0::m2::render::BgrImage& b) {
             if (!config_.frames) return false;
             const auto pair = config_.frames();
-            return pair.has_value() &&
-                SnapshotReducedLivePair(pair->a, pair->b, pair->time_a, pair->time_b, std::chrono::steady_clock::now(), config_.mount, a, b);
+            if (!(pair.has_value() &&
+                SnapshotReducedLivePair(pair->a, pair->b, pair->time_a, pair->time_b, std::chrono::steady_clock::now(), config_.mount, a, b)))
+                return false;
+            // The snapshot turned both frames by `mount`; each side takes what its own count adds to that, so that the estimate reads the
+            // pair that C is drawn from (ReduceLivePair with the counts in effect). Nothing is added for a placement that `mount` says.
+            const auto turns = a0::m2::experimental::SideTurnsOr(config_.turns, config_.mount);
+            const auto of_mount = a0::m2::experimental::QuarterTurnsOf(config_.mount);
+            a0::m2::experimental::TurnImageInPlace(a, turns.left - of_mount);
+            a0::m2::experimental::TurnImageInPlace(b, turns.right - of_mount);
+            return true;
         };
         return frames;
     }

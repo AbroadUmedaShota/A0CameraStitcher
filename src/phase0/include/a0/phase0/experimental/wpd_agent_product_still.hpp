@@ -198,8 +198,9 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant) {
     namespace review = a0::m2::experimental;
     WpdAgentStillCaptureSetup setup;
-    // The orientation of the pictures is the one of the placement (the uniform turn of the two cameras): UniformMountOrientation is the only
-    // place that says it.
+    // The orientation of a report v13 (A left, both turned alike by 0 or 2): UniformMountOrientation is the only place that says it. Any other
+    // placement is reported as v14, whose counts by side are in composite_placement (ReviewTurnsOfBody turns each original by its own count);
+    // there the value here is normal and turns nothing.
     const auto mount = review::UniformMountOrientation(condition.rig.placement).value_or(review::MountOrientation::normal);
     setup.geometry.orientation = mount;
     // The placement of the frozen view: the one the picture on the screen was drawn with when the button was pressed (the view carries its own
@@ -215,7 +216,8 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
 
     // The report keeps the reduced source size and the nominal alignment fields
-    // used by the development preview. The registered profile determines the render.
+    // used by the development preview. The registered profile determines the render. The size is the one of the reduced frames in their
+    // stored order (the same for the two cameras, whatever their counts), as the plan drawn was made with.
     setup.geometry = {drawn->view_width, drawn->view_height, drawn->view_width * 30U / 100U,
         0, grant->serial, mount};
     (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);

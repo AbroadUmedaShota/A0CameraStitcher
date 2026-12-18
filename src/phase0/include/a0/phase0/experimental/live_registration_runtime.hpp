@@ -280,6 +280,9 @@ public:
         LiveHandChecker hand_check;                                             // the check of a hand step (see LiveHandChecker); empty: every step is refused
         LiveMappingChecker mapping_check;                                       // the check of an estimate's position before it is drawn; empty: none
         std::function<void(const std::string&)> log;                            // one line per event; may be empty
+        // The quarter turns of the two placed cameras by side. Not set: both are `mount`. The counts in effect are SideTurnsOr(turns, mount);
+        // the left side's (camera A of the profile) is removed from A's calibrated turn.
+        std::optional<a0::m2::experimental::SideTurns> turns;
     };
     // `profile` is the condition's verified profile: A's calibrated direction and B's moved direction come from it.
     // A position corrected from the photos that the session before left waiting is carried into a session of the same condition once; when
@@ -292,7 +295,7 @@ public:
         const std::uint64_t waited_serial=machine_.WantedSerial();
         const bool same_condition=machine_.Configured() && machine_.ConditionSha256()==config_.condition_sha256;
         machine_.BeginSession(config_.condition_sha256,config_.base_pose,config_.live_enabled);
-        orientation_a_=CameraOrientationOfCalibratedA(profile_.camera_a,config_.mount);
+        orientation_a_=CameraOrientationOfCalibratedA(profile_.camera_a,a0::m2::experimental::SideTurnsOr(config_.turns,config_.mount).left);
         std::optional<std::string> dropped;
         {
             std::lock_guard lock(mutex_);
@@ -521,8 +524,11 @@ public:
             a0::m2::render::BgrImage a,b;
             bool got=false;
             try{
-                got=frames.snapshot && frames.snapshot(a,b) && a.width==base->view_width && a.height==base->view_height &&
-                    b.width==base->view_width && b.height==base->view_height;
+                // Each frame is the size of its side after the side's quarter turns (the plan's view is the stored order).
+                const auto size_a=a0::m2::experimental::TurnedSize(base->view_width,base->view_height,base->turns.left);
+                const auto size_b=a0::m2::experimental::TurnedSize(base->view_width,base->view_height,base->turns.right);
+                got=frames.snapshot && frames.snapshot(a,b) && a.width==size_a.width && a.height==size_a.height &&
+                    b.width==size_b.width && b.height==size_b.height;
             }catch(...){got=false;}
             if(!got){
                 std::lock_guard lock(mutex_);

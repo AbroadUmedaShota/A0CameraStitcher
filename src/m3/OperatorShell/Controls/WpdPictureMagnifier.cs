@@ -103,6 +103,44 @@ public static class WpdPictureMagnifier
         return 1;
     }
 
+    /// <summary>
+    /// The whole clockwise quarter turns (0 to 3) that <paramref name="element"/> is drawn with in <paramref name="area"/>: 1 for a picture
+    /// held by a grid turned by 90 degrees. A scale or a move does not count. A turn that is not a whole quarter turn, a mirror, or two
+    /// elements that do not share a window give 0, and the callout is drawn as it always was.
+    /// </summary>
+    internal static int QuarterTurnsOnScreen(Visual element, Visual area)
+    {
+        Matrix matrix;
+        try
+        {
+            if (element.TransformToVisual(area) is not Transform transform)
+            {
+                return 0;
+            }
+
+            matrix = transform.Value;
+        }
+        catch (InvalidOperationException)
+        {
+            return 0;
+        }
+
+        // A mirror has a negative determinant; it is never a turn of a camera's picture.
+        if (!double.IsFinite(matrix.M11) || !double.IsFinite(matrix.M12) || matrix.Determinant <= 0)
+        {
+            return 0;
+        }
+
+        var degrees = Math.Atan2(matrix.M12, matrix.M11) * 180.0 / Math.PI;
+        var quarters = (int)Math.Round(degrees / 90.0);
+        if (Math.Abs(degrees - (quarters * 90.0)) > 0.5)
+        {
+            return 0;
+        }
+
+        return ((quarters % 4) + 4) % 4;
+    }
+
     // ---- the callout ----
 
     /// <summary>
@@ -168,6 +206,15 @@ public static class WpdPictureMagnifier
         }
 
         brush.Viewbox = rect;
+        // A picture drawn turned (a camera's picture in a turned grid, #463) is shown turned in the callout too, so that the callout looks
+        // like the screen. The brush draws the element without the turn of the grids that hold it, so the same quarter turns are put on the
+        // brush, about the middle of the square callout. A picture that is not turned keeps the brush as it was.
+        var angle = 90.0 * QuarterTurnsOnScreen(image, canvas);
+        if (brush.RelativeTransform is RotateTransform turned ? !turned.Angle.Equals(angle) : angle != 0)
+        {
+            brush.RelativeTransform = angle == 0 ? Transform.Identity : new RotateTransform(angle, 0.5, 0.5);
+        }
+
         if (!ReferenceEquals(surface.Fill, brush))
         {
             surface.Fill = brush;

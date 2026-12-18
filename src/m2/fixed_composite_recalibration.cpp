@@ -312,14 +312,6 @@ std::string_view StageCode(Stage stage){
 
 // ===== R1 =====================================================================================================================
 namespace {
-render::BgrImage HalfTurn(const render::BgrImage& image){
-    render::BgrImage out{image.width,image.height,std::vector<std::uint8_t>(image.bgr.size())};
-    const std::size_t pixels=static_cast<std::size_t>(image.width)*image.height;
-    for(std::size_t i=0;i<pixels;++i)
-        for(std::size_t c=0;c<3;++c)out.bgr[i*3+c]=image.bgr[(pixels-1-i)*3+c];
-    return out;
-}
-
 // Gauss-Newton with damping on (tx, ty, rz): the rigid shift of the document plane that carries A's document points onto B's.
 struct DocumentPair {Point a,b;};
 bool Residuals(const PoseModel& model,const std::vector<DocumentPair>& pairs,const PoseParameters& pose,std::vector<double>& r){
@@ -393,13 +385,15 @@ bool FitRigidShift(const PoseModel& model,const std::vector<DocumentPair>& pairs
 WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& parent){
     WideStart out;
     const auto& a=*in.camera_a;const auto& b=*in.camera_b;
-    const bool turned=in.active.orientation==MountOrientation::rotated_180;
-    // The overlap estimator takes oriented frames (A left, B right). A rig that is mounted a half turn stores both pictures
-    // turned; they are turned back here and the matched points are carried back to the stored order below.
+    // The overlap estimator takes upright frames (the reference left, the target right). Each side's picture is stored in the
+    // body's own order; it is turned upright here by that side's count (U_k, quarter_turn.hpp) and the matched points are carried back
+    // to the stored order below. A count of 0 copies nothing.
+    const SideTurns turns=SideTurnsOfCondition(in.active);
     std::optional<render::BgrImage> turned_a,turned_b;
-    if(turned){turned_a=HalfTurn(a);turned_b=HalfTurn(b);}
-    const render::BgrImage& oriented_a=turned?*turned_a:a;
-    const render::BgrImage& oriented_b=turned?*turned_b:b;
+    if(turns.left.Count()!=0)turned_a=TurnImage(a,turns.left);
+    if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
+    const render::BgrImage& oriented_a=turned_a?*turned_a:a;
+    const render::BgrImage& oriented_b=turned_b?*turned_b:b;
 
     // The prior: where the calibrated mappings put the middle of the overlap, as a translation of B to A.
     int prior_x=0,prior_y=0;
@@ -418,9 +412,15 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         const double x=(static_cast<double>(row.first)+static_cast<double>(row.end)-1)/2,y=static_cast<double>(*at);
         Point raw_a{},raw_b{};
         if(!input.camera_a({x,y},raw_a) || !input.camera_b({x,y},raw_b)){out.reason="prior-rejected";return out;}
-        double dx=raw_a.x-raw_b.x,dy=raw_a.y-raw_b.y;
-        if(turned){dx=-dx;dy=-dy;}
-        prior_x=static_cast<int>(std::lround(dx));prior_y=static_cast<int>(std::lround(dy));
+        // The translation of the target to the reference in the upright frames. With one count on both sides it is that count's turn of
+        // the stored difference (for 2 exactly the negation it always was); with two counts each point is turned with its own side's.
+        Point d{raw_a.x-raw_b.x,raw_a.y-raw_b.y};
+        if(turns.left==turns.right)d=TurnVector(d,turns.left);
+        else{
+            const Point ua=TurnPoint(raw_a,a.width,a.height,turns.left),ub=TurnPoint(raw_b,b.width,b.height,turns.right);
+            d={ua.x-ub.x,ua.y-ub.y};
+        }
+        prior_x=static_cast<int>(std::lround(d.x));prior_y=static_cast<int>(std::lround(d.y));
     }
     OverlapSimilarityEstimate estimate;
     try{estimate=EstimateOverlapSimilarity(oriented_a,oriented_b,prior_x,prior_y);}
@@ -429,12 +429,11 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
     if(estimate.status!=OverlapEstimateStatus::estimated_not_judged){out.reason=std::string(SimilarityUndeterminedReasonCode(estimate.reason));return out;}
 
     std::vector<DocumentPair> pairs;
-    const double w=static_cast<double>(a.width),h=static_cast<double>(a.height);
     for(const auto& tile:estimate.tiles){
         if(!tile.agreed)continue;
-        // Pixel-corner coordinates of the oriented frame to the stored order's sample index.
+        // Pixel-corner coordinates of the upright frame to the stored order's sample index.
         Point ia{tile.a_x-0.5,tile.a_y-0.5},ib{tile.b_x-0.5,tile.b_y-0.5};
-        if(turned){ia={w-1-ia.x,h-1-ia.y};ib={w-1-ib.x,h-1-ib.y};}
+        ia=UnturnPoint(ia,a.width,a.height,turns.left);ib=UnturnPoint(ib,b.width,b.height,turns.right);
         Point da{},db{};
         if(TryDocumentPointOfRawPixel(parent.camera_a,ia,da) && TryDocumentPointOfRawPixel(parent.camera_b,ib,db))pairs.push_back({da,db});
     }

@@ -1,7 +1,8 @@
 #pragma once
-// The judgement of the press that exchanges the two cameras (SwapSides): whether it is taken now. A pure function of facts that the session
-// hands in; it reads no camera, no file and no clock, sends nothing and holds no state. What a taken press does (the record, the serial, the
-// lanes) is the stage 2 session's ChangeRigLayout; what a refused press says is the code, never an exception.
+// The judgement of the presses of the placement (SwapSides, TurnCamera, TurnBoth): whether one is taken now. The three are judged alike. A
+// pure function of facts that the session hands in; it reads no camera, no file and no clock, sends nothing and holds no state. What a taken
+// press does (the record, the serial, the lanes) is the stage 2 session's ChangeRigLayout; what a refused press says is the code, never an
+// exception.
 //
 // The press changes the picture and the words only. Nothing here decides an order or a check of the cameras: the shutter order, the
 // settings writes, the holds, the identity checks, the lease and the approval record are decided by the alias of a body, and a placement is

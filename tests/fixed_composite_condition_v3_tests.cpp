@@ -9,6 +9,7 @@
 #include "a0/m2/experimental/seam_blend.hpp"
 #include "a0/m2/rig_profile_v2.hpp"
 #include "registration_fixtures.hpp"
+#include "rig_turn_cases.hpp"
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -1108,13 +1109,76 @@ void ManualBeyondEnvelope(){
     std::error_code ignored;fs::remove_all(chain.settings,ignored);
 }
 
+// Condition v4 with quarter turns (#463 stage 2): the twelve placements of the tests are written and read back; today's two (A on the left, both 0 or
+// both 2) stay v3 with today's bytes; the orientation of a v4 record is the placement's one MountOrientation, or normal when there is none.
+std::string BLeftProfile(std::string text){
+    text=Replace(text,"\"schemaVersion\": \"2.0.0\"","\"schemaVersion\": \"2.1.0\"");
+    return Replace(text,"\"cameraOrder\": \"CAM-A-left-CAM-B-right\"","\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+}
+FixedCompositeV3Request PlacedRequest(const RigPlacement& p){
+    auto r=Request(BodyAt(p,RigSide::left)==RigBody::cam_a?draft:BLeftProfile(draft));
+    r.orientation=UniformMountOrientation(p).value_or(MountOrientation::normal);
+    if(!IsMountOrientationPlacement(p))r.placement=p;
+    return r;
+}
+void QuarterTurnPlacements(){
+    // Today's two placements: the request without a placement, exactly the v3 text of today (the same request as MakeAndFormat's, the orientation alone set).
+    for(const auto orientation:{MountOrientation::normal,MountOrientation::rotated_180}){
+        auto today=Request(draft);today.orientation=orientation;
+        const auto through_placement=PlacedRequest(PlacementOfMountOrientation(orientation));
+        CHECK(!through_placement.placement);
+        const auto text=FormatFixedCompositeConditionV3(Make(today));
+        CHECK(FormatFixedCompositeConditionV3(Make(through_placement))==text);
+        CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v3" && text.find("mountQuarterTurns")==std::string::npos &&
+            text.find(orientation==MountOrientation::normal?"\"mountOrientation\":\"normal\"":"\"mountOrientation\":\"rotated-180\"")!=std::string::npos);
+    }
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& p=kTwelvePlacements[i];
+        const auto c=Make(PlacedRequest(p));
+        const auto text=FormatFixedCompositeConditionV3(c);
+        const auto back=ParseFixedCompositeConditionV3(text);
+        Check(PlacementOfCondition(c)==p && PlacementOfCondition(back)==p && FormatFixedCompositeConditionV3(back)==text,
+            ("placement "+std::to_string(i)+" is written and read back").c_str());
+        CHECK(SideTurnsOfCondition(back)==SideTurnsOf(p));
+        CHECK(back.orientation==UniformMountOrientation(p).value_or(MountOrientation::normal));
+        if(IsMountOrientationPlacement(p)){
+            CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v3" && !back.placement);
+            continue;
+        }
+        CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v4" && back.placement && text.find("mountOrientation")==std::string::npos);
+        const std::string roles="\"referenceCamera\":\""+std::string(AliasAt(p,RigSide::left))+"\",\"targetCamera\":\""+std::string(AliasAt(p,RigSide::right))+"\"";
+        const std::string counts="\"mountQuarterTurns\":{\"CAM-A\":"+std::to_string(TurnsOf(p,RigBody::cam_a).Count())+",\"CAM-B\":"+
+            std::to_string(TurnsOf(p,RigBody::cam_b).Count())+"}";
+        CHECK(text.find(roles+","+counts)!=std::string::npos);
+        // A record whose orientation is not the placement's is refused by the writer and by the reader.
+        for(const auto wrong:{MountOrientation::normal,MountOrientation::rotated_180}){
+            if(wrong==back.orientation)continue;
+            auto request=PlacedRequest(p);request.orientation=wrong;
+            REJECT(Make(request));
+            auto record=back;record.orientation=wrong;
+            REJECT(ValidateFixedCompositeConditionV3(record));
+        }
+    }
+    // The one form per placement: today's two are never written as v4.
+    for(const auto orientation:{MountOrientation::normal,MountOrientation::rotated_180}){
+        auto request=Request(draft);request.orientation=orientation;request.placement=PlacementOfMountOrientation(orientation);
+        REJECT(Make(request));
+    }
+    // A count outside 0..3 in a v4 text is refused (the counts are read, never worked out from the orientation).
+    {
+        const auto text=FormatFixedCompositeConditionV3(Make(PlacedRequest(kTwelvePlacements[8])));
+        REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"mountQuarterTurns\":{\"CAM-A\":1","\"mountQuarterTurns\":{\"CAM-A\":5")));
+        REJECT(ParseFixedCompositeConditionV3(Replace(text,"\"mountQuarterTurns\":{\"CAM-A\":1","\"mountQuarterTurns\":{\"CAM-A\":1.0")));
+    }
+}
+
 int main(int argc,char* argv[]){
     try{
         if(argc!=2)throw std::invalid_argument("expected the shared rig profile v2 fixture folder");
         const fs::path fixtures=argv[1];
         draft=ReadAll(fixtures/"calibrated-draft.json");approved=ReadAll(fixtures/"approved.json");blank=ReadAll(fixtures/"template.json");
         if(draft.empty() || approved.empty() || blank.empty())throw std::runtime_error("fixture profiles are missing");
-        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();PhotoCorrectionMember();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();
+        Names();MakeAndFormat();KindsRoundTrip();MakeRejects();ParseRejects();PolicyReader();PhotoCorrectionMember();FixtureTexts();Binding();Files();AnyEntrance();ManualBeyondEnvelope();QuarterTurnPlacements();
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

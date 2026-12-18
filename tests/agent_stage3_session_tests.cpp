@@ -1,6 +1,9 @@
 #include "a0/phase0/experimental/live_placement.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/rig_layout_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_rig_layout.hpp"
+#include "rig_turn_cases.hpp"
 #include "a0/phase0/experimental/wpd_product_live_af_area_session.hpp"
 #include "a0/phase0/experimental/wpd_product_live_focus_session.hpp"
 #include "record_root_test_seam.hpp"
@@ -4828,18 +4831,143 @@ void TestSwapSidesTakenSendsNothing() {
     }
 }
 
-// Item 5: a turn is an unknown press in stage 1, and so is the exchange in a session whose stage 2 has no placement. Nothing reaches the
-// stage 2 session or a body.
-void TestTurnsAreUnknownPresses() {
-    {
-        RigStageRig rig;
-        const auto before = MarkOf(rig);
-        for (const auto press : {Press::TurnCamera, Press::TurnBoth}) {
-            const auto request = RigPressRequest(press, 1, ++rig.sequence, "CAM-A");
-            Check(RefusalOfWire(*rig.dispatcher, BuildWpdAgentV3Request(request), request.request_id) == "UnknownPress",
-                "a turn of the cameras is an unknown press in stage 1");
+// One press of the placement: the press, the body of a TurnCamera and the direction of a turn.
+struct RigStep {
+    Press press{Press::SwapSides};
+    std::string alias;
+    WpdAgentV3TurnDirection direction{WpdAgentV3TurnDirection::Clockwise};
+};
+
+a0::m2::experimental::RigPlacement PlacementAfter(const a0::m2::experimental::RigPlacement& placement, const RigStep& step) {
+    namespace m2 = a0::m2::experimental;
+    const auto direction = step.direction == WpdAgentV3TurnDirection::Counterclockwise ? m2::TurnDirection::counterclockwise
+                                                                                       : m2::TurnDirection::clockwise;
+    if (step.press == Press::SwapSides) return m2::SwapSides(placement);
+    if (step.press == Press::TurnBoth) return m2::TurnBoth(placement, direction);
+    return m2::TurnCamera(placement, *m2::RigBodyOfAlias(step.alias), direction);
+}
+
+// The shortest row of presses from today's placement to `target` (breadth first over the seven presses a person can make).
+std::vector<RigStep> PressesTo(const a0::m2::experimental::RigPlacement& target) {
+    namespace m2 = a0::m2::experimental;
+    using Direction = WpdAgentV3TurnDirection;
+    const std::vector<RigStep> steps{{Press::SwapSides, {}, Direction::Clockwise}, {Press::TurnCamera, "CAM-A", Direction::Clockwise},
+        {Press::TurnCamera, "CAM-A", Direction::Counterclockwise}, {Press::TurnCamera, "CAM-B", Direction::Clockwise},
+        {Press::TurnCamera, "CAM-B", Direction::Counterclockwise}, {Press::TurnBoth, {}, Direction::Clockwise},
+        {Press::TurnBoth, {}, Direction::Counterclockwise}};
+    std::vector<std::pair<m2::RigPlacement, std::vector<RigStep>>> frontier{{m2::RigPlacement{}, {}}};
+    std::vector<m2::RigPlacement> seen{m2::RigPlacement{}};
+    for (std::size_t at = 0; at < frontier.size(); ++at) {
+        const auto placement = frontier[at].first;
+        const auto path = frontier[at].second;
+        if (placement == target) return path;
+        for (const auto& step : steps) {
+            const auto next = PlacementAfter(placement, step);
+            if (std::ranges::find(seen, next) != seen.end()) continue;
+            seen.push_back(next);
+            auto longer = path;
+            longer.push_back(step);
+            frontier.emplace_back(next, std::move(longer));
         }
-        Check(MarkOf(rig) == before, "a turn that was refused as an unknown press changes nothing and sends nothing");
+    }
+    throw std::runtime_error("a placement that the presses do not reach");
+}
+
+template<class AnyDispatcher>
+WpdAgentV3Response SendRigStep(AnyDispatcher& dispatcher, const RigStep& step, std::uint32_t rig_serial, unsigned sequence) {
+    auto request = RigPressRequest(step.press, rig_serial, sequence, step.alias);
+    if (step.press != Press::SwapSides) request.turn_direction = step.direction;
+    const auto received = ParseWpdAgentV3Response(dispatcher.Handle(BuildWpdAgentV3Request(request)),
+        Expect::ForPress(request.request_id, WpdAgentV3PressPayloadOf(request)));
+    Check(received.ok, "dispatcher returned a valid answer to a press of the placement");
+    return received.response;
+}
+
+template<class AnyDispatcher>
+WpdAgentV3RigLayout ReadRigLayout(AnyDispatcher& dispatcher) {
+    WpdAgentV3Request request;
+    request.request_id = "test-rig-layout";
+    request.operation = WpdAgentV3Operation::RigLayout;
+    const auto read = ParseWpdAgentV3RigLayoutResponse(dispatcher.Handle(BuildWpdAgentV3Request(request)), request.request_id, kAliases);
+    Check(read.ok && !read.refusal.has_value(), "the placement is read");
+    return read.layout;
+}
+
+// A turn press of the placement that the session must refuse with `code`, and that changes nothing.
+template<class Rig>
+void ExpectTurnRefused(Rig& rig, const RigStep& step, Code code, const std::string& what, std::optional<std::uint32_t> serial = std::nullopt) {
+    const auto before = MarkOf(rig);
+    const auto response = SendRigStep(*rig.dispatcher, step, serial.value_or(static_cast<std::uint32_t>(rig.live.rig_serial)), ++rig.sequence);
+    const auto* refusal = std::get_if<WpdAgentV3RefusalPayload>(&response.payload);
+    Check(!response.success && refusal != nullptr && refusal->code == code && response.result_code != "AgentFailure",
+        what + ": the turn is refused with its code, not with a failure");
+    Check(MarkOf(rig) == before, what + ": a refused turn changes nothing and sends nothing");
+}
+
+// Item 5 (stage 2 of #463): the twelve placements are reached from today's by the presses a person makes. Each press that is taken moves the
+// serial by one and changes the placement of the stage 2 session to the one the press asks for, and sends nothing to a body; the answer to
+// rigLayout then says each side's body, count and heading, and offers the turns exactly as the exchange. A turn is refused where the exchange
+// is, with the same codes, and changes nothing. The exchange is still an unknown press in a session whose stage 2 has no placement.
+void TestTurnsAreTakenAndSendNothing() {
+    namespace m2 = a0::m2::experimental;
+    for (std::size_t index = 0; index < kTwelvePlacements.size(); ++index) {
+        const auto& target = kTwelvePlacements[index];
+        const std::string said = "placement [" + std::to_string(index) + "]: ";
+        RigStageRig rig;
+        const auto start = MarkOf(rig);
+        Check(ReadRigLayout(*rig.dispatcher).turn.has_value(), said + "the turns are offered with the placement");
+        for (const auto& step : PressesTo(target)) {
+            const auto before = MarkOf(rig);
+            const auto expected = PlacementAfter(before.placement, step);
+            const auto taken = SendRigStep(*rig.dispatcher, step, static_cast<std::uint32_t>(before.serial), ++rig.sequence);
+            const auto after = MarkOf(rig);
+            Check(taken.success && after.placement == expected && after.serial == before.serial + 1U && after.changes == before.changes + 1U,
+                said + "a press that is taken changes the placement once, to the one it asks for, and moves the serial by one");
+        }
+        const auto end = MarkOf(rig);
+        Check(end.placement == target, said + "the presses reach the placement");
+        Check(end.stage2_presses == 0U && end.starts == start.starts && end.stops == start.stops && end.freezes == 0U,
+            said + "the presses sent nothing to a body: no Live start or stop, no press of stage 2, no capture frozen");
+        const auto layout = ReadRigLayout(*rig.dispatcher);
+        const auto alias_at = [&](m2::RigSide side) { return std::string(m2::AliasAt(target, side)); };
+        Check(layout.left.camera == alias_at(m2::RigSide::left) && layout.right.camera == alias_at(m2::RigSide::right) &&
+                  layout.left.quarter_turns == static_cast<std::uint32_t>(target.left.turns.Count()) &&
+                  layout.right.quarter_turns == static_cast<std::uint32_t>(target.right.turns.Count()) &&
+                  layout.left.heading == "左: " + layout.left.camera && layout.right.heading == "右: " + layout.right.camera &&
+                  layout.rig_layout_serial == static_cast<std::uint32_t>(end.serial),
+            said + "rigLayout says each side's body, its own count and its heading, with the serial of the last change");
+        Check(layout.turn.has_value() && *layout.turn == layout.swap_sides, said + "the turns are offered exactly as the exchange");
+        Check(State(*rig.dispatcher).capture.status == WpdAgentV3CaptureStatus::None, said + "the presses began no capture");
+    }
+    {   // The refusals of a turn are the ones of the exchange, with the same codes, and change nothing.
+        const RigStep turn_b{Press::TurnCamera, "CAM-B", WpdAgentV3TurnDirection::Clockwise};
+        const RigStep turn_both{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Counterclockwise};
+        {
+            RigStageRig rig;
+            ExpectTurnRefused(rig, turn_b, Code::SeenSerialChanged, "a turn on the serial of an answer that is not the newest", 2U);
+            ExpectTurnRefused(rig, turn_both, Code::SeenSerialChanged, "both turned on the serial of an answer that is not the newest", 2U);
+        }
+        for (const auto camera : {WpdAgentCameraState::Starting, WpdAgentCameraState::Stopping}) {
+            RigStageRig rig;
+            rig.live.camera = camera;
+            ExpectTurnRefused(rig, turn_b, Code::CaptureRunning, "a turn while Live starts or stops");
+            ExpectTurnRefused(rig, turn_both, Code::CaptureRunning, "both turned while Live starts or stops");
+            Check(ReadRigLayout(*rig.dispatcher).turn == WpdAgentV3RigLayoutChange{false, std::string(rig_layout_text::kChangeRefusedReason)},
+                "the turns are offered as refused, with the approved sentence 4");
+        }
+        {
+            SettingsProbe probe;
+            RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+                boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+                boundaries.settings_write = probe.Boundary();
+            });
+            probe.busy = true;
+            ExpectTurnRefused(rig, turn_b, Code::SettingsWriteHold, "a turn while the settings screen reads or writes");
+            ExpectTurnRefused(rig, turn_both, Code::SettingsWriteHold, "both turned while the settings screen reads or writes");
+            probe.busy = false;
+            Check(SendRigStep(*rig.dispatcher, turn_both, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+                "both are turned again when the settings screen is idle");
+        }
     }
     {
         OneCameraSessionRig<FakeStage2> rig;   // a stage 2 with no placement of the cameras
@@ -5014,7 +5142,15 @@ void TestSwapSidesLeavesHoldsAndApprovalAlone() {
         holds_after.front().alias == holds_before.front().alias, "the hold stands on the same body, with the same serial");
     Check(records::ReadApprovedSettings(root) == approval_before, "the approval record has the same bytes");
     Check(live.stage2_presses == 0U && live.start_count == 0U && live.stop_count == 0U, "nothing was sent to a body");
-    Check(SendPress(dispatcher, Press::ReleaseCameraHold, holds_before.front().hold_serial, 2).success && State(dispatcher).holds.empty(),
+    // A turn of both (stage 2 of #463) neither reads nor writes them either.
+    Check(SendRigStep(dispatcher, RigStep{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Clockwise}, 2, 2).success,
+        "both bodies are turned while a hold of a body stands");
+    const auto holds_turned = State(dispatcher).holds;
+    Check(holds_turned.size() == 1U && holds_turned.front().hold_serial == holds_before.front().hold_serial &&
+        holds_turned.front().alias == holds_before.front().alias && records::ReadApprovedSettings(root) == approval_before &&
+        live.stage2_presses == 0U && live.start_count == 0U && live.stop_count == 0U,
+        "after the turn the hold stands on the same body with the same serial, the approval record keeps its bytes, nothing was sent");
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, holds_before.front().hold_serial, 3).success && State(dispatcher).holds.empty(),
         "the hold is released by its own press, as before");
 }
 
@@ -5065,7 +5201,7 @@ int main(int argc, char** argv) {
         TestCompositeOverlapDispatch(argv[1]);
         TestV3DispatcherToleratesLostReadAnswers();
         TestSwapSidesTakenSendsNothing();
-        TestTurnsAreUnknownPresses();
+        TestTurnsAreTakenAndSendNothing();
         TestSwapSidesIsRefusedWhereTheCamerasAreHeld();
         TestSwapSidesLeavesHoldsAndApprovalAlone();
         return 0;

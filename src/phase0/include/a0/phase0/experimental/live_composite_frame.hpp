@@ -64,17 +64,27 @@ inline LiveFramePixels LiveFramePixelsOf(const a0::m2::render::BgrImage& image){
     return next;
 }
 
-// The two frames of a pair as C and the estimate of the live registration both read them: reduced, then turned by the mount orientation
-// (proposal, manual shifts and render all share the oriented frame).
+// The two frames of a pair as C and the estimate of the live registration both read them: reduced, then each turned by the quarter turns
+// of its side (proposal, manual shifts and render all share the oriented frame). `a` is the left frame, `b` the right one.
+// view_width x view_height is the size of the two reduced frames in their stored order (before the turn), which the plan of C is made
+// for; 0 x 0 when the two stored sizes differ, so that the plan refuses the pair as size_differs (nothing is thrown: the frames of each
+// camera are still shown, only the joined picture is not drawn).
 struct LiveReducedPair {
     a0::m2::render::BgrImage a,b;
+    unsigned view_width{},view_height{};
 };
 template<class Frame>
-LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimental::MountOrientation orientation){
+LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimental::SideTurns turns){
     LiveReducedPair pair{ReduceLiveFrame(a),ReduceLiveFrame(b)};
-    a0::m2::experimental::OrientRenderInput(pair.a,orientation);
-    a0::m2::experimental::OrientRenderInput(pair.b,orientation);
+    if(pair.a.width==pair.b.width && pair.a.height==pair.b.height){pair.view_width=pair.a.width;pair.view_height=pair.a.height;}
+    a0::m2::experimental::OrientRenderInput(pair.a,turns.left);
+    a0::m2::experimental::OrientRenderInput(pair.b,turns.right);
     return pair;
+}
+// Both frames turned by one mount orientation (both counts QuarterTurnsOf(orientation)).
+template<class Frame>
+LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimental::MountOrientation orientation){
+    return ReduceLivePair(a,b,a0::m2::experimental::SideTurnsOfMount(orientation));
 }
 
 // The frames that the worker of the live registration estimates from (#417 LC, #437): the same reduced and oriented pair that C is drawn from. The
@@ -86,14 +96,22 @@ LiveReducedPair ReduceLivePair(const Frame& a,const Frame& b,a0::m2::experimenta
     return present_a && present_b && PreviewPairFresh(now,time_a,time_b);
 }
 // The snapshot: false (and `out_a`, `out_b` untouched) when a frame is empty or the pair is not fresh (PreviewPairFresh, two seconds), otherwise the
-// pair reduced and turned by the mount orientation (ReduceLivePair). `Frame` is any type with width, height and bytes in the layout of LiveFramePixels.
+// pair reduced and turned by the quarter turns of each side (ReduceLivePair). `Frame` is any type with width, height and bytes in the layout of
+// LiveFramePixels.
+template<class Frame>
+bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_clock::time_point time_a,std::chrono::steady_clock::time_point time_b,
+    std::chrono::steady_clock::time_point now,a0::m2::experimental::SideTurns turns,a0::m2::render::BgrImage& out_a,a0::m2::render::BgrImage& out_b){
+    if(a.bytes.empty() || b.bytes.empty() || !PreviewPairFresh(now,time_a,time_b))return false;
+    auto pair=ReduceLivePair(a,b,turns);
+    out_a=std::move(pair.a);out_b=std::move(pair.b);
+    return true;
+}
+// Both frames turned by one mount orientation.
 template<class Frame>
 bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_clock::time_point time_a,std::chrono::steady_clock::time_point time_b,
     std::chrono::steady_clock::time_point now,a0::m2::experimental::MountOrientation orientation,a0::m2::render::BgrImage& out_a,a0::m2::render::BgrImage& out_b){
     if(a.bytes.empty() || b.bytes.empty() || !PreviewPairFresh(now,time_a,time_b))return false;
-    auto pair=ReduceLivePair(a,b,orientation);
-    out_a=std::move(pair.a);out_b=std::move(pair.b);
-    return true;
+    return SnapshotReducedLivePair(a,b,time_a,time_b,now,a0::m2::experimental::SideTurnsOfMount(orientation),out_a,out_b);
 }
 
 // ChoosePreviewC, with S (the correspondence of the live frame and the photograph) given by the caller when it is not the one that the build
@@ -107,6 +125,17 @@ inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a
     choice.plan.view_width=view_width;choice.plan.view_height=view_height;
     choice.plan=source.loaded_v2?PlanFixedPreviewV2(*source.loaded_v2,orientation,view_width,view_height,maps)
         :PlanFixedPreviewV3(*source.loaded_v3,orientation,view_width,view_height,maps);
+    choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
+    return choice;
+}
+// The same with the quarter turns by side; view_width x view_height is the stored order of the reduced frames (LiveReducedPair).
+inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a0::m2::experimental::SideTurns turns,
+    unsigned view_width,unsigned view_height,const LiveViewMaps* maps=nullptr){
+    if(!maps || (!source.loaded_v2 && !source.loaded_v3))return ChoosePreviewC(source,turns,view_width,view_height);
+    FixedPreviewChoice choice;
+    choice.plan.view_width=view_width;choice.plan.view_height=view_height;
+    choice.plan=source.loaded_v2?PlanFixedPreviewV2(*source.loaded_v2,turns,view_width,view_height,maps)
+        :PlanFixedPreviewV3(*source.loaded_v3,turns,view_width,view_height,maps);
     choice.mode=choice.plan.skip?PreviewCMode::unavailable:PreviewCMode::fixed_composite;
     return choice;
 }
@@ -141,6 +170,22 @@ struct LiveCompositeChoice {
         width=view_width;height=view_height;
         return true;
     }
+    // The same with the quarter turns by side: chooses again also when the counts differ from the ones of the choice in force.
+    // view_width x view_height is the stored order of the reduced frames.
+    bool Refresh(const FixedPreviewSource& source,a0::m2::experimental::SideTurns side_turns,unsigned view_width,unsigned view_height,
+        const LiveViewMaps* maps=nullptr,const a0::m2::experimental::RigPlacement* placement=nullptr){
+        if(choice && width==view_width && height==view_height && turns==side_turns)return false;
+        if(placement && a0::m2::experimental::BodyAt(*placement,a0::m2::experimental::RigSide::left)==a0::m2::experimental::RigBody::cam_b){
+            const LiveViewMaps in_slots=LiveViewMapsInSlots(*placement,view_width,view_height,maps);
+            choice=ChooseLiveComposite(source,side_turns,view_width,view_height,&in_slots);
+        }else{
+            choice=ChooseLiveComposite(source,side_turns,view_width,view_height,maps);
+        }
+        width=view_width;height=view_height;turns=side_turns;
+        return true;
+    }
+    // The counts of the choice in force, for the form that takes them (the form with one MountOrientation does not keep them).
+    a0::m2::experimental::SideTurns turns{};
 };
 
 // The choice that a picture is drawn with when a live registration has baked the plan for the position in force: the plan that it holds, in

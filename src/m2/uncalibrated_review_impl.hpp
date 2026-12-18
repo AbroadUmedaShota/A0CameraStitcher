@@ -22,20 +22,33 @@ std::string ReviewPathJson(const std::filesystem::path& path){
 // #405 W4. The expected B-to-A translation of the profile's fixed mapping, in the pixels of the
 // oriented frames the tile estimator works in (A left, B right): B's grid centre goes to the document
 // by B's fixed mapping (the centre of the scale correction) and from there to A's raw pixel. A shift is
-// the same in both pixel conventions; a half turn only reverses its sign. False where either mapping
-// has no point or the position is not one the estimator accepts as a start.
-bool LensEstimatorPrior(const FixedCompositeProfileBinding& profile,MountOrientation orientation,unsigned width,unsigned height,int& x,int& y){
+// the same in both pixel conventions; the frames' turn turns it with them (TurnVector, for a half turn
+// only its sign). `width` and `height` are the stored size; the bounds are the turned frames'. Both
+// frames must be turned alike: with two counts there is no one start, and the answer is false (the
+// estimate is then undetermined and the composite keeps the condition's mapping). False also where
+// either mapping has no point or the position is not one the estimator accepts as a start.
+bool LensEstimatorPrior(const FixedCompositeProfileBinding& profile,SideTurns turns,unsigned width,unsigned height,int& x,int& y){
     try{
+        if(turns.left!=turns.right)return false;
         const auto& p=profile.parameters;
         const auto document=FixedCompositeScaleCenterMm(p.camera_b);
         render::Point on_a{};
         if(!render::TryProjectDocument(p.camera_a,document,on_a))return false;
-        double dx=on_a.x-(static_cast<double>(width)-1)/2,dy=on_a.y-(static_cast<double>(height)-1)/2;
-        if(orientation==MountOrientation::rotated_180){dx=-dx;dy=-dy;}
-        if(!std::isfinite(dx) || !std::isfinite(dy) || std::abs(dx)>=width || std::abs(dy)>=height)return false;
+        const render::Point d=TurnVector(render::Point{on_a.x-(static_cast<double>(width)-1)/2,on_a.y-(static_cast<double>(height)-1)/2},turns.left);
+        const double dx=d.x,dy=d.y;
+        const auto turned=TurnedSize(width,height,turns.left);
+        if(!std::isfinite(dx) || !std::isfinite(dy) || std::abs(dx)>=turned.width || std::abs(dy)>=turned.height)return false;
         x=static_cast<int>(std::llround(dx));y=static_cast<int>(std::llround(dy));
-        return x>0 && x<static_cast<int>(width) && std::abs(y)<static_cast<int>(height);
+        return x>0 && x<static_cast<int>(turned.width) && std::abs(y)<static_cast<int>(turned.height);
     }catch(const std::invalid_argument&){return false;}
+}
+// The counts the capture's pictures were stored with, by side: its placement's when the request says one, otherwise its orientation for
+// both (the older captures and the development paths, all with A on the left).
+SideTurns CaptureSideTurns(const StillReviewRequest& r){
+    return r.placement?SideTurnsOf(r.placement->placement):SideTurnsOfMount(r.geometry.orientation);
+}
+std::string SideTurnsText(const SideTurns& turns){
+    return "left "+std::to_string(turns.left.Count())+" right "+std::to_string(turns.right.Count());
 }
 // #417, #437: the cheap check of a capture's candidate mapping is CheckRegisteredMappingCover (fixed_composite_creation_v3.cpp) itself, on
 // the review's threads: the one check that a hand step and an estimate of the live view are given too, so a position that passed it there
@@ -109,7 +122,11 @@ void DecodeOriginalsTogether(IWICImagingFactory* factory,const LockedReadFile& a
 void CheckRegisteredFrames(const FixedCompositeConditionV3& c,const StillReviewRequest& r,std::uint32_t width,std::uint32_t height){
     if(c.orientation!=r.geometry.orientation)
         throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,std::string("condition ")+std::string(MountOrientationName(c.orientation))+", capture "+std::string(MountOrientationName(r.geometry.orientation)));
-    // #463: a capture that says how its bodies were placed says the condition's placement (the provisional condition has the placement it was made for).
+    // #463: a capture that says how its bodies were placed was turned as the condition was, side by side (SideTurnsOfCondition; a v4
+    // condition's orientation is normal for counts it cannot say), and says the condition's placement (the provisional condition has the
+    // placement it was made for). A capture that says no placement is taken with the condition's.
+    if(r.placement && SideTurnsOf(r.placement->placement)!=SideTurnsOfCondition(c))
+        throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,"condition quarter turns "+SideTurnsText(SideTurnsOfCondition(c))+", capture "+SideTurnsText(SideTurnsOf(r.placement->placement)));
     if(r.placement && r.placement->placement!=PlacementOfCondition(c))
         throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,"condition placement "+RigPlacementJson(PlacementOfCondition(c))+", capture "+RigPlacementJson(r.placement->placement));
     if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
@@ -257,12 +274,17 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
     if(fixed_condition){
         if(fixed_condition->orientation!=r.geometry.orientation)
             throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,std::string("condition ")+std::string(MountOrientationName(fixed_condition->orientation))+", capture "+std::string(MountOrientationName(r.geometry.orientation)));
+        // The older conditions say both cameras with one orientation, A on the left: a capture turned otherwise side by side is not theirs.
+        if(CaptureSideTurns(r)!=SideTurnsOfMount(fixed_condition->orientation))
+            throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,"condition quarter turns "+SideTurnsText(SideTurnsOfMount(fixed_condition->orientation))+", capture "+SideTurnsText(CaptureSideTurns(r)));
         if(fixed_condition->source_width!=width || fixed_condition->source_height!=height)
             throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"condition "+std::to_string(fixed_condition->source_width)+"x"+std::to_string(fixed_condition->source_height)+", capture "+std::to_string(width)+"x"+std::to_string(height));
     }
     if(lens_condition){
         if(lens_condition->orientation!=r.geometry.orientation)
             throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,std::string("condition ")+std::string(MountOrientationName(lens_condition->orientation))+", capture "+std::string(MountOrientationName(r.geometry.orientation)));
+        if(CaptureSideTurns(r)!=SideTurnsOfMount(lens_condition->orientation))
+            throw FixedCompositeUnavailable(FixedCompositeSkip::orientation_differs,"condition quarter turns "+SideTurnsText(SideTurnsOfMount(lens_condition->orientation))+", capture "+SideTurnsText(CaptureSideTurns(r)));
         // The profile's camera model fixes the frame its mapping is defined on.
         if(width!=kD810SensorWidthPixels || height!=kD810SensorHeightPixels)
             throw FixedCompositeUnavailable(FixedCompositeSkip::size_differs,"profile frame "+std::to_string(kD810SensorWidthPixels)+"x"+std::to_string(kD810SensorHeightPixels)+", capture "+std::to_string(width)+"x"+std::to_string(height));
@@ -330,7 +352,9 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         note_deadline();
         reg_milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     }    // Only the decoded copies turn; the locked originals stay byte-identical. The registered composite keeps the stored order.
-    if(!reg_condition){OrientRenderInput(a.image,r.geometry.orientation);OrientRenderInput(b.image,r.geometry.orientation);}
+    // Each original by its own body's count (ReviewTurnsOfBody): the request's placement when it says one, otherwise its orientation.
+    const QuarterTurns turns_a=ReviewTurnsOfBody(r.geometry,r.placement,RigBody::cam_a),turns_b=ReviewTurnsOfBody(r.geometry,r.placement,RigBody::cam_b);
+    if(!reg_condition){OrientRenderInput(a.image,turns_a);OrientRenderInput(b.image,turns_b);}
     int translation_x=static_cast<int>(parameters.camera_b_to_camera_a[2]),translation_y=static_cast<int>(parameters.camera_b_to_camera_a[5]);
     if(r.manual_revision){translation_x=r.manual_revision->x;translation_y=r.manual_revision->y;}
     std::optional<AutomaticStillAlignment> automatic;double alignment_milliseconds{};
@@ -357,10 +381,12 @@ StillReviewResult WriteUncalibratedStillReview(const StillReviewRequest& r){
         const auto& c=*lens_condition;const auto& profile=*lens_profile;
         const auto started=std::chrono::steady_clock::now();
         OverlapSimilarityEstimate estimate;int prior_x{},prior_y{};
-        if(LensEstimatorPrior(profile,c.orientation,width,height,prior_x,prior_y))estimate=EstimateOverlapSimilarity(a.image,b.image,prior_x,prior_y);
+        // The frames were turned upright above, each by its own count (A on the left in a lens condition); the prior is turned with them.
+        if(LensEstimatorPrior(profile,SideTurns{turns_a,turns_b},width,height,prior_x,prior_y))estimate=EstimateOverlapSimilarity(a.image,b.image,prior_x,prior_y);
         else{estimate.status=OverlapEstimateStatus::undetermined;estimate.reason=SimilarityUndeterminedReason::outside_image;}
         active();
-        OrientRenderInput(a.image,r.geometry.orientation);OrientRenderInput(b.image,r.geometry.orientation);
+        // Back to the stored order: the inverse of each count (for a half turn the same turn again, as before).
+        OrientRenderInput(a.image,turns_a.Inverse());OrientRenderInput(b.image,turns_b.Inverse());
         SavedFixedCompositeLens record;
         record.condition_sha256=r.fixed_composite_lens->condition_sha256;record.profile_file=c.source.profile_file;
         record.profile_file_sha256=profile.profile_file_sha256;record.profile_fingerprint_sha256=profile.profile_fingerprint_sha256;
@@ -592,6 +618,9 @@ RegisteredComposite CheckRemakePreviewRequest(const StillReviewRequest& r){
     const auto g=CheckRegisteredComposite(r);
     // The condition's orientation is the request's (the frames' size is checked once they are read).
     if(g.condition->orientation!=r.geometry.orientation)throw std::invalid_argument("the condition's orientation is not the request's");
+    // And side by side: a request that says its placement was turned as the condition was (CheckRegisteredFrames checks the whole placement).
+    if(r.placement && SideTurnsOf(r.placement->placement)!=SideTurnsOfCondition(*g.condition))
+        throw std::invalid_argument("the condition's quarter turns are not the request's");
     return g;
 }
 }

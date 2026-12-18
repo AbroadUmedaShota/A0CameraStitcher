@@ -164,6 +164,8 @@ struct LiveRuntimeSetup {
     // The host has an entrance of the estimate to give the worker. False: the machine is told that the condition has no live estimate, so that no
     // estimate is ever asked for (at the start of a session or by a button), whatever the condition says.
     bool estimate_connected{true};
+    // The quarter turns of the two placed cameras by side (empty: both `mount`), copied into the runtime's configuration.
+    std::optional<a0::m2::experimental::SideTurns> turns;
 };
 // The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
 // a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
@@ -175,6 +177,7 @@ struct LiveRuntimeSetup {
     config.live_enabled=loaded.condition.registration.live.has_value() && setup.estimate_connected;
     config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
+    config.turns=setup.turns;
     config.condition_sha256=loaded.file_sha256;
     config.placement=std::move(setup.placement);
     config.hand_check=std::move(setup.hand_check);

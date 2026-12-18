@@ -1,7 +1,8 @@
 // The review report of a composite made with the cameras placed another way (#463): report v14 (rigLayout, provisionalCondition,
 // parentConditionSha256, rigLayoutRecordUnreadable) written by the real writer and read back by the real reader, the readers' refusals of a v14 report
 // that says more or less than one state allows, the composite that follows the placement (the left of the picture is the body on the left), the originals
-// that stay in alias order, and the confirmed position that names its roles by the placement.
+// that stay in alias order, and the confirmed position that names its roles by the placement. Section 4 makes the composite of one drawing in each of
+// the twelve placements of tests/rig_turn_cases.hpp (quarter turns included) and compares it with today's.
 //
 // Everything is synthetic and camera free, and no window is opened. The frames are flat JPEGs of the full sensor size with a different grey per body
 // (CAM-A 40, CAM-B 220), so that the picture says which body is the one on the left: the fixed seam render matches the colour of the body on the
@@ -13,14 +14,19 @@
 #include "a0/m2/experimental/still_review.hpp"
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "registered_review_fixture.hpp"
+#include "rig_turn_cases.hpp"
 #include <Windows.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -293,9 +299,15 @@ void Refusals(const rr::Frames& frames,const rr::Settings& a_left,const rr::Sett
     // One state, one form: v14 only when the layout needs saying. Today's placement with nothing else to say is v13, never v14.
     CHECK(!loads(ONCE(base.text,layout,RigPlacementJson(RigPlacement{}))));                       // A on the left, both 0
     CHECK(!loads(ONCE(base.text,layout,RigPlacementJson(PlacedBoth(RigBody::cam_a,2)))));         // A on the left, both 2 (mountOrientation says that)
-    // A placement that stage 1 does not draw: one quarter turn, unequal counts.
-    CHECK(!loads(ONCE(base.text,"\"quarterTurns\":0}","\"quarterTurns\":1}")));
-    CHECK(!loads(ONCE(base.text,"\"quarterTurns\":0}}","\"quarterTurns\":2}}")));
+    // Stage 2 reads a placement with a quarter turn and one with counts that differ (the reader takes every valid placement; the counts are the layout's).
+    CHECK(loads(ONCE(base.text,"\"quarterTurns\":0}","\"quarterTurns\":1}")));
+    CHECK(loads(ONCE(base.text,"\"quarterTurns\":0}}","\"quarterTurns\":2}}")));
+    {
+        WriteText(report,ONCE(base.text,"\"quarterTurns\":0}","\"quarterTurns\":1}"));
+        const auto read=LoadSavedStillReview(report);
+        CHECK(read.placement && read.placement->placement.left.turns==QuarterTurns::Check(1) && read.placement->placement.right.turns==QuarterTurns::Check(0));
+        CHECK(read.geometry.orientation==MountOrientation::normal);
+    }
     CHECK(!loads(ONCE(base.text,layout,"{\"left\":{\"camera\":\"CAM-B\",\"quarterTurns\":0},\"right\":{\"camera\":\"CAM-A\",\"quarterTurns\":0},\"extra\":1}")));
     // The members are exactly the v14 ones, and the schema says v14.
     CHECK(!loads(ONCE(base.text,"\"rigLayoutRecordUnreadable\":false,","")));
@@ -330,6 +342,111 @@ void ConfirmedPositionRoles(const rr::Frames& frames,const rr::Settings& a_left,
     }
 }
 
+// ---- 4. The composite of the twelve placements (#463 stage 2) -------------------------------------------------------------------------------
+// One drawing, shot by the same two cameras in each of the twelve placements of the tests. The rig has its two cameras looking at the raster near their
+// principal points (A's at X = 620 mm, B's at X = 680 mm, both at Y = 240 mm; 10 pixels per mm; the fixture's lens, no distortion), so that a camera
+// turned a quarter about its optical axis still sees the whole raster. Each body's matrix is the matrix of its side in today's placement, turned about
+// the principal point by the body's count (TurnCameraAboutPrincipalPoint), and each original is the drawing as that camera stores it. The drawing is a
+// slow slope of grey (no edge), so that the JPEG of the originals changes it little whichever way the picture is turned.
+//   swap only ([1] against [0], [5] against [4]): the same pictures in the same slots, so the composite JPEG is the same bytes;
+//   a turn: the composite is the same picture as today's; it is compared on the thumbnail, mean and largest difference per channel value.
+// The comparison of a turn says "within one level" on average: the originals are JPEGs, whose blocks do not turn with the picture for an odd count, so a
+// pixel may differ by a few levels while the mean stays under one.
+const std::array<render::Matrix3,2> kTurnRigBySide{render::Matrix3{10,0,-2520.5,0,10,55.5,0,0,1},render::Matrix3{10,0,-3120.5,0,10,55.5,0,0,1}};
+render::Matrix3 TurnRigMatrixOf(const RigPlacement& p,RigBody body){
+    const RigSide side=SideOf(p,body);
+    const render::CameraProjection today(render::CameraIntrinsics{10000,10000,3679.5,2455.5},render::LensDistortion{0,0,0,0,0},kTurnRigBySide[SlotOf(side)]);
+    return TurnCameraAboutPrincipalPoint(today,TurnsAt(p,side)).document_to_image;
+}
+std::string TurnRigProfile(const RigPlacement& p){
+    std::string text=base_profile;   // the fixture: the lens of both cameras is fx = fy = 10000 at the middle of the picture, no distortion
+    for(const auto body:{RigBody::cam_a,RigBody::cam_b}){
+        const auto m=TurnRigMatrixOf(p,body);
+        text=rr::WithMatrix(text,static_cast<int>(RegisteredIndexOf(body)),{m[0],m[1],m[2],m[3],m[4],m[5]});
+    }
+    if(BodyAt(p,RigSide::left)==RigBody::cam_b){
+        text=ONCE(text,"\"schemaVersion\": \"2.0.0\"","\"schemaVersion\": \"2.1.0\"");
+        text=ONCE(text,"\"cameraOrder\": \"CAM-A-left-CAM-B-right\"","\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+    }
+    return text;
+}
+// The drawing as the camera with this matrix stores it (the matrix alone maps the document to the pixels: no distortion). Every matrix of this
+// section is affine (a quarter turn about the principal point of an affine matrix), so the grey is affine in the pixel and is stepped along a row.
+render::BgrImage DrawSlope(const render::Matrix3& m){
+    if(m[6]!=0.0 || m[7]!=0.0 || m[8]!=1.0)throw std::invalid_argument("the slope drawing takes an affine matrix");
+    const double det=m[0]*m[4]-m[1]*m[3];
+    if(det==0.0)throw std::invalid_argument("the slope drawing takes an invertible matrix");
+    // Document point of pixel (u, v): the inverse of the 2 x 2 part, applied to (u - m2, v - m5).
+    const double i00=m[4]/det,i01=-m[1]/det,i10=-m[3]/det,i11=m[0]/det;
+    const auto grey_at=[&](double u,double v){
+        const double du=u-m[2],dv=v-m[5];
+        const double X=i00*du+i01*dv,Y=i10*du+i11*dv;
+        return 40.0+0.15*(X-250.0)+0.1*(Y+130.0);
+    };
+    const double origin=grey_at(0,0),per_u=grey_at(1,0)-origin,per_v=grey_at(0,1)-origin;
+    auto image=rr::Flat(0);
+    for(std::uint32_t y=0;y<image.height;++y){
+        auto* out=image.bgr.data()+static_cast<std::size_t>(y)*image.width*3;
+        double grey=origin+per_v*y;
+        for(std::uint32_t x=0;x<image.width;++x,out+=3,grey+=per_u){
+            const int level=static_cast<int>(std::clamp(grey,0.0,255.0)+0.5);
+            out[0]=out[1]=out[2]=static_cast<std::uint8_t>(level);
+        }
+    }
+    return image;
+}
+struct Difference {double mean{};int largest{};bool same_size{};};
+Difference Compare(const render::BgrImage& a,const render::BgrImage& b){
+    Difference d;
+    d.same_size=a.width==b.width && a.height==b.height && a.bgr.size()==b.bgr.size() && !a.bgr.empty();
+    if(!d.same_size)return d;
+    double sum=0;
+    for(std::size_t i=0;i<a.bgr.size();++i){
+        const int diff=std::abs(static_cast<int>(a.bgr[i])-static_cast<int>(b.bgr[i]));
+        sum+=diff;d.largest=std::max(d.largest,diff);
+    }
+    d.mean=sum/static_cast<double>(a.bgr.size());
+    return d;
+}
+void TwelvePlacements(){
+    std::cout<<"the composite of the twelve placements\n";
+    std::vector<Outcome> outcomes;
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& p=kTwelvePlacements[i];
+        const std::string tag="twelve-"+std::to_string(i);
+        const bool older=IsMountOrientationPlacement(p);
+        const auto orientation=UniformMountOrientation(p).value_or(MountOrientation::normal);
+        const auto settings=MakePlacedSettings(root/("settings-"+tag),TurnRigProfile(p),orientation,rr::TallRaster(),
+            older?std::nullopt:std::optional<RigPlacement>(p));
+        CHECK(PlacementOfCondition(settings.loaded.condition)==p && SideTurnsOfCondition(settings.loaded.condition)==SideTurnsOf(p));
+        const auto frames=rr::MakeFrames(root,"frames-"+tag,DrawSlope(TurnRigMatrixOf(p,RigBody::cam_a)),DrawSlope(TurnRigMatrixOf(p,RigBody::cam_b)));
+        auto q=rr::RequestFor(frames,tag.c_str(),settings,4);
+        if(!older)q.placement=CompositePlacement{p};
+        outcomes.push_back(Run(q));
+        const auto& o=outcomes.back();
+        // The report: today's two stay v13; the others are v14 with the layout, the counts read back from it, the originals in alias order.
+        if(older){
+            CHECK(Has(o.text,"\"a0.uncalibrated-still-review.v13\"") && !o.saved.placement);
+        }else{
+            CHECK(Has(o.text,"\"a0.uncalibrated-still-review.v14\"") && Has(o.text,"\"rigLayout\":"+RigPlacementJson(p)) && !Has(o.text,"mountOrientation"));
+            CHECK(o.saved.placement && o.saved.placement->placement==p && !o.saved.placement->provisional);
+        }
+        CHECK(o.saved.geometry.orientation==orientation);
+        CHECK(o.saved.camera_a_sha256==rr::Sha(frames.a) && o.saved.camera_b_sha256==rr::Sha(frames.b));
+        CHECK(o.saved.fixed_composite_registration.has_value());
+    }
+    if(outcomes.size()!=kTwelvePlacements.size())return;
+    // Swap only: the same composite bytes.
+    CHECK(outcomes[1].saved.jpeg_sha256==outcomes[0].saved.jpeg_sha256);
+    CHECK(outcomes[5].saved.jpeg_sha256==outcomes[4].saved.jpeg_sha256);
+    // A turn: the same picture as today's.
+    for(std::size_t i=1;i<outcomes.size();++i){
+        const auto d=Compare(outcomes[i].result.thumbnail,outcomes[0].result.thumbnail);
+        std::cout<<"  placement "<<i<<" against today's: mean "<<d.mean<<", largest "<<d.largest<<"\n";
+        CHECK(d.same_size && d.mean<=1.0 && d.largest<=8);
+    }
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -358,6 +475,7 @@ int main(int argc,char** argv){
         Guard("other states",[&]{OtherStates(frames,a_left,b_left,a_turned,b_turned);});
         Guard("refusals",[&]{Refusals(frames,a_left,b_left);});
         Guard("confirmed position roles",[&]{ConfirmedPositionRoles(frames,a_left,b_left);});
+        Guard("twelve placements",[&]{TwelvePlacements();});
         std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

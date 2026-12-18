@@ -3,6 +3,7 @@
 // rig_layout_store_tests.cpp. No camera, no file.
 
 #include "a0/m2/experimental/rig_placement.hpp"
+#include "rig_turn_cases.hpp"
 
 #include <array>
 #include <cstdint>
@@ -84,10 +85,24 @@ void TestReaderDoesNotJudgeSupport() {
     // compared with the file number.
     const RigPlacement turned = Placement(RigBody::cam_a, 1, RigBody::cam_b, 0);
     const std::string text = FormatRigLayoutRecord(RigLayoutRecord{3, turned});
-    Check(ParseRigLayoutRecord(text).placement == turned, "a placement that is not carried yet is still read");
+    Check(ParseRigLayoutRecord(text).placement == turned, "a placement with counts that differ is read");
     Check(IsSupportedPlacement(turned) == kQuarterTurnPlacementsSupported, "and the support check says what the stage says");
     Check(IsSupportedPlacement(RigPlacement{}) && IsSupportedPlacement(SwapSides(RigPlacement{})), "today's and the swapped placement are carried");
     Check(IsSupportedPlacement(Placement(RigBody::cam_b, 2, RigBody::cam_a, 2)), "both bodies turned by two are carried");
+    // Stage 2 carries every one of the 32 (odd counts and counts that differ included), and each reads back as written.
+    Check(kQuarterTurnPlacementsSupported, "stage 2 carries quarter turns");
+    int carried = 0;
+    for (const RigPlacement& placement : AllPlacements()) {
+        const RigLayoutRecord record{7, placement};
+        carried += IsSupportedPlacement(placement) && ParseRigLayoutRecord(FormatRigLayoutRecord(record)) == record ? 1 : 0;
+    }
+    Check(carried == 32, "all 32 placements are carried and read back");
+    for (const RigPlacement& placement : kTwelvePlacements) {
+        const std::string twelve = FormatRigLayoutRecord(RigLayoutRecord{12, placement});
+        Check(twelve.find("\"quarterTurns\":" + std::to_string(placement.left.turns.Count())) != std::string::npos &&
+                  twelve.find("\"quarterTurns\":" + std::to_string(placement.right.turns.Count())) != std::string::npos,
+            "the counts of a side are written as they are");
+    }
 }
 
 void TestFormatRefusals() {

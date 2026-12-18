@@ -135,6 +135,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private readonly AsyncRelayCommand<string> _oneCamera;
     private readonly AsyncRelayCommand _swapSides;
     private readonly AsyncRelayCommand<WpdBandDrop> _swapSidesByDrop;
+    private readonly AsyncRelayCommand<string> _turnCameraClockwise;
+    private readonly AsyncRelayCommand<string> _turnCameraCounterclockwise;
     private readonly AsyncRelayCommand<string> _adjustStep;
     private readonly AsyncRelayCommand _adjustReset;
     private readonly AsyncRelayCommand _adjustRemake;
@@ -214,6 +216,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
     private WpdRigLayoutView? _placedPanesFor;
     private bool _swapRefused;
+    private bool _turnRefused;
     private ImageSource? _oneCameraImage;
 
     // The hand adjustment of the result on the screen (#445, optional): the Agent's answer as it came. An Agent without it answers
@@ -376,6 +379,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _oneCamera = new AsyncRelayCommand<string>(CaptureOneAsync, alias => OneCameraGate(alias).Pressable);
         _swapSides = new AsyncRelayCommand(() => SwapSidesAsync(null), () => CanSwapSides);
         _swapSidesByDrop = new AsyncRelayCommand<WpdBandDrop>(drop => SwapSidesAsync(drop), drop => CanSwapSidesByDrop(drop));
+        _turnCameraClockwise = new AsyncRelayCommand<string>(alias => TurnCameraAsync(alias, WpdV3TurnDirection.Clockwise),
+            alias => CanTurnCamera(alias));
+        _turnCameraCounterclockwise = new AsyncRelayCommand<string>(alias => TurnCameraAsync(alias, WpdV3TurnDirection.Counterclockwise),
+            alias => CanTurnCamera(alias));
         _capture = new AsyncRelayCommand(CaptureAsync, () => CanCapture);
         _output = new AsyncRelayCommand(OutputAsync, () => CanOutput);
         _export = new AsyncRelayCommand(ExportAsync, () => CanExport);
@@ -960,6 +967,70 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         NotifyControls();
     }
 
+    // ---- the turn of one camera's picture (#463, stage 2) ----
+    // The Agent answers how many quarter turns each side is shown with and whether a turn may be pressed now (turn.allowed). The screen
+    // draws each camera's own picture at that angle and sends the one press a person made: [右に 90° 回す] is Clockwise, [左に 90° 回す] is
+    // Counterclockwise, for the camera of the pane the button is in. A press names the layout serial of the answer that was on the screen,
+    // the layout is read again in the same hold, and nothing is sent again. An Agent that answers no turn (turn is null) gets no button and
+    // its pictures are drawn as they always were. The press of both cameras together is not offered on this screen.
+
+    /// <summary>True when the Agent offers the turn, so each pane shows its two turn buttons.</summary>
+    public bool IsRigLayoutTurnOffered => IsRigLayoutAvailable && _rigLayout!.TurnOffered;
+
+    /// <summary>The reason the Agent gives while a turn is not allowed. Empty while it is allowed, and when no turn is offered.</summary>
+    public string TurnCameraReason => IsRigLayoutTurnOffered && !_rigLayout!.TurnAllowed ? _rigLayout.TurnReason : string.Empty;
+
+    /// <summary>The press of [右に 90° 回す] of a pane. It takes the alias of the pane's camera.</summary>
+    public ICommand TurnCameraClockwiseCommand => _turnCameraClockwise;
+
+    /// <summary>The press of [左に 90° 回す] of a pane. It takes the alias of the pane's camera.</summary>
+    public ICommand TurnCameraCounterclockwiseCommand => _turnCameraCounterclockwise;
+
+    // The one place that says whether a camera's picture can be turned now: the Agent's own answer (turn.allowed), a camera of the layout,
+    // and the screen's conditions every press has.
+    private bool CanTurnCamera(string? alias) =>
+        IsRigLayoutTurnOffered && _rigLayout!.TurnAllowed && _rigLayout.SideOf(alias) is not null && _client is IWpdRigLayoutClient &&
+        ReadyForAgentPress && !CaptureUnderWay;
+
+    // The same conditions inside the hold of the press. The press itself is what is busy there, so being busy is not asked again
+    // (ReadyForAgentPress asks it, and SendAsync is busy before it asks this).
+    private bool CanSendTurnCamera(string alias) =>
+        IsRigLayoutTurnOffered && _rigLayout!.TurnAllowed && _rigLayout.SideOf(alias) is not null && _client is IWpdRigLayoutClient &&
+        !_closing && TrustedStage && _state is not null && _sentAgainst is null && _screenAllowsActions &&
+        !RecordingDestinationPreparationActive && !_calibrationPage.IsPressing && !CaptureUnderWay;
+
+    // One press sends one TurnCamera against the layout serial that was on the screen, for the camera of the pane. The layout is read again
+    // in the same hold, so the screen draws the angle the Agent holds now whether the press was taken or refused; a refusal is told in the
+    // Agent's sentence read again (turn.reason), and in the sentence of the refusal only when the Agent gives no reason.
+    private async Task TurnCameraAsync(string? alias, WpdV3TurnDirection direction)
+    {
+        if (alias is null || !CanTurnCamera(alias) || _rigLayout is not { } shown)
+            return;
+        var seenSerial = shown.RigLayoutSerial;
+        _turnRefused = false;
+        await SendAsync(async (client, token) =>
+            {
+                var reply = await ((IWpdRigLayoutClient)client).TurnCameraAsync(new WpdV3TurnCameraPress
+                    {
+                        SeenRigLayoutSerial = seenSerial,
+                        CameraAlias = alias,
+                        Direction = direction,
+                    }, token).ConfigureAwait(true);
+                await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
+                _turnRefused = reply.Refusal is not null;
+                return reply;
+            },
+            canSend: () => CanSendTurnCamera(alias) && _rigLayout?.RigLayoutSerial == seenSerial,
+            namesOwnSerial: true).ConfigureAwait(true);
+        if (_turnRefused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
+        {
+            _notice = reread.TurnReason;
+        }
+
+        _turnRefused = false;
+        NotifyControls();
+    }
+
     // The layout is optional: an Agent without it answers UnsupportedOperation to the first read and is not asked again. A read that is
     // refused for another reason leaves no layout, and is made again at the next pass. Nothing is sent here but the read.
     private async Task ReadRigLayoutAsync(IWpdCameraAgentClientV3 client, CancellationToken token)
@@ -982,7 +1053,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         ApplyRigLayoutToPanes();
     }
 
-    // The headings and the side words go to the panes as the Agent worded them; an Agent without a layout gives the panes none.
+    // The headings, the side words and the angle of each picture go to the panes as the Agent answered them; an Agent without a layout
+    // gives the panes none, and their pictures are drawn as they always were.
     private void ApplyRigLayoutToPanes()
     {
         var layout = IsRigLayoutAvailable ? _rigLayout : null;
@@ -991,7 +1063,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             if (layout is null)
                 pane.ApplyPlacement(null, null);
             else if (layout.SideOf(pane.Alias) is { } side)
-                pane.ApplyPlacement(layout.HeadingOf(pane.Alias), side == WpdRigSide.Left ? "左" : "右");
+                pane.ApplyPlacement(layout.HeadingOf(pane.Alias), side == WpdRigSide.Left ? "左" : "右", layout.PictureAngleOf(pane.Alias));
             else
                 pane.ApplyPlacement(null, null);
         }
@@ -3709,6 +3781,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _oneCamera.NotifyCanExecuteChanged();
         _swapSides.NotifyCanExecuteChanged();
         _swapSidesByDrop.NotifyCanExecuteChanged();
+        _turnCameraClockwise.NotifyCanExecuteChanged();
+        _turnCameraCounterclockwise.NotifyCanExecuteChanged();
         _adjustStep.NotifyCanExecuteChanged();
         _adjustReset.NotifyCanExecuteChanged();
         _adjustRemake.NotifyCanExecuteChanged();

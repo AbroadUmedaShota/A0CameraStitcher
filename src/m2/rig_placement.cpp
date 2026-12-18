@@ -11,6 +11,10 @@ RigPlacement PlacementOfCondition(const FixedCompositeConditionV3& condition) {
     return PlacementOfMountOrientation(condition.orientation);
 }
 
+SideTurns SideTurnsOfCondition(const FixedCompositeConditionV3& condition) {
+    return SideTurnsOf(PlacementOfCondition(condition));
+}
+
 std::string ReadFixedCompositeProfileBytesV3(const std::filesystem::path& settings_folder, const FixedCompositeConditionV3& condition,
     const FixedCompositeSha256& hash) {
     if (!hash) throw std::invalid_argument("rig placement: no SHA-256 provider");

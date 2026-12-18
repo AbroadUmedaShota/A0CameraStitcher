@@ -53,7 +53,7 @@ public sealed record WpdV3RigLayout
     /// <summary>Whether the sides may be swapped now.</summary>
     public required WpdV3RigLayoutChange SwapSides { get; init; }
 
-    /// <summary>Whether a body may be turned now; null when the Agent offers no turn (stage 1 of #463).</summary>
+    /// <summary>Whether a body may be turned now; null when the Agent offers no turn (an Agent from before stage 2 of #463).</summary>
     public WpdV3RigLayoutChange? Turn { get; init; }
 }
 
@@ -91,7 +91,7 @@ public sealed record WpdV3TurnBothPress
 /// <summary>
 /// The placement of the two bodies (#463, optional). A refusal of <see cref="ReadRigLayoutAsync"/> with UnsupportedOperation means the
 /// Agent has no such part, and the screen keeps the order of <c>hello</c>; a refusal of a press with UnknownPress means the Agent does not
-/// offer that press (the turns are not offered in stage 1). Reading changes nothing in the Agent. The presses send nothing to a camera and
+/// offer that press (an Agent from before stage 2 offers no turn). Reading changes nothing in the Agent. The presses send nothing to a camera and
 /// are sent only for a person's press; one call sends one request and nothing is sent again.
 /// </summary>
 public interface IWpdRigLayoutClient
@@ -100,7 +100,7 @@ public interface IWpdRigLayoutClient
 
     Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(WpdV3SwapSidesPress press, CancellationToken cancellationToken = default);
 
-    /// <summary>Stage 1 of #463: an Agent without the turns refuses with UnknownPress, which is returned as a refusal ("not supported").</summary>
+    /// <summary>Taken from stage 2 of #463; an older Agent without the turns refuses with UnknownPress, which is returned as a refusal ("not supported").</summary>
     Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(WpdV3TurnCameraPress press, CancellationToken cancellationToken = default);
 
     Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default);

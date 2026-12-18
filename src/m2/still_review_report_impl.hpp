@@ -567,7 +567,9 @@ SavedStillReview ReadReviewMetadata(const std::filesystem::path& path){
         else{if(!composite.provisional)ReviewReject();composite.parent_condition_sha256=ReviewHash(parent);}
         // One state, one report hash: v14 only when the layout needs saying.
         if(!NeedsPlacementInReport(composite))ReviewReject();
-        record.geometry.orientation=*UniformMountOrientation(composite.placement);
+        // The older member says the turns only when one MountOrientation can (normal otherwise); the counts that turn anything come from
+        // the layout (ReviewTurnsOfBody).
+        record.geometry.orientation=UniformMountOrientation(composite.placement).value_or(MountOrientation::normal);
         record.placement=composite;
     }else if(root.object.contains("mountOrientation")){
         // One state, one report hash: an explicit "normal" is not canonical.
@@ -726,6 +728,7 @@ std::array<render::BgrImage,2> LoadStillReviewSources(const SavedStillReview& re
     ComApartment apartment;auto factory=CreateFactory();std::array<render::BgrImage,2> images;
     for(int i=0;i<2;++i){auto image=ReadJpegSnapshot(factory.get(),i==0?a:b,"comparison source",true,ReviewSha256);
         if(ToLowerHex(image.sha256)!=(i==0?record.camera_a_sha256:record.camera_b_sha256) || image.compressed.size()!=(i==0?record.camera_a_bytes:record.camera_b_bytes) || image.image.width!=record.source_width || image.image.height!=record.source_height)ReviewReject();
-        images[i]=std::move(image.image);OrientRenderInput(images[i],record.geometry.orientation);
+        // Each original is turned by its own body's count (the report's layout when it has one, otherwise its orientation for both).
+        images[i]=std::move(image.image);OrientRenderInput(images[i],ReviewTurnsOfBody(record.geometry,record.placement,RigBodyAtRegisteredIndex(static_cast<std::size_t>(i))));
     }return images;
 }

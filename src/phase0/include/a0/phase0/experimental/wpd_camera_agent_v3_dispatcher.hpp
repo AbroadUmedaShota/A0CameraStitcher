@@ -368,7 +368,7 @@ private:
     }
 
     // The turns of the placement (optional, #463): TurnCamera and TurnBoth are refused with UnknownPress unless the session offers them
-    // (and the placement itself, which the parser asks for with them).
+    // (and the placement itself, which the parser asks for with them). The Agent session offers them with the placement from stage 2.
     static constexpr bool kSessionSupportsRigLayoutTurn = requires(const Session& session) {
         { session.SupportsRigLayoutTurn() } -> std::same_as<bool>;
     };

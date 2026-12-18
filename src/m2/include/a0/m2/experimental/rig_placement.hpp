@@ -156,10 +156,10 @@ constexpr void RequireValidPlacement(const RigPlacement& p) {
     return RigPlacement{PlacedCamera{RigBody::cam_a, turns}, PlacedCamera{RigBody::cam_b, turns}};
 }
 
-// Stage 1 (swap) carries only placements whose two bodies are turned alike by 0 or 2. The readers of the condition, the layout record
-// and the protocol refuse the others with "not supported yet" through IsSupportedPlacement; stage 2 sets this to true and nothing else
-// of the check changes.
-inline constexpr bool kQuarterTurnPlacementsSupported = false;
+// Stage 1 (swap) carried only placements whose two bodies are turned alike by 0 or 2. Stage 2 (quarter turns) carries every valid
+// placement: odd counts and counts that differ between the sides are read and written. The check itself is kept as it was, so that the
+// readers of the condition, the layout record and the protocol keep one place that says what is carried.
+inline constexpr bool kQuarterTurnPlacementsSupported = true;
 [[nodiscard]] constexpr bool IsSupportedPlacement(const RigPlacement& p) noexcept {
     return IsValidPlacement(p) && (kQuarterTurnPlacementsSupported || UniformMountOrientation(p).has_value());
 }
@@ -180,6 +180,8 @@ inline constexpr bool kQuarterTurnPlacementsSupported = false;
     return RegisteredIndexAt(p, RigSide::left) == RegisteredIndexOf(body) ? RigSide::left : RigSide::right;
 }
 [[nodiscard]] constexpr QuarterTurns TurnsOf(const RigPlacement& p, RigBody body) { return TurnsAt(p, SideOf(p, body)); }
+// The counts of the placement by side: {p.left.turns, p.right.turns}.
+[[nodiscard]] constexpr SideTurns SideTurnsOf(const RigPlacement& p) noexcept { return SideTurns{p.left.turns, p.right.turns}; }
 [[nodiscard]] constexpr std::string_view AliasAt(const RigPlacement& p, RigSide side) {
     return RigBodyAlias(RigBodyAtRegisteredIndex(RegisteredIndexAt(p, side)));
 }
@@ -335,11 +337,58 @@ inline constexpr std::string_view kRigProfileCameraOrderBLeft = "CAM-B-left-CAM-
 //   nullopt  the placement is PlacementOfMountOrientation(orientation): the record is written as v3, as today.
 //   set      the placement is not IsMountOrientationPlacement: the record is written as a0.fixed-composite-condition.v4
 //            (referenceCamera, targetCamera, mountQuarterTurns; no mountOrientation). Validation refuses a set placement that
-//            IsMountOrientationPlacement accepts (one form per placement) and one that IsSupportedPlacement refuses. Until stage 2
-//            removes it, `orientation` must equal UniformMountOrientation(*placement).
+//            IsMountOrientationPlacement accepts (one form per placement) and one that IsSupportedPlacement refuses. `orientation`
+//            must be UniformMountOrientation(*placement) when that is set and normal when it is not (odd counts, or counts that
+//            differ), so that one placement has one record and one hash. The counts are read with SideTurnsOfCondition, never from
+//            `orientation` of a v4 record.
 
 // The placement a record describes: `placement` when set, otherwise PlacementOfMountOrientation(orientation).
 [[nodiscard]] RigPlacement PlacementOfCondition(const FixedCompositeConditionV3& condition);
+// The counts the condition was calibrated with, by side: SideTurnsOf(PlacementOfCondition(condition)). Defined in rig_placement.cpp.
+[[nodiscard]] SideTurns SideTurnsOfCondition(const FixedCompositeConditionV3& condition);
+
+// The camera after its body is turned about its optical axis by `delta` quarter turns. The lens (intrinsics, distortion) is fixed to the
+// body and does not change, and neither does the stored size of its image; only document_to_image becomes K * R(delta) * inverse(K) * H,
+// scaled so that h22 = 1. R(delta) acts on the normalized (undistorted) coordinates as UnturnVector does. delta = 0 returns the camera
+// bit for bit. The sign: for fx = fy and no distortion, for every document point d,
+//   project(result, d) - c == UnturnVector(project(camera, d) - c, delta)      (c: the principal point)
+// so that the upright view after the count grows by delta is the upright view before. With fx != fy and a radial distortion the same
+// holds for the normalized coordinates ((pixel - c) / f, per axis). QuarterTurnPixelMatrix is not used: it turns pixel indices about
+// the image's centre, and it does not commute with the lens.
+[[nodiscard]] inline render::CameraProjection TurnCameraAboutPrincipalPoint(const render::CameraProjection& camera, QuarterTurns delta) {
+    if (delta.Count() == 0) return camera;
+    const double fx = camera.intrinsics.fx_pixels;
+    const double fy = camera.intrinsics.fy_pixels;
+    const double cx = camera.intrinsics.cx_pixels;
+    const double cy = camera.intrinsics.cy_pixels;
+    if (!(fx > 0) || !(fy > 0)) throw std::invalid_argument("turn of a camera: the focal lengths are not positive");
+    // R(delta) on the normalized coordinates: UnturnVector(n, delta) = TurnVector(n, delta.Inverse()). Written as the 2x2 matrix
+    // [r00 r01; r10 r11] of TurnVector for the inverse count, then K_lin * R * inverse(K_lin) with K_lin = diag(fx, fy).
+    const render::Point ex = UnturnVector(render::Point{1.0, 0.0}, delta);
+    const render::Point ey = UnturnVector(render::Point{0.0, 1.0}, delta);
+    const double a00 = ex.x;
+    const double a01 = ey.x * fx / fy;
+    const double a10 = ex.y * fy / fx;
+    const double a11 = ey.y;
+    // u' = cx + a00 (u - cx) + a01 (v - cy), v' = cy + a10 (u - cx) + a11 (v - cy), applied to the rows of the homography (the third
+    // row, the projective denominator, is kept as it is).
+    const auto& h = camera.document_to_image;
+    render::Matrix3 turned{};
+    for (int j = 0; j < 3; ++j) {
+        const double du = h[0 + j] - cx * h[6 + j];
+        const double dv = h[3 + j] - cy * h[6 + j];
+        turned[0 + j] = cx * h[6 + j] + a00 * du + a01 * dv;
+        turned[3 + j] = cy * h[6 + j] + a10 * du + a11 * dv;
+        turned[6 + j] = h[6 + j];
+    }
+    const double scale = turned[8];
+    if (!(scale != 0.0) || scale != scale) throw std::invalid_argument("turn of a camera: the homography has h22 = 0");
+    if (scale != 1.0) {
+        for (double& value : turned) value /= scale;
+        turned[8] = 1.0;
+    }
+    return render::CameraProjection(camera.intrinsics, camera.distortion, turned);
+}
 
 // The bytes of the profile a v3/v4 record names: <settings_folder>/<source.profile_file>, at most kMaximumFixedCompositeProfileBytes, with
 // the record's SHA-256. Reads only; never follows a reparse point. Throws FixedCompositeProfileError (missing, differs).
@@ -355,7 +404,10 @@ inline constexpr std::string_view kRigProfileCameraOrderBLeft = "CAM-B-left-CAM-
 //   lens    the intrinsics and distortion of the body now on that side (N's profile, cameras.<alias>);
 //   pose    the document-to-image matrix that N had on that side, with N's base pose baked into the target as CurrentMatricesOf does,
 //           carried to the new body's intrinsics: H = K_new * inverse(K_old) * H_old, scaled so that h22 = 1;
-//   turns   the difference of the side's count from N's (stage 2: a turn of the camera about its principal point; stage 1 refuses it).
+//   turns   the difference of the side's count from N's, delta = TurnsAt(placement, side) - TurnsAt(PlacementOfCondition(N), side): the
+//           carried camera is turned about its principal point by delta (TurnCameraAboutPrincipalPoint), so the whole matrix is
+//           H = K_new * R(delta) * inverse(K_old) * H_old, scaled so that h22 = 1. The lens and the stored size of the image do not
+//           change. delta = 0 leaves the carried matrix as it is, so a swap alone gives the bytes it gave in stage 1.
 // The raster and the seam column are decided again from these two cameras with the calibration's own placement rules
 // (ProposeRasterForCameras with `raster`; `seam` band_center: FixedCompositeProvisionalSeamColumn, keep_previous: N's column). The base
 // pose is zero. created_utc, the revision block, the policy, registration, seam gate and revision rules are N's, so the result depends
@@ -365,7 +417,7 @@ inline constexpr std::string_view kRigProfileCameraOrderBLeft = "CAM-B-left-CAM-
 // SHA-256. It is never written.
 
 enum class ProvisionalRefusal {
-    turn_not_supported,   // a side's count differs from N's (stage 1)
+    turn_not_supported,   // stage 1 only (a side's count differed from N's); no longer returned, the code is kept for old logs
     uncovered,            // the raster or the seam cannot be made for the two cameras (RecalibrationRefused, no overlap band)
     invalid,              // the record or the profile made does not pass ValidateFixedCompositeConditionV3 / BindFixedCompositeProfileV3
 };

@@ -1595,6 +1595,29 @@
                                                         </ItemsControl.ItemsPanel>
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate>
+                                                                <DataTemplate.Resources>
+                                                                    <!-- 映像の回転（#463）: カメラ用プログラムが答えた向き（PictureAngle）だけ、映像・マス目・AF枠を入れた格子をまとめて右に回して描く。
+                                                                         0° の時は何も掛けない（今のまま）。回すのは描き方だけで、クリックの位置は格子の中の座標（カメラが送ったJPEGの画素）のまま。 -->
+                                                                    <Style x:Key="WpdPaneTurnStyle" TargetType="Grid">
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="90">
+                                                                                <Setter Property="LayoutTransform">
+                                                                                    <Setter.Value><RotateTransform Angle="90" /></Setter.Value>
+                                                                                </Setter>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="180">
+                                                                                <Setter Property="LayoutTransform">
+                                                                                    <Setter.Value><RotateTransform Angle="180" /></Setter.Value>
+                                                                                </Setter>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding PictureAngle}" Value="270">
+                                                                                <Setter Property="LayoutTransform">
+                                                                                    <Setter.Value><RotateTransform Angle="270" /></Setter.Value>
+                                                                                </Setter>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </DataTemplate.Resources>
                                                                 <Border BorderThickness="1" BorderBrush="{StaticResource BorderBrush}" Margin="0,0,8,0" Padding="8"
                                                                         AutomationProperties.Name="{Binding AccessibleName}">
                                                                     <DockPanel>
@@ -1606,8 +1629,26 @@
                                                                                 Visibility="{Binding IsHeadingVisible, Converter={StaticResource BoolToVisibilityConverter}}"
                                                                                 MouseLeftButtonDown="OnWpdPaneBandMouseLeftButtonDown" MouseLeftButtonUp="OnWpdPaneBandMouseLeftButtonUp"
                                                                                 LostMouseCapture="OnWpdPaneBandLostMouseCapture">
-                                                                            <TextBlock Text="{Binding HeadingText}" FontWeight="Bold" />
+                                                                            <TextBlock x:Name="WpdPaneHeadingText" Text="{Binding HeadingText}" FontWeight="Bold" />
                                                                         </Border>
+                                                                        <!-- 映像の回転（#463）: カメラ用プログラムが回転を答えた時だけ出す。押すとこのカメラの回転を1回送る（右は clockwise、左は counterclockwise）。
+                                                                             見出しの帯の外に置くので、押してもドラッグ（入れ替え）は始まらない。押せない理由はカメラ用プログラムの文をそのまま、ツールチップと読み上げに出す。
+                                                                             読み上げの名前はボタンの文のまま、どのカメラのボタンかは見出しで結ぶ。 -->
+                                                                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4"
+                                                                                    Visibility="{Binding DataContext.IsRigLayoutTurnOffered, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                            <Button Content="右に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnClockwise"
+                                                                                    Command="{Binding DataContext.TurnCameraClockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                    AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                    AutomationProperties.LabeledBy="{Binding ElementName=WpdPaneHeadingText}"
+                                                                                    ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                    AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                            <Button Margin="4,0,0,0" Content="左に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnCounterclockwise"
+                                                                                    Command="{Binding DataContext.TurnCameraCounterclockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                    AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                    AutomationProperties.LabeledBy="{Binding ElementName=WpdPaneHeadingText}"
+                                                                                    ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                    AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                        </StackPanel>
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
                                                                         <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。
@@ -1630,25 +1671,32 @@
                                                                         <Grid>
                                                                             <TextBlock Text="{Binding PlaceholderText}" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                                        TextWrapping="Wrap" Visibility="{Binding IsPlaceholderVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                            <Image Source="{Binding Image}" Stretch="Uniform"
-                                                                                  controls:WpdPictureMagnifier.IsEnabled="True"
-                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                                            <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
-                                                                                 （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
-                                                                            <Grid IsHitTestVisible="False"
-                                                                                  Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                                <controls:GridLinesOverlay IsHitTestVisible="False"
-                                                                                                           Style="{StaticResource LiveGridOverlayStyle}"
-                                                                                                           DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                                           FitsPicture="True"
-                                                                                                           PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
-                                                                                                           AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                            <!-- 映像の回転（#463）: AF枠なしの映像とそのマス目を1つの格子に入れ、格子ごと PictureAngle だけ回す（0° は今のまま）。
+                                                                                 マス目は回した格子の中で映像と同じ長方形に引かれる。 -->
+                                                                            <Grid Style="{StaticResource WpdPaneTurnStyle}">
+                                                                                <Image Source="{Binding Image}" Stretch="Uniform"
+                                                                                      controls:WpdPictureMagnifier.IsEnabled="True"
+                                                                                      Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                                <!-- マス目（#459）: AF枠なしの映像（Stretch=Uniform）の上。映像が窓の中で実際に出ている長方形（中央寄せ・最大）にだけ引く
+                                                                                     （PictureSource）ので、映像とぴったり重なる。映像がまだ無い間は何も引かない（FitsPicture）。外側の Grid は映像と同じ条件でだけ出し、クリックは取らない。 -->
+                                                                                <Grid IsHitTestVisible="False"
+                                                                                      Visibility="{Binding IsPlainPictureVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                                    <controls:GridLinesOverlay IsHitTestVisible="False"
+                                                                                                               Style="{StaticResource LiveGridOverlayStyle}"
+                                                                                                               DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                               FitsPicture="True"
+                                                                                                               PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                                </Grid>
                                                                             </Grid>
                                                                             <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
-                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。 -->
+                                                                                 窓の大きさ・DPI・拡大率に左右されず、枠もクリックの位置も映像と同じだけ動く。枠は見せるだけで、クリックを受けるのは格子の1か所。
+                                                                                 映像の回転（#463）: 格子ごと PictureAngle だけ回す（0° は今のまま）。映像・マス目・AF枠は格子と一緒に回り、クリックの位置は格子の中の座標
+                                                                                 （カメラが送ったJPEGの画素）のまま届く。 -->
                                                                             <Viewbox Stretch="Uniform"
                                                                                     Visibility="{Binding IsAfPictureActive, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                                <Grid Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
+                                                                                <Grid Style="{StaticResource WpdPaneTurnStyle}"
+                                                                                      Width="{Binding PictureWidth}" Height="{Binding PictureHeight}" ClipToBounds="True" UseLayoutRounding="False"
                                                                                       AutomationProperties.AutomationId="WpdAfPicture" AutomationProperties.HelpText="{Binding AfClickReasonText}"
                                                                                       controls:WpdPictureMagnifier.IsEnabled="True"
                                                                                       MouseLeftButtonDown="OnWpdAfPictureMouseLeftButtonDown">

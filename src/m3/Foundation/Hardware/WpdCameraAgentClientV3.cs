@@ -840,8 +840,8 @@ public sealed class WpdCameraAgentClientV3 :
     }
 
     /// <summary>
-    /// As <see cref="SwapSidesAsync"/>. In stage 1 of #463 the Agent offers no turn and refuses with <c>UnknownPress</c>, which is returned
-    /// as a refusal (the turn is "not supported"); nothing is sent again.
+    /// As <see cref="SwapSidesAsync"/>. The Agent takes the turns from stage 2 of #463; an older Agent offers no turn and refuses with
+    /// <c>UnknownPress</c>, which is returned as a refusal (the turn is "not supported"); nothing is sent again.
     /// </summary>
     public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(
         WpdV3TurnCameraPress press,

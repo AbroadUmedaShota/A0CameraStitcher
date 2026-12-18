@@ -352,6 +352,32 @@ void TestCase(const fs::path& fixtures, const Case& one) {
     }
 }
 
+// The answer of two bodies turned the opposite ways ([10] of the twelve placements: B on the left by one quarter turn, A on the right by
+// three): the reader finds every field, and the same values written give the bytes of the sample. The C# codec reads the same file to
+// the same values (WpdCameraAgentProtocolV3Tests.RigLayout.cs).
+void TestOppositeTurns(const fs::path& fixtures) {
+    const std::string answer = ReadFile(fixtures / "rig-layout-opposite.response.json");
+    const auto read = ParseWpdAgentV3RigLayoutResponse(answer, "wd-9106", kAliases);
+    Check(read.ok && !read.refusal.has_value(), "the answer of the opposite turns is read", read.violation);
+    if (!read.ok) return;
+    WpdAgentV3RigLayout expected;
+    expected.rig_layout_serial = 5;
+    expected.left = {"CAM-B", 1, "左: CAM-B"};
+    expected.right = {"CAM-A", 3, "右: CAM-A"};
+    expected.calibrated = false;
+    // Sentence 1, as the other samples of a placement that is not calibrated carry it (this test reads the codec only).
+    expected.line = Field(Field(Parse(ReadFile(fixtures / "rig-layout-turned.response.json")), "payload"), "line").string;
+    expected.record_note = "";
+    expected.swap_sides = {true, ""};
+    expected.turn = WpdAgentV3RigLayoutChange{true, ""};
+    Check(read.layout == expected, "with B on the left by 1, A on the right by 3, not calibrated, sentence 1, both changes allowed");
+    Check(BuildWpdAgentV3RigLayoutResponse("wd-9106", expected, kAliases) == Compact(answer), "and the values written are the sample's bytes");
+    // The counts are each side's own: the same answer with the counts exchanged is another answer.
+    auto exchanged = expected;
+    std::swap(exchanged.left.quarter_turns, exchanged.right.quarter_turns);
+    Check(BuildWpdAgentV3RigLayoutResponse("wd-9106", exchanged, kAliases) != Compact(answer), "the counts are bound to their sides");
+}
+
 // A refusal of the session (the press was read, the session does not allow it now) is written by the session's refusal builder.
 void TestPressNotAllowed(const fs::path& fixtures, const std::vector<Case>& cases) {
     for (const Case& one : cases) {
@@ -406,7 +432,8 @@ void TestRequestReader() {
     Check(read(swap + "3,\"direction\":\"clockwise\"", all).rejection == WpdAgentV3Rejection::UnexpectedField, "SwapSides with a direction is refused");
     Check(read(swap + "3,\"cameraAlias\":\"CAM-A\"", all).rejection == WpdAgentV3Rejection::UnexpectedField, "SwapSides with a camera is refused");
     Check(read(swap + "3,\"seenSerial\":3", all).rejection == WpdAgentV3Rejection::UnexpectedField, "SwapSides with the serial of the picture is refused");
-    // The offers: nothing is read for a press the Agent did not offer, and the answer is the answer to an unknown press.
+    // The offers: nothing is read for a press the Agent did not offer, and the answer is the answer to an unknown press. An Agent from
+    // before stage 2 of #463 offers rigLayout without the turns; from stage 2 on both are offered.
     WpdAgentV3OptionalParts none;
     Check(read(swap + "3", none).rejection == WpdAgentV3Rejection::UnknownPress, "SwapSides without rigLayout is an unknown press");
     WpdAgentV3OptionalParts no_turn;
@@ -674,6 +701,7 @@ int main(int argc, char** argv) {
         TestManifest(fixtures, manifest, cases);
         for (const Case& one : cases) TestCase(fixtures, one);
         TestPressNotAllowed(fixtures, cases);
+        TestOppositeTurns(fixtures);
     } catch (const std::exception& error) {
         std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';
         return 1;

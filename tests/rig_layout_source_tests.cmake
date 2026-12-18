@@ -2,15 +2,20 @@
 # placement. Reads files only; runs nothing.
 #
 #   1. The files of the safety side (the settings write, the still pair and its text, the mat tilt board, the settings write screen) do not
-#      name the placement, its header, the layout or the four functions that move a value between sides and registered order.
+#      name the placement, its header, the layout or the four functions that move a value between sides and registered order, nor the
+#      quarter turns of a body (the counts, their header, the sides and bodies of the placement, the turn presses).
 #   2. The functions that pick the bodies to shoot or to open, and the one that names a camera of the capture, carry none of those names:
 #      StillTargets, StillTargetsOneCamera, FreezeProductCaptureWith, CaptureCameraAlias, ObservePreflightSettings, AbsentAliases (the
 #      one-camera branch is made of them). The body of each is cut out of its file by matching its braces.
-#   3. The function that takes a press of the placement (PressRigLayout of the Agent session) and the judgement of that press
-#      (wpd_agent_rig_layout_press.hpp) name no port, no send, no start or stop of Live, no owed run, no hold, no approval and no settings
-#      function: a placement press touches no camera.
+#   3. The function that takes a press of the placement (PressRigLayout of the Agent session), the two it calls to make the new placement
+#      (PlacementAskedFor of the Agent session, ChangeRigLayout of the stage 2 session) and the judgement of that press
+#      (wpd_agent_rig_layout_press.hpp) name no port, no send, no start or stop of Live (as a call or as a press), no press passed on, no
+#      shutter, capture or focus work, no owed run, no hold, no approval and no settings function: a placement press touches no camera.
 #   4. Only the files of an allow table may name RigPlacement or its header in phase0; a file that is not in the table fails the check, and
 #      so does a file that writes a placement record (PublishRigLayoutExclusive) and is not in its own table.
+#   5. The five functions that turned a picture by the one MountOrientation of the rig (WideStartOn, LensEstimatorPrior,
+#      CameraOrientationOfCalibratedA, PlanLensAwarePreview, JpegPixelOf) no longer name rotated_180 or read a turned flag: they turn by
+#      the count of each side (#463 stage 2). A wrapper of the old form that passes QuarterTurnsOf(orientation) on carries neither.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -118,7 +123,9 @@ endfunction()
 # The names of the placement.
 set(placement_names "RigPlacement|rig_placement[.]hpp|RigLayout|ToSides|ToRegistered|RegisteredIndexAt|AliasValuesOf")
 # In a body that picks bodies by alias: the same names and the types and the view of the placement.
-set(placement_body_names "RigPlacement|rig_placement|RigLayout|ToSides|ToRegistered|RegisteredIndexAt|AliasValuesOf|RigView|RigSide|RigBody")
+set(placement_body_names "RigPlacement|rig_placement|RigLayout|ToSides|ToRegistered|RegisteredIndexAt|AliasValuesOf|RigView|RigSide|RigBody|SideTurns|TurnsOf|TurnsAt|QuarterTurns|quarter_turn|TurnCamera|TurnBoth")
+# The quarter turns of a body, which the safety side never reads either: the counts, their header, the sides and bodies, the turn presses.
+set(turn_names "SideTurns|TurnsOf|TurnsAt|QuarterTurns|quarter_turn[.]hpp|RigBody|RigSide|TurnCamera|TurnBoth")
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # 1. The files of the safety side.
@@ -133,6 +140,9 @@ foreach(relative IN LISTS safety_files)
     a0_read_code("${relative}" code)
     if("${code}" MATCHES "${placement_names}")
         list(APPEND violations "${relative} names the placement (${CMAKE_MATCH_0}); the safety side decides by alias")
+    endif()
+    if("${code}" MATCHES "${turn_names}")
+        list(APPEND violations "${relative} names a quarter turn of a body (${CMAKE_MATCH_0}); the safety side decides by alias")
     endif()
 endforeach()
 
@@ -181,6 +191,9 @@ a0_forbid_call("port_" "(^|[^A-Za-z0-9_])port_" "void f(){ auto p = port_; }")
 a0_forbid_call("Send" "(^|[^A-Za-z0-9_])Send[A-Za-z0-9_]*[ \t\n]*[(]" "void f(){ SendCommand(x); }")
 a0_forbid_call("StartLive" "StartLive[A-Za-z0-9_]*[ \t\n]*[(]" "void f(){ StartLive(); }")
 a0_forbid_call("StopLive" "StopLive[A-Za-z0-9_]*[ \t\n]*[(]" "void f(){ StopLive(); }")
+a0_forbid_call("live press" "(^|[^A-Za-z0-9_])(StartLive|StopLive)([^A-Za-z0-9_]|$)" "void f(){ x.Run(WpdAgentPress::StopLive); }")
+a0_forbid_call("press passed on" "(^|[^A-Za-z0-9_])Press[ \t\n]*[(]" "void f(){ stage2_.Press(forwarded); }")
+a0_forbid_call("camera work" "[A-Za-z_]*(Capture|Shutter|Focus|AfArea|Shoot)[A-Za-z_]*[ \t\n]*[(]" "void f(){ CapturePair(x); }")
 a0_forbid_call("live_owed_run_" "live_owed_run_" "void f(){ live_owed_run_ = 1; }")
 a0_forbid_call("hold" "[A-Za-z_]*Hold[A-Za-z_]*[ \t\n]*[(]" "void f(){ ReleaseCameraHold(x); }")
 a0_forbid_call("approval" "[A-Za-z_]*Approv[A-Za-z_]*[ \t\n]*[(]" "void f(){ ApproveSettings(x); }")
@@ -214,6 +227,25 @@ foreach(body IN LISTS press_bodies)
         list(APPEND violations "the body of PressRigLayout reaches a camera or a guard of the cameras: ${hits}")
     endif()
 endforeach()
+# The two functions the press calls to make the new placement: each found exactly once, under the same calls.
+function(a0_check_press_helper bare file_name helper_name)
+    a0_function_bodies("${bare}" "${helper_name}" helper_bodies)
+    list(LENGTH helper_bodies helper_found)
+    if(NOT helper_found EQUAL 1)
+        list(APPEND violations "${file_name}: ${helper_found} definitions of ${helper_name}, expected 1")
+    endif()
+    foreach(body IN LISTS helper_bodies)
+        a0_call_hits("${body}" hits)
+        if(hits)
+            list(APPEND violations "the body of ${helper_name} (called by a placement press) reaches a camera or a guard of the cameras: ${hits}")
+        endif()
+    endforeach()
+    set(violations "${violations}" PARENT_SCOPE)
+endfunction()
+a0_check_press_helper("${session_bare}" "wpd_camera_agent_v3_session.hpp" "PlacementAskedFor")
+a0_read_code("src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp" stage2_code)
+a0_without_literals("${stage2_code}" stage2_bare)
+a0_check_press_helper("${stage2_bare}" "wpd_camera_agent_v2_session.hpp" "ChangeRigLayout")
 a0_read_code("src/phase0/include/a0/phase0/experimental/wpd_agent_rig_layout_press.hpp" press_code)
 a0_without_literals("${press_code}" press_bare)
 a0_call_hits("${press_bare}" press_hits)
@@ -295,6 +327,34 @@ foreach(relative IN LISTS placement_allowed)
 endforeach()
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# 5. The functions that turn a picture by the count of each side: file|function. Every definition is read (an old form that passes on is
+#    one of them), and a function that is not found is a check that is blind to it.
+set(turned_by_count_functions
+    "src/m2/fixed_composite_recalibration.cpp|WideStartOn"
+    "src/m2/uncalibrated_review_impl.hpp|LensEstimatorPrior"
+    "src/phase0/include/a0/phase0/experimental/live_registration_display.hpp|CameraOrientationOfCalibratedA"
+    "src/phase0/include/a0/phase0/experimental/fixed_composite_preview.hpp|PlanLensAwarePreview"
+    "src/phase0/include/a0/phase0/experimental/live_composite_point.hpp|JpegPixelOf")
+set(one_orientation_names "rotated_180|(->|[.])turned([^A-Za-z0-9_]|$)")
+foreach(row IN LISTS turned_by_count_functions)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 relative)
+    list(GET fields 1 func_name)
+    a0_read_code("${relative}" code)
+    a0_without_literals("${code}" bare)
+    a0_function_bodies("${bare}" "${func_name}" bodies)
+    list(LENGTH bodies found)
+    if(found EQUAL 0)
+        list(APPEND violations "${relative}: no definition of ${func_name} was found (the check is blind to it)")
+    endif()
+    foreach(body IN LISTS bodies)
+        if("${body}" MATCHES "${one_orientation_names}")
+            list(APPEND violations "${relative}: a body of ${func_name} turns by the one orientation of the rig (${CMAKE_MATCH_0}); it turns by the count of each side")
+        endif()
+    endforeach()
+endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Blindness of the checks.
 # 1. The names of the placement.
 foreach(sample "RigPlacement p" "#include \"rig_placement.hpp\"" "auto x = ToSides(p, a)" "ToRegistered(p, b)" "RegisteredIndexAt(p, side)"
@@ -303,6 +363,15 @@ foreach(sample "RigPlacement p" "#include \"rig_placement.hpp\"" "auto x = ToSid
         list(APPEND violations "blindness: the placement names do not see: ${sample}")
     endif()
 endforeach()
+foreach(sample "SideTurns t" "#include \"quarter_turn.hpp\"" "TurnsOf(p, body)" "TurnsAt(p, side)" "QuarterTurns k" "RigBody::camera_b"
+        "RigSide::left" "WpdAgentV3Press::TurnCamera" "WpdAgentV3Press::TurnBoth")
+    if(NOT "${sample}" MATCHES "${turn_names}")
+        list(APPEND violations "blindness: the turn names do not see: ${sample}")
+    endif()
+endforeach()
+if("int alias_index = 0; std::string alias = \"CAM-A\";" MATCHES "${turn_names}")
+    list(APPEND violations "blindness: the turn names refuse a choice by alias")
+endif()
 a0_fold("// RigPlacement is not an input here\nint x;" blind_comment_folded)
 a0_strip_comments("${blind_comment_folded}" blind_comment)
 if("${blind_comment}" MATCHES "${placement_names}")
@@ -370,6 +439,30 @@ endforeach()
 a0_call_hits("RigLayoutPressBlocked(facts); settings_busy = true; Code::SettingsWriteHold; DecideRigLayoutPress(facts)" clean_hits)
 if(clean_hits)
     list(APPEND violations "blindness: the call check refuses what the press judge says (${clean_hits})")
+endif()
+a0_call_hits("const auto next = PlacementAskedFor(request, view.placement); const auto change = stage2_.ChangeRigLayout(*next); return m2::TurnCamera(p, b, d); if (IsRigLayoutPress(r)) { } Code::CaptureRunning; base_.LiveRunning()" clean_turn_hits)
+if(clean_turn_hits)
+    list(APPEND violations "blindness: the call check refuses the making of the new placement (${clean_turn_hits})")
+endif()
+# 5. The one orientation of the rig in a body of the five functions.
+a0_fold("int JpegPixelOf(const G& g, int u){ if (g.turned) { u = g.w - 1 - u; } return u; }" blind_turned)
+a0_function_bodies("${blind_turned}" "JpegPixelOf" blind_turned_bodies)
+if(NOT "${blind_turned_bodies}" MATCHES "${one_orientation_names}")
+    list(APPEND violations "blindness: a turned flag read in a body is not seen")
+endif()
+a0_fold("bool LensEstimatorPrior(const P& p, MountOrientation o){ return o == MountOrientation::rotated_180; }" blind_rotated)
+a0_function_bodies("${blind_rotated}" "LensEstimatorPrior" blind_rotated_bodies)
+if(NOT "${blind_rotated_bodies}" MATCHES "${one_orientation_names}")
+    list(APPEND violations "blindness: rotated_180 in a body is not seen")
+endif()
+a0_fold("inline std::optional<C> CameraOrientationOfCalibratedA(const A& a, MountOrientation mount) { return CameraOrientationOfCalibratedA(a, QuarterTurnsOf(mount)); }\ninline std::optional<C> CameraOrientationOfCalibratedA(const A& a, QuarterTurns turns) { const bool turned = turns.Odd(); return Of(a, turns, turned); }" blind_wrapper)
+a0_function_bodies("${blind_wrapper}" "CameraOrientationOfCalibratedA" blind_wrapper_bodies)
+list(LENGTH blind_wrapper_bodies blind_wrapper_count)
+if(NOT blind_wrapper_count EQUAL 2)
+    list(APPEND violations "blindness: the cutter finds ${blind_wrapper_count} bodies of a function with an old form and a new form, expected 2")
+endif()
+if("${blind_wrapper_bodies}" MATCHES "${one_orientation_names}")
+    list(APPEND violations "blindness: an old form that passes QuarterTurnsOf(orientation) on, or a local named turned, is refused")
 endif()
 
 if(violations)

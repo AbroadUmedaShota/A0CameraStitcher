@@ -119,8 +119,10 @@ struct FixedCompositeConditionV3 {
     } source;
     MountOrientation orientation{MountOrientation::normal};
     // The placement of the two bodies when it is not one that `orientation` can say (rig_placement.hpp). nullopt: the placement is
-    // PlacementOfMountOrientation(orientation) and the record is v3. Set: the record is v4, and `orientation` equals
-    // UniformMountOrientation(*placement) until stage 2.
+    // PlacementOfMountOrientation(orientation) and the record is v3. Set: the record is v4, and `orientation` is
+    // UniformMountOrientation(*placement) when the two counts can be said with one MountOrientation, and normal when they cannot (odd
+    // counts, or counts that differ), so that one placement has one record. Nothing turns anything by `orientation` of a v4 record:
+    // the counts come from SideTurnsOfCondition.
     std::optional<RigPlacement> placement;
     render::OutputRaster raster{render::DocumentRegionUm{0,0,0,0},0,0,0};
     struct Seam {

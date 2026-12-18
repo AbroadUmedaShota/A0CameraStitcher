@@ -65,6 +65,11 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     // name of its AF frame. Both are the Agent's own words, kept as they came; empty without a layout (an Agent that has none).
     private string _heading = string.Empty;
     private string? _afSideWord;
+
+    // The clockwise angle this camera's own picture is drawn at (#463, stage 2): 90 degrees for each quarter turn of the Agent's layout,
+    // 0 without a layout or for an Agent that offers no turn. Only the drawing turns: the picture, its size and a click stay in the pixels
+    // of the JPEG as the camera sent it.
+    private double _pictureAngle;
     private int _pictureWidth;
     private int _pictureHeight;
 
@@ -198,22 +203,35 @@ public sealed class WpdLivePaneViewModel : ObservableObject
     public bool IsHeadingVisible => _heading.Length > 0;
 
     /// <summary>
-    /// Takes this camera's place in the layout the Agent answered: the heading of its band and the side word of its AF frame's name. Both
-    /// null for an Agent without a layout, which gives back the position rule and no band.
+    /// The clockwise angle this camera's own picture is drawn at, in degrees (0, 90, 180 or 270): the picture, the grid over it and the
+    /// AF frames turn together. 0 draws the picture as it always was.
     /// </summary>
-    internal void ApplyPlacement(string? heading, string? afSideWord)
+    public double PictureAngle => _pictureAngle;
+
+    /// <summary>
+    /// Takes this camera's place in the layout the Agent answered: the heading of its band, the side word of its AF frame's name and the
+    /// angle its picture is drawn at. Null, null and 0 for an Agent without a layout, which gives back the position rule, no band and the
+    /// picture as it was.
+    /// </summary>
+    internal void ApplyPlacement(string? heading, string? afSideWord, double pictureAngle = 0)
     {
         var text = heading ?? string.Empty;
-        if (text == _heading && afSideWord == _afSideWord)
+        if (text == _heading && afSideWord == _afSideWord && pictureAngle.Equals(_pictureAngle))
         {
             return;
         }
 
+        var angleChanged = !pictureAngle.Equals(_pictureAngle);
         _heading = text;
         _afSideWord = afSideWord;
+        _pictureAngle = pictureAngle;
         OnPropertyChanged(nameof(HeadingText));
         OnPropertyChanged(nameof(IsHeadingVisible));
         OnPropertyChanged(nameof(AfReportedName));
+        if (angleChanged)
+        {
+            OnPropertyChanged(nameof(PictureAngle));
+        }
     }
 
     /// <summary>What the colour of the reported frame means, in words. Empty when no frame is drawn.</summary>

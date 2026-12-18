@@ -1174,6 +1174,11 @@ void RuntimeConfigForASession(){
         const auto config=LiveRuntimeConfigFor(posed,setup);
         CHECK(config.live_enabled && config.condition_sha256==posed.file_sha256 && config.mount==ex::MountOrientation::rotated_180);
         CHECK(SamePose(config.base_pose,base) && !config.placement && config.hand_check && config.mapping_check && config.log);
+        // The quarter turns by side (#463 stage 2): not set, the runtime reads the mount; set, they are carried as they are.
+        CHECK(!config.turns);
+        setup.turns=ex::SideTurns{ex::QuarterTurns::Check(1),ex::QuarterTurns::Check(3)};
+        CHECK(LiveRuntimeConfigFor(posed,setup).turns==setup.turns && LiveRuntimeConfigFor(posed,setup).mount==ex::MountOrientation::rotated_180);
+        setup.turns.reset();
         CHECK(config.design.difference_samples_per_axis==kLiveTrackerDesignDraft.difference_samples_per_axis);
         config.log("a line");
         CHECK(lines.size()==1 && lines[0]=="a line");

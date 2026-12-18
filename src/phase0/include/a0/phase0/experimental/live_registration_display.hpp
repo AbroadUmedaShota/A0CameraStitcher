@@ -2,6 +2,7 @@
 #include "a0/m2/document_render.hpp"
 #include "a0/m2/experimental/content_registration.hpp"
 #include "a0/m2/experimental/mount_orientation.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/registration_mapping.hpp"
 #include "a0/m2/experimental/registration_pose.hpp"
 #include "a0/phase0/experimental/fixed_composite_registration_text.hpp"
@@ -35,7 +36,8 @@ namespace a0::phase0::experimental {
 //  - tilt direction: the way the lens faces over the drawing (a unit vector, x right and y down; 0 for no tilt);
 //  - the mounting: the stored frames are never turned, so a rig mounted turned by 180 degrees has the image upside down in its
 //    calibrated projection and OrientationOf reports a half turn for it. That half turn is the mounting and not a setting to
-//    correct, so it is removed once for A (design 11.24 item 2); B is shown against A, in which it cancels.
+//    correct, so it is removed once for A (design 11.24 item 2); B is shown against A, in which it cancels. A body turned by a
+//    quarter turn is the same: its count (the left side's) is removed from A's turn.
 // Not computed again for the oriented frame: nothing is flipped twice.
 namespace live_orientation_detail {
 inline double WrapDegrees(double degrees) {
@@ -47,19 +49,37 @@ inline double WrapDegrees(double degrees) {
 inline bool Finite(const a0::m2::render::Point& p) { return std::isfinite(p.x) && std::isfinite(p.y); }
 }
 
-// A at calibration, for a rig with the given mounting. nullopt where a value is not finite.
+// A at calibration, for the left camera turned by `turns` quarter turns (the picture is shown turned by them). nullopt where a value is
+// not finite. OrientationOf reports the direction of the stored image's x axis over the drawing; a body turned clockwise by one quarter
+// turn reports 90 degrees more for the same drawing, so the mounting is removed as the angle less 90 degrees per quarter turn:
+// TurnClockwiseDegrees with the inverse count (k=2 is `rotation - 180.0`, the expression of before, bit for bit). The tilt and the side
+// that the lens leans to are over the drawing and do not change with the count.
 [[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(
-    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::MountOrientation mount) {
+    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::QuarterTurns turns) {
     using namespace live_orientation_detail;
     if (!std::isfinite(a.rotation_clockwise_deg) || !std::isfinite(a.tilt_deg) || !Finite(a.lens_direction)) return std::nullopt;
-    const double turn = mount == a0::m2::experimental::MountOrientation::rotated_180 ? a.rotation_clockwise_deg - 180.0 : a.rotation_clockwise_deg;
+    const double turn = a0::m2::experimental::TurnClockwiseDegrees(a.rotation_clockwise_deg, turns.Inverse());
     return CameraOrientation{WrapDegrees(turn), a.lens_direction, a.tilt_deg};
+}
+// A at calibration, for a rig with the given mounting (both counts QuarterTurnsOf(mount)).
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(
+    const a0::m2::experimental::content_registration::CameraOrientation& a, a0::m2::experimental::MountOrientation mount) {
+    return CameraOrientationOfCalibratedA(a, a0::m2::experimental::QuarterTurnsOf(mount));
 }
 // A at calibration straight from the calibrated projection of the profile (before any estimate exists).
 [[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(const a0::m2::render::CameraProjection& camera_a,
+    a0::m2::experimental::QuarterTurns turns) {
+    try {
+        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a), turns);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfCalibratedA(const a0::m2::render::CameraProjection& camera_a,
     a0::m2::experimental::MountOrientation mount) {
     try {
-        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a), mount);
+        return CameraOrientationOfCalibratedA(a0::m2::experimental::content_registration::OrientationOf(camera_a),
+            a0::m2::experimental::QuarterTurnsOf(mount));
     } catch (const std::exception&) {
         return std::nullopt;
     }

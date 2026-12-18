@@ -4,6 +4,7 @@
 // Camera and display free.
 #include "a0/phase0/experimental/live_registration_display.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
+#include "a0/m2/experimental/rig_placement.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -105,6 +106,54 @@ void Mounting(){
     // The image turned and the mount left as normal reads as a half turn of the camera: nothing is flipped twice or hidden.
     const auto upside=CameraOrientationOfCalibratedA(Camera(Rx(1.2),600,120,1100,true),ex::MountOrientation::normal);
     CHECK(upside && Near(std::abs(upside->rotation_clockwise_deg),180,1e-7) && Near(upside->lens_tilt_deg,1.2,1e-7));
+}
+
+// Quarter turns (#463 stage 2): a body turned about its optical axis by delta quarter turns (TurnCameraAboutPrincipalPoint) and shown upright
+// by a count that grew by delta is the same camera on the screen. For the sixteen pairs (k, delta), the value of A at calibration for the
+// camera turned by k + delta with the count k + delta is the value for the camera turned by k with the count k, within 1e-6 degree (the turn
+// compared modulo 360). The tilt and the side the lens faces are of the drawing and do not move. The count 2 is the form that takes
+// rotated-180, bit for bit.
+double TurnDifferenceDegrees(double a,double b){
+    double d=std::fmod(a-b,360.0);
+    if(d>180.0)d-=360.0;
+    if(d<=-180.0)d+=360.0;
+    return std::abs(d);
+}
+void QuarterTurnsOfA(){
+    for(const auto& r:{Mul(Rz(2.0),Rx(1.2)),Mul(Rz(-3.5),Ry(0.8)),Rz(179.5),Rx(0.9),Mat{1,0,0,0,1,0,0,0,1}}){
+        const auto upright=Camera(r,600,120,1100,false);
+        const auto reference=CameraOrientationOfCalibratedA(upright,ex::QuarterTurns{});
+        Check(reference.has_value(),"the upright camera gives a value");
+        if(!reference)continue;
+        for(int k=0;k<4;++k){
+            const auto count=ex::QuarterTurns::Check(k);
+            const auto camera=ex::TurnCameraAboutPrincipalPoint(upright,count);
+            const auto at_k=CameraOrientationOfCalibratedA(camera,count);
+            Check(at_k && TurnDifferenceDegrees(at_k->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=1e-6 &&
+                Near(at_k->lens_tilt_deg,reference->lens_tilt_deg,1e-6),"a camera turned by k with the count k is the upright camera");
+            if(!at_k)continue;
+            for(int delta=0;delta<4;++delta){
+                const auto step=ex::QuarterTurns::Check(delta);
+                const auto moved=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count+step);
+                Check(moved && TurnDifferenceDegrees(moved->rotation_clockwise_deg,at_k->rotation_clockwise_deg)<=1e-6 &&
+                    Near(moved->lens_tilt_deg,at_k->lens_tilt_deg,1e-6) && Near(moved->lens_direction.x,at_k->lens_direction.x,1e-6) &&
+                    Near(moved->lens_direction.y,at_k->lens_direction.y,1e-6),"(k, delta): the body turned by delta with the count grown by delta");
+                // The same camera with a count that did not grow reads as a turn of delta quarter turns (clockwise on the screen for delta 1).
+                const auto unchanged=CameraOrientationOfCalibratedA(ex::TurnCameraAboutPrincipalPoint(camera,step),count);
+                Check(unchanged && TurnDifferenceDegrees(unchanged->rotation_clockwise_deg,at_k->rotation_clockwise_deg+90.0*delta)<=1e-6,
+                    "a body turned and a count left as it was is a turn of the camera");
+            }
+        }
+        // The count 2 and rotated-180: bit for bit, from the projection and from the orientation.
+        const auto turned=Camera(r,600,120,1100,true);
+        const auto by_mount=CameraOrientationOfCalibratedA(turned,ex::MountOrientation::rotated_180);
+        const auto by_count=CameraOrientationOfCalibratedA(turned,ex::QuarterTurns::Check(2));
+        Check(by_mount && by_count && by_mount->rotation_clockwise_deg==by_count->rotation_clockwise_deg && by_mount->lens_tilt_deg==by_count->lens_tilt_deg &&
+            by_mount->lens_direction.x==by_count->lens_direction.x && by_mount->lens_direction.y==by_count->lens_direction.y,"rotated-180 is the count 2");
+        const auto by_normal=CameraOrientationOfCalibratedA(upright,ex::MountOrientation::normal);
+        Check(by_normal && by_normal->rotation_clockwise_deg==reference->rotation_clockwise_deg && by_normal->lens_tilt_deg==reference->lens_tilt_deg,
+            "normal is the count 0");
+    }
 }
 
 void Unmeasurable(){
@@ -1094,6 +1143,7 @@ int main(){
         Tilt();
         Turn();
         Mounting();
+        QuarterTurnsOfA();
         Unmeasurable();
         BAgainstA();
         Estimate();

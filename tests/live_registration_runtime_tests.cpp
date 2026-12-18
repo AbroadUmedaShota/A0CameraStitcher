@@ -4,6 +4,7 @@
 #include "a0/m2/experimental/fixed_composite_maps.hpp"
 #include "a0/phase0/experimental/live_registration_runtime.hpp"
 #include "a0/phase0/experimental/live_registration_estimate.hpp"
+#include "rig_turn_cases.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -481,6 +482,73 @@ void Frames(){
     CHECK(Contains(rig.LogText(),"estimator-exception") && Contains(rig.LogText(),"scripted failure"));
     CHECK(Contains(rig.runtime->Status().state_text,"映像からは位置を合わせ直せませんでした（理由: 推定の処理が途中で失敗しました）"));
     for(int k=0;k<20;++k)CHECK(!rig.Pass().job_ran);
+}
+
+// ---- Quarter turns by side (#463 stage 2) ----
+// T-B6: the counts in effect are Config::turns when it is set and the mount's otherwise. A's direction at calibration is read with the count of
+// the left side only: a camera A whose body is turned by k (TurnCameraAboutPrincipalPoint) with the left count k reads as the upright camera
+// with the count 0, and the right side's count changes nothing of it. The frames of an estimate are of each side's turned size.
+std::string ALineOf(const render::CameraProjection& camera_a,ex::MountOrientation mount,std::optional<ex::SideTurns> turns){
+    const render::OutputRaster raster{render::DocumentRegionUm{450000,60000,650000,160000},254,2000,1000};
+    const render::DocumentRenderParameters profile{raster,camera_a,Camera(Rx(0),580,110,1100,false),a0::m2::StitchLayout::camera_a_left_camera_b_right,
+        render::Resampling::bilinear};
+    LiveRegistrationRuntime::Config config;
+    config.live_enabled=false;config.mount=mount;config.turns=turns;config.condition_sha256=kSha;
+    const LiveRegistrationRuntime runtime(config,profile);
+    return runtime.Status().orientation.a_short;
+}
+void QuarterTurnsOfTheRuntime(){
+    const auto upright=Camera(Mul(Rz(2.0),Rx(0.5)),520,110,1100,false);
+    const auto line0=ALineOf(upright,ex::MountOrientation::normal,std::nullopt);
+    CHECK(Contains(line0,"A（校正時）: ") && !Contains(line0,"測れていません"));
+    CHECK(ALineOf(upright,ex::MountOrientation::normal,ex::SideTurns{})==line0);
+    // The mount alone, and the counts that say the same: the counts win over the mount when they are set.
+    const auto upside=Camera(Mul(Rz(2.0),Rx(0.5)),520,110,1100,true);
+    const auto half=ex::QuarterTurns::Check(2);
+    CHECK(ALineOf(upside,ex::MountOrientation::rotated_180,std::nullopt)==line0);
+    CHECK(ALineOf(upside,ex::MountOrientation::normal,ex::SideTurns{half,half})==line0);
+    CHECK(ALineOf(upside,ex::MountOrientation::rotated_180,ex::SideTurns{})!=line0);
+    for(int k=1;k<4;++k){
+        const auto count=ex::QuarterTurns::Check(k);
+        const auto turned=ex::TurnCameraAboutPrincipalPoint(upright,count);
+        for(int right=0;right<4;++right)
+            Check(ALineOf(turned,ex::MountOrientation::normal,ex::SideTurns{count,ex::QuarterTurns::Check(right)})==line0,"the left count, not the right one");
+        Check(ALineOf(turned,ex::MountOrientation::normal,ex::SideTurns{ex::QuarterTurns{},count})!=line0,"a body turned and counted on the other side reads as a turn");
+    }
+
+    // The frames of an estimate for the placement A 1 / B 3: each side's frame is its turned size.
+    const auto placement=kTwelvePlacements[8];
+    const auto turns=ex::SideTurnsOf(placement);
+    auto condition=MakeCondition(true,Pose{},ex::MountOrientation::normal);
+    condition.condition.placement=placement;
+    const auto plan=PlanFixedPreviewV3(condition,turns,kW,kH);
+    Check(!plan.skip && plan.live,("the plan of A 1 / B 3: "+plan.detail).c_str());
+    if(plan.skip || !plan.live)return;
+    CHECK(plan.live->turns==turns && plan.view_width==kW && plan.view_height==kH);
+    LiveRegistrationRuntime::Config config;
+    config.live_enabled=true;config.mount=ex::MountOrientation::normal;config.turns=turns;config.condition_sha256=kSha;
+    config.hand_check=[](const ex::RegisteredMapping&,const ex::HandCounts&)->LiveHandCheck{throw std::runtime_error("no check of hand steps");};
+    config.mapping_check=[](const ex::RegisteredMapping&){return std::vector<std::string>{};};
+    LiveRegistrationRuntime runtime(config,condition.profile.parameters);
+    runtime.PublishBase(plan);
+    bool turned_frames=false;
+    std::vector<std::pair<unsigned,unsigned>> sizes;
+    LiveFrameSource frames;
+    frames.ready=[]{return true;};
+    frames.snapshot=[&](render::BgrImage& x,render::BgrImage& y){
+        x=Textured(kW,kH,1);y=Textured(kW,kH,2);
+        if(turned_frames){x=ex::TurnImage(x,turns.left);y=ex::TurnImage(y,turns.right);}
+        return true;
+    };
+    const LiveEstimator estimator=[&](const LiveJob&,const render::BgrImage& a,const render::BgrImage& b){
+        sizes.push_back({a.width,b.width});
+        return Estimate(Pose{0,0,0.2,1.0,0.0,0.0});
+    };
+    // Frames in the stored order are not the frames of a side with an odd count: nothing is estimated, and the request stays.
+    CHECK(!runtime.RunPass(frames,estimator).job_ran && sizes.empty() && runtime.Status().placement.activity==LivePlacementActivity::requested);
+    turned_frames=true;
+    const auto ran=runtime.RunPass(frames,estimator);
+    CHECK(ran.job_ran && sizes.size()==1 && sizes[0].first==kH && sizes[0].second==kH);
 }
 
 // A worker that is stopped while a job runs: the job did not estimate anything, so the request is asked for again and no failure is recorded.
@@ -1887,6 +1955,7 @@ int main(){
         NotDecidedSaysWhatTheShotDoesAfterTheCapture();
         BakeFails();
         Frames();
+        QuarterTurnsOfTheRuntime();
         Stopped();
         Disabled();
         Republish();

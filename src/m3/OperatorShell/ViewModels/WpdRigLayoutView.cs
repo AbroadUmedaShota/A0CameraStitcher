@@ -12,6 +12,8 @@ internal enum WpdRigSide
 /// <summary>
 /// What the screen takes from the Agent's <c>rigLayout</c> answer (#463). Every field is the Agent's: the screen shows the sentences
 /// and the order, and decides nothing about them. This is the only place that reads the fields of the answer.
+/// The turn (stage 2): the quarter turns of each side as the Agent answered them, and whether the Agent offers the turn at all
+/// (<see cref="TurnOffered"/>; an Agent that answers <c>turn</c> as null offers none, and its counts are not used to turn anything).
 /// </summary>
 internal sealed record WpdRigLayoutView(
     int RigLayoutSerial,
@@ -22,7 +24,12 @@ internal sealed record WpdRigLayoutView(
     string Line,
     string RecordNote,
     bool SwapAllowed,
-    string SwapReason)
+    string SwapReason,
+    int LeftQuarterTurns = 0,
+    int RightQuarterTurns = 0,
+    bool TurnOffered = false,
+    bool TurnAllowed = false,
+    string TurnReason = "")
 {
     public static WpdRigLayoutView From(WpdV3RigLayout answer) => new(
         answer.RigLayoutSerial,
@@ -33,7 +40,26 @@ internal sealed record WpdRigLayoutView(
         answer.Line ?? string.Empty,
         answer.RecordNote ?? string.Empty,
         answer.SwapSides.Allowed,
-        answer.SwapSides.Reason ?? string.Empty);
+        answer.SwapSides.Reason ?? string.Empty,
+        answer.Left.QuarterTurns,
+        answer.Right.QuarterTurns,
+        answer.Turn is not null,
+        answer.Turn?.Allowed ?? false,
+        answer.Turn?.Reason ?? string.Empty);
+
+    /// <summary>The quarter turns the Agent answered for a camera's side; 0 for an alias that is neither of the two cameras of the layout.</summary>
+    public int QuarterTurnsOf(string? alias) => SideOf(alias) switch
+    {
+        WpdRigSide.Left => LeftQuarterTurns,
+        WpdRigSide.Right => RightQuarterTurns,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// The clockwise angle a camera's own picture is drawn at: 90 degrees for each quarter turn the Agent answered for its side. 0 when the
+    /// Agent offers no turn (an older Agent keeps the picture as it always was) and for an alias that is not in the layout.
+    /// </summary>
+    public double PictureAngleOf(string? alias) => TurnOffered ? 90.0 * QuarterTurnsOf(alias) : 0.0;
 
     /// <summary>The side of a camera, or null for an alias that is neither of the two cameras of the layout.</summary>
     public WpdRigSide? SideOf(string? alias)

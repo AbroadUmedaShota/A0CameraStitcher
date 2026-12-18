@@ -265,9 +265,12 @@ template<class View>
 // and right; a measurement that gave no value gives refused and its words; no measurement yet, or one that runs with no value before it,
 // gives none with no words (the agreement says none has no sentence). The words are the display part's, which says how long ago the
 // pictures were taken and never a time of day.
-inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_tilt_display::MatTiltRecord& record,
-    a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::time_point now) {
+// `turns` is the count the camera's picture is shown turned by now (#463): the direction (the arrow and its words) is the one seen on the
+// turned picture; the value, its state, its times and whether it is old do not change. 0 gives the record as it is.
+inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_tilt_display::MatTiltRecord& measured,
+    a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::time_point now, a0::m2::experimental::QuarterTurns turns) {
     namespace display = a0::m2::experimental::grid_sheet_tilt_display;
+    const display::MatTiltRecord record = display::TurnedMatTiltRecord(measured, turns);
     WpdAgentV3PhotoTilt tilt;
     if (!record.last && (record.measuring || !record.refused)) return tilt;
     const auto words = display::MatTiltTextOf(record, now);
@@ -308,6 +311,11 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
         std::ranges::any_of(tilt.text, [](const std::string& line) { return !IsWpdAgentV3DisplayText(line); }))
         return {};
     return tilt;
+}
+// The record of a picture shown as it is stored (no turn).
+inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_tilt_display::MatTiltRecord& record,
+    a0::m2::experimental::grid_sheet_tilt_display::MatTiltClock::time_point now) {
+    return PhotoTiltOf(record, now, a0::m2::experimental::QuarterTurns{});
 }
 
 // ---- The hand adjustment of the result (#445) ----
@@ -2040,8 +2048,8 @@ public:
                       }) return true;
         else return false;
     }
-    // Stage 1 of the placement exchanges the two sides only: a turn is refused at the reader as an unknown press.
-    bool SupportsRigLayoutTurn() const noexcept { return false; }
+    // The turns of one body or of both (stage 2 of #463) are offered with the placement itself and judged as the exchange of the sides is.
+    bool SupportsRigLayoutTurn() const noexcept { return SupportsRigLayout(); }
 
     WpdAgentV3RigLayout RigLayout() {
         if (!SupportsRigLayout()) throw std::runtime_error("the placement of the cameras is unavailable");
@@ -2065,19 +2073,40 @@ public:
             const bool allowed = RigLayoutChangeAllowed(RigPressFacts());
             layout.swap_sides.allowed = allowed;
             if (!allowed) layout.swap_sides.reason = std::string(rig_layout_text::kChangeRefusedReason);
+            // A turn is taken exactly when an exchange is, and is refused with the same sentence.
+            if (SupportsRigLayoutTurn()) layout.turn = layout.swap_sides;
         }
         return layout;
     }
 
 private:
-    // The press that exchanges the two sides, judged by wpd_agent_rig_layout_press.hpp: a refusal is a code, never an exception. A press that
-    // is taken changes the placement in the stage 2 session (the record, the serial, the lanes) and sends nothing to a camera.
+    // The placement that a press of the placement asks for, from the placement now: the sides exchanged (SwapSides), the named body turned by
+    // a quarter turn (TurnCamera), or both turned (TurnBoth). The body of a TurnCamera is the alias the reader checked against hello; empty
+    // for anything else. Reads nothing and changes nothing.
+    static std::optional<a0::m2::experimental::RigPlacement> PlacementAskedFor(
+        const WpdAgentV3Request& request, const a0::m2::experimental::RigPlacement& placement) {
+        namespace m2 = a0::m2::experimental;
+        const m2::TurnDirection direction = request.turn_direction == WpdAgentV3TurnDirection::Counterclockwise
+                                                ? m2::TurnDirection::counterclockwise
+                                                : m2::TurnDirection::clockwise;
+        if (request.press == WpdAgentV3Press::SwapSides) return m2::SwapSides(placement);
+        if (request.press == WpdAgentV3Press::TurnBoth) return m2::TurnBoth(placement, direction);
+        if (request.press == WpdAgentV3Press::TurnCamera) {
+            const auto body = m2::RigBodyOfAlias(request.camera_alias);
+            if (!body) return std::nullopt;
+            return m2::TurnCamera(placement, *body, direction);
+        }
+        return std::nullopt;
+    }
+
+    // The presses that exchange the two sides or turn one body or both, judged by wpd_agent_rig_layout_press.hpp: a refusal is a code, never
+    // an exception. A press that is taken changes the placement in the stage 2 session (the record, the serial, the lanes) and sends nothing
+    // to a camera.
     std::optional<Code> PressRigLayout(const WpdAgentV3Request& request) {
         if constexpr (requires(Stage2Session& stage) {
                           stage.RigView();
                           stage.ChangeRigLayout(std::declval<const a0::m2::experimental::RigPlacement&>());
                       }) {
-            if (request.press != WpdAgentV3Press::SwapSides) return Code::CaptureRunning;   // a turn never reaches here (stage 1)
             auto facts = RigPressFacts();
             const auto view = stage2_.RigView();
             facts.seen_serial = request.seen_rig_layout_serial;
@@ -2088,7 +2117,10 @@ private:
             case WpdAgentRigPressDecision::SeenSerialChanged: return Code::SeenSerialChanged;
             case WpdAgentRigPressDecision::Accept: break;
             }
-            const auto change = stage2_.ChangeRigLayout(a0::m2::experimental::SwapSides(view.placement));
+            // The reader admits only the aliases of hello, so a TurnCamera always names a body; a press with none is refused by its code.
+            const auto next = PlacementAskedFor(request, view.placement);
+            if (!next) return Code::CaptureRunning;
+            const auto change = stage2_.ChangeRigLayout(*next);
             if (!change.saved) rig_record_note_ = std::string(rig_layout_text::kRecordWriteFailedDraft);
             else rig_record_note_.clear();
             return std::nullopt;
@@ -3574,9 +3606,13 @@ private:
         } catch (...) {}
     }
 
-    // The tilt against the mat of a camera, for its level row. Display only.
+    // The tilt against the mat of a camera, for its level row. Display only. The direction is the one seen on the camera's picture as the
+    // placement now turns it; the value is the one measured, and a turn does not mark it old (#342 marks a value old only by the body's level).
     WpdAgentV3PhotoTilt PhotoTiltFor(const std::string& alias) {
-        return wpd_agent_v3_session_detail::PhotoTiltOf(mat_tilt_.Snapshot(alias), MatTiltBoard::Clock::now());
+        namespace m2 = a0::m2::experimental;
+        m2::QuarterTurns turns{};
+        if (const auto body = m2::RigBodyOfAlias(alias)) turns = m2::TurnsOf(RigPlacementNow(), *body);
+        return wpd_agent_v3_session_detail::PhotoTiltOf(mat_tilt_.Snapshot(alias), MatTiltBoard::Clock::now(), turns);
     }
 
     // The steps of the tilt against the mat that the timer makes: the body saying near horizontal marks a value old (the stage 2 session
