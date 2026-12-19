@@ -49,7 +49,7 @@ def test_a_malformed_placement_is_refused(layout):
 
 
 def test_a_request_that_says_another_placement_is_refused(tmp_path):
-    # The request reader takes no placement yet: a request carrying one is refused before anything is read from it.
+    # The request reader makes the plan for today's placement only: a request saying another is refused before anything else is read from it.
     path = tmp_path / "request.json"
     path.write_text(json.dumps({"schema": request.SCHEMA, "rigLayout": _layout("CAM-B", 0, "CAM-A", 0)}), encoding="utf-8")
     with pytest.raises(InputError, match="rigLayout"):

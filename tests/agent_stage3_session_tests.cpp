@@ -5237,6 +5237,12 @@ void TestSwapSidesLeavesHoldsAndApprovalAlone() {
     live.capture_transitions = true;
     WpdAgentStage3Boundaries<FakeStage2Rig> boundaries{root, [] { return kRegistration; }};
     boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    // The product's build always carries the maker of the provisional condition (RigLayoutPartsOf); a build without it refuses the
+    // change (TestRigLayoutIsRefusedInABuildWithoutTheParts), which is not what this scene is about.
+    boundaries.recalibration.rig_layout.provisional = [](const a0::m2::experimental::LoadedFixedCompositeConditionV3&, std::string_view,
+                                                          const a0::m2::experimental::RigPlacement&) {
+        return a0::m2::experimental::ProvisionalOutcome{};
+    };
     WpdCameraAgentV3Session<FakeStage2Rig> session(boundaries, live);
     WpdCameraAgentV3Dispatcher<WpdCameraAgentV3Session<FakeStage2Rig>> dispatcher(session, 1, [] { return true; });
     const auto approval = KnownSettings();

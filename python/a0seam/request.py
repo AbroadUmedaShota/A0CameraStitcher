@@ -213,11 +213,11 @@ def load_request(path):
     extra = set(doc) - _TOP_KEYS
     if extra:
         raise InputError(f"request has unknown keys: {sorted(extra)}")
+    # The placement is checked before anything else of the request is read: a placement the plan is not made for is refused by name.
+    check_today_placement(doc.get("rigLayout"))
     for key in ("raster", "globalGainBgr", "bindings", "strip"):
         if key not in doc:
             raise InputError(f"{key} is missing")
-    # The placement is checked before the design, the raster and the strip are read: a placement the plan is not made for is refused by name.
-    check_today_placement(doc.get("rigLayout"))
 
     design = _design(doc.get("design"))
     width, height, dpi, top_um, seam = read_raster(doc)
