@@ -1243,7 +1243,10 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
             report.level=std::string(m2e::GeometryLevelCode(capture.level.level));
             report.sample_beyond_envelope_applied=capture.level.beyond_envelope_applied;
             out.thumbnail=composed.review->thumbnail;
-            for(auto& line:DescribeRegistrationReview(*composed.review).log)log_line(std::move(line));
+            // The position line names the cameras of the candidate's own placement (the left one is the reference): today's placement gives
+            // today's line, byte for byte.
+            for(auto& line:DescribeRegistrationReview(*composed.review,m2e::CompositePlacement{m2e::PlacementOfCondition(out.candidate->condition)}).log)
+                log_line(std::move(line));
         }
         for(auto& f:ClassifySample(sample,out.candidate->condition.registration.limits,request.suspect_content_policy,request.line_not_met_policy))out.findings.push_back(std::move(f));
         if(sample.composed)log_line("recalibration_sample_evidence "+EvidenceCountsLogText(sample.estimate_evidence));

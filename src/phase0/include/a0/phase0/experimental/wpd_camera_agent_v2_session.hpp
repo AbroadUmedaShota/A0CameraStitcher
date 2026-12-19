@@ -689,6 +689,8 @@ private:
         LiveRuntimeSetup setup;
         setup.mount=condition_->mount;
         setup.turns=condition_->turns;
+        // The cameras on each side, for the names in the line of the live position (camera A on the left writes the line of today).
+        setup.rig_placement=condition_->rig.placement;
         std::optional<std::uint64_t> serial_before;
         if(placement_carry_){
             setup.placement=placement_carry_;
@@ -863,14 +865,23 @@ private:
     }
 
     // The aliases from left to right when a condition was read, from its profile's camera order (none when the profile has no sides: the
-    // words then say the place in the registered order).
+    // words then say the place in the registered order). A placement that no condition covers (no composite is drawn) still says its sides:
+    // the order is the placement's own, so that the level and the arrows of the position say left and right and not the registered place.
     std::optional<std::vector<std::string>> ConditionOrder() const {
-        if(!condition_ || !condition_->Read())return std::nullopt;
+        if(!condition_)return std::nullopt;
+        const bool read=condition_->Read();
+        const bool uncovered=condition_->code==AgentConditionCode::layout_uncovered;
+        if(!read && !uncovered)return std::nullopt;
         // The placement was changed after the condition was read (no session has read it again): the order says the placement now.
-        if(condition_rig_serial_!=rig_serial_ && rig_specified_ && condition_->camera_order)
-            return std::vector<std::string>{std::string(a0::m2::experimental::AliasAt(*rig_specified_,a0::m2::experimental::RigSide::left)),
-                std::string(a0::m2::experimental::AliasAt(*rig_specified_,a0::m2::experimental::RigSide::right))};
-        return condition_->camera_order;
+        if(condition_rig_serial_!=rig_serial_ && rig_specified_ && (uncovered || condition_->camera_order))return OrderOf(*rig_specified_);
+        if(read)return condition_->camera_order;
+        return OrderOf(condition_->rig.placement);
+    }
+    // The aliases of a placement from left to right; none for a placement that names one body on both sides (the words then say the place).
+    static std::optional<std::vector<std::string>> OrderOf(const a0::m2::experimental::RigPlacement& placement){
+        if(!a0::m2::experimental::IsValidPlacement(placement))return std::nullopt;
+        return std::vector<std::string>{std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::left)),
+            std::string(a0::m2::experimental::AliasAt(placement,a0::m2::experimental::RigSide::right))};
     }
 
     WpdAgentV2Placement Placement(){

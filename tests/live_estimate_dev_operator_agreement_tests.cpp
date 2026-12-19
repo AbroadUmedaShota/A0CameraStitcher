@@ -112,7 +112,11 @@ public:
         if (!source_.loaded_v3) return false;
         const auto& loaded = *source_.loaded_v3;
         LiveRuntimeSetup setup;
+        // The window's drawing (WindowDrawingOf) for this condition, today's placement with no mount file: the mount orientation, its counts
+        // and camera A at the left, as the window's PrepareLiveRuntime gives them (#464 M-12).
         setup.mount = kMount;
+        setup.turns = m2::SideTurnsOfMount(kMount);
+        setup.rig_placement = m2::RigPlacement{};
         setup.placement = carry_;
         setup.hand_check = MakeLiveHandChecker(loaded, gate_);
         setup.mapping_check = MakeLiveMappingChecker(loaded, gate_);
@@ -412,6 +416,17 @@ void WindowCallsTheSharedFunctions(const fs::path& root) {
             Count(window, "SnapshotReducedLivePairInSlots(a,b,time_a,time_b,Clock::now(),arrangement,small_left,small_right)") == 1 &&
             Count(window, "SnapshotReducedLivePair(") == 0,
         "the window's worker reads its frames by the shared functions");
+    // #464 M-12: the window takes the counts, the placement and the mount orientation it draws with from one place (WindowDrawingOf, the condition's
+    // as the Agent reads them), and gives the runtime those, not the mount file's.
+    Expect(Count(window, "returna0::phase0::experimental::WindowDrawingOf(fixed_source,window_rig,mount_orientation);") == 1 &&
+            Count(window, "WindowDrawingOf(") == 1 && Count(window, "WindowCompositeArrangement(") == 0,
+        "the window's drawing is made by WindowDrawingOf, once");
+    Expect(Count(window, "constLiveCompositeArrangementarrangement=WindowDrawingNow().arrangement;") == 1 &&
+            Count(window, "setup.mount=drawing.mount;setup.turns=drawing.arrangement.turns;setup.rig_placement=drawing.arrangement.placement;") == 1 &&
+            Count(window, "setup.mount=mount_orientation") == 0,
+        "the merge loop and the runtime take the window's drawing, not the mount file");
+    Expect(Count(window, "pending_geometry={merged.source_width,merged.source_height,merged.overlap_pixels,merged.vertical_pixels,merged.revision,WindowDrawingNow().mount};") == 1,
+        "the capture's geometry has the orientation that C is drawn with");
     Expect(Count(window, "runtime->PublishBase(choice->plan)") == 1 && Count(window, "BakedChoiceInForce(*choice,runtime)") == 1,
         "the window's loop of C publishes the chosen plan and draws with the plan in force");
     Expect(Count(controls, "returnMakeLiveHandChecker(loaded,cover_gate,scan_threads);") == 1 &&

@@ -199,6 +199,7 @@ public:
         auto tick = desk_.Advance(Facts(session));
         WpdAgentRecalibrationAdvance advance;
         advance.resume_live = tick.resume_live;
+        advance.condition_written = tick.condition_written || tick.condition_may_be_written;
         if (tick.composed) {
             advance.composed = std::move(tick.composed->first);
             advance.composed_purpose = tick.composed->second;

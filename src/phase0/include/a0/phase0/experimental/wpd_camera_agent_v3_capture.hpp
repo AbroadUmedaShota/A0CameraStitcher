@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -118,6 +119,31 @@ inline std::string_view CaptureCameraAlias(int lane) noexcept {
 
 inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
     for (auto& row : text::DescribeResult(reason)) result.rows.push_back({std::string(row.kind), std::move(row.text)});
+}
+
+// The notice of a hold (ResultReason::HoldNotice), the last rows of a capture's result. It is never left out and never makes the list longer
+// than the limit: when the list is full, the newest row that is not a notice of a hold is dropped first (for a result that offers its
+// originals that is the row that says they stand as shot), and the other rows keep their order.
+//
+// The count (#304), the most rows a result of the capture holds before the notice (each a fixed count of AddRow or AppendRows):
+//   - a composite (AddComposite): the result 1, unconfirmed 1, the registration lines 7 at most (level, position, photo correction, pose
+//     and surface, gate, assessment, time budget), tolerance 1, the notes 3 at most (one per code that the warnings cannot take:
+//     SeamDisplacement, SeamUnmeasurable, GateNotRun), uncalibratedLayout 1, remakeRefused 1: 15;
+//   - no composite: the reason 2, the rows of a refused check 2 (one per body), the row of the originals as shot 1; or the placement that no
+//     condition covers 2, the condition that could not be read 2, a coverage that is short 2, a save that failed 1: 5 at most.
+// With the notice (1 row) that is 16 at most, the limit kWpdAgentV3MaxRows itself, so the drop below does not happen today; it keeps the
+// notice when a row is added later. The rows that the session adds afterwards (settingsUnapproved, settingsWarning, handNotice, the row of
+// the kept start of Live, calibrationMark) each make room without dropping the notice, or are added only while there is room.
+inline void AppendHoldNotice(WpdAgentV3Result& result) {
+    for (auto& row : text::DescribeResult(ResultReason::HoldNotice)) {
+        if (result.rows.size() >= kWpdAgentV3MaxRows) {
+            const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
+                [](const WpdAgentV3Row& other) { return other.kind != "holdNotice"; });
+            if (droppable == result.rows.rend()) continue;
+            result.rows.erase(std::next(droppable).base());
+        }
+        result.rows.push_back({std::string(row.kind), std::move(row.text)});
+    }
 }
 
 inline WpdAgentV3Result EmptyResult(const records::RunId& id, ResultReason reason) {
@@ -1043,7 +1069,7 @@ inline void EndCalibrationShot(const WpdAgentStillCaptureRequest& request, const
             // The originals were saved, so no sentence of a failure before the shutter applies: only the deadline and the hold are said.
             result.rows.clear();
             if (result.record.past_deadline) AppendRows(result, ResultReason::Deadline);
-            if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+            if (hold_up) AppendHoldNotice(result);
         }
     } else {
         shot.run = run;
@@ -1219,7 +1245,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         }
         // The shots of a calibration end in the flow of the calibration, which shows its own rows: only a pair capture says this here.
         if (request.purpose == WpdAgentCapturePurpose::pair) AddOriginalsAsShotRow(result, request.setup.composite_placement);
-        if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+        if (hold_up) AppendHoldNotice(result);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load()) ||
             (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
@@ -1362,7 +1388,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             AppendRows(result, reason);
             AddCheckRefusalRows(result, pair, reason);
         }
-        if (hold_up) AppendRows(result, ResultReason::HoldNotice);
+        if (hold_up) AppendHoldNotice(result);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load()) ||
             (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
@@ -1443,7 +1469,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         AppendRows(result, ResultReason::SaveUnavailable);
     }
     AddOriginalsAsShotRow(result, setup.composite_placement);
-    if (shot.hold_up) AppendRows(result, ResultReason::HoldNotice);
+    if (shot.hold_up) AppendHoldNotice(result);
     return result;
 }
 

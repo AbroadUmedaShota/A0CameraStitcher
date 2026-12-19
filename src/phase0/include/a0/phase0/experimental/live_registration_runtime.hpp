@@ -283,6 +283,9 @@ public:
         // The quarter turns of the two placed cameras by side. Not set: both are `mount`. The counts in effect are SideTurnsOr(turns, mount);
         // the left side's (camera A of the profile) is removed from A's calibrated turn.
         std::optional<a0::m2::experimental::SideTurns> turns;
+        // Which camera stands on each side. Not set: camera A on the left, the order of today. It names the reference (left) and the target (right)
+        // cameras in the line of the live position; with camera A on the left the line is the same, byte for byte, as when it is not set.
+        std::optional<a0::m2::experimental::RigPlacement> rig_placement;
     };
     // `profile` is the condition's verified profile: A's calibrated direction and B's moved direction come from it.
     // A position corrected from the photos that the session before left waiting is carried into a session of the same condition once; when
@@ -767,7 +770,9 @@ private:
         logged_serial_=machine_.Serial();
         std::ostringstream line;line.imbue(std::locale::classic());
         line<<"C live_placement serial="<<machine_.Serial()<<" source="<<LivePlacementSourceCode(machine_.Source())<<' '<<LivePlacementFields(machine_.Placement())
-            <<" condition_sha256="<<machine_.ConditionSha256()<<" drawn=1 "<<LivePlacementCameraFields();
+            <<" condition_sha256="<<machine_.ConditionSha256()<<" drawn=1 "
+            <<(config_.rig_placement && a0::m2::experimental::IsValidPlacement(*config_.rig_placement)?LivePlacementCameraFields(*config_.rig_placement):
+                LivePlacementCameraFields());
         const auto view=machine_.View();
         if(view.hand_entered && view.base_source)line<<" base_source="<<LivePlacementSourceCode(*view.base_source)<<' '<<LivePlacementManualFields(*view.hand_entered);
         line<<" quality_accepted=0";
@@ -794,7 +799,7 @@ private:
         // B's direction is shown for a position that was measured or set by a shot; for the condition's position it is not measured.
         if(view.source!=LivePlacementSource::fixed_condition){
             if(orientation_serial_!=view.serial){
-                orientation_b_=CameraOrientationOfBFromPose(profile_,view.mapping.pose);
+                orientation_b_=CameraOrientationOfBFromPose(profile_,view.mapping.pose,a0::m2::experimental::SideTurnsOr(config_.turns,config_.mount));
                 orientation_serial_=view.serial;
             }
         }else{orientation_b_.reset();orientation_serial_.reset();}

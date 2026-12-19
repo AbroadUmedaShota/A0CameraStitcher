@@ -1602,6 +1602,10 @@ private:
         // row at the press), which the sentences of the result use.
         int one_camera_target{-1};
         std::string camera_word;
+        // A one-camera capture only: the placement of the two bodies at the press (#304). A press of the placement is refused while a capture
+        // runs, so it is the placement the shot was taken in. It says only whether the result tells that the original stands as shot
+        // (OneCameraResultOf); nothing that decides reads it.
+        std::optional<a0::m2::experimental::RigPlacement> placement;
         // A one-camera capture only: a registered camera was missing when it was pressed, that is, the search at the start of Live View did
         // not find it (#460). Taken from the session's own word at the press, because the cameras are stopped, and no camera is said to be
         // missing, by the time the capture ends. False for every other purpose.
@@ -2062,13 +2066,15 @@ private:
     }
 
     // The reason of a refused exchange or turn by the scene that refuses it (#464 M-7): the approved sentence 4 for a capture, a remake, a
-    // calibration and the camera settings, a draft of its own for the others. Never empty for a refusal.
+    // calibration and the camera settings, a draft of its own for the others (a build without the parts of the calibration included, #464
+    // M-5). Never empty for a refusal.
     static std::string_view RigChangeRefusedReason(WpdAgentRigPressScene scene) noexcept {
         switch (scene) {
         case WpdAgentRigPressScene::result: return rig_layout_text::kChangeRefusedResultDraft;
         case WpdAgentRigPressScene::live: return rig_layout_text::kChangeRefusedLiveDraft;
         case WpdAgentRigPressScene::alignment: return rig_layout_text::kChangeRefusedAlignmentDraft;
         case WpdAgentRigPressScene::focus: return rig_layout_text::kChangeRefusedFocusDraft;
+        case WpdAgentRigPressScene::build_without_parts: return rig_layout_text::kChangeRefusedNoPartsDraft;
         case WpdAgentRigPressScene::none:
         case WpdAgentRigPressScene::capture_calibration_settings: break;
         }
@@ -2117,6 +2123,9 @@ private:
     // The facts that the press of the placement is judged by (wpd_agent_rig_layout_press.hpp). Reads only: nothing is sent or changed.
     WpdAgentRigPressFacts RigPressFacts(RigFactsFor purpose) {
         WpdAgentRigPressFacts facts;
+        // #464 M-5: the maker of the condition of a placement comes with the boundary of the calibration, and the main gives the same parts to
+        // the stage 2 session (InstallAgentRigLayout). Without it a press would leave no joined picture: it is refused, and nothing is sent.
+        facts.parts_missing = !static_cast<bool>(boundaries_.recalibration.rig_layout.provisional);
         facts.preparing = PreparationBlocksControls();
         facts.capturing = capture_.has_value() || capture_close_unconfirmed_;
         facts.remake_running = RemakeRunning();
@@ -2362,10 +2371,9 @@ private:
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const auto end = boundaries_.recalibration.press(request, RecalibrationFacts(),
             [this](WpdAgentCapturePurpose purpose) { return BeginCalibrationCapture(purpose); });
-        if (end.resume_live) {
-            ForgetRigCondition();
-            (void)ResumeLiveOnce();
-        }
+        // A press never writes a revision (the commit runs on the worker of the calibration and ends in AdvanceCalibration), so the condition
+        // that was read is kept: an abandoned flow does not make the view read it again.
+        if (end.resume_live) (void)ResumeLiveOnce();
         // The calibration was opened from the result on the screen: the start of Live View that was kept for it is sent now, once (#449).
         if (!end.refusal && request.recalibration_action == WpdAgentV3RecalibrationAction::Open) UseLiveOwed("calibration_open", true);
         return end.refusal;
@@ -2410,9 +2418,11 @@ private:
         if (capture_ || !boundaries_.recalibration.advancing()) return;
         auto tick = boundaries_.recalibration.advance(RecalibrationFacts());
         const bool composed = tick.composed.has_value();
-        // The flow ended or composed: a revision of the condition may have been written. Before Live View is resumed or kept, so that a start
-        // that follows reads the condition anyway.
-        if (tick.resume_live || composed) ForgetRigCondition();
+        // A revision of the condition was written (or may have been placed by a commit that stopped after its write began, #304): the view
+        // of the placement reads the condition again. Only then: a flow that is abandoned or refused, or that composes without a write,
+        // keeps the condition that was read. A write comes to the session in this tick only (a press never writes), and before Live View is
+        // resumed or kept, so that a start that follows reads the condition anyway.
+        if (tick.condition_written) ForgetRigCondition();
         if (tick.composed) ShowCalibrationResult(std::move(*tick.composed), tick.composed_purpose, std::move(tick.seam_view));
         if (tick.resume_live) {
             // A composite that is shown as a result keeps the start of Live View for when that result is put away (#449). A resume that comes
@@ -2653,6 +2663,7 @@ private:
             capture_->one_camera_target = one_camera_target;
             capture_->had_absent_camera = one_camera && !AbsentAliases().empty();
             capture_->camera_word = std::move(camera_word);
+            if (one_camera) capture_->placement = RigPlacementNow();
             // A new capture has begun: the answer of the last one is gone, whatever this one comes to.
             seam_view_.reset();
             ReplaceResultAdjust(std::nullopt);
@@ -2800,7 +2811,7 @@ private:
         }
         // A one-camera capture shows its own result: made from how it ended, with no composite, no output and nothing to calibrate.
         if (IsOneCameraCapture(purpose))
-            completion.result = OneCameraResultOf(completion, capture_->one_camera_target, capture_->camera_word);
+            completion.result = OneCameraResultOf(completion, capture_->one_camera_target, capture_->camera_word, capture_->placement);
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
         result_purpose_ = purpose;
@@ -2896,10 +2907,13 @@ private:
     //   - a deadline that passed after the shutter was sent adds the sentence of the deadline. Unless the photograph is saved, the result is
     //     then the "could not be confirmed" one with no image, also when the folder holds an original that the end does not count (M3) and
     //     when the shutter outcome was uncertain (M4); the hold notice is kept as it is.
+    //   - saved at `placement` (the placement at the press) with the shot body turned and the placement not today's (#304): one row of the
+    //     kind "result" says that the original is saved as the body took it (rig_layout_text.hpp kResultOriginalsAsShotDraft, a draft), after
+    //     the sentences above. Today's placements, an upright body and an empty `placement` add nothing.
     // The hold notice and the row of the hand presses that were dropped are the capture's and are kept in their order. The choices are the
     // retake alone and there is no warning, as CheckOneCameraResult requires.
-    static WpdAgentV3Result OneCameraResultOf(
-        const WpdAgentStillCaptureCompletion& completion, int target, const std::string& camera_word) {
+    static WpdAgentV3Result OneCameraResultOf(const WpdAgentStillCaptureCompletion& completion, int target, const std::string& camera_word,
+        const std::optional<a0::m2::experimental::RigPlacement>& placement = std::nullopt) {
         namespace stage_text = capture_stage_text;
         WpdAgentV3Result result = completion.result;
         const std::string alias = target == 0 ? "CAM-A" : target == 1 ? "CAM-B" : std::string{};
@@ -2954,8 +2968,23 @@ private:
             // No shutter was sent, or the screen has no word for the camera: the capture's own rows say it (none names a pair).
             rows = std::move(own);
         }
+        // The capture of one body does not add this row itself (its setup carries no placement), so it is made here, once.
+        if (end == WpdAgentOneCameraEnd::saved && placement && (target == 0 || target == 1) &&
+            rig_layout_text::OriginalStandsAsShot(*placement, static_cast<std::size_t>(target)) &&
+            std::ranges::none_of(rows, [](const WpdAgentV3Row& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }))
+            rows.push_back({"result", std::string(rig_layout_text::kResultOriginalsAsShotDraft)});
         for (auto& row : kept) rows.push_back(std::move(row));
-        if (rows.size() > kWpdAgentV3MaxRows) rows.resize(kWpdAgentV3MaxRows);
+        // Six rows at most (two sentences of the end or of the capture's own reason, two of a refused check or the deadline, the row of the
+        // original as shot, the notices of the hold and of the hand presses), so this does not happen today. Over the limit, the newest row
+        // that is not the notice of a hold goes first (#304), and the others keep their order.
+        while (rows.size() > kWpdAgentV3MaxRows) {
+            const auto droppable = std::find_if(rows.rbegin(), rows.rend(), [](const WpdAgentV3Row& row) { return row.kind != "holdNotice"; });
+            if (droppable == rows.rend()) {
+                rows.resize(kWpdAgentV3MaxRows);
+                break;
+            }
+            rows.erase(std::next(droppable).base());
+        }
         result.rows = std::move(rows);
         return result;
     }

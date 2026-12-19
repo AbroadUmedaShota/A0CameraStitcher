@@ -95,12 +95,32 @@ inline constexpr std::string_view kResultPlacementUncoveredNextDraft = "並び�
 // Draft wording; to be confirmed by the owner. The row of a result that offers the originals when a body was turned at a placement that is not
 // today's (#464 M-15): the original of each body is saved as the body took it, not turned as the screen shows it.
 inline constexpr std::string_view kResultOriginalsAsShotDraft = "元の画像は、カメラで撮ったままの向きで保存しています";
+// Draft wording; to be confirmed by the owner. The reason of a refused swap or turn in a build of the camera agent that has no parts of the
+// calibration (no reader, writer or maker of the condition of a placement): a press would only lose the joined picture, so it is never taken
+// (#464 M-5). The build of the product, which has the parts, never says it.
+inline constexpr std::string_view kChangeRefusedNoPartsDraft = "この組み方では、入れ替えと回転はできません";
+// Draft wording; to be confirmed by the owner. The warning at the entrance of the calibration when one body is turned by an odd count of
+// quarter turns and the other by an even one (#304): the calibration has not started yet, so the sentence does not ask to start it again.
+// The refusal after the two pairs keeps kPlacementTurnsDifferDraft.
+inline constexpr std::string_view kPlacementTurnsDifferEntryDraft =
+    "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してください";
 
 // Whether a result taken at `placement` says kResultOriginalsAsShotDraft: a body is turned, and the placement is not today's (CAM-A on the
 // left, both 0 or both two quarter turns, the placements that the report v13 already says). Today's placements give no row.
 [[nodiscard]] constexpr bool OriginalsStandAsShot(const a0::m2::experimental::RigPlacement& placement) noexcept {
     using namespace a0::m2::experimental;
     return !IsMountOrientationPlacement(placement) && (placement.left.turns.Count() != 0 || placement.right.turns.Count() != 0);
+}
+
+// The same for the result of one body (its registered index: 0 CAM-A, 1 CAM-B): the placement is not today's and that body is turned. A
+// body that stands upright says nothing, even when the other one is turned (its original is the way the screen shows it). An index other than
+// 0 or 1, or a placement that is not valid, says nothing.
+[[nodiscard]] constexpr bool OriginalStandsAsShot(const a0::m2::experimental::RigPlacement& placement, std::size_t registered_index) noexcept {
+    using namespace a0::m2::experimental;
+    if (registered_index > 1 || !IsValidPlacement(placement) || IsMountOrientationPlacement(placement)) return false;
+    const RigBody body = registered_index == 0 ? RigBody::cam_a : RigBody::cam_b;
+    const PlacedCamera& placed = placement.left.body == body ? placement.left : placement.right;
+    return placed.turns.Count() != 0;
 }
 
 // Sentence 5 followed by kRecordNotKeptDraft: the note when the record could not be read and a press taken since could not be written either.

@@ -117,7 +117,7 @@ void PressJudgement() {
         {"calibration", &WpdAgentRigPressFacts::calibration_open}, {"estimate", &WpdAgentRigPressFacts::estimate_busy},
         {"live changing", &WpdAgentRigPressFacts::live_changing}, {"focus", &WpdAgentRigPressFacts::focus_busy},
         {"close unconfirmed", &WpdAgentRigPressFacts::close_unconfirmed},
-        {"result", &WpdAgentRigPressFacts::result_open}};
+        {"result", &WpdAgentRigPressFacts::result_open}, {"parts missing", &WpdAgentRigPressFacts::parts_missing}};
     for (const auto& [name, member] : blocking) {
         auto facts = quiet;
         facts.*member = true;
@@ -137,6 +137,19 @@ void PressJudgement() {
     CHECK(DecideRigLayoutPress(stale) == Decision::SeenSerialChanged);
     // `allowed` of the answer does not depend on the serial.
     CHECK(RigLayoutChangeAllowed(stale));
+    // #464 M-5: a build without the parts of the calibration refuses every press, before the settings screen and before a stale serial, and
+    // says so by a scene of its own that comes before every other scene (no scene ends it). The quiet facts have the parts: the default is
+    // the build of the product, which is not changed.
+    CHECK(!quiet.parts_missing && RigLayoutPressScene(quiet) == WpdAgentRigPressScene::none);
+    auto no_parts = quiet;
+    no_parts.parts_missing = true;
+    CHECK(RigLayoutPressScene(no_parts) == WpdAgentRigPressScene::build_without_parts);
+    no_parts.settings_busy = true;
+    no_parts.seen_serial = 1;
+    CHECK(DecideRigLayoutPress(no_parts) == Decision::CaptureRunning && !RigLayoutChangeAllowed(no_parts));
+    no_parts.capturing = true;
+    no_parts.result_open = true;
+    CHECK(RigLayoutPressScene(no_parts) == WpdAgentRigPressScene::build_without_parts);
     CHECK(IsRigLayoutPress(WpdAgentV3Press::SwapSides) && IsRigLayoutPress(WpdAgentV3Press::TurnCamera) && IsRigLayoutPress(WpdAgentV3Press::TurnBoth));
     CHECK(!IsRigLayoutPress(WpdAgentV3Press::CapturePair) && !IsRigLayoutPress(WpdAgentV3Press::StepPosition));
 }
@@ -451,6 +464,7 @@ void ChangeOfThePlacement(const fs::path& folder) {
     const int discovered = world.discover_calls.load(), made = world.cameras_made.load();
     const auto view = agent->session.RigView();
     CHECK(view.serial == 1 && view.placement == kToday);
+    CHECK(!LogHas("reference_camera=CAM-B"));   // today's placement: the position line names CAM-A as the reference
 
     const auto change = agent->session.ChangeRigLayout(m2::SwapSides(view.placement));
     CHECK(change.saved && change.number == 1 && change.serial == 2);
@@ -476,6 +490,9 @@ void ChangeOfThePlacement(const fs::path& folder) {
             return out;
         }();
         CHECK(after.has_value() && after->placement_serial > serial_before);
+        // The live log's position line names the cameras of the placement that is drawn: the left one (CAM-B) is the reference, as the
+        // capture report says it. This goes through the session's own setup of the runtime (LiveRuntimeSetup::rig_placement).
+        CHECK(PumpUntil(*agent, [&] { return LogHas(" drawn=1 reference_camera=CAM-B target_camera=CAM-A"); }, 10000));
     }
     // The swap back: the second record is the next number, and N itself is drawn again.
     const auto back = agent->session.ChangeRigLayout(m2::SwapSides(agent->session.RigView().placement));

@@ -1227,6 +1227,80 @@ void TestResultRowsKeptAtTheLimit() {
     }
 }
 
+// #304: the notice of a hold is never left out and never makes the rows of a result longer than the limit. The count of AppendHoldNotice
+// (wpd_camera_agent_v3_capture.hpp): a composite holds 15 rows at most before the notice, so with it the list is full and not over. The rows
+// that come after (the mark of the calibration, the warning of settings that were not approved) make room with another row, never with the
+// notice. When the list is already full (not the case of today's rows), the notice drops the newest other row first, the row that says the
+// originals stand as shot for a result that offers its originals, and the other rows keep their order.
+void TestHoldNoticeStaysAtTheLimit() {
+    namespace capture = wpd_agent_still_capture_detail;
+    namespace desk = wpd_agent_recalibration_desk_detail;
+    namespace session = wpd_agent_v3_session_detail;
+    const auto notice = capture_stage_text::DescribeResult(capture_stage_text::ResultReason::HoldNotice);
+    Check(notice.size() == 1U && notice.front().kind == "holdNotice", "the notice of a hold is one row of its own kind");
+    const auto count_of = [](const WpdAgentV3Result& result, std::string_view kind) {
+        return static_cast<std::size_t>(std::ranges::count_if(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; }));
+    };
+    // The count: a composite of the most rows (the result, unconfirmed, the 7 lines of the registration, tolerance, the 3 notes, the row of a
+    // placement that was not calibrated and the row of a remake that is refused) and the notice reach the limit and do not pass it.
+    constexpr std::size_t kMostCompositeRows = 15;
+    static_assert(kMostCompositeRows + 1 <= kWpdAgentV3MaxRows, "a composite of the most rows and the notice fit the limit");
+    WpdAgentV3Result composite;
+    composite.kind = WpdAgentV3ResultKind::Composite;
+    composite.rows.push_back({"result", "両方のカメラの写真を撮り、つないだ画像を作りました"});
+    composite.rows.push_back({"unconfirmed", "位置は未確認です"});
+    for (int i = 0; i < 7; ++i) composite.rows.push_back({"registration", "登録の行" + std::to_string(i)});
+    composite.rows.push_back({"tolerance", "許容の行"});
+    for (int i = 0; i < 3; ++i) composite.rows.push_back({"warningNote", "知らせの行" + std::to_string(i)});
+    composite.rows.push_back({"uncalibratedLayout", std::string(rig_layout_text::kResultNotCalibratedRow)});
+    composite.rows.push_back({"remakeRefused", std::string(rig_layout_text::kRemakeRefusedDraft)});
+    Check(composite.rows.size() == kMostCompositeRows, "the composite of the most rows has 15 rows");
+    const auto before_notice = composite.rows;
+    capture::AppendHoldNotice(composite);
+    Check(composite.rows.size() == kWpdAgentV3MaxRows && composite.rows.back().kind == "holdNotice" &&
+              std::equal(before_notice.begin(), before_notice.end(), composite.rows.begin(),
+                  [](const WpdAgentV3Row& a, const WpdAgentV3Row& b) { return a.kind == b.kind && a.text == b.text; }),
+        "with the notice the list is full, and no other row was dropped for it");
+    // The mark of the calibration (the job of the pair) makes room with the newest other row, not with the notice.
+    Check(desk::AddComposedOnUncheckedRow(composite, RecalibrationMarkState::unchecked), "the mark is given to the full composite");
+    Check(composite.rows.size() == kWpdAgentV3MaxRows && count_of(composite, "holdNotice") == 1U && composite.rows.back().kind == "holdNotice",
+        "the mark did not drop the notice of the hold");
+    Check(count_of(composite, "remakeRefused") == 0U && count_of(composite, "uncalibratedLayout") == 1U,
+        "the mark dropped the newest row that may be dropped (the remake that is refused)");
+    // The warning of settings that were not approved (#458) does the same.
+    session::AddSettingsUnapprovedRow(composite);
+    Check(composite.rows.size() == kWpdAgentV3MaxRows && count_of(composite, "holdNotice") == 1U &&
+              count_of(composite, capture_stage_text::kSettingsUnapprovedRowKind) == 1U,
+        "the warning of the settings did not drop the notice of the hold");
+
+    // A full list (not made by today's rows): the notice drops the newest other row, which is the row of the originals as shot.
+    WpdAgentV3Result originals;
+    originals.kind = WpdAgentV3ResultKind::OriginalsOnly;
+    originals.rows.push_back({"result", "撮影できませんでした。もう一度撮影してください"});
+    for (std::size_t i = 0; originals.rows.size() + 1 < kWpdAgentV3MaxRows; ++i) originals.rows.push_back({"reason", "行" + std::to_string(i)});
+    originals.rows.push_back({"result", std::string(rig_layout_text::kResultOriginalsAsShotDraft)});
+    Check(originals.rows.size() == kWpdAgentV3MaxRows, "the list of the originals is full");
+    const std::vector<WpdAgentV3Row> kept(originals.rows.begin(), originals.rows.end() - 1);
+    capture::AppendHoldNotice(originals);
+    Check(originals.rows.size() == kWpdAgentV3MaxRows && originals.rows.back().kind == "holdNotice" &&
+              std::ranges::none_of(originals.rows, [](const WpdAgentV3Row& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }),
+        "a full list drops the row of the originals as shot for the notice");
+    Check(std::equal(kept.begin(), kept.end(), originals.rows.begin(),
+              [](const WpdAgentV3Row& a, const WpdAgentV3Row& b) { return a.kind == b.kind && a.text == b.text; }),
+        "the other rows keep their order");
+    // A second notice on the full list drops the next newest other row, never the first notice.
+    capture::AppendHoldNotice(originals);
+    Check(originals.rows.size() == kWpdAgentV3MaxRows && count_of(originals, "holdNotice") == 2U,
+        "a second notice drops another row, not the first notice");
+    // A list with room takes the notice at its end and drops nothing.
+    WpdAgentV3Result roomy;
+    roomy.rows.push_back({"result", "撮影できませんでした。もう一度撮影してください"});
+    capture::AppendHoldNotice(roomy);
+    Check(roomy.rows.size() == 2U && roomy.rows[0].kind == "result" && roomy.rows[1].kind == "holdNotice" &&
+              roomy.rows[1].text == notice.front().text,
+        "a list with room takes the notice at its end, as before");
+}
+
 // The row `calibration` of a composite of the calibration: exactly one, with the sentence given, and the kept rows ahead of every other row.
 void CheckCalibrationRow(const WpdAgentV3Result& result, const std::string& sentence, const char* where) {
     const auto fail = [where](const char* what) { throw std::runtime_error(std::string(where) + ": " + what); };
@@ -2250,6 +2324,7 @@ int main() {
         TestPurposeTable();
         TestPurposeAtTheSessionSpots();
         TestResultRowsKeptAtTheLimit();
+        TestHoldNoticeStaysAtTheLimit();
         TestFactsEachObstacle();
         TestOtherPressTable();
         TestRecalibrationRefusedByOtherWork();

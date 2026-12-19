@@ -20,6 +20,9 @@
 #      removed, literals and include paths kept) names no placement, layout record, view of the placement, quarter turn, side or body of
 #      the placement, and no orientation. The write goes by alias; the order of the bodies (CAM-B, then CAM-A) is fixed by
 #      tests/d810_settings_write_tests.cpp, not here.
+#   7. The words of the five buttons of the placement in the window (MainWindow.xaml) are the words of their constants in the text of the
+#      placement (rig_layout_text.hpp): each button, found by its automation id, reads its constant (#464 L-8). A difference is reported;
+#      this check changes no word of the window or of the text.
 #   Blindness: each check is run on a text with one change made on purpose and must see it.
 #
 # -DSOURCE_ROOT=<repo>
@@ -270,7 +273,9 @@ set(placement_allowed
     src/phase0/include/a0/phase0/experimental/agent_stage2_condition.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_frame.hpp
     src/phase0/include/a0/phase0/experimental/live_composite_point.hpp
+    src/phase0/include/a0/phase0/experimental/live_hand_lane.hpp
     src/phase0/include/a0/phase0/experimental/live_placement.hpp
+    src/phase0/include/a0/phase0/experimental/live_registration_runtime.hpp
     src/phase0/include/a0/phase0/experimental/recalibration_confirm_core.hpp
     src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp
@@ -377,6 +382,68 @@ foreach(relative IN LISTS settings_write_files)
     a0_read_code("${relative}" code)
     if("${code}" MATCHES "${settings_write_placement_names}")
         list(APPEND violations "${relative} reads the placement (${CMAKE_MATCH_0}); the settings write goes by alias")
+    endif()
+endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# 7. The words of the buttons of the placement: constant of rig_layout_text.hpp|automation id of the button in MainWindow.xaml.
+set(button_rows
+    "kSwapSidesButton|WpdSwapSides"
+    "kTurnRightButton|WpdTurnClockwise"
+    "kTurnLeftButton|WpdTurnCounterclockwise"
+    "kTurnBothRightButtonDraft|WpdTurnBothClockwise"
+    "kTurnBothLeftButtonDraft|WpdTurnBothCounterclockwise")
+
+# The words of a constant: the literal given to the name (a longer name that begins with it is another constant). Empty when there is none.
+function(a0_constant_words text constant out)
+    if("${text}" MATCHES "(^|[^A-Za-z0-9_])${constant}[ \t\n]*=[ \t\n]*\"([^\"\n]*)\"")
+        set(${out} "${CMAKE_MATCH_2}" PARENT_SCOPE)
+    else()
+        set(${out} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The words of a button: the Content of the one element that carries the automation id, written before it in the same tag (no tag mark
+# between them). Empty when there is none.
+function(a0_button_words markup automation_id out)
+    if("${markup}" MATCHES "Content=\"([^\"]*)\"[^<>]*AutomationProperties[.]AutomationId=\"${automation_id}\"")
+        set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    else()
+        set(${out} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# What differs between a button and its constant: empty when the button reads the words of the constant.
+function(a0_button_words_differ markup text constant automation_id out)
+    a0_constant_words("${text}" "${constant}" words)
+    a0_button_words("${markup}" "${automation_id}" shown)
+    if("${words}" STREQUAL "")
+        set(${out} "rig_layout_text.hpp gives no words to ${constant}" PARENT_SCOPE)
+    elseif("${shown}" STREQUAL "")
+        set(${out} "MainWindow.xaml has no button ${automation_id} with words" PARENT_SCOPE)
+    elseif(NOT "${shown}" STREQUAL "${words}")
+        set(${out} "the button ${automation_id} of MainWindow.xaml reads '${shown}' and ${constant} of rig_layout_text.hpp reads '${words}'" PARENT_SCOPE)
+    else()
+        set(${out} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+a0_read_code("src/phase0/include/a0/phase0/experimental/rig_layout_text.hpp" placement_text_code)
+set(window_markup "")
+set(window_markup_path "${root_path}/src/m3/OperatorShell/MainWindow.xaml")
+if(NOT EXISTS "${window_markup_path}")
+    list(APPEND violations "src/m3/OperatorShell/MainWindow.xaml does not exist")
+else()
+    file(READ "${window_markup_path}" window_markup_raw)
+    a0_fold("${window_markup_raw}" window_markup)
+endif()
+foreach(row IN LISTS button_rows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 constant)
+    list(GET fields 1 automation_id)
+    a0_button_words_differ("${window_markup}" "${placement_text_code}" "${constant}" "${automation_id}" difference)
+    if(NOT "${difference}" STREQUAL "")
+        list(APPEND violations "the words of a button of the placement differ: ${difference}")
     endif()
 endforeach()
 
@@ -503,9 +570,37 @@ a0_strip_comments("${blind_write_folded}" blind_write)
 if("${blind_write}" MATCHES "${settings_write_placement_names}")
     list(APPEND violations "blindness: the settings write check refuses a write by alias (${CMAKE_MATCH_0})")
 endif()
+# 7. The words of a button and of its constant.
+set(blind_text "inline constexpr std::string_view kSwapButtonDraft = \"draft-words\"@SC@\ninline constexpr std::string_view kSwapButton = \"swap-words\"@SC@")
+set(blind_markup "<Button Content=\"swap-words\" Command=\"{Binding SwapSidesCommand}\" AutomationProperties.AutomationId=\"WpdSwap\" />")
+a0_button_words_differ("${blind_markup}" "${blind_text}" "kSwapButton" "WpdSwap" blind_same)
+if(NOT "${blind_same}" STREQUAL "")
+    list(APPEND violations "blindness: a button that reads the words of its constant is refused (${blind_same})")
+endif()
+a0_constant_words("${blind_text}" "kSwapButton" blind_constant_words)
+if(NOT "${blind_constant_words}" STREQUAL "swap-words")
+    list(APPEND violations "blindness: the words of a constant are taken from a longer name that begins with it")
+endif()
+string(REPLACE "swap-words\" Command" "swap-word\" Command" blind_changed "${blind_markup}")
+a0_button_words_differ("${blind_changed}" "${blind_text}" "kSwapButton" "WpdSwap" blind_changed_difference)
+if("${blind_changed_difference}" STREQUAL "")
+    list(APPEND violations "blindness: a button whose words differ from its constant is not seen")
+endif()
+a0_button_words_differ("<Button Content=\"swap-words\" /><Button AutomationProperties.AutomationId=\"WpdSwap\" />" "${blind_text}" "kSwapButton" "WpdSwap" blind_other_tag)
+if("${blind_other_tag}" STREQUAL "")
+    list(APPEND violations "blindness: the words of another tag are taken for the button")
+endif()
+a0_button_words_differ("<Button Content=\"swap-words\" AutomationProperties.AutomationId=\"WpdSwapBoth\" />" "${blind_text}" "kSwapButton" "WpdSwap" blind_other_id)
+if("${blind_other_id}" STREQUAL "")
+    list(APPEND violations "blindness: a button with a longer automation id is taken for the button")
+endif()
+a0_button_words_differ("${blind_markup}" "${blind_text}" "kTurnButton" "WpdSwap" blind_no_constant)
+if("${blind_no_constant}" STREQUAL "")
+    list(APPEND violations "blindness: a constant that the text does not give is not seen")
+endif()
 
 if(violations)
     string(REPLACE ";" "\n  " report "${violations}")
     message(FATAL_ERROR "rig layout source check failed:\n  ${report}")
 endif()
-message(STATUS "rig layout source check: the safety side does not name the placement, the alias functions are free of it, a placement press touches no camera, the settings write reads no placement")
+message(STATUS "rig layout source check: the safety side does not name the placement, the alias functions are free of it, a placement press touches no camera, the settings write reads no placement, the buttons of the placement read the words of their constants")

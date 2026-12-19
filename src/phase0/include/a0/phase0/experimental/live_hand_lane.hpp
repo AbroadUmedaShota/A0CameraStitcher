@@ -166,6 +166,9 @@ struct LiveRuntimeSetup {
     bool estimate_connected{true};
     // The quarter turns of the two placed cameras by side (empty: both `mount`), copied into the runtime's configuration.
     std::optional<a0::m2::experimental::SideTurns> turns;
+    // Which camera stands on each side (empty: the order of today, camera A on the left), copied into the runtime's configuration. Only the names
+    // of the cameras in the lines of the log are read from it; the machine of the position above (`placement`) is a different thing.
+    std::optional<a0::m2::experimental::RigPlacement> rig_placement;
 };
 // The configuration of the runtime of a session for a condition v3, as the development preview has always made it: the condition's base pose and file,
 // a live estimate when the condition has registration.live (and the host has the entrance), and the position of the sessions before. A condition that has
@@ -178,6 +181,7 @@ struct LiveRuntimeSetup {
     config.photo_correction_offered=loaded.condition.registration.photo_correction.has_value();
     config.mount=setup.mount;
     config.turns=setup.turns;
+    config.rig_placement=setup.rig_placement;
     config.condition_sha256=loaded.file_sha256;
     config.placement=std::move(setup.placement);
     config.hand_check=std::move(setup.hand_check);

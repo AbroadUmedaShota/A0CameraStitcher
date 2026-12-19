@@ -174,6 +174,71 @@ void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
     }
 }
 
+// The cameras named in the line of the live position, through the session (#463 L1): the session gives the runtime the placement of the
+// condition it read (LiveRuntimeSetup::rig_placement), and with today's placement, normal or turned by 180 degrees, the line names CAM-A as the
+// reference and CAM-B as the target, as it always has. (Camera B on the left needs a provisional condition, which this host does not make: the
+// line of that placement is fixed by the runtime's tests.)
+void PlacementLineNamesTheCameras(const fs::path& folder, const fs::path& rotated_folder) {
+    for (const bool rotated : {false, true}) {
+        ClearLog();
+        const std::string label = rotated ? "rotated" : "normal";
+        Agent agent(Boundaries(rotated ? rotated_folder : folder));
+        Expect(StartAndDraw(agent).has_value(), "picture: " + label);
+        const auto condition = agent.session.ConditionInForce();
+        Expect(condition && condition->Read() && m2::AliasAt(condition->rig.placement, m2::RigSide::left) == "CAM-A", "today's placement is read: " + label);
+        const std::string head = "C live_placement serial=";
+        Expect(PumpUntil(agent, [&] { return LogHas(head); }, 10000), "the line of the live position is written: " + label);
+        std::string line;
+        for (const auto& logged : LogCopy()) {
+            if (logged.find(head) != std::string::npos) {
+                line = logged;
+                break;
+            }
+        }
+        Expect(line.find(" drawn=1 reference_camera=CAM-A target_camera=CAM-B ") != std::string::npos, "CAM-A is the reference: " + line);
+        Expect(line.find(" drawn=1 " + LivePlacementCameraFields() + " ") != std::string::npos, "the names of before: " + label);
+        StopAndWait(agent);
+    }
+}
+
+// The words of the level and of the hand step on a placement that no condition covers (#463 L2): no composite is drawn, and the words still
+// say the sides of the placement in force and not the registered place (1 台目 / 2 台目). With camera B on the left, CAM-A is the right one and
+// the picture that a step moves is the right side's. The condition's own placement again says the words of the condition.
+void PositionWordsOfAnUncoveredPlacement(const fs::path& folder) {
+    ClearLog();
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto today = agent.session.RigView();
+    CHECK(today.calibrated && !today.uncovered);
+    auto state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
+    // This host makes no provisional condition: camera B on the left is a placement that no condition covers.
+    (void)agent.session.ChangeRigLayout(m2::SwapSides(today.placement));
+    const auto uncovered = agent.session.ConditionInForce();
+    CHECK(uncovered && uncovered->code == AgentConditionCode::layout_uncovered && agent.session.RigView().uncovered);
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].alias == "CAM-A" && state.level[0].position == "右側のカメラ" &&
+        state.level[1].alias == "CAM-B" && state.level[1].position == "左側のカメラ");
+    CHECK(state.step_cameras.size() == 1 && state.step_cameras[0].alias == "CAM-B" && state.step_cameras[0].text == "右側の映像");
+    for (const auto& entry : state.level) CHECK(entry.position.find("台目") == std::string::npos && entry.position.find("CAM-") == std::string::npos);
+    // The cameras run on: nothing of the change was sent to them.
+    CHECK(state.cameras.size() == 2 && state.cameras[0].state != WpdAgentCameraState::Failed && state.cameras[1].state != WpdAgentCameraState::Failed);
+    // Back to the condition's own placement: the words of the condition.
+    (void)agent.session.ChangeRigLayout(today.placement);
+    const auto back = agent.session.ConditionInForce();
+    CHECK(back && back->Read());
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "左側のカメラ" && state.level[1].position == "右側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
+    StopAndWait(agent);
+    // After Live stops, a placement changed again says its sides without a session (the order of the placement now, as before #463 L2).
+    (void)agent.session.ChangeRigLayout(m2::SwapSides(today.placement));
+    state = State(agent);
+    CHECK(state.level.size() == 2 && state.level[0].position == "右側のカメラ" && state.level[1].position == "左側のカメラ" &&
+        state.step_cameras.size() == 1 && state.step_cameras[0].text == "右側の映像");
+}
+
 void PlacementGoesOn(const fs::path& folder) {
     // A folder of its own, whose condition is replaced below.
     const auto root = NewFolder("carry");
@@ -2214,6 +2279,8 @@ void Sources(const fs::path& root) {
     CHECK(Count(session_source, "setup.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1 &&
         Count(session_source, "setup.mapping_check=MakeLiveMappingChecker(loaded,cover_gate_);") == 1 &&
         Count(session_source, "setup.estimate_connected=EstimateConnected();") == 1);
+    // The names of the cameras in the line of the live position come from the placement of the condition read (#463 L1), set once and nowhere else.
+    CHECK(Count(session_source, "setup.rig_placement=condition_->rig.placement;") == 1 && Count(session_source, "rig_placement=") == 1);
     // The composite lane connects the estimate the way every host does (live_registration_runtime.hpp, live_composite_frame.hpp), and only with an
     // entrance; the session gives it the entrance only in a session that can ask for one.
     const auto composite_source = Source(root, lanes[1]);
@@ -2371,6 +2438,10 @@ int main(int argc, char* argv[]) {
         LanesStopWhenTheStartEnds(normal);
         step("draws with P");
         DrawsWithP(normal, rotated);
+        step("the line of the live position names the cameras");
+        PlacementLineNamesTheCameras(normal, rotated);
+        step("position words of an uncovered placement");
+        PositionWordsOfAnUncoveredPlacement(normal);
         step("freezes the drawn pair before still");
         FreezesTheDrawnPairBeforeStill(normal);
         step("log lines");

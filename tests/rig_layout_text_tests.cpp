@@ -73,13 +73,14 @@ void TestPipeSentencesNameNoCamera() {
              words::kChangeRefusedReason, words::kRecordUnreadableNote, words::kRecordWriteFailedDraft, words::kPlacementChangedDraft,
              words::kRemakeRefusedDraft, words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
              words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft,
+             words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft, words::kResultOriginalsAsShotDraft,
              std::string_view(note_after_press)}) {
         Check(sentence.find("CAM") == std::string_view::npos, "a sentence of the pipe names no camera alias");
         Check(!sentence.empty() && sentence.size() <= 512U, "and is a text of the pipe's size");
     }
     // Every reason of a refused exchange names the exchange and the turn, since the turn carries the same reason (#464 M-7).
     for (const std::string_view reason : {words::kChangeRefusedReason, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
-             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft}) {
+             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kChangeRefusedNoPartsDraft}) {
         Check(reason.find("入れ替え") != std::string_view::npos && reason.find("回転") != std::string_view::npos,
             "a reason of a refused change says both the exchange and the turn");
     }
@@ -93,7 +94,7 @@ void TestDraftsAreDrafts() {
         words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft, words::kChangeRefusedFocusDraft,
         words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft, words::kTurnBothRightButtonDraft,
         words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
-        words::kResultOriginalsAsShotDraft};
+        words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -131,6 +132,15 @@ void TestDraftsAreDrafts() {
         "draft: what to do after such a capture");
     // #464 M-15: the originals of a turned body are saved as the body took them.
     Check(words::kResultOriginalsAsShotDraft == "元の画像は、カメラで撮ったままの向きで保存しています", "draft: the originals stand as shot");
+    // #464 M-5: a build without the parts of the calibration refuses every swap and turn.
+    Check(words::kChangeRefusedNoPartsDraft == "この組み方では、入れ替えと回転はできません", "draft: refused in a build without the parts");
+    // #304: the warning at the entrance for turns that differ; the same cause as the refusal after the pairs, and no "start again".
+    Check(words::kPlacementTurnsDifferEntryDraft ==
+              "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してください",
+        "draft: the entrance warning of turns that differ");
+    Check(words::kPlacementTurnsDifferEntryDraft.find("やり直") == std::string_view::npos &&
+              words::kPlacementTurnsDifferDraft.find("やり直") != std::string_view::npos,
+        "the entrance does not ask to start again; the refusal after the pairs does");
 }
 
 // #464 M-15: which placements say that the originals stand as shot. Today's placements (A on the left, both 0 or both two quarter turns) and
@@ -144,6 +154,24 @@ void TestOriginalsStandAsShot() {
     Check(words::OriginalsStandAsShot(Placement(RigBody::cam_b, 2, RigBody::cam_a, 2)), "swapped, both turned by two: the row");
     Check(words::OriginalsStandAsShot(Placement(RigBody::cam_b, 3, RigBody::cam_a, 0)), "swapped, one body turned by three: the row");
     Check(words::kResultOriginalsAsShotDraft.find("CAM") == std::string_view::npos, "the row names no camera alias");
+
+    // #304: the result of one body says it when that body is turned at a placement that is not today's; today's placements say nothing for
+    // either body, and a body that stands upright says nothing even when the other one is turned.
+    for (const std::size_t index : {std::size_t{0}, std::size_t{1}}) {
+        Check(!words::OriginalStandsAsShot(RigPlacement{}, index), "one body, today, no turn: no row");
+        Check(!words::OriginalStandsAsShot(Placement(RigBody::cam_a, 2, RigBody::cam_b, 2), index), "one body, today, both turned by two: no row");
+        Check(!words::OriginalStandsAsShot(Swapped(), index), "one body, swapped, no turn: no row");
+        Check(words::OriginalStandsAsShot(Placement(RigBody::cam_a, 1, RigBody::cam_b, 1), index), "one body, both turned by one: the row");
+        Check(words::OriginalStandsAsShot(Placement(RigBody::cam_b, 2, RigBody::cam_a, 2), index), "one body, swapped, both turned by two: the row");
+    }
+    // A on the left turned by 0, B on the right turned by 2: B's original stands as shot, A's is upright.
+    Check(!words::OriginalStandsAsShot(Placement(RigBody::cam_a, 0, RigBody::cam_b, 2), 0), "one body: the upright body says nothing");
+    Check(words::OriginalStandsAsShot(Placement(RigBody::cam_a, 0, RigBody::cam_b, 2), 1), "one body: the turned body says it");
+    // Swapped, B on the left turned by 3, A on the right turned by 0: the body is found by its registered index, not by its side.
+    Check(words::OriginalStandsAsShot(Placement(RigBody::cam_b, 3, RigBody::cam_a, 0), 1), "one body, swapped: B turned by three says it");
+    Check(!words::OriginalStandsAsShot(Placement(RigBody::cam_b, 3, RigBody::cam_a, 0), 0), "one body, swapped: A upright says nothing");
+    // An index other than 0 or 1 says nothing (and throws nothing).
+    Check(!words::OriginalStandsAsShot(Placement(RigBody::cam_a, 1, RigBody::cam_b, 1), 2), "one body: an index outside 0..1 says nothing");
 }
 
 // #464 H-3: the finding of the bodies turned one odd and one even is said with its own draft, for the job's check (placement-unusable) and for

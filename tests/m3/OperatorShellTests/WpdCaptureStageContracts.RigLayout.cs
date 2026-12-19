@@ -24,6 +24,9 @@ internal static partial class WpdCaptureStageContracts
         await RigLayoutRefusalShowsTheReadAgainReasonAsync();
         await RigLayoutDropNotTakenSaysTheReasonAsync();
         await RigLayoutIsKeptWhenOneReadIsRefusedAsync();
+        await RigLayoutSideAfWaitsForTheLayoutAfterAPressAsync();
+        await RigLayoutSetAsideReadsDoNotHideAnotherIssueAsync();
+        await RigLayoutPressNotSentSaysTheReasonAsync();
         RigLayoutBandDragModel();
         RigLayoutSideWords();
         await RigLayoutWindowAsync();
@@ -476,6 +479,188 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-rig-layout one refused read keeps the layout of the last answer");
+    }
+
+    // A read of the layout whose answer the client set aside (#465): the rule is test data, not the client's wording.
+    private static WpdV3Refusal RigNotUsed(string rule = "rule-of-the-test") => new()
+    {
+        ResultCode = WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode,
+        Detail = rule,
+    };
+
+    // #464 U1: the answer to a press of the placement carries no layout. While the reads after a press that was taken are set aside, the AF
+    // buttons of one camera, which find their camera by the order on the screen, are held; the next read that gives the layout lets them go.
+    // A press the Agent refused changed nothing and holds nothing. Ctrl+F (the AF of both cameras) is not held.
+    private static async Task RigLayoutSideAfWaitsForTheLayoutAfterAPressAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(1, "CAM-B", "CAM-A", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            Check.True(stage.AfOneCommand.CanExecute("Left") && stage.AfOneCommand.CanExecute("Right"), "Both buttons can be pressed.");
+
+            // A swap that is taken, and a read after it that is set aside.
+            client.AfterSwap = _ => client.ReadRefusal = RigNotUsed();
+            stage.SwapSidesCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(1, client.SwapPresses.Count);
+            Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+            Check.False(stage.AfOneCommand.CanExecute("Left") || stage.AfOneCommand.CanExecute("Right"),
+                "The AF buttons of one camera are held while the layout after the swap is not read.");
+            Check.Equal(WpdCaptureStageViewModel.AfWaitForPreviousText, stage.AfLeftHelp);
+            Check.True(stage.FocusAtFramesCommand.CanExecute(null), "Ctrl+F and the button of both cameras are not held.");
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal(0, client.FocusAliases.Count);
+
+            // A pass whose read is set aside again keeps them held.
+            await AfPollAsync(client, stage);
+            Check.False(stage.AfOneCommand.CanExecute("Left"), "A read set aside again keeps the button held.");
+
+            // The next read that gives the layout lets them go, and the left button goes to the camera now at the left.
+            client.ReadRefusal = null;
+            client.Layout = RigLayoutOf(2, "CAM-A", "CAM-B", turnAllowed: true);
+            await AfPollAsync(client, stage);
+            Check.True(stage.AfOneCommand.CanExecute("Left") && stage.AfOneCommand.CanExecute("Right"), "The layout is read: both can be pressed.");
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal("CAM-A", string.Join(",", client.FocusAliases));
+
+            // A press the Agent refuses holds nothing, even when the read after it is set aside.
+            await AfPollAsync(client, stage);
+            client.OnTurnBoth = _ => OnePressNotAllowed("busy-now", "busy-sentence");
+            client.AfterTurnBoth = _ => client.ReadRefusal = RigNotUsed();
+            stage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnBothPresses.Count);
+            Check.True(stage.AfOneCommand.CanExecute("Left") && stage.AfOneCommand.CanExecute("Right"), "A refused press holds nothing.");
+
+            // A turn of one camera that is taken holds them as the swap does.
+            client.OnTurnBoth = null;
+            client.AfterTurnBoth = null;
+            client.ReadRefusal = null;
+            await AfPollAsync(client, stage);
+            client.AfterTurn = _ => client.ReadRefusal = RigNotUsed();
+            stage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnCameraPresses.Count);
+            Check.False(stage.AfOneCommand.CanExecute("Left") || stage.AfOneCommand.CanExecute("Right"),
+                "A turn that is taken holds the buttons until the layout is read.");
+            client.ReadRefusal = null;
+            await AfPollAsync(client, stage);
+            Check.True(stage.AfOneCommand.CanExecute("Left"), "The layout is read: the button can be pressed.");
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout the AF buttons of one camera wait for the layout after a press of the placement");
+    }
+
+    // #464 U2: the layout is read at every pass. A read that is set aside is told in the diagnostics only while no other issue is told there:
+    // the issue of another read is not written over by the reads set aside after it.
+    private static async Task RigLayoutSetAsideReadsDoNotHideAnotherIssueAsync()
+    {
+        var client = new RigFake { Layout = RigLayoutOf(1, "CAM-A", "CAM-B") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            Check.Equal(string.Empty, RigStageIssueLine(stage));
+
+            // With no other issue, the read set aside is told.
+            client.ReadRefusal = RigNotUsed("rule-one");
+            await AfPollAsync(client, stage);
+            await AfPollAsync(client, stage);
+            Check.True(RigStageIssueLine(stage).EndsWith("read rig layout answer not used: rule-one", StringComparison.Ordinal),
+                "The read set aside is told while no other issue is.");
+
+            // A state read that is refused is told over it, and the reads set aside after it do not write over that.
+            client.StateReplyOverride = () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Refused(OnePressNotAllowed("busy-now", "busy-sentence")));
+            await stage.PollOnceAsync();
+            await System.Windows.Threading.Dispatcher.Yield();
+            client.StateReplyOverride = null;
+            var other = RigStageIssueLine(stage);
+            Check.True(other.Contains("read state refused", StringComparison.Ordinal), "The refused state read is told.");
+            var readsBefore = client.RigReads;
+            for (var pass = 0; pass < 3; pass++)
+                await AfPollAsync(client, stage);
+            Check.Equal(readsBefore + 3, client.RigReads);
+            Check.Equal(other, RigStageIssueLine(stage));
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout reads set aside again do not hide another issue from the diagnostics");
+    }
+
+    // Starts a state read whose read of the layout is held, makes a press while it waits, and lets the read give the next layout before the
+    // press goes out: the press then names a serial that is no longer the one on the screen.
+    private static async Task RigPressWhileTheLayoutChangesAsync(RigFake client, WpdCaptureStageViewModel stage, Action press, WpdV3RigLayout next)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ReadGate = () => gate.Task;
+        client.States.Enqueue(State("state-live-ready"));
+        var poll = stage.PollOnceAsync();
+        press();
+        client.Layout = next;
+        gate.SetResult();
+        await poll;
+        await OneSettleAsync();
+    }
+
+    // #464 L-10: a press of the placement that the screen does not send because the layout changed while it waited is not dropped without a
+    // word: the Agent's own reason for the layout now on the screen is told, as for a band drop that is not taken. Nothing is sent, and a
+    // layout that still allows the press gives no reason and says nothing.
+    private static async Task RigLayoutPressNotSentSaysTheReasonAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(20, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            await RigPressWhileTheLayoutChangesAsync(client, stage, () => stage.SwapSidesCommand.Execute(null),
+                RigLayoutOf(21, "CAM-B", "CAM-A", swapAllowed: false, swapReason: "reason-swap-after-change", turnAllowed: true));
+            Check.Equal(0, client.SwapPresses.Count);
+            Check.Equal("reason-swap-after-change", stage.Notice);
+
+            client.Layout = RigLayoutOf(22, "CAM-B", "CAM-A", turnAllowed: true);
+            await AfPollAsync(client, stage);
+            await RigPressWhileTheLayoutChangesAsync(client, stage, () => stage.TurnCameraClockwiseCommand.Execute("CAM-A"),
+                RigLayoutOf(23, "CAM-B", "CAM-A", turnAllowed: false, turnReason: "reason-turn-after-change"));
+            Check.Equal(0, client.TurnCameraPresses.Count);
+            Check.Equal("reason-turn-after-change", stage.Notice);
+
+            client.Layout = RigLayoutOf(24, "CAM-B", "CAM-A", turnAllowed: true);
+            await AfPollAsync(client, stage);
+            await RigPressWhileTheLayoutChangesAsync(client, stage, () => stage.TurnBothClockwiseCommand.Execute(null),
+                RigLayoutOf(25, "CAM-B", "CAM-A", turnAllowed: false, turnReason: "reason-both-after-change"));
+            Check.Equal(0, client.TurnBothPresses.Count);
+            Check.Equal("reason-both-after-change", stage.Notice);
+
+            // A layout that still allows the swap gives no reason: nothing is said, and nothing is sent.
+            client.Layout = RigLayoutOf(26, "CAM-B", "CAM-A", turnAllowed: true);
+            await AfPollAsync(client, stage);
+            await RigPressWhileTheLayoutChangesAsync(client, stage, () => stage.SwapSidesCommand.Execute(null),
+                RigLayoutOf(27, "CAM-A", "CAM-B", turnAllowed: true));
+            Check.Equal(0, client.SwapPresses.Count);
+            Check.Equal(string.Empty, stage.Notice);
+            Check.Equal(0, client.FocusAliases.Count);
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout a press of the placement not sent after the layout changed tells the Agent's reason");
     }
 
     // One drag makes at most one drop, and only on the band of the other camera.

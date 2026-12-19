@@ -40,6 +40,12 @@ def delete_in(doc, keys):
     del doc[keys[-1]]
 
 
+def placement(left_camera, left_turns, right_camera, right_turns):
+    """A rigLayout entry in the form of the rig layout record."""
+    return {"left": {"camera": left_camera, "quarterTurns": left_turns},
+            "right": {"camera": right_camera, "quarterTurns": right_turns}}
+
+
 # name -> (mutation, text the error message must contain)
 MUTATIONS = {
     "wrong schema": (lambda d: set_in(d, ["schema"], "a0.seam-estimate-request.v2"), "schema must be"),
@@ -102,6 +108,23 @@ MUTATIONS = {
                                        set_in(d, ["raster", "heightPx"], 9000), "too large"),
     "too many knots": (lambda d: (set_in(d, ["raster", "heightPx"], 5000), set_in(d, ["design"], {"knotSpacingRows": 1})),
                        "more than 4096 knots"),
+    # The placement of the two cameras (#463, #464 D4): only today's is estimated; any other is refused by name.
+    "rig layout with CAM-B at the left": (lambda d: set_in(d, ["rigLayout"], placement("CAM-B", 0, "CAM-A", 0)), "puts CAM-B at the left"),
+    "rig layout with CAM-B at the left turned 180": (lambda d: set_in(d, ["rigLayout"], placement("CAM-B", 2, "CAM-A", 2)),
+                                                    "puts CAM-B at the left"),
+    "rig layout turned differently": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", 0, "CAM-B", 2)), "turns the two cameras differently"),
+    "rig layout turned 90": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", 1, "CAM-B", 1)), "turns both cameras by 90 degrees"),
+    "rig layout turned 270": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", 3, "CAM-B", 3)), "turns both cameras by 270 degrees"),
+    "rig layout not an object": (lambda d: set_in(d, ["rigLayout"], [1]), "exactly left and right"),
+    "rig layout lacks a side": (lambda d: set_in(d, ["rigLayout"], {"left": {"camera": "CAM-A", "quarterTurns": 0}}), "exactly left and right"),
+    "rig layout extra side key": (lambda d: set_in(d, ["rigLayout"], dict(placement("CAM-A", 0, "CAM-B", 0), middle=1)), "exactly left and right"),
+    "rig layout side lacks turns": (lambda d: set_in(d, ["rigLayout"], {"left": {"camera": "CAM-A"},
+                                                                       "right": {"camera": "CAM-B", "quarterTurns": 0}}),
+                                    "exactly camera and quarterTurns"),
+    "rig layout unknown camera": (lambda d: set_in(d, ["rigLayout"], placement("CAM-C", 0, "CAM-B", 0)), "must be CAM-A or CAM-B"),
+    "rig layout one camera twice": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", 0, "CAM-A", 0)), "on both sides"),
+    "rig layout turns out of range": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", 4, "CAM-B", 4)), "integer in 0..3"),
+    "rig layout turns a bool": (lambda d: set_in(d, ["rigLayout"], placement("CAM-A", True, "CAM-B", True)), "integer in 0..3"),
 }
 
 
@@ -115,6 +138,31 @@ def test_bad_request_exits_2_and_writes_no_plan(tmp_path, capsys, name):
     assert code == 2
     assert not os.path.exists(out)
     assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rig_layout", [
+    None,
+    placement("CAM-A", 0, "CAM-B", 0),
+    placement("CAM-A", 2, "CAM-B", 2),
+], ids=["null", "both 0", "both 180"])
+def test_todays_placement_is_estimated_as_without_it(tmp_path, capsys, rig_layout):
+    """Today's placement (or null) is read as a request without rigLayout: the same plan, apart from the hash of the request's own bytes."""
+    folder, path, doc = make_request(tmp_path)
+    code, out = run(path)
+    assert code == 0
+    with open(out, encoding="utf-8") as f:
+        without = json.load(f)
+    os.remove(out)
+    doc["rigLayout"] = rig_layout
+    save(path, doc)
+    code, out = run(path)
+    assert code == 0 and os.path.isfile(out)
+    assert "rigLayout" not in capsys.readouterr().err
+    with open(out, encoding="utf-8") as f:
+        with_layout = json.load(f)
+    assert with_layout.pop("requestSha256") != without.pop("requestSha256")
+    assert with_layout == without
+    assert not [n for n in os.listdir(folder) if n.endswith(".tmp")]
 
 
 def test_strip_wider_than_the_limit_is_refused(tmp_path, capsys):

@@ -97,6 +97,10 @@ struct WpdAgentRecalibrationAdvance {
     std::optional<WpdAgentV3Result> composed;
     WpdAgentCapturePurpose composed_purpose{WpdAgentCapturePurpose::calibration_decided};
     std::optional<WpdAgentV3SeamView> seam_view;   // with `composed`: the answer to seamView of that composite
+    // A revision of the condition was written in this tick, or may have been placed by a commit that stopped after its write began (#304).
+    // The session has the view of the placement read the condition again exactly then; a flow that ends without it (abandoned, refused, a
+    // pair that could not be composed) leaves the condition that was read as it is.
+    bool condition_written{};
 };
 
 struct WpdAgentRecalibrationBoundary {

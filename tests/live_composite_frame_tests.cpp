@@ -963,13 +963,15 @@ void NoPlacementRefusesCameraBLeft(const px::FixedPreviewSource& loaded){
 // #464 H-2: the development window draws C as the camera agent's lane does. The lane is given the frames in the order of the placement of its
 // condition (the session's ReadFramesInSlots), turns them by the condition's counts and gives that placement to Refresh. The window's merge loop
 // holds the frames in registered order (CAM-A, CAM-B) and calls ReduceLivePairInSlots, SnapshotReducedLivePairInSlots and Refresh with its
-// arrangement: the placement of the condition (LiveCompositeArrangementOf) and the counts of its mount orientation (SideTurnsOfMount; the window's
-// WindowCompositeArrangement, wpd_window_rig_read.hpp, is that call). For each of the twelve placements and each mount orientation:
+// arrangement. Since #464 M-12 that arrangement is, for a condition v3 that the Agent's reader drew, the lane's own (the condition's placement and
+// counts: WindowDrawingOf, wpd_window_rig_read.hpp, held against the Agent in agent_stage2_agreement_tests); the counts of one mount orientation
+// (SideTurnsOfMount) are the window's only without such a condition. Below, the arrangement is made with each mount orientation's counts, so that
+// both answers of the shared functions are held: for each of the twelve placements and each mount orientation:
 //  - the arrangement's placement is the condition's placement;
-//  - when the mount orientation says the condition's counts, the window's pair, choice and picture are the lane's, byte for byte, camera B at
-//    the left included, with the S of the test and with the build's S (the window gives none);
-//  - otherwise the window draws nothing and says orientation_differs, as it always did for a count that its mount orientation does not say,
-//    and never the refusal of the placement;
+//  - when the counts are the condition's (always the case for the window with a condition v3), the window's pair, choice and picture are the
+//    lane's, byte for byte, camera B at the left included, with the S of the test and with the build's S (the window gives none);
+//  - counts that are not the condition's are refused by the choice (orientation_differs), never with the refusal of the placement, and nothing
+//    is drawn: a caller that gives them draws no joined picture, which is why the window gives the condition's;
 //  - the pair of the estimate (the snapshot) is the pair that C is drawn from.
 // For today's placement (#0 normal, #4 rotated by 180 degrees) the window's new calls give the pixels of its calls before (ReduceLivePair and
 // the form of Refresh with one MountOrientation, no placement), byte for byte, and the same refusal for the other mount orientation.
@@ -1037,7 +1039,7 @@ void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
                         same_pixels(window_frame.pixels,lane_frame.pixels) && window_frame.seam_column==lane_frame.seam_column,case_label+": the lane's picture, byte for byte");
                 }else{
                     Check(window_choice.choice->mode==px::PreviewCMode::unavailable &&
-                        window_choice.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": a count the mount orientation does not say is refused as before");
+                        window_choice.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": counts that are not the condition's are refused by the choice");
                     const auto window_frame=px::DrawLiveComposite(*window_choice.choice,window_pair.a,window_pair.b);
                     Check(window_frame.outcome==px::LiveCompositeOutcome::unavailable && window_frame.pixels.bytes.empty() &&
                         window_frame.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": nothing drawn, and the reason is said");

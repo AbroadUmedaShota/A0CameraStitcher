@@ -12,7 +12,9 @@ InputError; nothing is guessed or repaired.
                    {"kind": "capture-original-b", "sha256": "<hex>"}],
       "strip": {"file": "strip.u16", "sha256": "<hex>", "firstColumn": 1500, "width": 1000,
                 "bSamples": "mapped-before-color-gain"},
-      "design": {"stepPx": 8, ...}                                          (development only)
+      "design": {"stepPx": 8, ...},                                         (development only)
+      "rigLayout": {"left": {"camera": "CAM-A", "quarterTurns": 0},
+                    "right": {"camera": "CAM-B", "quarterTurns": 0}}      (optional)
     }
 
 raster: the output raster; dpi and topUm (the top edge of the page region, in
@@ -24,6 +26,11 @@ strip file: rows x width x 6 little-endian uint16, row-major, channels A (B, G,
 R) then B' (B, G, R); value = DN x 100; 65535 = no data. B' is the original of
 camera B mapped and sampled onto the output raster like the composite does,
 with no colour scale applied (bSamples says so).
+rigLayout: the placement of the two cameras (#463), in the form of the rig
+layout record. Absent or null is today's placement. The plan is made only for
+today's placement (CAM-A at the left, CAM-B at the right, both turned by 0 or
+both by 180 degrees); any other placement is refused with what differs
+(record.check_today_placement), never estimated.
 """
 import hashlib
 import math
@@ -34,7 +41,7 @@ import numpy as np
 
 from . import jsonio
 from .errors import InputError
-from .record import BINDING_KINDS
+from .record import BINDING_KINDS, check_today_placement
 from .rowfield import DEFAULT_DESIGN, DESIGN_INT_FIELDS, DESIGN_KEYS, Design, knot_rows
 
 SCHEMA = "a0.seam-estimate-request.v1"
@@ -51,7 +58,7 @@ MAX_KNOTS = 4096           # the reader accepts at most this many knots
 MAX_WORK_PIXELS = 4_000_000
 B_SAMPLES = "mapped-before-color-gain"
 GLOBAL_GAIN_RANGE = (0.25, 4.0)   # the reader's gate on G
-_TOP_KEYS = {"schema", "raster", "globalGainBgr", "bindings", "strip", "design"}
+_TOP_KEYS = {"schema", "raster", "globalGainBgr", "bindings", "strip", "design", "rigLayout"}
 _RASTER_KEYS = ("widthPx", "heightPx", "dpi", "topUm", "seamColumn")
 _STRIP_KEYS = {"file", "sha256", "firstColumn", "width", "bSamples"}
 
@@ -209,6 +216,8 @@ def load_request(path):
     for key in ("raster", "globalGainBgr", "bindings", "strip"):
         if key not in doc:
             raise InputError(f"{key} is missing")
+    # The placement is checked before the design, the raster and the strip are read: a placement the plan is not made for is refused by name.
+    check_today_placement(doc.get("rigLayout"))
 
     design = _design(doc.get("design"))
     width, height, dpi, top_um, seam = read_raster(doc)

@@ -963,10 +963,11 @@ struct RecalibrationRow {
 // The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.
 [[nodiscard]] inline std::string RecalibrationNoConditionWarningText(){return RecalibrationPressRefusalText("noCondition").value_or(std::string{})+"。";}
 // The placement in force has one body turned by an odd count of quarter turns and the other by an even one (#464 H-3, #304): the calibration
-// of this placement is refused after the two pairs (`placement-unusable`, `sides-differ-in-shape`). Said at the entrance as a warning row, in
-// the words of that refusal (rig_layout_text.hpp kPlacementTurnsDifferDraft, a draft), so that the person knows it before the shots. The
-// entrance itself is not refused by it.
-[[nodiscard]] inline std::string RecalibrationPlacementTurnsDifferWarningText(){return std::string(rig_layout_text::kPlacementTurnsDifferDraft)+"。";}
+// of this placement is refused after the two pairs (`placement-unusable`, `sides-differ-in-shape`). Said at the entrance as a warning row, so
+// that the person knows it before the shots, in a sentence of its own (rig_layout_text.hpp kPlacementTurnsDifferEntryDraft, a draft): the
+// calibration has not started, so the row does not ask to start it again. The refusal after the two pairs keeps kPlacementTurnsDifferDraft.
+// The entrance itself is not refused by it.
+[[nodiscard]] inline std::string RecalibrationPlacementTurnsDifferWarningText(){return std::string(rig_layout_text::kPlacementTurnsDifferEntryDraft)+"。";}
 // The head rows of the stages of the two shots. Proposals.
 [[nodiscard]] inline std::string RecalibrationMatShotGuideText(){
     return "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。";

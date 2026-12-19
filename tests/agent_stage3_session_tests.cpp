@@ -4530,8 +4530,11 @@ public:
     using StageDispatcher = WpdCameraAgentV3Dispatcher<StageSession>;
 
     // `customize` changes the boundaries before the session is made (#463: the settings screen, the preparation, the focus busy state).
+    // `rig_parts`: the boundary of the calibration carries the maker of the condition of a placement, as the build of the product does (#464
+    // M-5); false makes the build without the parts of the calibration, where every press of the placement is refused. The maker is never
+    // called here: the fake stage 2 changes its placement by itself.
     explicit OneCameraSessionRig(std::vector<std::string> absent = {},
-        const std::function<void(WpdAgentStage3Boundaries<Stage>&)>& customize = {})
+        const std::function<void(WpdAgentStage3Boundaries<Stage>&)>& customize = {}, bool rig_parts = true)
         : root_(records::TrustedRecordRoot::ForKnownFolder()) {
         live.capture_transitions = true;
         WpdAgentStage3Boundaries<Stage> boundaries{root_, [] { return kRegistration; }};
@@ -4566,6 +4569,14 @@ public:
             return true;
         };
         if (customize) customize(boundaries);
+        // After `customize`, which may give a boundary of the calibration of its own (a probe): the parts go with whichever boundary is there.
+        if (rig_parts && !boundaries.recalibration.rig_layout.provisional) {
+            boundaries.recalibration.rig_layout.provisional = [](const a0::m2::experimental::LoadedFixedCompositeConditionV3&,
+                                                                  std::string_view, const a0::m2::experimental::RigPlacement&) {
+                return a0::m2::experimental::ProvisionalOutcome{};
+            };
+        }
+        if (!rig_parts) boundaries.recalibration.rig_layout = {};
         session.emplace(boundaries, live);
         dispatcher.emplace(*session, 1, [] { return true; });
         // The hold of a new root is released while the cameras are stopped, as a person does it; Live starts after it (OneCameraRig).
@@ -5385,52 +5396,245 @@ void TestRigLayoutReadsNeitherTheRecordNorTheWholeStateAgain() {
         "and the press is taken, as the answer says");
 }
 
-// #465 Q2 (L-3): after an exchange the view says the placement is not calibrated. A calibration that writes a new revision for it ends its
-// flow (the tick with resume_live): the stage 3 session has stage 2 forget the condition it holds, so the next answer to rigLayout says it
-// calibrated with no line, without a start of Live. Nothing is started, stopped or pressed on stage 2.
+// #465 Q2 (L-3): after an exchange the view says the placement is not calibrated. A calibration that writes a new revision for it says so in
+// its tick (condition_written, #304), whether the flow ends there (resume_live) or goes on to compose: the stage 3 session has stage 2 forget
+// the condition it holds, so the next answer to rigLayout says it calibrated with no line, without a start of Live. Nothing is started,
+// stopped or pressed on stage 2.
 void TestRigLayoutFollowsACalibrationWithoutAStartOfLive() {
-    RecalibrationProbe probe;
-    bool advancing = false;
-    unsigned advances = 0;
-    RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
-        auto boundary = probe.Boundary();
-        boundary.advancing = [&advancing] { return advancing; };
-        boundary.advance = [&advancing, &advances](const WpdAgentRecalibrationSessionFacts&) {
-            advancing = false;
-            ++advances;
-            WpdAgentRecalibrationAdvance tick;
-            tick.resume_live = true;
-            return tick;
-        };
-        boundaries.recalibration = std::move(boundary);
-    });
-    // The calibration runs with Live stopped.
-    rig.live.camera = WpdAgentCameraState::Stopped;
-    rig.live.start_allowed = true;
-    rig.live.frame_age_ms.reset();
-    Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
-        "the exchange is taken while Live is stopped");
-    // The condition in force was not calibrated for the exchanged placement.
-    rig.live.rig_calibrated = false;
-    rig.live.rig_files_calibrated = false;
-    const auto before = ReadRigLayout(*rig.dispatcher);
-    Check(!before.calibrated && before.line == rig_layout_text::kNotCalibratedLine, "after the exchange the placement is said not calibrated");
-    const auto mark = MarkOf(rig);
+    for (const bool flow_ends : {true, false}) {
+        const std::string said = flow_ends ? "written as the flow ends: " : "written while the flow goes on: ";
+        RecalibrationProbe probe;
+        bool advancing = false;
+        unsigned advances = 0;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            auto boundary = probe.Boundary();
+            boundary.advancing = [&advancing] { return advancing; };
+            boundary.advance = [&advancing, &advances, flow_ends](const WpdAgentRecalibrationSessionFacts&) {
+                advancing = false;
+                ++advances;
+                WpdAgentRecalibrationAdvance tick;
+                tick.resume_live = flow_ends;
+                tick.condition_written = true;
+                return tick;
+            };
+            boundaries.recalibration = std::move(boundary);
+        });
+        // The calibration runs with Live stopped.
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            said + "the exchange is taken while Live is stopped");
+        // The condition in force was not calibrated for the exchanged placement.
+        rig.live.rig_calibrated = false;
+        rig.live.rig_files_calibrated = false;
+        const auto before = ReadRigLayout(*rig.dispatcher);
+        Check(!before.calibrated && before.line == rig_layout_text::kNotCalibratedLine,
+            said + "after the exchange the placement is said not calibrated");
+        const auto mark = MarkOf(rig);
 
-    // The calibration writes a new revision; the view keeps what it read until the flow ends.
-    rig.live.rig_files_calibrated = true;
-    rig.dispatcher->Tick();
-    Check(rig.live.rig_forgets == 0U && !ReadRigLayout(*rig.dispatcher).calibrated,
-        "while the flow has not ended the session asks nothing of stage 2, and the view says what it read");
+        // The calibration writes a new revision; the view keeps what it read until the tick that says so.
+        rig.live.rig_files_calibrated = true;
+        rig.dispatcher->Tick();
+        Check(rig.live.rig_forgets == 0U && !ReadRigLayout(*rig.dispatcher).calibrated,
+            said + "before the tick of the write the session asks nothing of stage 2, and the view says what it read");
 
-    advancing = true;
-    rig.dispatcher->Tick();
-    Check(advances == 1U, "the flow ended in one tick");
-    Check(rig.live.rig_forgets == 1U, "the end of the flow has stage 2 read the condition again");
-    const auto after = ReadRigLayout(*rig.dispatcher);
-    Check(after.calibrated && after.line.empty(), "the answer says calibrated and no line, without a start of Live");
-    Check(MarkOf(rig) == mark && rig.live.camera == WpdAgentCameraState::Stopped,
-        "Live was not started or stopped, no press reached stage 2 and the placement did not change");
+        advancing = true;
+        rig.dispatcher->Tick();
+        Check(advances == 1U, said + "the write came in one tick");
+        Check(rig.live.rig_forgets == 1U, said + "the tick of the write has stage 2 read the condition again");
+        const auto after = ReadRigLayout(*rig.dispatcher);
+        Check(after.calibrated && after.line.empty(), said + "the answer says calibrated and no line, without a start of Live");
+        Check(MarkOf(rig) == mark && rig.live.camera == WpdAgentCameraState::Stopped,
+            said + "Live was not started or stopped, no press reached stage 2 and the placement did not change");
+    }
+}
+
+// #304 (L-3 follow-up): a calibration flow that ends without a write (abandoned by a press, or ended by its own tick with nothing written)
+// does not have stage 2 forget the condition it holds: the view keeps saying what it read, and the session asks nothing of stage 2.
+void TestRigLayoutKeepsTheConditionOfAnAbandonedCalibration() {
+    // (1) The tick that ends the flow with nothing written (resume_live without condition_written).
+    {
+        RecalibrationProbe probe;
+        bool advancing = false;
+        unsigned advances = 0;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            auto boundary = probe.Boundary();
+            boundary.advancing = [&advancing] { return advancing; };
+            boundary.advance = [&advancing, &advances](const WpdAgentRecalibrationSessionFacts&) {
+                advancing = false;
+                ++advances;
+                WpdAgentRecalibrationAdvance tick;
+                tick.resume_live = true;
+                return tick;
+            };
+            boundaries.recalibration = std::move(boundary);
+        });
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "abandoned by a tick: the exchange is taken while Live is stopped");
+        rig.live.rig_calibrated = false;
+        rig.live.rig_files_calibrated = false;
+        const auto before = ReadRigLayout(*rig.dispatcher);
+        advancing = true;
+        rig.dispatcher->Tick();
+        Check(advances == 1U, "abandoned by a tick: the flow ended in one tick");
+        Check(rig.live.rig_forgets == 0U, "abandoned by a tick: nothing was written, so stage 2 is not asked to read the condition again");
+        const auto after = ReadRigLayout(*rig.dispatcher);
+        Check(!after.calibrated && after.line == before.line && after.line == rig_layout_text::kNotCalibratedLine,
+            "abandoned by a tick: the view says what it read");
+    }
+    // (2) A Recalibration press that ends the flow (the person leaves it): a press never writes.
+    {
+        RecalibrationProbe probe;
+        unsigned leaves = 0;
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            auto boundary = probe.Boundary();
+            boundary.press = [&probe, &leaves](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts&,
+                                 const WpdAgentRecalibrationBeginShot&) {
+                probe.actions.push_back(request.recalibration_action);
+                WpdAgentRecalibrationPressEnd end;
+                if (request.recalibration_action == WpdAgentV3RecalibrationAction::Leave) {
+                    ++leaves;
+                    probe.open = false;
+                    end.resume_live = true;
+                } else {
+                    end.refusal = WpdAgentV3PressCode::SeenSerialChanged;
+                }
+                return end;
+            };
+            boundaries.recalibration = std::move(boundary);
+        });
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "abandoned by a press: the exchange is taken while Live is stopped");
+        rig.live.rig_calibrated = false;
+        rig.live.rig_files_calibrated = false;
+        probe.open = true;
+        const auto response = SendRecalibrationPress(*rig.dispatcher, WpdAgentV3RecalibrationAction::Leave, 8U, ++rig.sequence);
+        Check(response.success && leaves == 1U, "abandoned by a press: the press that leaves the flow is taken");
+        Check(rig.live.rig_forgets == 0U, "abandoned by a press: stage 2 is not asked to read the condition again");
+        Check(!ReadRigLayout(*rig.dispatcher).calibrated, "abandoned by a press: the view says what it read");
+    }
+}
+
+// #464 M-5: a build without the parts of the calibration (no maker of the condition of a placement) never takes a press of the placement. The
+// answer to rigLayout is read as before (the sides, the counts, the headings, calibrated and no line) but offers the exchange and the turns
+// as refused, with the sentence of that build; each press is refused with captureRunning, reaches no body and writes no record (stage 2 is
+// not asked to change the placement), and the joined picture of today's placement stays. Whether Live runs or not.
+void TestRigLayoutIsRefusedInABuildWithoutTheParts() {
+    namespace m2 = a0::m2::experimental;
+    const RigStep turn_b{Press::TurnCamera, "CAM-B", WpdAgentV3TurnDirection::Clockwise};
+    const RigStep turn_both{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Counterclockwise};
+    for (const bool live_running : {true, false}) {
+        const std::string said = live_running ? "without the parts, Live runs: " : "without the parts, Live is stopped: ";
+        RigStageRig rig({}, {}, false);
+        if (!live_running) {
+            rig.live.camera = WpdAgentCameraState::Stopped;
+            rig.live.start_allowed = true;
+            rig.live.frame_age_ms.reset();
+        }
+        const auto before = ReadRigLayout(*rig.dispatcher);
+        Check(before.left.camera == "CAM-A" && before.right.camera == "CAM-B" && before.left.quarter_turns == 0U &&
+                  before.right.quarter_turns == 0U && before.left.heading == "左: CAM-A" && before.right.heading == "右: CAM-B" &&
+                  before.calibrated && before.line.empty() && before.rig_layout_serial == 1U,
+            said + "the placement is read as before: today's sides and counts, calibrated, no line");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedNoPartsDraft, said + "the answer says the sentence of the build without the parts");
+        // The press on the serial of the answer now, and on a stale one: captureRunning, and nothing changes.
+        ExpectSwapRefused(rig, Code::CaptureRunning, said + "the exchange");
+        ExpectSwapRefused(rig, Code::CaptureRunning, said + "the exchange on a stale serial", 7U);
+        ExpectTurnRefused(rig, turn_b, Code::CaptureRunning, said + "the turn of one body");
+        ExpectTurnRefused(rig, turn_both, Code::CaptureRunning, said + "the turn of both bodies");
+        Check(rig.live.rig_changes.empty() && rig.live.rig_placement == m2::RigPlacement{} && rig.live.rig_serial == 1U,
+            said + "stage 2 was never asked to change the placement, so no record of a placement was written");
+        Check(rig.live.stage2_presses == 0U && rig.pair_freezes == 0U && rig.one_camera_freezes == 0U,
+            said + "nothing was sent to a body");
+        const auto after = ReadRigLayout(*rig.dispatcher);
+        Check(after.calibrated && after.line.empty() && after.left.camera == "CAM-A" && after.right.camera == "CAM-B" &&
+                  after.rig_layout_serial == before.rig_layout_serial,
+            said + "the joined picture of today's placement stays: calibrated, no line, the same sides and serial");
+    }
+    // The same rig with the parts (the build of the product) takes the press, as before.
+    {
+        RigStageRig rig;
+        Check(ReadRigLayout(*rig.dispatcher).swap_sides.allowed, "with the parts the exchange is offered");
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success &&
+                  rig.live.rig_changes.size() == 1U,
+            "with the parts the exchange is taken, as before");
+    }
+}
+
+// #304 (M-15 follow-up): the result of one body taken at a placement that is not today's, with that body turned, says that the original is
+// saved as the body took it (kResultOriginalsAsShotDraft, a row of the kind "result"), through the session's own result of one camera. Today's
+// placements and an upright body say nothing, and the rows of today's placements are the rows of a stage 2 that has no placement, byte for
+// byte. A capture that saved no photograph says nothing either.
+void TestOneCameraResultSaysTheOriginalStandsAsShot() {
+    namespace m2 = a0::m2::experimental;
+    const auto has_row = [](const WpdAgentV3Capture& capture) {
+        return capture.result && std::ranges::count_if(capture.result->rows, [](const WpdAgentV3Row& row) {
+            return row.kind == "result" && row.text == rig_layout_text::kResultOriginalsAsShotDraft;
+        }) == 1;
+    };
+    const auto none = [](const WpdAgentV3Capture& capture) {
+        return !capture.result || std::ranges::none_of(capture.result->rows, [](const WpdAgentV3Row& row) {
+            return row.text == rig_layout_text::kResultOriginalsAsShotDraft;
+        });
+    };
+    // The rows of a stage 2 without a placement, for each body: what today's placements must give, byte for byte.
+    std::array<std::vector<WpdAgentV3Row>, 2> plain_rows;
+    for (const int target : {0, 1}) {
+        OneCameraSessionRig<FakeStage2> rig;
+        rig.script = OneCameraCompletionOf(OneCameraEnd{target});
+        Check(!rig.Send(Press::CaptureOne, target == 0 ? "CAM-A" : "CAM-B"), "without a placement: the capture of one body is taken");
+        const auto capture = rig.Settle();
+        Check(capture.result.has_value() && none(capture), "without a placement: no row says the original stands as shot");
+        plain_rows[static_cast<std::size_t>(target)] = capture.result ? capture.result->rows : std::vector<WpdAgentV3Row>{};
+    }
+    std::vector<m2::RigPlacement> placements(kTwelvePlacements.begin(), kTwelvePlacements.end());
+    // One body upright and the other turned, with A on the left and swapped.
+    placements.push_back(m2::RigPlacement{{m2::RigBody::cam_a, m2::QuarterTurns::Check(0)}, {m2::RigBody::cam_b, m2::QuarterTurns::Check(2)}});
+    placements.push_back(m2::RigPlacement{{m2::RigBody::cam_b, m2::QuarterTurns::Check(3)}, {m2::RigBody::cam_a, m2::QuarterTurns::Check(0)}});
+    for (std::size_t index = 0; index < placements.size(); ++index) {
+        const auto& placement = placements[index];
+        for (const int target : {0, 1}) {
+            const std::string alias = target == 0 ? "CAM-A" : "CAM-B";
+            const std::string said = "placement [" + std::to_string(index) + "], " + alias + ": ";
+            RigStageRig rig;
+            rig.live.rig_placement = placement;
+            rig.script = OneCameraCompletionOf(OneCameraEnd{target});
+            Check(!rig.Send(Press::CaptureOne, alias), said + "the capture of one body is taken");
+            const auto capture = rig.Settle();
+            Check(capture.result.has_value() && capture.result->kind == WpdAgentV3ResultKind::OriginalsOnly,
+                said + "the original of the body is saved");
+            const bool turned = !m2::IsMountOrientationPlacement(placement) && m2::TurnsOf(placement, m2::RigBodyAtRegisteredIndex(
+                static_cast<std::size_t>(target))).Count() != 0;
+            if (turned) {
+                Check(has_row(capture), said + "a turned body at a placement that is not today's says the original stands as shot, once");
+                // The row comes after the sentences of the saved photograph and before nothing that names a pair.
+                Check(capture.result && !capture.result->rows.empty() && capture.result->rows.front().text != rig_layout_text::kResultOriginalsAsShotDraft,
+                    said + "the row follows the sentences of the saved photograph");
+            } else {
+                Check(none(capture), said + "today's placement or an upright body says nothing");
+            }
+            if (m2::IsMountOrientationPlacement(placement)) {
+                Check(capture.result && SameRows(capture.result->rows, plain_rows[static_cast<std::size_t>(target)]),
+                    said + "today's placement gives the rows of a stage 2 without a placement, byte for byte");
+            }
+        }
+    }
+    // A capture that saved no photograph says nothing, even with the body turned.
+    {
+        RigStageRig rig;
+        rig.live.rig_placement = kTwelvePlacements[2];   // A on the left, both turned by one
+        rig.script = OneCameraCompletionOf(OneCameraEnd{.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .image = false});
+        Check(!rig.Send(Press::CaptureOne, "CAM-A"), "not saved: the capture of one body is taken");
+        const auto capture = rig.Settle();
+        Check(none(capture), "not saved: no row says the original stands as shot");
+    }
 }
 
 // #465 Q3 (#304 LOW): an estimate that was asked for and waits while Live is stopped and its sessions are closed cannot run until a person
@@ -5551,6 +5755,9 @@ int main(int argc, char** argv) {
         TestPlacementLeavesThePressesAndThePairCaptureAlone();
         TestRigLayoutReadsNeitherTheRecordNorTheWholeStateAgain();
         TestRigLayoutFollowsACalibrationWithoutAStartOfLive();
+        TestRigLayoutKeepsTheConditionOfAnAbandonedCalibration();
+        TestRigLayoutIsRefusedInABuildWithoutTheParts();
+        TestOneCameraResultSaysTheOriginalStandsAsShot();
         TestRigLayoutIsNotRefusedForAnEstimateOnlyKept();
         return 0;
     } catch (const std::exception& error) {

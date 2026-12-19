@@ -111,6 +111,21 @@ inline bool Finite(const a0::m2::render::Point& p) { return std::isfinite(p.x) &
         return std::nullopt;
     }
 }
+// The same for a rig whose two cameras are turned by `turns` quarter turns by side (left = camera A of the profile, right = camera B).
+// Each stored projection reports 90 degrees more per quarter turn of its own body, so B's turn less A's carries 90 degrees per quarter
+// turn of the difference (right less left); that difference is the placement and not a turn to correct, so it is removed as A's own count
+// is removed at calibration. The tilt and the side that the lens leans to are over the drawing and do not change. With the same count on
+// both sides (every rig of today, normal or turned by 180 degrees) nothing is removed and the value is the one above, bit for bit. For an odd
+// difference and a tilted lens the value can differ by the coupling that CameraOrientationOfCalibratedA describes.
+[[nodiscard]] inline std::optional<CameraOrientation> CameraOrientationOfBFromPose(const a0::m2::render::DocumentRenderParameters& profile,
+    const a0::m2::experimental::content_registration::PoseParameters& pose, const a0::m2::experimental::SideTurns& turns) {
+    auto value = CameraOrientationOfBFromPose(profile, pose);
+    if (!value || turns.left == turns.right) return value;
+    const auto difference = turns.right - turns.left;
+    value->rotation_clockwise_deg = live_orientation_detail::WrapDegrees(
+        a0::m2::experimental::TurnClockwiseDegrees(value->rotation_clockwise_deg, difference.Inverse()));
+    return value;
+}
 
 // B's direction against the accepted setup (p-hat less p_b, the values of OutputFrameDisplay), for a screen that wants the
 // movement since the setup and not the direction against A. nullopt when there is no estimate or a value is not finite.

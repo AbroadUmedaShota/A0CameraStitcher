@@ -421,7 +421,7 @@ if (args is ["--wpd-rig-layout-stage"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutStageAsync);
-        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read and one swap press reaches the Agent once, a read whose content is broken is dropped without distrusting the Agent, and an answer that is not for the request still distrusts it (no window); hardwareOperations=0");
+        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read and one swap press reaches the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken (no window); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)

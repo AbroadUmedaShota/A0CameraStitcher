@@ -214,6 +214,16 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // it draws by this answer and sends nothing about the layout but the one press a person made; it decides no sentence of it.
     private WpdRigLayoutView? _rigLayout;
     private bool? _supportsRigLayout;
+
+    // True from the time a press of the placement goes out until a read gives the layout again (#464 U1). The answer to such a press only
+    // repeats the press and carries no layout, so while the reads after it are set aside (RigLayoutNotUsed) the screen still shows the order
+    // from before the press. The AF button of one camera finds its camera by that order, so both of them are held while this is true; a
+    // press the Agent refused changed nothing and puts back what was there before it. Ctrl+F, the AF button of both cameras, the capture,
+    // Live View and the output are not held by it.
+    private bool _sideAfHeldForLayout;
+
+    // The beginning of the line of the diagnostics for a read of the layout that was set aside.
+    private const string RigLayoutNotUsedIssue = "read rig layout answer not used: ";
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanes;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
     private WpdRigLayoutView? _placedPanesFor;
@@ -776,6 +786,9 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             return string.Empty;
         if (_busy || _sentAgainst is not null || (forBoth && _focusRun is not null))
             return AfWaitForPreviousText;
+        // The buttons of one camera wait for the layout after a press of the placement (#464 U1); the button of both cameras does not.
+        if (!forBoth && _sideAfHeldForLayout)
+            return AfWaitForPreviousText;
         if (_calibrationPage.IsPressing)
             return AfWaitForPreviousText;
         return CaptureUnderWay ? AfCaptureRunningText : string.Empty;
@@ -816,9 +829,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         }
     }
 
-    // The press is the Ctrl+F press for one camera. The state the last press was sent against must have been replaced, as for every press.
+    // The press is the Ctrl+F press for one camera. The state the last press was sent against must have been replaced, as for every press,
+    // and the layout must have been read after the last press of the placement (#464 U1).
     private bool CanFocusOne(string? side) =>
-        !_busy && _sentAgainst is null && AfOneRow(side) is { } row && FocusAllowedFor(row.Alias);
+        !_busy && _sentAgainst is null && !_sideAfHeldForLayout && AfOneRow(side) is { } row && FocusAllowedFor(row.Alias);
 
     private Task FocusOneAsync(string? side)
     {
@@ -828,7 +842,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         // A press of another kind ends a Ctrl+F that waits for its next camera (SendAsync), and a press sent while another is being
         // answered is dropped, not kept: the check is made again where the send starts.
         return SendAsync((client, token) => AutoFocusOf(client, alias, token),
-            canSend: () => _sentAgainst is null && FocusAllowedFor(alias));
+            canSend: () => _sentAgainst is null && !_sideAfHeldForLayout && FocusAllowedFor(alias));
     }
 
     // The Agent's sentences of each camera's AF: the row's own text and, while AF is not allowed, the reason of the press. The list keeps
@@ -957,7 +971,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     // One press sends one SwapSides against the layout serial that was on the screen. The layout is read again in the same hold, so the
     // screen shows the order the Agent holds now whether the press was taken or refused; a refusal is told in the Agent's sentence read
-    // again (swapSides.reason), and in the sentence of the refusal only when the Agent gives no reason.
+    // again (swapSides.reason), and in the sentence of the refusal only when the Agent gives no reason. A press that the screen does not
+    // send after all (the layout on the screen changed while it waited) is told as a drop that is not taken is (#464 L-10).
     private async Task SwapSidesAsync(WpdBandDrop? drop)
     {
         if (drop is null ? !CanSwapSides : !CanSwapSidesByDrop(drop))
@@ -972,11 +987,14 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         // Whether this press was refused is kept in this call only: a press of the swap or of a turn made while this one waits for the
         // Agent's lock or for its own end must not read or clear the mark of another (#465).
         var refused = false;
+        var sent = false;
         await SendAsync(async (client, token) =>
             {
+                sent = true;
+                var wasHeld = HoldSideAfForPress();
                 var reply = await ((IWpdRigLayoutClient)client)
                     .SwapSidesAsync(new WpdV3SwapSidesPress { SeenRigLayoutSerial = seenSerial }, token).ConfigureAwait(true);
-                await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -985,6 +1003,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (refused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
         {
             _notice = reread.SwapReason;
+        }
+        else if (!sent)
+        {
+            SayPlacementPressNotTaken(SwapSidesReason);
         }
 
         NotifyControls();
@@ -1002,11 +1024,39 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             return;
         }
 
-        var reason = SwapSidesReason;
-        if (reason.Length == 0 || _notice == WpdLiveStageText.AlertAgentGone)
-            return;
+        if (SayPlacementPressNotTaken(SwapSidesReason))
+            NotifyControls();
+    }
+
+    // The one place that tells a press of the placement that was not sent: a drop that is not taken, and a press of the swap or of a turn
+    // that the screen did not send after all (#464 L-10). The sentence is the Agent's own reason for the layout on the screen now
+    // (swapSides.reason or turn.reason); the screen makes none. No reason, a closing screen, or a notice that tells the Agent has gone says
+    // nothing. True when the notice was set.
+    private bool SayPlacementPressNotTaken(string reason)
+    {
+        if (_closing || _closed || reason.Length == 0 || _notice == WpdLiveStageText.AlertAgentGone)
+            return false;
         _notice = reason;
-        NotifyControls();
+        return true;
+    }
+
+    // Called in the hold of a press of the placement, just before it goes out (#464 U1). The AF buttons of one camera are held from here: an
+    // answer that does not come may still be a press the Agent took. Gives back whether they were held before, for a refusal to put back.
+    private bool HoldSideAfForPress()
+    {
+        var wasHeld = _sideAfHeldForLayout;
+        _sideAfHeldForLayout = true;
+        return wasHeld;
+    }
+
+    // The layout is read again in the same hold as the press. A press the Agent refused changed nothing, so the AF buttons of one camera are
+    // as they were before it; a press that was taken keeps them held until a read gives the layout (ReadRigLayoutAsync lets them go).
+    private Task ReadRigLayoutAfterPressAsync(IWpdCameraAgentClientV3 client, WpdV3Reply<WpdV3PressResult> reply, bool wasHeld,
+        CancellationToken token)
+    {
+        if (reply.Refusal is not null)
+            _sideAfHeldForLayout = wasHeld;
+        return ReadRigLayoutAsync(client, token);
     }
 
     // ---- the turn of one camera's picture (#463, stage 2) ----
@@ -1058,15 +1108,18 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         var seenSerial = shown.RigLayoutSerial;
         // Kept in this call only, as for the swap: the turn of one camera and the turn of both cameras do not share a mark (#465).
         var refused = false;
+        var sent = false;
         await SendAsync(async (client, token) =>
             {
+                sent = true;
+                var wasHeld = HoldSideAfForPress();
                 var reply = await ((IWpdRigLayoutClient)client).TurnCameraAsync(new WpdV3TurnCameraPress
                     {
                         SeenRigLayoutSerial = seenSerial,
                         CameraAlias = alias,
                         Direction = direction,
                     }, token).ConfigureAwait(true);
-                await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -1075,6 +1128,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
             _notice = reread.TurnReason;
+        }
+        else if (!sent)
+        {
+            SayPlacementPressNotTaken(TurnCameraReason);
         }
 
         NotifyControls();
@@ -1100,14 +1157,17 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         var seenSerial = shown.RigLayoutSerial;
         // Kept in this call only: the turn of both cameras does not share its mark with the turn of one camera (#465).
         var refused = false;
+        var sent = false;
         await SendAsync(async (client, token) =>
             {
+                sent = true;
+                var wasHeld = HoldSideAfForPress();
                 var reply = await ((IWpdRigLayoutClient)client).TurnBothAsync(new WpdV3TurnBothPress
                     {
                         SeenRigLayoutSerial = seenSerial,
                         Direction = direction,
                     }, token).ConfigureAwait(true);
-                await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -1116,6 +1176,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
             _notice = reread.TurnReason;
+        }
+        else if (!sent)
+        {
+            SayPlacementPressNotTaken(TurnCameraReason);
         }
 
         NotifyControls();
@@ -1135,9 +1199,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (reply.Value is not { } answer)
         {
             // An answer whose content broke the agreement was set aside by the client (#465). The layout is only shown, so the read is
-            // dropped as a refused one is and everything else goes on; the line names the rule and no value of the answer.
-            if (reply.Refusal is { ResultCode: WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode } notUsed)
-                _lastStateCommunicationIssue = $"read rig layout answer not used: {notUsed.Detail}";
+            // dropped as a refused one is and everything else goes on; the line names the rule and no value of the answer. The layout is
+            // read at every pass, so the line is written only while no other issue is told there: a read set aside again does not hide an
+            // issue of another read from the diagnostics (#464 U2).
+            if (reply.Refusal is { ResultCode: WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode } notUsed &&
+                (_lastStateCommunicationIssue is null ||
+                 _lastStateCommunicationIssue.StartsWith(RigLayoutNotUsedIssue, StringComparison.Ordinal)))
+                _lastStateCommunicationIssue = RigLayoutNotUsedIssue + notUsed.Detail;
             var unsupported = reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation;
             if (_supportsRigLayout != true && unsupported)
                 _supportsRigLayout = false;
@@ -1149,6 +1217,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
         _supportsRigLayout = true;
         _rigLayout = WpdRigLayoutView.From(answer);
+        // The layout after a press of the placement is read: the AF buttons of one camera find their camera by it again (#464 U1).
+        _sideAfHeldForLayout = false;
         ApplyRigLayoutToPanes();
     }
 
@@ -2331,6 +2401,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _afAnswer = null;
         _oneCameraAnswer = null;
         _rigLayout = null;
+        _sideAfHeldForLayout = false;
         _recordingDestinationPreparation = null;
         _recordingDestinationPreparationRequested = false;
         _waitingForRecordingDestinationPreparation = false;

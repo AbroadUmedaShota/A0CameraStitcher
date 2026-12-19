@@ -311,6 +311,60 @@ void BFromPose(){
     CHECK(Contains(row,"Aに対する今の値") && Contains(row,texts.line) && row.find('\n')==std::string::npos);
 }
 
+// B against A on a placement whose two sides are turned by different counts (#463 L3). Each stored projection reports 90 degrees more per
+// quarter turn of its own body, so B's turn less A's carries 90 degrees per quarter turn of the difference (right less left); the counts
+// remove it. For the sixteen pairs (left, right), the rig whose bodies are turned by those counts reads, with the counts, as the upright
+// rig: the turn within the coupling of an odd count (B leans by 0.5 degrees here), the tilt and the side the lens faces to rounding. The
+// same counts on both sides change nothing, bit for bit (every rig of today), and without the counts the difference is seen.
+void BFromPoseOfTurnedSides(){
+    namespace cr=ex::content_registration;
+    const render::OutputRaster raster{render::DocumentRegionUm{450000,60000,650000,160000},254,2000,1000};
+    const render::DocumentRenderParameters upright{raster,Camera(Rx(0),520,120,1100,false),Camera(Mul(Rz(1.0),Rx(0.5)),580,120,1100,false),
+        a0::m2::StitchLayout::camera_a_left_camera_b_right,render::Resampling::bilinear};
+    // A shift only, which turns nothing whichever way a turned body reads it.
+    for(const auto& pose:{cr::PoseParameters{},cr::PoseParameters{0,0,0,1.0,-0.5,0}}){
+        const auto reference=CameraOrientationOfBFromPose(upright,pose);
+        Check(reference.has_value(),"the upright rig gives B");
+        if(!reference)continue;
+        const double coupled=CouplingBoundDegrees(reference->lens_tilt_deg)+1e-6;
+        for(int left=0;left<4;++left)for(int right=0;right<4;++right){
+            const ex::SideTurns turns{ex::QuarterTurns::Check(left),ex::QuarterTurns::Check(right)};
+            auto turned=upright;
+            turned.camera_a=ex::TurnCameraAboutPrincipalPoint(upright.camera_a,turns.left);
+            turned.camera_b=ex::TurnCameraAboutPrincipalPoint(upright.camera_b,turns.right);
+            const auto with_counts=CameraOrientationOfBFromPose(turned,pose,turns);
+            const bool odd=turns.left.Odd()||turns.right.Odd();
+            Check(with_counts && TurnDifferenceDegrees(with_counts->rotation_clockwise_deg,reference->rotation_clockwise_deg)<=(odd?coupled:1e-6) &&
+                Near(with_counts->lens_tilt_deg,reference->lens_tilt_deg,1e-6) && Near(with_counts->lens_direction.x,reference->lens_direction.x,1e-6) &&
+                Near(with_counts->lens_direction.y,reference->lens_direction.y,1e-6),"the bodies turned by their counts read as the upright rig");
+            // The same projections without the counts: the difference of the counts is in B against A, 90 degrees per quarter turn.
+            const auto without=CameraOrientationOfBFromPose(turned,pose);
+            const double carried=90.0*static_cast<double>((turns.right-turns.left).Count());
+            Check(without && TurnDifferenceDegrees(without->rotation_clockwise_deg,reference->rotation_clockwise_deg+carried)<=(odd?coupled:1e-6),
+                "without the counts the difference of the counts is carried");
+            // Equal counts: the value with the counts is the value without them, bit for bit.
+            if(left==right)Check(with_counts && without && with_counts->rotation_clockwise_deg==without->rotation_clockwise_deg &&
+                with_counts->lens_tilt_deg==without->lens_tilt_deg && with_counts->lens_direction.x==without->lens_direction.x &&
+                with_counts->lens_direction.y==without->lens_direction.y,"equal counts change nothing");
+        }
+    }
+    // Today's rigs, normal and turned by 180 degrees, bit for bit.
+    for(const bool image_turned:{false,true}){
+        auto rig=upright;
+        rig.camera_a=Camera(Rx(0),520,120,1100,image_turned);
+        rig.camera_b=Camera(Mul(Rz(1.0),Rx(0.5)),580,120,1100,image_turned);
+        const auto mount=image_turned?ex::MountOrientation::rotated_180:ex::MountOrientation::normal;
+        const auto before=CameraOrientationOfBFromPose(rig,cr::PoseParameters{0,0,3.0,0,0,0});
+        const auto after=CameraOrientationOfBFromPose(rig,cr::PoseParameters{0,0,3.0,0,0,0},ex::SideTurnsOfMount(mount));
+        Check(before && after && before->rotation_clockwise_deg==after->rotation_clockwise_deg && before->lens_tilt_deg==after->lens_tilt_deg &&
+            before->lens_direction.x==after->lens_direction.x && before->lens_direction.y==after->lens_direction.y,"today's rigs are unchanged");
+        Check(before && after && LiveOrientationTextsOf(std::nullopt,before).b_short==LiveOrientationTextsOf(std::nullopt,after).b_short,"the same sentence");
+    }
+    // What cannot be measured stays so with the counts.
+    Check(!CameraOrientationOfBFromPose(upright,cr::PoseParameters{kNaN,0,0,0,0,0},ex::SideTurns{ex::QuarterTurns{},ex::QuarterTurns::Check(1)}),
+        "a pose that is not finite");
+}
+
 // The two sentences that belong to the connection of the estimator and to a table that could not be made.
 void ConnectionTexts(){
     LiveRegistrationView view;
@@ -1168,6 +1222,7 @@ int main(){
         Texts();
         StateText();
         BFromPose();
+        BFromPoseOfTurnedSides();
         ConnectionTexts();
         PlacementTexts();
         HandTexts();

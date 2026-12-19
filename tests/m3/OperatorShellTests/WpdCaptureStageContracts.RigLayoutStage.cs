@@ -15,6 +15,7 @@ internal static partial class WpdCaptureStageContracts
         await RigStageReadsTheLayoutAndSendsOneSwapAsync();
         await RigStageSetsAsideABrokenReadAndGoesOnAsync();
         await RigStageStillDistrustsABrokenEnvelopeAsync();
+        await RigStageHoldsTheSideAfUntilTheLayoutIsReadAsync();
         RigStagePressFlagsAreKeptPerCall();
     }
 
@@ -33,6 +34,9 @@ internal static partial class WpdCaptureStageContracts
 
         // The id that the answers to rigLayout carry instead of the request's own: an answer that is not for the request.
         public string? RigLayoutRequestIdOverride { get; set; }
+
+        // True: the state answers that the AF of each camera may be pressed (the AutoFocus of each row of focus is allowed).
+        public bool FocusAllowed { get; set; }
 
         public IReadOnlyList<(string Operation, JsonObject Payload)> Requests
         {
@@ -68,7 +72,16 @@ internal static partial class WpdCaptureStageContracts
                 case "hello":
                     return Rewritten("hello", requestId, _ => { });
                 case "state":
-                    return Rewritten("state-initial", requestId, _ => { });
+                    return Rewritten("state-initial", requestId, root =>
+                    {
+                        if (!FocusAllowed)
+                            return;
+                        foreach (var row in root["payload"]!["focus"]!.AsArray())
+                        {
+                            row!["autoFocus"]!["allowed"] = true;
+                            row["autoFocus"]!["reason"] = string.Empty;
+                        }
+                    });
                 case "rigLayout":
                     return Rewritten("rig-layout", RigLayoutRequestIdOverride ?? requestId, root =>
                     {
@@ -262,6 +275,64 @@ internal static partial class WpdCaptureStageContracts
         Check.False(rig.Stage.SwapSidesCommand.CanExecute(null), "A distrusted Agent is not offered the swap.");
 
         Console.WriteLine("  wpd-rig-layout-stage an answer that is not for the request still distrusts the Agent");
+    }
+
+    // #464 U1: the answer to a swap only repeats the press and carries no layout. When the read after a swap that was taken is set aside, the
+    // screen still shows the order from before the press, so the AF button of one camera would go to the body of the old order. Those two
+    // buttons are held until a read gives the layout, and then find the camera of the new order; the AF of both cameras is not held. Made on
+    // the client of the product, with the answers of the agreement.
+    private static async Task RigStageHoldsTheSideAfUntilTheLayoutIsReadAsync()
+    {
+        var agent = new RigStageAgent { FocusAllowed = true };
+        using var rig = await RigStageAsync(agent);
+        var stage = rig.Stage;
+
+        await RigStagePollAsync(rig);
+        Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+        Check.True(stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideLeft) &&
+                stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideRight),
+            "Both AF buttons of one camera can be pressed before the swap.");
+        Check.True(stage.AfLeftName.Contains("CAM-B", StringComparison.Ordinal), "The left button names the camera at the left.");
+
+        // The swap is taken; every read after it breaks one rule, so the order from before the press stays on the screen.
+        agent.Breakage = layout => layout["right"] = new JsonObject { ["camera"] = "CAM-B", ["quarterTurns"] = 0, ["heading"] = "右: CAM-B" };
+        stage.SwapSidesCommand.Execute(null);
+        await OneSettleAsync();
+        Check.Equal(1, agent.CountOf("press"));
+        Check.Equal("CAM-A", agent.LeftAlias);
+        Check.False(rig.Client.IsDistrusted, "The Agent stays trusted.");
+        Check.Equal("CAM-B,CAM-A", string.Join(",", RigPaneAliases(stage)));
+        Check.False(stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideLeft) ||
+                stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideRight),
+            "The AF buttons of one camera are held while the layout after the swap is not read.");
+        Check.Equal(WpdCaptureStageViewModel.AfWaitForPreviousText, stage.AfLeftHelp);
+        Check.Equal(WpdCaptureStageViewModel.AfWaitForPreviousText, stage.AfRightHelp);
+        Check.True(stage.AfBothCommand.CanExecute(null), "The AF of both cameras is not held.");
+        stage.AfOneCommand.Execute(WpdCaptureStageViewModel.AfSideLeft);
+        await OneSettleAsync();
+        Check.Equal(1, agent.CountOf("press"));
+
+        // A pass whose read is set aside again keeps them held.
+        await RigStagePollAsync(rig);
+        Check.False(stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideLeft), "A read set aside again keeps the button held.");
+
+        // The next read that gives the layout lets them go, and the left button goes to the camera now at the left.
+        agent.Breakage = null;
+        await RigStagePollAsync(rig);
+        Check.Equal("CAM-A,CAM-B", string.Join(",", RigPaneAliases(stage)));
+        Check.True(stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideLeft) &&
+                stage.AfOneCommand.CanExecute(WpdCaptureStageViewModel.AfSideRight),
+            "The AF buttons of one camera can be pressed once the layout is read.");
+        Check.Equal(string.Empty, stage.AfLeftHelp);
+        Check.True(stage.AfLeftName.Contains("CAM-A", StringComparison.Ordinal), "The left button names the camera now at the left.");
+        stage.AfOneCommand.Execute(WpdCaptureStageViewModel.AfSideLeft);
+        await OneSettleAsync();
+        var presses = agent.Requests.Where(request => request.Operation == "press").ToList();
+        Check.Equal(2, presses.Count);
+        Check.Equal("AutoFocus", presses[1].Payload["press"]!.GetValue<string>());
+        Check.Equal("CAM-A", presses[1].Payload["cameraAlias"]!.GetValue<string>());
+
+        Console.WriteLine("  wpd-rig-layout-stage the AF buttons of one camera wait for the layout after a swap that was taken");
     }
 
     // A press of the swap or of a turn keeps whether it was refused in its own call. A flag of the screen that every press shares can be read

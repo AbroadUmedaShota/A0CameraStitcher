@@ -99,6 +99,11 @@ struct WpdAgentRecalibrationTick {
     std::optional<WpdAgentV3SeamView> seam_view;                         // with `composed`: the answer to seamView of that composite
     // No verified report: a calibration composite never moves the live view (ShouldApplyVerifiedReview is true for a pair capture only).
     bool condition_written{};                                            // a revision was written: the mark was read again
+    // A revision was written, or the commit stopped where one may have been placed all the same (#304): a stop after the write of the
+    // revision began (its read-back failed, or a write threw), or a worker that threw. Only the stops that come before anything of the
+    // revision is written (StoppedBeforeWriting) leave it false. The session reads the condition again when it is set; reading it again
+    // when nothing was written changes nothing, while a revision in force that is not read again would leave "not calibrated" on the screen.
+    bool condition_may_be_written{};
 };
 
 // ---- The names of the pipe for the words of the flow, and the sentences of the refusals ----
@@ -232,6 +237,14 @@ namespace wpd_agent_recalibration_desk_detail {
     return out;
 }
 
+// Whether a confirmation that was not written stopped before anything of the revision was written (RunRecalibrationConfirm,
+// recalibration_confirm_core.hpp): the outcome could not be used or was not acknowledged, the placement changed, or the revision in force is
+// not the one the candidate was made from. Every other reason, an unknown one included, may come after the revision was placed.
+[[nodiscard]] inline bool StoppedBeforeWriting(std::string_view reason) noexcept {
+    return reason == "not-usable" || reason == "not-acknowledged" || reason == "condition-changed" ||
+        reason == a0::m2::experimental::kPlacementChangedCode;
+}
+
 // A row of the calibration: a sentence the pipe's rules refuse is left out, and the list keeps its limit.
 inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
@@ -251,7 +264,9 @@ inline void AddRow(std::vector<WpdAgentV3Row>& rows, RecalibrationRowKind kind, 
 }
 
 // A row of a composite's result (its kind is the pipe's word, not the calibration's). A row of the kept kinds goes to its place among
-// them; when the list is full, the last row that may be dropped makes room for it. Any other row goes at the end while there is room.
+// them; when the list is full, the last row that may be dropped makes room for it. The notice of a hold is never that row (#304): a
+// composite and its notice can fill the list (AppendHoldNotice of wpd_camera_agent_v3_capture.hpp), and the row of the mark comes after
+// them. Any other row goes at the end while there is room.
 // True when the row was placed; false when the sentence was refused by the pipe's rules or the list had no room for it.
 inline bool AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::string text) {
     auto fitted = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(std::move(text));
@@ -264,7 +279,7 @@ inline bool AddResultRow(WpdAgentV3Result& result, std::string_view kind, std::s
     }
     if (result.rows.size() >= kWpdAgentV3MaxRows) {
         const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
-            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4; });
+            [](const WpdAgentV3Row& row) { return ResultRowRank(row.kind) == 4 && row.kind != "holdNotice"; });
         if (droppable == result.rows.rend()) return false;
         result.rows.erase(std::next(droppable).base());
     }
@@ -567,6 +582,8 @@ public:
         case WorkKind::job: tick.resume_live = JobEnded(std::move(work), facts) || tick.resume_live; break;
         case WorkKind::commit: {
             const bool written = work.confirm && work.confirm->written;
+            tick.condition_may_be_written =
+                written || !work.confirm || !wpd_agent_recalibration_desk_detail::StoppedBeforeWriting(work.confirm->reason);
             if (work.confirm) {
                 for (const auto& line : work.confirm->log_lines) Log(line);
             } else {

@@ -1669,6 +1669,8 @@ struct Ticks {
     int resume_live = 0;
     std::optional<std::pair<WpdAgentV3Result, WpdAgentCapturePurpose>> composed;
     bool condition_written = false;
+    // #304: a revision was written or may have been placed (the session reads the condition again exactly then).
+    bool condition_may_be_written = false;
 };
 
 // A position that a person moved by hand, as the live view holds it when a shot is asked for: the base pose of the condition moved 0.5 mm
@@ -1848,6 +1850,7 @@ public:
             if (tick.resume_live) ++ticks.resume_live;
             if (tick.composed) ticks.composed = std::move(tick.composed);
             if (tick.condition_written) ticks.condition_written = true;
+            if (tick.condition_may_be_written) ticks.condition_may_be_written = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         return true;
@@ -2195,6 +2198,7 @@ void TestDeskUse(std::vector<std::string>& summary) {
     // v4 gave the decided composite's verified report to the live view; v3 does not (R0 5.2: a calibration composite never moves the live
     // view, and after a decision the position comes from the changed condition). The tick has no such report (Ticks above).
     Check(world.ticks.condition_written, "use: the desk says that a revision was written");
+    Check(world.ticks.condition_may_be_written, "use: a revision that was written is one that may have been placed (#304)");
     const auto after = Snapshot(world.Settings());
     const auto added = [&] {
         std::set<std::string> names_added;
@@ -2271,6 +2275,8 @@ void TestDeskQuit(std::vector<std::string>& summary) {
     Check(world.PressDecide(RecalibrationDecision::quit), "quit: quit is taken");
     Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "quit: the flow ends after the composite");
     Check(world.ticks.resume_live == 2 && !world.ticks.condition_written, "quit: Live is asked for after the composite, and no revision was written");
+    // #304: a quit composes with no write, so the session is not told to read the condition again (it keeps the condition it read).
+    Check(!world.ticks.condition_may_be_written, "quit: no revision may have been placed");
     Check(Snapshot(world.Settings()) == world.Initial(), "quit: the settings folder is as it was");
     Check(world.ticks.composed.has_value() && world.ticks.composed->second == WpdAgentCapturePurpose::calibration_decided, "quit: the composite is made, for the purpose calibration_decided");
     if (world.ticks.composed) {
@@ -2436,6 +2442,10 @@ void TestDeskDecidedAfterTheConditionMoved(std::vector<std::string>& summary) {
         Check(world.PressDecide(scene.decision), label + ": the decision is taken");
         Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), label + ": the flow ends after the composite");
         Check(!world.ticks.condition_written, label + ": the desk says that it wrote no revision");
+        // #304: a read-back that failed may come after the revision was placed (here it was: the revision in force is a second one), so the
+        // session is told to read the condition again. A use refused because the revision in force changed, and a quit, stop before writing.
+        Check(world.ticks.condition_may_be_written == scene.read_back_fails,
+            label + ": the desk says that a revision may have been placed exactly when the read-back failed");
         const auto in_force = Active(world.Settings());
         Check(in_force.has_value() && in_force->condition.revision.sequence == 2 && in_force->file_sha256 != at_shot,
             label + ": the condition in force is a second revision, not the one of the shot");

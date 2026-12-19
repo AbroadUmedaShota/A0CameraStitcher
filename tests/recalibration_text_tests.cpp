@@ -1236,14 +1236,18 @@ void SideNotes() {
     CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, grid, empty_lines) == plain_lines);
 }
 
-// #304: the warning at the entrance of the calibration for a placement whose turns differ in shape is the draft of the refusal, as a row.
+// #304: the warning at the entrance of the calibration for a placement whose turns differ in shape is a draft of its own, as a row.
 void PlacementTurnsDifferWarning() {
     const auto text = RecalibrationPlacementTurnsDifferWarningText();
-    CHECK(text == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferDraft) + "。");
+    CHECK(text == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferEntryDraft) + "。");
     CHECK(Sendable(text) && Short(text) && !Has(text, "CAM-"));
-    // It is the line that the refusal after the two pairs says (reason。remedy), so the person reads the same words before and after.
+    // The reason is the one that the refusal after the two pairs says, so the person reads the same cause before and after. The remedy is
+    // its own: at the entrance nothing was started, so it does not ask to start the calibration again; the refusal after the pairs does.
     const auto refusal = RecalibrationFindingSentence({FindingClass::no_candidate, "placement-unusable", "sides-differ-in-shape"});
-    CHECK(text == refusal.reason + "。" + refusal.remedy + "。");
+    CHECK(text.rfind(refusal.reason + "。", 0) == 0);
+    CHECK(text != refusal.reason + "。" + refusal.remedy + "。");
+    CHECK(!Has(text, "やり直") && Has(refusal.remedy, "やり直"));
+    CHECK(refusal.reason + "。" + refusal.remedy == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferDraft));
     // It is one of the fixed rows, as a warning.
     bool found = false;
     for (const auto& row : RecalibrationFixedRows())

@@ -713,6 +713,22 @@ void WideStartSidesDifferInShape(const ps::Settings& s){
     CHECK(!wide.determined && wide.reason=="sides-differ-in-shape");
 }
 
+// #464 M-3: the time to make the provisional condition of each of the 32 placements from the revision in force, with the inputs of the
+// product's maker (RigLayoutPartsOf of wpd_agent_product_recalibration.hpp: the raster and the seam of the calibration). Measured only: no
+// time fails a check. One line per placement with the placement's fields and the milliseconds, and nothing else (no value of a picture, no
+// path). The placement of the condition itself is not made by the maker (the product uses the condition as it is): its call is refused, and
+// its line still says the time of that call.
+void ProvisionalTimes(const SynthSettings& s){
+    std::cout<<"#464 M-3, the time to make the provisional condition of each placement\n";
+    for(const auto& layout:AllPlacements()){
+        const auto start=std::chrono::steady_clock::now();
+        try{(void)m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,kRecalibrationRasterPlacement,kRecalibrationSeamPlacement,kHash);}
+        catch(const std::exception&){}
+        const std::chrono::duration<double,std::milli> took=std::chrono::steady_clock::now()-start;
+        std::cout<<"provisional_condition_time "<<m2e::RigLayoutLogFields(layout)<<" ms="<<took.count()<<"\n";
+    }
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -735,6 +751,7 @@ int main(int argc,char* argv[]){
         const auto settings=MakeSettings("settings");
         Guard("one pair",[&]{OnePairPath(settings);});
         Guard("mat path",[&]{MatPath(settings);});
+        Guard("provisional times",[&]{ProvisionalTimes(settings);});
         Guard("errors",[&]{Errors(settings);});
         Guard("T-A7 formulas",[]{WideStartFormulas(MakeTurnRigSettings("wide-formulas"));});
         Guard("T-A7 wide start",[]{WideStartPerSide(MakeTurnRigSettings("wide-settings"));});

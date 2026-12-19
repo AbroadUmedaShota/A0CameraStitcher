@@ -118,8 +118,9 @@ bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_c
 // How a host gives the two frames of C (#464 H-2): the placement that the frames are put in by side (the frame of the camera at the left first)
 // and that is given to LiveCompositeChoice::Refresh with them, and the quarter turns by side that each frame is turned by. The operator app's
 // camera agent gives the placement of the condition it read and that condition's counts (AgentCompositeLane::Config, whose frames its session
-// gives in the placement's order). The development window gives the placement of the condition it read and the counts of its own mount
-// orientation (wpd_window_rig_read.hpp, WindowCompositeArrangement). The default is camera A at the left with no turn.
+// gives in the placement's order). The development window gives the same placement and counts for a condition v3 that it read with the
+// Agent's reader, and the counts of its own mount orientation only without one (wpd_window_rig_read.hpp, WindowDrawingOf, #464 M-12). The
+// default is camera A at the left with no turn.
 struct LiveCompositeArrangement {
     a0::m2::experimental::RigPlacement placement{};
     a0::m2::experimental::SideTurns turns{};
