@@ -352,6 +352,16 @@ struct RecalibrationComputation {
         [](const a0::m2::experimental::recalibration::Inputs& in,const std::array<a0::m2::experimental::recalibration::MatGridReading,2>& readings,
             const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
             return a0::m2::experimental::recalibration::ProposeRecalibrationFromMat(in,readings,mat_original_sha256,root_bottom_um);};
+    // Only when the cameras carried from the revision in force to the placement leave no provisional condition and the request has a mat pair: the
+    // provisional condition made again from the pair with the drawing (its two pictures in slot order, the left one first). Replaceable like the others.
+    std::function<a0::m2::experimental::ProvisionalFromDrawing(const a0::m2::experimental::LoadedFixedCompositeConditionV3&,std::string_view,
+        const a0::m2::experimental::RigPlacement&,const a0::m2::render::BgrImage&,const a0::m2::render::BgrImage&,
+        a0::m2::experimental::recalibration::RasterPlacement,a0::m2::experimental::recalibration::SeamPlacement,
+        const a0::m2::experimental::FixedCompositeSha256&)> provisional_from_drawing=
+        [](const a0::m2::experimental::LoadedFixedCompositeConditionV3& in_force,std::string_view profile_bytes,const a0::m2::experimental::RigPlacement& placement,
+            const a0::m2::render::BgrImage& left,const a0::m2::render::BgrImage& right,a0::m2::experimental::recalibration::RasterPlacement raster,
+            a0::m2::experimental::recalibration::SeamPlacement seam,const a0::m2::experimental::FixedCompositeSha256& hash){
+            return a0::m2::experimental::MakeProvisionalConditionFromDrawing(in_force,profile_bytes,placement,left,right,raster,seam,hash);};
 };
 
 // The pair that is shot first, on the mat alone (no drawing laid on it), when the calibration of both cameras is asked for. The two originals of the request are
@@ -433,6 +443,9 @@ struct RecalibrationJobOutcome {
     // SHA-256 of the provisional condition (rig_placement.hpp) that the calculation started from when the placement is not the condition's; empty
     // otherwise. The parent of the candidate is always the revision on disk (`parent_sha256`).
     std::string provisional_sha256;
+    // True when that provisional condition was made again from the pair with the drawing, because the cameras carried from the revision in force
+    // gave none (recalibration/rig_placement.hpp MakeProvisionalConditionFromDrawing).
+    bool provisional_from_drawing{};
     std::string parent_sha256,pair_id;
     std::uint32_t sequence{};
     std::filesystem::path staging_folder;
@@ -735,6 +748,8 @@ inline std::string ReportJson(const ReportInput& in){
     // Only a placement that the older records cannot say, or a start from a provisional condition, adds a member: today's report keeps its bytes.
     if(!m2e::IsMountOrientationPlacement(placement) || !o.provisional_sha256.empty())
         s<<",\"rigLayout\":"<<m2e::RigPlacementJson(placement)<<",\"provisionalConditionSha256\":"<<(o.provisional_sha256.empty()?std::string("null"):Esc(o.provisional_sha256));
+    // Only a start from a provisional condition made again from the drawing's photographs adds this member.
+    if(o.provisional_from_drawing)s<<",\"provisionalFromDrawing\":true";
     if(o.candidate){
         const auto& c=*o.candidate;
         s<<",\"candidate\":{\"sequence\":"<<c.condition.revision.sequence<<",\"revisionSha256\":"<<Esc(c.sha256)<<",\"profileFileSha256\":"<<Esc(c.condition.source.profile_file_sha256)
@@ -966,6 +981,25 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         if(!profile_bytes || Sha(request.hash,*profile_bytes)!=active->condition.source.profile_file_sha256){find(FindingClass::no_candidate,"profile-unreadable");return finish();}
         const std::string profile_text(profile_bytes->begin(),profile_bytes->end());
 
+        // The pair with the drawing (alias order: CAM-A's first): read, hashed against the request's hashes (an empty one takes the file's own,
+        // and the second reading of the same files is then a check that they did not change), decoded in the stored pixel order. Returns the
+        // code of the finding when it fails, nullptr when it reads.
+        const auto read_drawing_pair=[&](std::array<render::BgrImage,2>& images)->const char*{
+            const std::array<fs::path,2> originals{request.original_a,request.original_b};
+            for(std::size_t i=0;i<2;++i){
+                auto bytes=ReadPlainFile(originals[i],kMaximumOriginalBytes);
+                if(!bytes)return "decode-failed";
+                const auto actual=Sha(request.hash,*bytes);
+                if(shas[i].empty())shas[i]=actual;
+                else if(shas[i]!=actual)return "hash-mismatch";
+                images[i]=DecodeJpegBytes(*bytes);
+                if(images[i].bgr.empty())return "decode-failed";
+            }
+            if(images[0].width!=images[1].width || images[0].height!=images[1].height ||
+                images[0].width!=a0::m2::kD810SensorWidthPixels || images[0].height!=a0::m2::kD810SensorHeightPixels)return "size-mismatch";
+            return nullptr;
+        };
+
         // 1a. The placement (#463). The pair was taken with the cameras placed as `request.rig_layout` says (the condition's own when it does not). The path
         // of one pair rewrites the target's block alone and runs only for the condition's own placement when the older formats can say it; every other
         // placement is the path of the mat's, which measures both cameras and starts from the condition carried to that placement (a provisional
@@ -980,12 +1014,35 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         if(!request.mat_pair && !m2e::OnePairRecalibrationAllowed(layout,condition_placement)){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
         std::optional<m2e::ProvisionalCondition> provisional;
         if(placement_differs){
-            const auto made=m2e::MakeProvisionalCondition(*active,profile_text,layout,request.raster,request.seam,request.hash);
+            auto made=m2e::MakeProvisionalCondition(*active,profile_text,layout,request.raster,request.seam,request.hash);
             if(!made.condition){
                 const std::string refusal(m2e::ProvisionalRefusalCode(*made.refusal));
                 log_line("recalibration_provisional_refused reason="+refusal+" detail="+made.detail);
-                find(FindingClass::no_candidate,kPlacementUnusableCode.data(),refusal);
-                return finish();
+                // The cameras carried from the revision in force leave no provisional condition. With a mat pair, the pair with the drawing says where
+                // the two cameras really are: the condition is made again from its photographs (nothing is written, and no folder is made before it).
+                if(!request.mat_pair || !request.computation.provisional_from_drawing){
+                    find(FindingClass::no_candidate,kPlacementUnusableCode.data(),refusal);
+                    return finish();
+                }
+                stage(RecalibrationStage::decode);
+                std::array<render::BgrImage,2> drawing;
+                if(const char* failed=read_drawing_pair(drawing)){find(FindingClass::no_candidate,failed);return finish();}
+                if(stop_asked())return finish();
+                const auto sided_drawing=m2e::ToSides(layout,std::array<const render::BgrImage*,2>{&drawing[0],&drawing[1]});
+                auto from=request.computation.provisional_from_drawing(*active,profile_text,layout,*sided_drawing[0],*sided_drawing[1],request.raster,request.seam,request.hash);
+                drawing[0]=render::BgrImage{};drawing[1]=render::BgrImage{};   // one pair of originals in memory at a time
+                if(stop_asked())return finish();
+                if(!from.outcome.condition){
+                    const std::string code(from.outcome.refusal?m2e::ProvisionalRefusalCode(*from.outcome.refusal):std::string_view("invalid"));
+                    log_line("recalibration_provisional_from_drawing_refused reason="+code+" detail="+from.outcome.detail+" wide_tiles="+std::to_string(from.wide_tiles));
+                    if(from.wide_ran && !from.wide_determined)find(FindingClass::no_candidate,"no-overlap",from.wide_reason);
+                    else find(FindingClass::no_candidate,kPlacementUnusableCode.data(),code);
+                    return finish();
+                }
+                log_line("recalibration_provisional_from_drawing=1 left_trim_mm="+Num(from.left_trim_mm)+" wide_tiles="+std::to_string(from.wide_tiles));
+                if(from.left_trim_mm>0)out.facts.drawing_start_left_trim_mm=from.left_trim_mm;
+                out.provisional_from_drawing=true;
+                made=std::move(from.outcome);
             }
             // The parent of what is made is the revision on disk, checked by its hash: the provisional condition was made from exactly it.
             if(made.condition->parent_sha256!=active->file_sha256){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
@@ -1076,19 +1133,8 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
 
         // 2. The two originals: read, hashed, decoded in the stored pixel order (the registered composite does not rotate them).
         stage(RecalibrationStage::decode);
-        const std::array<fs::path,2> originals{request.original_a,request.original_b};
         std::array<render::BgrImage,2> images;
-        for(std::size_t i=0;i<2;++i){
-            auto bytes=ReadPlainFile(originals[i],kMaximumOriginalBytes);
-            if(!bytes){find(FindingClass::no_candidate,"decode-failed");return finish();}
-            const auto actual=Sha(request.hash,*bytes);
-            if(shas[i].empty())shas[i]=actual;
-            else if(shas[i]!=actual){find(FindingClass::no_candidate,"hash-mismatch");return finish();}
-            images[i]=DecodeJpegBytes(*bytes);
-            if(images[i].bgr.empty()){find(FindingClass::no_candidate,"decode-failed");return finish();}
-        }
-        if(images[0].width!=images[1].width || images[0].height!=images[1].height ||
-            images[0].width!=a0::m2::kD810SensorWidthPixels || images[0].height!=a0::m2::kD810SensorHeightPixels){find(FindingClass::no_candidate,"size-mismatch");return finish();}
+        if(const char* failed=read_drawing_pair(images)){find(FindingClass::no_candidate,failed);return finish();}
         if(out.pair_id.empty())out.pair_id="recal-"+shas[0].substr(0,12)+"-"+shas[1].substr(0,12);
         if(request.stop.stop_requested()){find(FindingClass::no_candidate,"stopped");return finish();}
 

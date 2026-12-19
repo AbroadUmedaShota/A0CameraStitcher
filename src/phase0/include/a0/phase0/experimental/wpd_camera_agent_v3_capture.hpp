@@ -1068,6 +1068,7 @@ inline void EndCalibrationShot(const WpdAgentStillCaptureRequest& request, const
     const auto& loaded = request.setup.selection.loaded;
     if (loaded && std::holds_alternative<m2::LoadedFixedCompositeConditionV3>(*loaded))
         shot.condition_sha256 = std::get<m2::LoadedFixedCompositeConditionV3>(*loaded).file_sha256;
+    else if (request.setup.placement_uncovered) shot.condition_sha256 = request.setup.uncovered_condition_sha256;
     shot.past_deadline = result.record.past_deadline;
     shot.hold_up = hold_up;
     const bool stopped = control.stop_requested.load() || control.ending.load();

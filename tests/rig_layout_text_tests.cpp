@@ -75,6 +75,7 @@ void TestPipeSentencesNameNoCamera() {
              words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft,
              words::kChangeRefusedNoPartsDraft, words::kResultOriginalsAsShotDraft,
              words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft,
+             words::kEntryPlacementUncoveredDraft, words::kDrawingStartLeftTrimHeadDraft, words::kDrawingStartLeftTrimTailDraft,
              std::string_view(note_after_press)}) {
         Check(sentence.find("CAM") == std::string_view::npos, "a sentence of the pipe names no camera alias");
         Check(!sentence.empty() && sentence.size() <= 512U, "and is a text of the pipe's size");
@@ -97,7 +98,8 @@ void TestDraftsAreDrafts() {
         words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kTurnBothRightButtonDraft,
         words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
         words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft,
-        words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft};
+        words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft,
+        words::kEntryPlacementUncoveredDraft, words::kDrawingStartLeftTrimHeadDraft, words::kDrawingStartLeftTrimTailDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -106,6 +108,12 @@ void TestDraftsAreDrafts() {
     Check(words::kRecordWriteFailedDraft == "並びを覚えられませんでした", "draft: the record could not be written");
     Check(words::kPlacementChangedDraft == "並びが変わったため、校正できません。「設置・校正」を最初からやり直してください", "draft: the placement changed");
     Check(words::kRemakeRefusedDraft == "撮った時と並びが違うため、作り直せません。元の画像は出力できます", "draft: the composite cannot be made again");
+    // #468: a placement that the condition cannot draw lets the calibration start from the drawing; the left edge of the range may move in.
+    Check(words::kEntryPlacementUncoveredDraft == "今の並び・向きの、つないだ映像の条件はまだありません。マットだけの写真と、図面を置いた写真から作ります",
+        "draft: the way in of a placement that the condition cannot draw");
+    Check(words::kDrawingStartLeftTrimHeadDraft == "回したカメラに合わせて、合成の範囲の左の端が" &&
+              words::kDrawingStartLeftTrimTailDraft == " 内側になりました。図面の左の端が欠けていないか、見本で確かめてください",
+        "draft: the left edge of the range moved in, before and after the number");
     Check(words::kAliasOpen == "（" && words::kAliasClose == "）", "draft: the alias in brackets after the word of a side");
     // #464 M-7: the reasons of a refused change by scene.
     Check(words::kChangeRefusedAlignmentDraft == "位置合わせの途中です。終わると、入れ替えと回転ができます", "draft: refused during an alignment");

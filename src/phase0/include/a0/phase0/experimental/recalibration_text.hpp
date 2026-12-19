@@ -243,6 +243,9 @@ struct RecalibrationResultFacts {
     // byte for byte. The job leaves them empty: its lines go through the pipe, which refuses a displayed text that names a camera alias. Only a
     // screen that shows the lines itself fills them (RecalibrationDisplayLines with RigWordForm::with_alias_when_moved).
     std::array<std::string,2> side_notes{};
+    // The start was made again from the pair with the drawing (MakeProvisionalConditionFromDrawing) and the left edge of the range was pulled in
+    // by this many millimetres so that the left camera sees it. Empty: the range keeps its left edge, and the result lines are today's.
+    std::optional<double> drawing_start_left_trim_mm;
 };
 
 // ---- The sentence for each finding ----
@@ -674,6 +677,9 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(d.has_overlap)add("重なりの幅: いちばん狭い行で"+Approx(d.narrowest_overlap_mm,Unit::mm));
     add(SeamLine(d));
     add(RasterLine(d));
+    if(facts.drawing_start_left_trim_mm)
+        add(std::string(rig_layout_text::kDrawingStartLeftTrimHeadDraft)+Approx(*facts.drawing_start_left_trim_mm,Unit::mm)+
+            std::string(rig_layout_text::kDrawingStartLeftTrimTailDraft));
     if(d.has_edge_distance)
         add("継ぎ目から写真の端まで: A は幅の "+Q(d.edge_share_a*100.0,Unit::percent)+"、B は幅の "+Q(d.edge_share_b*100.0,Unit::percent)+
             "（端に近いほど、レンズの校正が確かでない所です）");
@@ -955,6 +961,8 @@ struct RecalibrationRow {
 }
 [[nodiscard]] inline std::string RecalibrationEntryHandsOffText(){return "校正の間は、カメラの高さ・ピントリング・ズームに触らないでください。";}
 [[nodiscard]] inline std::string RecalibrationEntryLevelText(){return RecalibrationLevelStaleText()+"。";}
+// The row of the entrance when the placement in force has no condition that can draw it (draft wording, rig_layout_text.hpp).
+[[nodiscard]] inline std::string RecalibrationEntryUncoveredText(){return std::string(rig_layout_text::kEntryPlacementUncoveredDraft);}
 // The position that was set by hand is dropped when the calibration is used. Proposal.
 [[nodiscard]] inline std::string RecalibrationHandResetText(){return "手で直した位置は、この校正を使うと消え、校正の位置からになります。";}
 // The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.

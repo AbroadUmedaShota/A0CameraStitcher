@@ -15,7 +15,8 @@
 #      so does a file that writes a placement record (PublishRigLayoutExclusive) and is not in its own table.
 #   5. The five functions that turned a picture by the one MountOrientation of the rig (WideStartOn, LensEstimatorPrior,
 #      CameraOrientationOfCalibratedA, PlanLensAwarePreview, JpegPixelOf) no longer name rotated_180 or read a turned flag: they turn by
-#      the count of each side (#463 stage 2). A wrapper of the old form that passes QuarterTurnsOf(orientation) on carries neither.
+#      the count of each side (#463 stage 2). A wrapper of the old form that passes QuarterTurnsOf(orientation) on carries neither. The same holds
+#      for WideStartFromPrior (the part of WideStartOn after the prior) and EstimateWideStartOfCameras (the wide search of the drawing's pair).
 #   6. The sources of the settings write (the Agent's and the development window's) do not read the placement: their code (comments
 #      removed, literals and include paths kept) names no placement, layout record, view of the placement, quarter turn, side or body of
 #      the placement, and no orientation. The write goes by alias; the order of the bodies (CAM-B, then CAM-A) is fixed by
@@ -342,6 +343,8 @@ endforeach()
 #    one of them), and a function that is not found is a check that is blind to it.
 set(turned_by_count_functions
     "src/m2/fixed_composite_recalibration.cpp|WideStartOn"
+    "src/m2/fixed_composite_recalibration.cpp|WideStartFromPrior"
+    "src/m2/fixed_composite_recalibration.cpp|EstimateWideStartOfCameras"
     "src/m2/uncalibrated_review_impl.hpp|LensEstimatorPrior"
     "src/phase0/include/a0/phase0/experimental/live_registration_display.hpp|CameraOrientationOfCalibratedA"
     "src/phase0/include/a0/phase0/experimental/fixed_composite_preview.hpp|PlanLensAwarePreview"

@@ -37,6 +37,8 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -106,9 +108,9 @@ std::string RigText(){
 }
 // 180 mm x 160 mm at 254 DPI: 1800 x 1600 pixels, the synthetic rig's seam column 900 (X = 650 mm).
 render::OutputRaster Raster(){return ps::Raster(560000,100000,740000,260000,254);}
-fs::path MakeSettings(const std::string& name){
+fs::path MakeSettingsOfRig(const std::string& name,const std::string& profile,const render::OutputRaster& raster){
     const auto folder=NewFolder(name);
-    auto c=ps::SampleCondition(folder,RigText(),m2e::MountOrientation::normal,Raster());
+    auto c=ps::SampleCondition(folder,profile,m2e::MountOrientation::normal,raster);
     c.registration.envelope={5,1,0.5,2};
     c.registration.surface_envelope=m2e::SurfaceEnvelope{10,2};
     c.registration.limits.convergence_px=0.05;
@@ -119,6 +121,14 @@ fs::path MakeSettings(const std::string& name){
     m2e::WriteFixedCompositeConditionV3(revisions,c);
     return folder;
 }
+fs::path MakeSettings(const std::string& name){return MakeSettingsOfRig(name,RigText(),Raster());}
+// Two cameras 620 mm apart (A's principal point at X = 400 mm, B's at X = 1020 mm, both at Y = 240 mm, 10 pixels per mm), the raster 1080 mm x 180 mm
+// at 254 DPI. With both bodies turned a quarter the carried covers leave a gap, so the provisional condition cannot be made from the revision in force.
+std::string PortraitRigText(){
+    using ps::detail::WithMatrix;
+    return WithMatrix(WithMatrix(fixture,0,{10,0,-320.5,0,10,55.5}),1,{10,0,-6520.5,0,10,55.5});
+}
+render::OutputRaster PortraitRaster(){return ps::Raster(100000,150000,1180000,330000,254);}
 std::optional<m2e::LoadedFixedCompositeConditionV3> Active(const fs::path& settings){
     return m2e::LoadActiveFixedCompositeRevisionV3(settings/std::string(m2e::kFixedCompositeRevisionFolderName),kHash);
 }
@@ -149,6 +159,7 @@ struct Seen {
     std::vector<int> grid_grey;
     std::vector<double> grid_tx;                      // the projection's translation along X, per call
     int proposed=0;
+    int from_drawing=0;                               // how many times the provisional condition was made again from the pair with the drawing
     std::array<int,2> slot_grey{-1,-1};               // the pictures of the pair with the drawing, in slots
     std::array<double,2> slot_tilt{0,0};              // the readings, in slots
     std::array<std::string,2> slot_mat_sha;
@@ -210,6 +221,12 @@ RecalibrationComputation StandIn(Seen& seen){
         seen.active_placement=in.active.placement;seen.active_sha=in.active_sha256;
         return Propose(in,readings,mat_sha);
     };
+    // The stand-in never makes the provisional condition again: a call is counted and is an error (the scenes that use it all have a provisional condition).
+    c.provisional_from_drawing=[&seen](const m2e::LoadedFixedCompositeConditionV3&,std::string_view,const m2e::RigPlacement&,const render::BgrImage&,
+        const render::BgrImage&,rc::RasterPlacement,rc::SeamPlacement,const m2e::FixedCompositeSha256&)->m2e::ProvisionalFromDrawing{
+        ++seen.from_drawing;
+        throw std::logic_error("the provisional condition was made again from the drawing in a scene that has one");
+    };
     return c;
 }
 
@@ -251,6 +268,7 @@ void ThroughTheMatPath(const std::string& tag,const std::optional<m2e::RigPlacem
     const auto before=Snapshot(settings);
     const auto o=RunRecalibrationJob(request);
     CHECK(Snapshot(settings)==before);   // the job reads the settings and writes nothing there
+    CHECK(seen.from_drawing==0 && !o.provisional_from_drawing);   // today's path and the carried cameras that leave a condition: nothing is made again
     if(!o.candidate){
         for(const auto& f:o.findings)std::cerr<<"  finding "<<f.code<<" "<<f.reason<<'\n';
         CHECK(o.candidate.has_value());
@@ -442,6 +460,9 @@ void MatPathTurnsDiffer(){
         request.settings_folder=settings;request.staging_folder=root/("staging-turns-differ-"+std::to_string(++index));
         request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
         request.computation=StandIn(seen);
+        // This loop holds the refusal of the carried cameras itself (the originals are never read): the provisional condition is not made again
+        // from the drawing here. DrawingStart below says what the job does when it is.
+        request.computation.provisional_from_drawing=nullptr;
         const auto o=RunRecalibrationJob(request);
         // Not refused for the turns that differ: no such finding, no such line on the log, no such sentence on the screen.
         bool by_shape=false,changed=false,decode_failed=false,provisional_refused=false;
@@ -456,7 +477,7 @@ void MatPathTurnsDiffer(){
         for(const auto& l:o.screen_lines)CHECK(!Has(l,"2 台の向きがそろっていないため"));
         CHECK(o.findings.size()==1 && (decode_failed!=provisional_refused));
         CHECK(!o.candidate && o.rig_layout && *o.rig_layout==layout);
-        CHECK(seen.grid_aliases.empty() && seen.proposed==0);
+        CHECK(seen.grid_aliases.empty() && seen.proposed==0 && seen.from_drawing==0 && !o.provisional_from_drawing);
         if(provisional_refused){
             CHECK(!fs::exists(request.staging_folder) && o.provisional_sha256.empty());
             ++refused;
@@ -570,6 +591,128 @@ void SideWordsOfARefusal(){
     }
 }
 
+// ---- The provisional condition made again from the pair with the drawing (#468) --------------------------------------------------------------
+// With both bodies turned a quarter on the portrait rig the carried cameras leave a gap, so the maker refuses. With a mat pair the job then reads the
+// pair with the drawing and asks the computation's `provisional_from_drawing` (replaced here by an answer of the test) before anything is made.
+struct DrawingSeen {
+    int calls=0;
+    std::array<int,2> grey{-1,-1};                    // the pictures the job gave, left one first
+    std::optional<m2e::RigPlacement> layout;
+};
+struct DrawingRun {
+    RecalibrationJobOutcome outcome;
+    DrawingSeen seen;
+    fs::path staging;
+    bool settings_untouched=false;
+};
+m2e::ProvisionalFromDrawing MakerRefusal(m2e::ProvisionalRefusal refusal,const std::string& detail,bool wide_ran,bool wide_determined,const std::string& wide_reason){
+    m2e::ProvisionalFromDrawing from;
+    from.outcome.refusal=refusal;from.outcome.detail=detail;
+    from.wide_ran=wide_ran;from.wide_determined=wide_determined;from.wide_reason=wide_reason;from.wide_tiles=wide_ran?3u:0u;
+    return from;
+}
+// `drawing_present` false names two files that do not exist. `answer` is what the replaced computation returns; it may ask the job to stop.
+DrawingRun RunDrawingJob(const std::string& tag,const m2e::RigPlacement& layout,bool drawing_present,
+    const std::function<m2e::ProvisionalFromDrawing(std::stop_source&)>& answer){
+    DrawingRun run;
+    const auto settings=MakeSettingsOfRig("settings-"+tag,PortraitRigText(),PortraitRaster());
+    const auto mat=ps::WriteFrames(NewFolder("mat-"+tag),ps::Flat(kMatGrey[0]),ps::Flat(kMatGrey[1]));
+    std::filesystem::path pair_a=root/("missing-a-"+tag+".jpg"),pair_b=root/("missing-b-"+tag+".jpg");
+    if(drawing_present){
+        const auto pair=ps::WriteFrames(NewFolder("pair-"+tag),ps::Flat(kPairGrey[0]),ps::Flat(kPairGrey[1]));
+        pair_a=pair.a;pair_b=pair.b;
+    }
+    std::stop_source stop;
+    RecalibrationJobRequest request;
+    request.original_a=pair_a;request.original_b=pair_b;request.pair_id="pair-0042";request.measured_at_utc=kMeasuredAt;
+    RecalibrationMatPair mat_pair;
+    mat_pair.original_a=mat.a;mat_pair.original_b=mat.b;mat_pair.pair_id="pair-0007";mat_pair.measured_at_utc="2000-01-01T00:00:05Z";
+    request.mat_pair=mat_pair;
+    request.rig_layout=layout;
+    request.settings_folder=settings;request.staging_folder=root/("staging-"+tag);
+    request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
+    request.stop=stop.get_token();
+    Seen unused;
+    request.computation=StandIn(unused);
+    request.computation.provisional_from_drawing=[&](const m2e::LoadedFixedCompositeConditionV3&,std::string_view,const m2e::RigPlacement& placement,
+        const render::BgrImage& left,const render::BgrImage& right,rc::RasterPlacement,rc::SeamPlacement,const m2e::FixedCompositeSha256&){
+        ++run.seen.calls;
+        run.seen.layout=placement;
+        run.seen.grey={left.bgr.empty()?-1:static_cast<int>(left.bgr[0]),right.bgr.empty()?-1:static_cast<int>(right.bgr[0])};
+        return answer(stop);
+    };
+    run.staging=request.staging_folder;
+    const auto before=Snapshot(settings);
+    run.outcome=RunRecalibrationJob(request);
+    run.settings_untouched=Snapshot(settings)==before;
+    CHECK(unused.from_drawing==0 && unused.proposed==0 && unused.grid_aliases.empty());
+    return run;
+}
+bool OnlyFinding(const RecalibrationJobOutcome& o,const std::string& code,const std::string& reason){
+    return o.findings.size()==1 && o.findings[0].code==code && o.findings[0].reason==reason && o.findings[0].klass==FindingClass::no_candidate;
+}
+
+void DrawingStart(){
+    std::cout<<"the provisional condition made again from the drawing\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(A,1,B,1);
+    // The search found no overlap: the finding is the calculation's own `no-overlap` with the search's reason, and no folder is made.
+    {
+        const auto run=RunDrawingJob("drawing-tied",layout,true,[](std::stop_source&){
+            return MakerRefusal(m2e::ProvisionalRefusal::uncovered,"wide-tied-starts",true,false,"tied-starts");});
+        const auto& o=run.outcome;
+        CHECK(run.seen.calls==1 && run.settings_untouched && !o.candidate && !o.provisional_from_drawing && o.provisional_sha256.empty());
+        CHECK(OnlyFinding(o,"no-overlap","tied-starts"));
+        CHECK(!fs::exists(run.staging));
+        CHECK(AnyLineHas(o.log_lines,"recalibration_provisional_refused reason=uncovered"));
+        CHECK(AnyLineHas(o.log_lines,"recalibration_provisional_from_drawing_refused reason=uncovered detail=wide-tied-starts wide_tiles=3"));
+        CHECK(!AnyLineHas(o.log_lines,"recalibration_provisional_from_drawing=1") && !AnyLineHas(o.log_lines,"recalibration_provisional_start"));
+        // The two pictures are the originals of the two cameras in slots (A on the left: CAM-A's grey first).
+        CHECK(run.seen.layout==std::optional<m2e::RigPlacement>(layout) && Near(run.seen.grey[0],kPairGrey[0]) && Near(run.seen.grey[1],kPairGrey[1]));
+    }
+    // The search fixed a position but the raster could not be made: the placement is unusable, said with the maker's own code.
+    {
+        const auto run=RunDrawingJob("drawing-edge",layout,true,[](std::stop_source&){
+            return MakerRefusal(m2e::ProvisionalRefusal::uncovered,"left-edge-unseen",true,true,"");});
+        CHECK(run.seen.calls==1 && run.settings_untouched && !run.outcome.candidate && OnlyFinding(run.outcome,"placement-unusable","uncovered"));
+        CHECK(!fs::exists(run.staging) && AnyLineHas(run.outcome.log_lines,"recalibration_provisional_from_drawing_refused reason=uncovered detail=left-edge-unseen"));
+    }
+    // The search did not run (an input it refuses): the same finding with the other code.
+    {
+        const auto run=RunDrawingJob("drawing-invalid",layout,true,[](std::stop_source&){
+            return MakerRefusal(m2e::ProvisionalRefusal::invalid,"wide-input",false,false,"");});
+        CHECK(run.seen.calls==1 && OnlyFinding(run.outcome,"placement-unusable","invalid") && !fs::exists(run.staging));
+        CHECK(AnyLineHas(run.outcome.log_lines,"recalibration_provisional_from_drawing_refused reason=invalid detail=wide-input wide_tiles=0"));
+    }
+    // No drawing pair on disk: the job says so before anything else is made, and the computation is not asked.
+    {
+        const auto run=RunDrawingJob("drawing-missing",layout,false,[](std::stop_source&){
+            Check(false,"nothing is made again from a drawing that was not read",__LINE__);
+            return m2e::ProvisionalFromDrawing{};});
+        CHECK(run.seen.calls==0 && run.settings_untouched && OnlyFinding(run.outcome,"decode-failed","") && !fs::exists(run.staging));
+        CHECK(AnyLineHas(run.outcome.log_lines,"recalibration_provisional_refused reason=uncovered") && !AnyLineHas(run.outcome.log_lines,"recalibration_provisional_from_drawing"));
+    }
+    // B on the left: the first picture the computation gets is CAM-B's original (the left camera, the reference), the second CAM-A's.
+    {
+        const auto swapped=Placed(B,1,A,1);
+        const auto run=RunDrawingJob("drawing-b-left",swapped,true,[](std::stop_source&){
+            return MakerRefusal(m2e::ProvisionalRefusal::uncovered,"wide-tied-starts",true,false,"tied-starts");});
+        CHECK(run.seen.calls==1 && run.seen.layout==std::optional<m2e::RigPlacement>(swapped));
+        CHECK(Near(run.seen.grey[0],kPairGrey[1]) && Near(run.seen.grey[1],kPairGrey[0]));
+        CHECK(OnlyFinding(run.outcome,"no-overlap","tied-starts"));
+    }
+    // A stop asked for while the computation runs: the findings are gone and the outcome says `stopped`, and nothing is made.
+    {
+        const auto run=RunDrawingJob("drawing-stop",layout,true,[](std::stop_source& stop){
+            stop.request_stop();
+            return MakerRefusal(m2e::ProvisionalRefusal::uncovered,"wide-tied-starts",true,false,"tied-starts");});
+        CHECK(run.seen.calls==1 && OnlyFinding(run.outcome,"stopped","") && !run.outcome.candidate && !fs::exists(run.staging));
+        CHECK(!AnyLineHas(run.outcome.log_lines,"recalibration_provisional_from_drawing_refused"));
+    }
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -590,6 +733,7 @@ int main(int argc,char** argv){
         Guard("one pair after a turn",[&]{OnePairAfterATurn();});
         Guard("mat path, turns that differ",[&]{MatPathTurnsDiffer();});
         Guard("the words of a side in a refused calibration",[&]{SideWordsOfARefusal();});
+        Guard("the provisional condition made again from the drawing",[&]{DrawingStart();});
         std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

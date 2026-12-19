@@ -2383,9 +2383,14 @@ private:
                         const auto sequence = condition->source.loaded_v3->condition.revision.sequence;
                         if (sequence >= 1 && sequence <= kWpdAgentV3MaxSequence) facts.sequence_in_force = static_cast<std::uint32_t>(sequence);
                     }
+                } else if (condition && condition->LayoutUncovered() && !condition->sha256.empty()) {
+                    // The condition on disk cannot be drawn at the placement in force. Its SHA-256 (still N's) lets the calibration start: the
+                    // job makes the condition of this placement again from the two photographs. No revision is "in force" for the screen.
+                    facts.uncovered_condition_sha256 = condition->sha256;
                 }
             } catch (...) {
                 facts.condition_sha256.clear();
+                facts.uncovered_condition_sha256.clear();
                 facts.sequence_in_force.reset();
             }
         }

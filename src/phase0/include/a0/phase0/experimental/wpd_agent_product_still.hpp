@@ -219,6 +219,7 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     composite.layout_record_unreadable = condition.rig.RecordUnreadable();
     setup.composite_placement = std::move(composite);
     setup.placement_uncovered = condition.code == AgentConditionCode::layout_uncovered;
+    if (setup.placement_uncovered) setup.uncovered_condition_sha256 = condition.sha256;
     if (!condition.Read()) return setup;
     if (!drawn && !grant && no_picture) {
         setup.geometry = {no_picture->capture_width, no_picture->capture_height, no_picture->overlap, 0, 0, mount};

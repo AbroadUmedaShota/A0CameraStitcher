@@ -317,6 +317,35 @@ void PreviousOutsideEnvelope() {
     CHECK(HasLine(lines, "A に対する B の位置の変化"));
 }
 
+// #468: when the start was made again from the pair with the drawing and the left edge of the range moved in, one line says by how much, right after the
+// line of the range's size; without the field every line is today's.
+void DrawingStartLeftTrim() {
+    RecalibrationResultFacts facts;
+    facts.display = SampleDisplay();
+    facts.gate = Gate(gate::GateState::pass);
+    facts.creation_checked = true;
+    const auto usual = RecalibrationResultLines(facts);
+    auto trimmed = facts;
+    trimmed.drawing_start_left_trim_mm = 59.4;
+    const auto lines = RecalibrationResultLines(trimmed);
+    CHECK(lines.size() == usual.size() + 1);
+    std::size_t range_line = lines.size();
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        if (Has(lines[i], "合成の画像の大きさ:")) range_line = i;
+    CHECK(range_line + 1 < lines.size());
+    if (range_line + 1 < lines.size()) {
+        const std::string want = "回したカメラに合わせて、合成の範囲の左の端が約 59.4 mm 内側になりました。図面の左の端が欠けていないか、見本で確かめてください";
+        CHECK(lines[range_line + 1] == want && Plain(lines[range_line + 1]));
+    }
+    // Every other line is today's, in today's order.
+    std::vector<std::string> without;
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        if (!Has(lines[i], "回したカメラに合わせて")) without.push_back(lines[i]);
+    CHECK(without == usual);
+    // A trim that is not given leaves the lines as they were, and so does none of the other facts.
+    CHECK(RecalibrationResultLines(facts) == usual);
+}
+
 void ResultLines() {
     RecalibrationResultFacts facts;
     facts.display = SampleDisplay();
@@ -1266,6 +1295,7 @@ int main() {
         Stages();
         Sentences();
         ResultLines();
+        DrawingStartLeftTrim();
         PreviousOutsideEnvelope();
         Verdicts();
         LineNotMet();

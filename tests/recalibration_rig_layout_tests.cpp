@@ -261,6 +261,9 @@ void MatPath(const SynthSettings& s){
         MemorySink sink;
         auto request=Request(s,true);
         request.rig_layout=layout;
+        // This loop holds the refusal of the carried cameras itself: the provisional condition is not made again from the drawing here (the next
+        // block says what the job does when it is).
+        request.computation.provisional_from_drawing=nullptr;
         std::optional<RecalibrationJobOutcome> o;
         try{o=RunRecalibrationJobCore(request,sink);}
         catch(const std::exception& error){std::cerr<<"  the job threw for "<<m2e::RigLayoutLogFields(layout)<<": "<<error.what()<<'\n';}
@@ -281,6 +284,15 @@ void MatPath(const SynthSettings& s){
             for(const auto& f:o->findings)
                 if(f.code=="placement-unusable")
                     CHECK(f.reason=="uncovered" || f.reason=="invalid");
+            // With the product's own re-making and a drawing pair that cannot be read: the refusal of the carried cameras is logged as before, the
+            // drawing pair is read before anything is made (nothing is, and nothing is written), and its failure is the finding.
+            MemorySink again;
+            auto remade=Request(s,true);
+            remade.rig_layout=layout;
+            const auto r=RunRecalibrationJobCore(remade,again);
+            CHECK(HasCode(r,"decode-failed") && !HasCode(r,"placement-unusable") && !r.candidate && again.created==0 && again.records.empty());
+            CHECK(HasLine(again.log,"recalibration_provisional_refused reason=") && !HasLine(again.log,"recalibration_provisional_from_drawing"));
+            CHECK(!r.provisional_from_drawing && r.provisional_sha256.empty() && !fs::exists(remade.staging_folder));
         }
     }
     std::cout<<"the 32 placements on the side-by-side rig: "<<went_on<<" went on to the grid ("<<mixed_went_on<<" of them with bodies turned one odd and one even), "
@@ -313,11 +325,10 @@ std::string TurnRigText(){
 // 180 mm x 160 mm at 254 DPI (1800 x 1600 pixels); the seam column 900 is X = 650 mm.
 render::OutputRaster TurnRigRaster(){return ps::Raster(560000,100000,740000,260000,254);}
 // `check_line_px` sets the line of the check of a new profile (the estimator's own agreement); without it the folder is ps::MakeSettings' own.
-ps::Settings MakeTurnRigSettings(const std::string& name,std::optional<double> check_line_px=std::nullopt){
-    if(!check_line_px)return ps::MakeSettings(root/name,TurnRigText(),m2e::MountOrientation::normal,TurnRigRaster());
+ps::Settings MakeSettingsOfRig(const std::string& name,const std::string& profile,const render::OutputRaster& raster,std::optional<double> check_line_px){
+    if(!check_line_px)return ps::MakeSettings(root/name,profile,m2e::MountOrientation::normal,raster);
     const auto folder=root/name;
-    const auto profile=TurnRigText();
-    auto c=ps::SampleCondition(folder,profile,m2e::MountOrientation::normal,TurnRigRaster());
+    auto c=ps::SampleCondition(folder,profile,m2e::MountOrientation::normal,raster);
     c.registration.limits.convergence_px=*check_line_px;
     const auto revisions=folder/std::string(m2e::kFixedCompositeRevisionFolderName);
     fs::create_directories(revisions);
@@ -325,6 +336,9 @@ ps::Settings MakeTurnRigSettings(const std::string& name,std::optional<double> c
     auto loaded=m2e::LoadActiveFixedCompositeRevisionV3(revisions,kHash);
     if(!loaded)throw std::runtime_error("the written revision did not come back");
     return {folder,std::move(*loaded),profile};
+}
+ps::Settings MakeTurnRigSettings(const std::string& name,std::optional<double> check_line_px=std::nullopt){
+    return MakeSettingsOfRig(name,TurnRigText(),TurnRigRaster(),check_line_px);
 }
 
 // The provisional condition that the job makes for `layout` from the revision in force (the same inputs as the job's: its default raster and seam).
@@ -369,25 +383,28 @@ grid_scene::Rig RigOfCamera(const render::CameraProjection& camera){
     return rig;
 }
 // The pose that the mat is drawn with: the camera's own pose nudged by 0.4 and -0.3 degrees (times `scale`: 0 is the camera's own pose).
-grid_scene::Pose NudgedPoseOf(const render::CameraProjection& camera,double scale=1.0){
+// `about` turns the axes of the nudge by that many quarters about the optical axis: the tilt that a body turned by quarters has against the
+// document, given to a body that is not turned.
+grid_scene::Pose NudgedPoseOf(const render::CameraProjection& camera,double scale=1.0,int about=0){
     const auto pose=PoseOfCamera(camera);
-    const auto nudge=grid_scene::Mul(grid_scene::RotX(0.4*scale*grid_scene::kDeg),grid_scene::RotY(-0.3*scale*grid_scene::kDeg));
+    const auto tilt=grid_scene::Mul(grid_scene::RotX(0.4*scale*grid_scene::kDeg),grid_scene::RotY(-0.3*scale*grid_scene::kDeg));
+    const auto nudge=grid_scene::Mul(grid_scene::RotZ(90.0*about*grid_scene::kDeg),grid_scene::Mul(tilt,grid_scene::RotZ(-90.0*about*grid_scene::kDeg)));
     grid_scene::Pose nudged;
     nudged.R=grid_scene::Mul(nudge,pose.R);
     nudged.T=grid_scene::Apply(nudge,pose.T);
     return nudged;
 }
-render::BgrImage DrawMat(const render::CameraProjection& camera,double scale=1.0){
+render::BgrImage DrawMat(const render::CameraProjection& camera,double scale=1.0,int about=0){
     grid_scene::Scene scene;
     scene.rig=RigOfCamera(camera);
-    scene.pose=NudgedPoseOf(camera,scale);
+    scene.pose=NudgedPoseOf(camera,scale,about);
     scene.mat_deg=20;
     return grid_scene::Renderer(scene).Render();
 }
 // The camera of the mat photograph as a projection: what DrawMat draws is what this camera sees. The pair with the drawing is drawn through it
 // (DrawDocument), so that both photographs of one camera show the same geometry, as the camera that was moved by a fraction of a degree would.
-render::CameraProjection NudgedCamera(const render::CameraProjection& camera,double scale=1.0){
-    return grid_scene::ProjectionOf(RigOfCamera(camera),NudgedPoseOf(camera,scale));
+render::CameraProjection NudgedCamera(const render::CameraProjection& camera,double scale=1.0,int about=0){
+    return grid_scene::ProjectionOf(RigOfCamera(camera),NudgedPoseOf(camera,scale,about));
 }
 
 // What the reading and the stand-in of the proposal saw.
@@ -396,6 +413,7 @@ struct TurnSeen {
     std::vector<render::Matrix3> matrices;      // the projection the grid of each photograph was read with, in the order asked
     std::array<std::string,2> refusal;          // the reading's refusal code, by body (empty: measured)
     int proposed=0;
+    int from_drawing=0;                         // how many times the provisional condition was made again from the pair with the drawing
     std::string active_sha;
 };
 // The candidate that the mat path would make, from the same public pieces the real one calls (as the stage 1 test of the swap builds it): the
@@ -450,6 +468,12 @@ RecalibrationComputation RealGridComputation(TurnSeen& seen){
         seen.refusal[body]=reading.refusal;
         return reading;
     };
+    // The product's own re-making of the provisional condition from the drawing, counted: only the job's refusal of the carried cameras may call it.
+    c.provisional_from_drawing=[&seen](const m2e::LoadedFixedCompositeConditionV3& in_force,std::string_view profile_bytes,const m2e::RigPlacement& placement,
+        const render::BgrImage& left,const render::BgrImage& right,rc::RasterPlacement raster,rc::SeamPlacement seam,const m2e::FixedCompositeSha256& hash){
+        ++seen.from_drawing;
+        return m2e::MakeProvisionalConditionFromDrawing(in_force,profile_bytes,placement,left,right,raster,seam,hash);
+    };
     return c;
 }
 RecalibrationComputation TurnStandIn(TurnSeen& seen){
@@ -458,6 +482,12 @@ RecalibrationComputation TurnStandIn(TurnSeen& seen){
         ++seen.proposed;
         seen.active_sha=in.active_sha256;
         return ProposeTurned(in,readings,mat_sha);
+    };
+    // The stand-in never makes the provisional condition again: a call is counted and is an error (the scenes that use it all have a provisional condition).
+    c.provisional_from_drawing=[&seen](const m2e::LoadedFixedCompositeConditionV3&,std::string_view,const m2e::RigPlacement&,const render::BgrImage&,
+        const render::BgrImage&,rc::RasterPlacement,rc::SeamPlacement,const m2e::FixedCompositeSha256&)->m2e::ProvisionalFromDrawing{
+        ++seen.from_drawing;
+        throw std::logic_error("the provisional condition was made again from the drawing in a scene that has one");
     };
     return c;
 }
@@ -551,6 +581,7 @@ void MatPathAfterATurn(const std::string& tag,const m2e::RigPlacement& layout){
     const auto before=Snapshot(s.folder);
     const auto o=RunRecalibrationJob(request);
     CHECK(Snapshot(s.folder)==before);   // the job reads the settings and writes nothing there
+    CHECK(seen.from_drawing==0 && !o.provisional_from_drawing);   // the carried cameras left a condition: today's path, untouched
 
     // The grid of each body was read with that body's provisional camera, on the photograph in its stored order, by the real reading, and it was
     // measured: a picture turned a quarter is read as an unturned one is. The tilt it gives is the nudge of the drawing (half a degree), not a
@@ -593,6 +624,7 @@ void BlankMatAfterATurn(){
         catch(const std::exception& error){std::cerr<<"  the job threw: "<<error.what()<<'\n';}
         CHECK(o.has_value());
         if(!o)continue;
+        CHECK(seen.from_drawing==0 && !o->provisional_from_drawing);
         CHECK(!o->candidate && seen.proposed==0 && HasCode(*o,"mat-grid-not-measured"));
         // The refusal is the reading's own code (the grid sheet measurement's), carried unchanged into the finding and the log line.
         CHECK(!seen.refusal[0].empty() && !seen.refusal[1].empty());
@@ -814,23 +846,32 @@ void WideStartMixedShapes(const ps::Settings& s){
 constexpr double kWholePathLinePx=0.5;
 struct RealMatRun {
     ps::Settings settings;
-    m2e::ProvisionalCondition provisional;
+    std::optional<m2e::ProvisionalCondition> provisional;   // none on today's placement: the job uses the condition as it is
     RecalibrationJobRequest request;
     std::optional<RecalibrationJobOutcome> outcome;
     TurnSeen seen;
     bool settings_untouched=false;
 };
-// `nudge` is the scale of DrawMat's nudge for both photographs of each body (0: the cameras stand where the provisional condition says).
-void RunRealMatPath(RealMatRun& run,const std::string& tag,const m2e::RigPlacement& layout,double nudge){
-    const auto cameras=CamerasByAlias(run.provisional,layout);
-    const auto mat=ps::WriteFrames(NewFolder("real-mat-"+tag),DrawMat(cameras[0],nudge),DrawMat(cameras[1],nudge));
-    const auto pair=ps::WriteFrames(NewFolder("real-pair-"+tag),DrawDocument(NudgedCamera(cameras[0],nudge)),DrawDocument(NudgedCamera(cameras[1],nudge)));
+// `nudge` is the scale of DrawMat's nudge for both photographs of each body (0: the cameras stand where the condition says), `about` the quarters
+// its axes are turned by. `cameras` are the cameras of the two bodies in alias order; without a placement the job runs on today's.
+void RunRealMatPathWith(RealMatRun& run,const std::string& tag,const std::optional<m2e::RigPlacement>& layout,
+    const std::array<render::CameraProjection,2>& cameras,double nudge,int about){
+    const auto mat=ps::WriteFrames(NewFolder("real-mat-"+tag),DrawMat(cameras[0],nudge,about),DrawMat(cameras[1],nudge,about));
+    const auto pair=ps::WriteFrames(NewFolder("real-pair-"+tag),DrawDocument(NudgedCamera(cameras[0],nudge,about)),DrawDocument(NudgedCamera(cameras[1],nudge,about)));
     run.request=TurnRequest(run.settings,"real-"+tag,pair,mat,layout,run.seen);
     run.request.computation=RealGridComputation(run.seen);   // the reading is the product's; the proposal is the default: ProposeRecalibrationFromMat
     const auto before=Snapshot(run.settings.folder);
     try{run.outcome=RunRecalibrationJob(run.request);}
     catch(const std::exception& error){std::cerr<<"  the job threw: "<<error.what()<<'\n';}
     run.settings_untouched=Snapshot(run.settings.folder)==before;   // the job reads the settings and writes nothing there
+}
+void RunRealMatPath(RealMatRun& run,const std::string& tag,const m2e::RigPlacement& layout,double nudge){
+    RunRealMatPathWith(run,tag,layout,CamerasByAlias(*run.provisional,layout),nudge,0);
+}
+// The check of the new profile passed: the job's own line of it says so (a candidate alone could also be one whose check could not be made).
+bool CheckPassed(const RecalibrationJobOutcome& o){
+    for(const auto& l:o.log_lines)if(l.rfind("recalibration_verification ",0)==0)return l.find(" state=verified passed=1 ")!=std::string::npos;
+    return false;
 }
 void SayRealMatRun(const RealMatRun& run){
     const auto& o=*run.outcome;
@@ -850,6 +891,7 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
     if(!run.outcome)return;
     const auto& o=*run.outcome;
     CHECK(run.settings_untouched);
+    CHECK(run.seen.from_drawing==0 && !o.provisional_from_drawing);
     CHECK(!HasCode(o,"placement-unusable") && !HasCode(o,"placement-changed") && !HasLine(o.log_lines,"recalibration_placement_refused"));
     CHECK(o.mat_grid.has_value() && o.mat_grid && o.mat_grid->reading[0].measured && o.mat_grid->reading[1].measured);
     CHECK(o.wide.has_value() && o.wide->determined && o.wide->reason.empty() && o.wide->correspondences>=2);
@@ -861,7 +903,9 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
         CHECK(o.candidate.has_value());
         return;
     }
-    CheckTurnedCandidate(s,layout,run.provisional,run.request,o);
+    if(!CheckPassed(o))SayRealMatRun(run);
+    CHECK(CheckPassed(o));
+    CheckTurnedCandidate(s,layout,*run.provisional,run.request,o);
 }
 // Measured only (no value here fails a check): the same path when each camera is turned about its own centre by DrawMat's nudge (0.4 and -0.3
 // degrees), so that the cameras do not stand where the provisional condition says. On these pictures (a texture of half-millimetre cells drawn
@@ -869,19 +913,38 @@ void MatPathReal(const std::string& tag,const m2e::RigPlacement& layout){
 // (the bodies swapped, nothing turned) included, and the path does not always make a candidate. What is checked is that it never ends silently:
 // it makes a candidate or says a finding, and writes nothing into the settings. One line per placement, with the placement's fields, the state
 // and the job's own line of the check (no value of a picture, no path).
-void MatPathRealTiltedMeasured(const std::string& tag,const m2e::RigPlacement& layout){
-    const auto s=MakeTurnRigSettings("real-tilted-settings-"+tag,kWholePathLinePx);
-    RealMatRun run{s,ProvisionalOf(s,layout)};
-    RunRealMatPath(run,"tilted-"+tag,layout,1.0);
+// Two of the scenes are gates all the same (`gated`): the bodies swapped with nothing turned, and today's placement itself, whose geometry is
+// the one the path has always run on. There the tilted cameras must come out as a candidate whose check passes at the whole path's line.
+void SayTiltedRun(const RealMatRun& run,const std::string& fields,bool gated){
     CHECK(run.outcome.has_value());
     if(!run.outcome)return;
     const auto& o=*run.outcome;
     CHECK(run.settings_untouched);
+    CHECK(run.seen.from_drawing==0 && !o.provisional_from_drawing);
     CHECK(o.candidate.has_value() || !o.findings.empty());
     std::string check="-";
     for(const auto& l:o.log_lines)if(l.rfind("recalibration_verification ",0)==0)check=l.substr(0,l.find(" outer_iterations="));
-    std::cout<<"mat_path_tilted "<<m2e::RigLayoutLogFields(layout)<<" candidate="<<(o.candidate?1:0)<<" finding="<<(o.findings.empty()?"-":o.findings.front().code)
+    std::cout<<"mat_path_tilted "<<fields<<" gated="<<(gated?1:0)<<" candidate="<<(o.candidate?1:0)<<" finding="<<(o.findings.empty()?"-":o.findings.front().code)
              <<" wide_determined="<<(o.wide && o.wide->determined?1:0)<<" wide_tiles="<<(o.wide?o.wide->tiles_agreed:0)<<" check="<<check<<"\n";
+    if(!gated)return;
+    if(!(o.candidate && CheckPassed(o)))SayRealMatRun(run);
+    CHECK(o.candidate.has_value() && CheckPassed(o));
+}
+void MatPathRealTiltedMeasured(const std::string& tag,const m2e::RigPlacement& layout,bool gated){
+    const auto s=MakeTurnRigSettings("real-tilted-settings-"+tag,kWholePathLinePx);
+    RealMatRun run{s,ProvisionalOf(s,layout)};
+    RunRealMatPath(run,"tilted-"+tag,layout,1.0);
+    SayTiltedRun(run,m2e::RigLayoutLogFields(layout),gated);
+}
+// Today's placement itself with the same tilt (the control of the scenes above: no provisional condition, the cameras are the condition's own),
+// and with the axes of the tilt turned a quarter (measured only: the tilt that a body turned a quarter has against the document, on bodies
+// that are not turned, which tells the tilt's direction from the turn).
+void MatPathRealTiltedToday(const std::string& tag,int about,bool gated){
+    const auto s=MakeTurnRigSettings("real-tilted-settings-"+tag,kWholePathLinePx);
+    RealMatRun run{s};
+    const auto binding=m2e::BindFixedCompositeProfileV3(s.loaded.condition,s.profile,kHash);
+    RunRealMatPathWith(run,"tilted-"+tag,std::nullopt,{binding.parameters.camera_a,binding.parameters.camera_b},1.0,about);
+    SayTiltedRun(run,"today tilt_axes_turned="+std::to_string(about),gated);
 }
 
 // #464 M-3: the time to make the provisional condition of each of the 32 placements from the revision in force, with the inputs of the
@@ -897,6 +960,199 @@ void ProvisionalTimes(const SynthSettings& s){
         catch(const std::exception&){}
         const std::chrono::duration<double,std::milli> took=std::chrono::steady_clock::now()-start;
         std::cout<<"provisional_condition_time "<<m2e::RigLayoutLogFields(layout)<<" ms="<<took.count()<<"\n";
+    }
+}
+
+// ==== #468: the cameras carried to a placement leave no provisional condition; the pair with the drawing says where they are =================
+// A rig of two cameras 620 mm apart, looking at the raster near their principal points: A's at X = 400 mm, B's at X = 1020 mm, both at Y = 240 mm
+// (10 pixels per mm, no distortion). With both bodies turned a quarter, A's picture covers X from 154.4 to 645.6 mm and B's carried one from 774.4 to
+// 1265.6 mm: a gap, so the carried cameras give no provisional condition. The raster is 1080 mm x 180 mm at 254 DPI (X from 100 to 1180 mm, inside the A0 sheet's 1189 mm). In the scenes below the right
+// camera really stands 200 mm further left than the carried one (its cover is 574.4 to 1065.6 mm, an overlap of 71 mm with A's). Every number in
+// the checks is worked out by hand from these matrices; none is a measured value.
+std::string PortraitRigText(){
+    using ps::detail::WithMatrix;
+    return WithMatrix(WithMatrix(fixture,0,{10,0,-320.5,0,10,55.5}),1,{10,0,-6520.5,0,10,55.5});
+}
+render::OutputRaster PortraitRigRaster(){return ps::Raster(100000,150000,1180000,330000,254);}
+
+// The cameras of one placement of the portrait rig, by slot (the left one first): N's cameras carried to the placement, and the cameras as they
+// really stand (the right one 200 mm further left: the matrix times [[1,0,200],[0,1,0],[0,0,1]] from the right).
+struct DrawingScene {
+    m2e::RigPlacement layout;
+    std::array<render::CameraProjection,2> carried;
+    std::array<render::CameraProjection,2> truth;
+};
+DrawingScene MakeDrawingScene(const ps::Settings& s,const m2e::RigPlacement& layout,double right_shift_mm=200.0){
+    const auto binding=m2e::BindFixedCompositeProfileV3(s.loaded.condition,s.profile,kHash);
+    const std::array<render::CameraProjection,2> n_slots{binding.parameters.camera_a,binding.parameters.camera_b};
+    const auto carry=[&](std::size_t slot){
+        return m2e::TurnCameraAboutPrincipalPoint(n_slots[slot],m2e::TurnsAt(layout,slot==0?m2e::RigSide::left:m2e::RigSide::right));
+    };
+    const auto left=carry(0),right=carry(1);
+    auto h=right.document_to_image;
+    h[2]+=right_shift_mm*h[0];h[5]+=right_shift_mm*h[3];h[8]+=right_shift_mm*h[6];
+    return DrawingScene{layout,{left,right},{left,render::CameraProjection(right.intrinsics,right.distortion,h)}};
+}
+render::Point ProjectPoint(const render::Matrix3& m,double x,double y){
+    const double w=m[6]*x+m[7]*y+m[8];
+    return {(m[0]*x+m[1]*y+m[2])/w,(m[3]*x+m[4]*y+m[5])/w};
+}
+// The largest distance (in millimetres at 10 pixels to the millimetre) between two cameras' images of the document points `points`.
+double CameraGapMm(const render::Matrix3& a,const render::Matrix3& b,const std::vector<render::Point>& points){
+    double gap=0;
+    for(const auto& p:points){
+        const auto pa=ProjectPoint(a,p.x,p.y),pb=ProjectPoint(b,p.x,p.y);
+        gap=std::max(gap,std::hypot(pa.x-pb.x,pa.y-pb.y)/10.0);
+    }
+    return gap;
+}
+bool SameRaster(const render::OutputRaster& a,const render::OutputRaster& b){
+    return a.region_um.left==b.region_um.left && a.region_um.top==b.region_um.top && a.region_um.right==b.region_um.right && a.region_um.bottom==b.region_um.bottom &&
+        a.dpi==b.dpi && a.width_pixels==b.width_pixels && a.height_pixels==b.height_pixels;
+}
+const std::vector<render::Point> kOverlapPoints{{590,200},{610,240},{630,300}};   // inside the real overlap (574.4 to 645.6 mm), inside the raster's rows
+
+// T1a, T1b and T1c: the maker from the drawing on one placement. `expect_trim` says that the left camera does not see the raster's left edge.
+void ProvisionalFromTheDrawing(const std::string& tag,const m2e::RigPlacement& layout,bool expect_trim){
+    std::cout<<"#468, the provisional condition made from the drawing, "<<tag<<": "<<m2e::RigLayoutLogFields(layout)<<"\n";
+    const auto s=MakeSettingsOfRig("drawing-start-maker-"+tag,PortraitRigText(),PortraitRigRaster(),std::nullopt);
+    const auto scene=MakeDrawingScene(s,layout);
+    const RecalibrationJobRequest defaults;
+    // T1a: the cameras carried from the revision in force leave no provisional condition (the premise of the rest).
+    const auto carried=m2e::MakeProvisionalCondition(s.loaded,s.profile,layout,defaults.raster,defaults.seam,kHash);
+    CHECK(!carried.condition.has_value() && carried.refusal==std::optional<m2e::ProvisionalRefusal>(m2e::ProvisionalRefusal::uncovered));
+    // T1b/T1c: the pair with the drawing, each picture drawn through its camera as it really stands.
+    const auto left=DrawDocument(scene.truth[0]),right=DrawDocument(scene.truth[1]);
+    const auto made=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    std::cout<<"  wide_ran="<<made.wide_ran<<" wide_determined="<<made.wide_determined<<" wide_reason="<<(made.wide_reason.empty()?"-":made.wide_reason)
+             <<" wide_tiles="<<made.wide_tiles<<" left_trim_mm="<<made.left_trim_mm<<" refusal_detail="<<made.outcome.detail<<"\n";
+    CHECK(made.wide_ran && made.wide_determined);
+    CHECK(made.outcome.condition.has_value() && !made.outcome.refusal.has_value());
+    if(!made.outcome.condition)return;
+    const auto& made_condition=*made.outcome.condition;
+    const auto& condition=made_condition.loaded->condition;
+    // The parent is the revision on disk; the placement is the asked one; the sample's own composite is not made here.
+    CHECK(made_condition.parent_sha256==s.loaded.file_sha256 && made_condition.provisional_sha256.size()==64 && made_condition.provisional_sha256!=s.loaded.file_sha256);
+    CHECK(m2e::PlacementOfCondition(condition)==layout);
+    // The right camera stands where the drawing says: within a millimetre of the camera as it really stands, in the whole overlap.
+    const auto cameras=CamerasByAlias(made_condition,layout);
+    const std::size_t right_alias=m2e::RegisteredIndexAt(layout,m2e::RigSide::right);
+    CHECK(CameraGapMm(cameras[right_alias].document_to_image,scene.truth[1].document_to_image,kOverlapPoints)<1.0);
+    CHECK(CameraGapMm(cameras[m2e::RegisteredIndexAt(layout,m2e::RigSide::left)].document_to_image,scene.carried[0].document_to_image,kOverlapPoints)<0.001);
+    // The left edge: pulled in until the left camera sees every row (5 mm inside the first column it sees), only when it did not.
+    const auto& n_raster=s.loaded.condition.raster;
+    const double trimmed_mm=static_cast<double>(condition.raster.region_um.left-n_raster.region_um.left)/1000.0;
+    CHECK(std::abs(trimmed_mm-made.left_trim_mm)<1e-9);
+    if(expect_trim)CHECK(std::abs(made.left_trim_mm-59.4)<1.0);
+    else CHECK(made.left_trim_mm==0.0 && condition.raster.region_um.left==n_raster.region_um.left);
+    CHECK(condition.raster.dpi==n_raster.dpi);
+    // The right edge follows the right side of the right camera's cover: it moves by what that side moved from the revision in force (B unturned, its
+    // cover ending at 1388 mm) to the camera as it stands (ending at 1065.6 mm), so 1180 - 322.4 = 857.6 mm for the portrait scene. Worked out by hand.
+    const double right_mm=static_cast<double>(condition.raster.region_um.right)/1000.0;
+    std::cout<<"  raster left="<<condition.raster.region_um.left/1000.0<<" right="<<right_mm<<" seam_column="<<condition.seam.column<<"\n";
+    if(expect_trim)CHECK(std::abs(right_mm-857.6)<5.0);
+    // The seam is in the real overlap: the column counts pixels of the new raster, whose left edge moved.
+    const double seam_mm=static_cast<double>(condition.raster.region_um.left)/1000.0+condition.seam.column*25.4/condition.raster.dpi;
+    const double overlap_left=std::max(574.4,expect_trim?0.0:32.0);
+    CHECK(seam_mm>overlap_left && seam_mm<(expect_trim?645.6:768.0));
+    // The same input makes the same condition (the SHA-256 of its record).
+    const auto again=m2e::MakeProvisionalConditionFromDrawing(s.loaded,s.profile,layout,left,right,defaults.raster,defaults.seam,kHash);
+    CHECK(again.outcome.condition.has_value() && again.outcome.condition && again.outcome.condition->provisional_sha256==made_condition.provisional_sha256);
+}
+
+// T1d: the raster seen from the left, on its own (fast).
+void RasterSeenFromTheLeft(){
+    std::cout<<"#468, the raster seen from the left\n";
+    const auto s=MakeSettingsOfRig("drawing-start-left-settings",PortraitRigText(),PortraitRigRaster(),std::nullopt);
+    const auto& raster=s.loaded.condition.raster;
+    const auto binding=m2e::BindFixedCompositeProfileV3(s.loaded.condition,s.profile,kHash);
+    // Today's A (nothing turned): its cover starts at 32 mm, left of the raster: nothing is removed and the raster is the same to the byte.
+    {
+        const auto seen=rc::RasterSeenFromTheLeftBy(raster,binding.parameters.camera_a,m2e::kProvisionalLeftMarginMm);
+        CHECK(seen.has_value() && seen->removed_columns==0 && SameRaster(seen->raster,raster));
+    }
+    const auto scene=MakeDrawingScene(s,rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,1,rig_turn_cases_detail::B,1));
+    // A turned a quarter covers from 154.4 mm: the left edge moves in, to 5 mm inside the first column it sees; the right edge, the rows and the DPI stay.
+    {
+        const auto seen=rc::RasterSeenFromTheLeftBy(raster,scene.carried[0],m2e::kProvisionalLeftMarginMm);
+        CHECK(seen.has_value());
+        if(seen){
+            CHECK(seen->removed_columns>0);
+            CHECK(seen->raster.region_um.right==raster.region_um.right && seen->raster.region_um.top==raster.region_um.top && seen->raster.region_um.bottom==raster.region_um.bottom);
+            CHECK(seen->raster.dpi==raster.dpi && seen->raster.height_pixels==raster.height_pixels);
+            CHECK(seen->raster.region_um.left>raster.region_um.left && seen->raster.width_pixels<raster.width_pixels);
+            const double moved_mm=static_cast<double>(seen->raster.region_um.left-raster.region_um.left)/1000.0;
+            CHECK(std::abs(moved_mm-59.4)<1.0);
+            // The removed columns are the width that was lost, to a pixel.
+            CHECK(std::abs(static_cast<int>(raster.width_pixels)-static_cast<int>(seen->raster.width_pixels)-static_cast<int>(seen->removed_columns))<=1);
+        }
+    }
+    // A camera that sees no row of the raster: nothing to pull in to.
+    {
+        auto blind=scene.carried[0].document_to_image;
+        blind[2]+=5000*blind[0];blind[5]+=5000*blind[3];blind[8]+=5000*blind[6];
+        const render::CameraProjection camera(scene.carried[0].intrinsics,scene.carried[0].distortion,blind);
+        CHECK(!rc::RasterSeenFromTheLeftBy(raster,camera,m2e::kProvisionalLeftMarginMm).has_value());
+    }
+}
+
+// T1e: the whole job, on the product's own reading and proposal. The cameras really stand where the scene says; the mat is drawn as each camera
+// sees it, the pair with the drawing as the document through the same cameras.
+void DrawingStartWholePath(){
+    std::cout<<"#468, the whole path from a pair with the drawing\n";
+    using rig_turn_cases_detail::A;
+    using rig_turn_cases_detail::B;
+    using rig_turn_cases_detail::Placed;
+    const auto layout=Placed(A,1,B,1);
+    const auto s=MakeSettingsOfRig("drawing-start-settings",PortraitRigText(),PortraitRigRaster(),kWholePathLinePx);
+    // The right camera stands 300 mm further left than the carried one here (its cover is 474.4 to 965.6 mm, an overlap of 171 mm with A's). With
+    // the 71 mm of the scenes above the check of a new condition refuses, as it should: the seam and half the blend width have to stay inside both
+    // covers at every end of the condition's range (the pose, and the paper lifted and sloped), and 35 mm on each side is not enough for it.
+    const auto scene=MakeDrawingScene(s,layout,300.0);
+    const auto mat=ps::WriteFrames(NewFolder("drawing-start-mat"),DrawMat(scene.truth[0],0.0),DrawMat(scene.truth[1],0.0));
+    const auto pair=ps::WriteFrames(NewFolder("drawing-start-pair"),DrawDocument(NudgedCamera(scene.truth[0],0.0)),DrawDocument(NudgedCamera(scene.truth[1],0.0)));
+    TurnSeen seen;
+    auto request=TurnRequest(s,"drawing-start",pair,mat,layout,seen);
+    request.computation=RealGridComputation(seen);   // the reading, the proposal and the re-making of the provisional condition are the product's
+    // The product's own proposal, with what it says when it refuses (the job keeps the code alone).
+    request.computation.propose_from_mat=[](const rc::Inputs& in,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>& mat_sha,std::int64_t root_bottom_um){
+        auto proposal=rc::ProposeRecalibrationFromMat(in,readings,mat_sha,root_bottom_um);
+        if(!proposal.detail.empty())std::cerr<<"  the proposal says: "<<proposal.detail<<'\n';
+        return proposal;
+    };
+    const auto before=Snapshot(s.folder);
+    std::optional<RecalibrationJobOutcome> outcome;
+    try{outcome=RunRecalibrationJob(request);}
+    catch(const std::exception& error){std::cerr<<"  the job threw: "<<error.what()<<'\n';}
+    CHECK(outcome.has_value());
+    if(!outcome)return;
+    const auto& o=*outcome;
+    CHECK(Snapshot(s.folder)==before);   // the job reads the settings and writes nothing there
+    if(!o.candidate){
+        for(const auto& f:o.findings)std::cerr<<"  finding "<<f.code<<" "<<f.reason<<'\n';
+        for(const auto& l:o.log_lines)std::cerr<<"  log "<<l<<'\n';
+        CHECK(o.candidate.has_value());
+        return;
+    }
+    CHECK(seen.from_drawing==1 && o.provisional_from_drawing);
+    CHECK(o.facts.drawing_start_left_trim_mm.has_value() && o.facts.drawing_start_left_trim_mm && std::abs(*o.facts.drawing_start_left_trim_mm-59.4)<1.0);
+    // The candidate is in the new placement and its parent is the revision on disk, never the provisional condition made from the drawing.
+    const auto& candidate=*o.candidate;
+    CHECK(m2e::PlacementOfCondition(candidate.condition)==layout);
+    CHECK(candidate.condition.revision.parent_sha256==std::optional<std::string>(s.loaded.file_sha256) && o.parent_sha256==s.loaded.file_sha256);
+    CHECK(o.provisional_sha256.size()==64 && o.provisional_sha256!=s.loaded.file_sha256 && candidate.condition.revision.parent_sha256!=std::optional<std::string>(o.provisional_sha256));
+    // The three lines of the log, in this order, and the report's word.
+    {
+        std::size_t refused=o.log_lines.size(),from_drawing=o.log_lines.size(),started=o.log_lines.size();
+        for(std::size_t i=0;i<o.log_lines.size();++i){
+            if(refused==o.log_lines.size() && Has(o.log_lines[i],"recalibration_provisional_refused"))refused=i;
+            if(from_drawing==o.log_lines.size() && Has(o.log_lines[i],"recalibration_provisional_from_drawing=1 "))from_drawing=i;
+            if(started==o.log_lines.size() && Has(o.log_lines[i],"recalibration_provisional_start provisional_sha256="+o.provisional_sha256))started=i;
+        }
+        CHECK(refused<from_drawing && from_drawing<started && started<o.log_lines.size());
+        CHECK(!HasLine(o.log_lines,"recalibration_provisional_from_drawing_refused"));
+        const auto report=ReadAll(request.staging_folder/"recalibration-report.json");
+        CHECK(Has(report,"\"provisionalFromDrawing\":true") && Has(report,"\"provisionalConditionSha256\":\""+o.provisional_sha256+"\""));
     }
 }
 
@@ -929,12 +1185,22 @@ int main(int argc,char* argv[]){
         Guard("H-3 windows",[]{CommonShapeWindowsPure();});
         Guard("H-3 wide start, shapes that differ",[]{WideStartMixedShapes(MakeTurnRigSettings("wide-mixed"));});
         {
+            // #468: the carried cameras leave no provisional condition; the pair with the drawing makes it (both bodies turned a quarter, and one turned).
+            using namespace rig_turn_cases_detail;
+            Guard("#468 raster seen from the left",[]{RasterSeenFromTheLeft();});
+            Guard("#468 provisional from the drawing, A1-B1",[]{ProvisionalFromTheDrawing("a1-b1",Placed(A,1,B,1),true);});
+            Guard("#468 provisional from the drawing, A0-B1",[]{ProvisionalFromTheDrawing("a0-b1",Placed(A,0,B,1),false);});
+            Guard("#468 whole path from the drawing",[]{DrawingStartWholePath();});
+        }
+        {
             using namespace rig_turn_cases_detail;
             // Two placements whose sides differ in shape, both bodies turned a quarter, and the bodies swapped with nothing turned.
             const std::array<std::pair<const char*,m2e::RigPlacement>,4> real{{{"a0-b1",Placed(A,0,B,1)},{"a1-b0",Placed(A,1,B,0)},{"a1-b1",Placed(A,1,B,1)},{"b0-a0",Placed(B,0,A,0)}}};
             for(const auto& item:real)Guard("H-3 real mat path",[&]{MatPathReal(item.first,item.second);});
             std::cout<<"H-3, the real path of the mat with tilted cameras (measured only)\n";
-            for(const auto& item:real)Guard("H-3 real mat path, tilted",[&]{MatPathRealTiltedMeasured(item.first,item.second);});
+            for(const auto& item:real)Guard("H-3 real mat path, tilted",[&]{MatPathRealTiltedMeasured(item.first,item.second,&item==&real[3]);});
+            Guard("H-3 real mat path, tilted, today",[]{MatPathRealTiltedToday("today",0,true);});
+            Guard("H-3 real mat path, tilted, today with the tilt of a quarter",[]{MatPathRealTiltedToday("today-quarter",1,false);});
         }
         std::error_code ignored;fs::remove_all(root,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

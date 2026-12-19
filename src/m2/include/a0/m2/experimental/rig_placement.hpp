@@ -446,6 +446,27 @@ struct ProvisionalOutcome {
 [[nodiscard]] ProvisionalOutcome MakeProvisionalCondition(const LoadedFixedCompositeConditionV3& in_force, std::string_view in_force_profile_bytes,
     const RigPlacement& placement, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash);
 
+// A provisional condition made again from the photographs of the drawing, for a placement that MakeProvisionalCondition refused.
+struct ProvisionalFromDrawing {
+    ProvisionalOutcome outcome;    // the provisional condition, or the refusal (its detail is one ASCII line: no path, no full hash)
+    bool wide_ran{};               // the wide search ran on the pictures of the drawing
+    bool wide_determined{};        // and it fixed a position
+    std::string wide_reason;       // the search's reason when it did not (WideStart::reason); empty when it did
+    unsigned wide_tiles{};         // the tiles the search agreed on
+    double left_trim_mm{};         // how far the left edge of the raster was pulled in; 0 when it was not
+};
+// How far inside the left camera's first seen column the left edge of the raster is put when it is pulled in. A provisional value.
+inline constexpr double kProvisionalLeftMarginMm = 5.0;
+// For a placement that MakeProvisionalCondition refused (the two covers carried from N leave a gap, or the left one does not see the left
+// edge of the range), makes the provisional condition again from the two photographs of the drawing laid on the mat (`left_picture` and
+// `right_picture` are in slot order, each in the body's own stored order): the wide search measures where the right camera is, the right
+// camera is moved by that, the left edge of the raster is pulled in until the left camera sees it, and the seam moves with the edge.
+// Writes nothing; the parent is still the revision on disk. Throws std::invalid_argument as MakeProvisionalCondition does, for a programming
+// error only; every other failure is a refusal in `outcome`.
+[[nodiscard]] ProvisionalFromDrawing MakeProvisionalConditionFromDrawing(const LoadedFixedCompositeConditionV3& in_force,
+    std::string_view in_force_profile_bytes, const RigPlacement& placement, const render::BgrImage& left_picture,
+    const render::BgrImage& right_picture, recalibration::RasterPlacement raster, recalibration::SeamPlacement seam, const FixedCompositeSha256& hash);
+
 // Calibrated means the placement in force is exactly the condition's: both sides' bodies and both counts. Anything else draws with a
 // provisional condition and shows the warning. The placement never changes a safety decision.
 [[nodiscard]] constexpr bool IsCalibratedPlacement(const RigPlacement& in_force, const RigPlacement& of_condition) noexcept {

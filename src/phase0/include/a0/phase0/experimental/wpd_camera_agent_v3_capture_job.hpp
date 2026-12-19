@@ -128,6 +128,9 @@ struct WpdAgentStillCaptureSetup {
     // No condition is loaded because none can be made for the placement of the frozen view (the condition's code layout-uncovered), not
     // because the condition could not be read: the result says so with the sentences of the placement (#464 M-9).
     bool placement_uncovered{false};
+    // With placement_uncovered: the SHA-256 of the condition on disk (still the revision in force; it cannot be drawn at this placement). Empty
+    // otherwise. Only the shot of a calibration reads it, to name the condition the shot belongs to; nothing is composed with it.
+    std::string uncovered_condition_sha256;
 };
 
 // What a capture is for. Only `pair` is composed, photo-corrected and measured for the level when it is captured (AGENTS.md,

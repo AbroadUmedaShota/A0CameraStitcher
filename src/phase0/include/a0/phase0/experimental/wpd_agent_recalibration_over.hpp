@@ -39,7 +39,10 @@ namespace wpd_agent_recalibration_over_detail {
 // default would say "nothing is in the way" (recalibration_flow.hpp).
 [[nodiscard]] inline RecalibrationHostFacts FlowFactsOf(const WpdAgentRecalibrationSessionFacts& session, bool lifetime_permits) {
     const auto& stage3 = session.stage3;
-    const bool condition = !session.condition_sha256.empty();
+    // The condition that the flow names: the one that draws, or the one on disk that the placement in force cannot draw (the flow's checks that a
+    // pair of shots belongs to one condition then compare the revision on disk).
+    const std::string& flow_sha = session.condition_sha256.empty() ? session.uncovered_condition_sha256 : session.condition_sha256;
+    const bool condition = !flow_sha.empty();
     RecalibrationHostFacts facts{
         .capture_running = stage3.capture_running,
         .live_running = stage3.live_running,
@@ -50,7 +53,7 @@ namespace wpd_agent_recalibration_over_detail {
         .condition_available = condition,
         .lifetime_short = !lifetime_permits,
         .single_shot_offered = false,   // the operator app has no one-pair shot
-        .condition_sha256 = condition ? session.condition_sha256 : std::string{},
+        .condition_sha256 = condition ? flow_sha : std::string{},
         .registration_sha256 = stage3.registration_sha256,
     };
     // Eleven fields: a field added to the flow's facts stops the build here until it is filled above.
@@ -255,8 +258,10 @@ private:
         facts.sequence_in_force = session.sequence_in_force;
         facts.position_set_by_hand = session.position_set_by_hand;
         facts.placement = session.placement;
-        if (facts.flow.condition_sha256 != condition_seen_) {
-            condition_seen_ = facts.flow.condition_sha256;
+        facts.placement_uncovered = !session.uncovered_condition_sha256.empty();
+        // The mark belongs to the condition that draws: a condition the placement cannot draw has none to read, so the key is the session's own.
+        if (session.condition_sha256 != condition_seen_) {
+            condition_seen_ = session.condition_sha256;
             desk_.RefreshMarkOfSession(condition_seen_);
         }
         return facts;

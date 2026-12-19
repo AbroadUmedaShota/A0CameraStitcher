@@ -221,6 +221,9 @@ struct AgentCondition {
     bool profile_without_sides{false};
 
     [[nodiscard]] bool Read() const noexcept { return code == AgentConditionCode::read && source.loaded_v3.has_value(); }
+    // The condition on disk was read but cannot be drawn at the placement in force. A member, so that a session that is a template over its
+    // stage can ask without naming the code.
+    [[nodiscard]] bool LayoutUncovered() const noexcept { return code == AgentConditionCode::layout_uncovered; }
 };
 
 // The aliases of a profile's cameras from left to right, for the profile's camera order (its documentPlane.cameraOrder, which names the

@@ -110,6 +110,16 @@ inline constexpr std::string_view kFirstNewFormatRevisionDraft =
 // until Live View starts again (#304), so this sentence says to start Live View, where the sentence of the alignment under way says to wait.
 inline constexpr std::string_view kChangeRefusedAlignmentUntilLiveDraft =
     "位置合わせが残っています。ライブを始めて位置合わせが終わると、入れ替えと回転ができます";
+// Draft wording; to be confirmed by the owner. A row of the calibration's entrance when the placement in force has no condition that can draw it
+// (the condition's code `layout-uncovered`, #463): the calibration still starts, from the two photographs it takes. It is said after the rows
+// of the entrance that are the same in every placement, and before the row about the position of the hands.
+inline constexpr std::string_view kEntryPlacementUncoveredDraft =
+    "今の並び・向きの、つないだ映像の条件はまだありません。マットだけの写真と、図面を置いた写真から作ります";
+// Draft wording; to be confirmed by the owner. A line of the result of a calibration that started from the photograph of the drawing (#463)
+// when the left edge of the range had to be pulled in so that the left camera sees it: the head, the length with its unit, the tail. The
+// length is the approximate length of the screen's own words ("約 59.4 mm"); nothing is stopped by it, the person looks at the sample.
+inline constexpr std::string_view kDrawingStartLeftTrimHeadDraft = "回したカメラに合わせて、合成の範囲の左の端が";
+inline constexpr std::string_view kDrawingStartLeftTrimTailDraft = " 内側になりました。図面の左の端が欠けていないか、見本で確かめてください";
 
 // Whether a result taken at `placement` says kResultOriginalsAsShotDraft: a body is turned, and the placement is not today's (CAM-A on the
 // left, both 0 or both two quarter turns, the placements that the report v13 already says). Today's placements give no row.

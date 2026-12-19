@@ -48,6 +48,10 @@ struct WpdAgentRecalibrationSessionFacts {
     // The condition that the live session read at its last start: its SHA-256 (empty: no condition was read) and its revision (empty: none,
     // or a revision out of the pipe's range).
     std::string condition_sha256;
+    // The SHA-256 of the condition on disk when the live session read it but cannot draw it at the placement in force (layout_uncovered); empty
+    // otherwise. It is never set together with condition_sha256. The calibration then starts from the two photographs it takes, and the
+    // condition on disk is the revision it is made from.
+    std::string uncovered_condition_sha256;
     std::optional<std::uint32_t> sequence_in_force;
     // The position that the live view is drawn with was set by hand (placement.source is manual).
     bool position_set_by_hand{};

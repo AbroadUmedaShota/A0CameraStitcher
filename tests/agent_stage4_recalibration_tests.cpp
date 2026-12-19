@@ -47,6 +47,7 @@
 #include "a0/phase0/experimental/wpd_agent_recalibration_desk.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_sinks.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration_over.hpp"
+#include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_session.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
@@ -3252,6 +3253,111 @@ void TestShotEndIsJudgedAlike() {
         "shot end: a pair on the mat that the deadline stopped is not composed");
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// #468: a placement that the condition cannot draw (layout_uncovered) lets the calibration's two shots in
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The condition on disk (N) is named by the flow even though nothing draws it: the flow's facts, the rows of the way in, the pair of shots, the
+// setup of a capture made from a frozen view of such a placement and the end of a calibration shot all carry N's hash, and a placement that the
+// condition draws is not changed by any of this. The session's own reader (RecalibrationFacts of wpd_camera_agent_v3_session.hpp) is not reached
+// from here (no scene runs the stage 2 session with the desk): that else branch is held by reading only.
+void TestUncoveredPlacementShots() {
+    namespace capture = a0::phase0::experimental::wpd_agent_still_capture_detail;
+    namespace product = a0::phase0::experimental::wpd_agent_product_still_detail;
+    // 1. The flow's facts: the hash of N when only an uncovered placement stands, the drawn condition's own otherwise, none when neither.
+    {
+        WpdAgentRecalibrationSessionFacts uncovered;
+        uncovered.stage3.live_running = true;
+        uncovered.stage3.composite_ready = true;
+        uncovered.uncovered_condition_sha256 = "X";
+        const auto facts = over::FlowFactsOf(uncovered, true);
+        Check(facts.condition_available && facts.condition_sha256 == "X", "uncovered: the flow names the condition on disk");
+        WpdAgentRecalibrationSessionFacts drawn = uncovered;
+        drawn.uncovered_condition_sha256.clear();
+        drawn.condition_sha256 = "Y";
+        const auto as_before = over::FlowFactsOf(drawn, true);
+        Check(as_before.condition_available && as_before.condition_sha256 == "Y", "a drawn condition: the flow names it, as before");
+        WpdAgentRecalibrationSessionFacts neither = drawn;
+        neither.condition_sha256.clear();
+        const auto none = over::FlowFactsOf(neither, true);
+        Check(!none.condition_available && none.condition_sha256.empty(), "no condition: none is named, as before");
+        drawn.uncovered_condition_sha256 = "X";
+        Check(over::FlowFactsOf(drawn, true).condition_sha256 == "Y", "a drawn condition wins over the uncovered one");
+    }
+    // 2. The desk: the rows of the way in are the sample's three and one sentence more (no warning of a missing condition), the way in is open,
+    // the mat is shot, the pair is kept for the drawing and the drawing's shot is not refused as a changed condition.
+    {
+        DeskRig plain;
+        const auto sample = plain.desk->StateOf(plain.facts).entry_rows;
+        DeskRig rig;
+        rig.facts.placement_uncovered = true;
+        rig.facts.sequence_in_force.reset();
+        const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
+        Check(rows.size() == sample.size() + 1, "uncovered: one row more than the sample's rows of the way in");
+        bool same_before = rows.size() >= sample.size();
+        for (std::size_t i = 0; same_before && i < sample.size(); ++i) same_before = rows[i].kind == sample[i].kind && rows[i].text == sample[i].text;
+        Check(same_before, "uncovered: the sample's rows come first, unchanged");
+        if (!rows.empty()) {
+            Check(rows.back().kind == RecalibrationRowKindCode(RecalibrationRowKind::text) && rows.back().text == RecalibrationEntryUncoveredText() &&
+                    rows.back().text == rig_layout_text::kEntryPlacementUncoveredDraft,
+                "uncovered: the last row is the sentence of the uncovered placement");
+        }
+        Check(std::ranges::count_if(rows, [](const WpdAgentV3Row& row) { return row.kind == RecalibrationRowKindCode(RecalibrationRowKind::warning); }) == 0,
+            "uncovered: no warning row (the condition is there)");
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "uncovered: the way in and the mat shot are not refused");
+        Check(rig.EndMatShot() && rig.desk->Phase() == RecalibrationPhase::awaiting_drawing, "uncovered: the mat shot that ends whole waits for the drawing");
+        const auto step = rig.desk->Judge(RecalibrationFlowEvent::Shoot(RecalibrationShot::drawing, rig.Serial()), rig.facts);
+        Check(step.accepted && step.refusal == RecalibrationRefusal::none, "uncovered: the drawing's shot is taken (the pair belongs to one condition)");
+        // The same desk without the uncovered placement keeps its three rows: the way in of a placement that the condition draws is not changed.
+        Check(plain.desk->StateOf(plain.facts).entry_rows.size() == sample.size(), "a placement that the condition draws: the rows are the sample's");
+    }
+    // 3. The setup of a capture from a frozen view of that placement.
+    {
+        AgentCondition uncovered;
+        uncovered.code = AgentConditionCode::layout_uncovered;
+        uncovered.sha256 = "X";
+        const auto setup = product::CaptureSetupFromFrozenView(uncovered, nullptr, std::nullopt);
+        Check(setup.placement_uncovered && setup.uncovered_condition_sha256 == "X" && !setup.selection.loaded.has_value(),
+            "uncovered: the capture's setup names the condition on disk and carries no condition to draw");
+        AgentCondition other;
+        other.code = AgentConditionCode::read;
+        other.sha256 = "Z";
+        const auto plain = product::CaptureSetupFromFrozenView(other, nullptr, std::nullopt);
+        Check(!plain.placement_uncovered && plain.uncovered_condition_sha256.empty(), "any other condition: the new field stays empty");
+    }
+    // 4. The end of a calibration shot in that placement carries the hash of the condition on disk.
+    {
+        Sandbox sandbox;
+        const auto run = MakeRun(sandbox, 1101);
+        const auto id = rs::RunId::Check(run.Path().filename().string());
+        Check(id.has_value(), "uncovered shot end: the run has an id");
+        if (!id) return;
+        for (const bool uncovered : {true, false}) {
+            WpdAgentStillCaptureSetup setup;
+            setup.placement_uncovered = uncovered;
+            if (uncovered) setup.uncovered_condition_sha256 = std::string(64, 'e');
+            WpdAgentStillCaptureRequest request{*id, {"CAM-A", "CAM-B"}, std::string(64, '7'), WpdAgentStillClock::now(), setup,
+                WpdAgentCapturePurpose::calibration_mat};
+            VerifiedStillPair pair;
+            pair.published = true;
+            pair.complete = true;
+            for (auto& original : pair.originals) {
+                original.success = true;
+                original.published = true;
+                original.sha256 = std::string(64, 'c');
+                original.bytes = 100U;
+            }
+            WpdAgentStillCaptureControl control;
+            WpdAgentStillCaptureCompletion completion;
+            completion.result.camera_side = WpdAgentV3CameraSide::Complete;
+            capture::EndCalibrationShot(request, run, pair, false, control, completion);
+            Check(completion.calibration.has_value(), "uncovered shot end: the shot has its end");
+            if (completion.calibration)
+                Check(completion.calibration->condition_sha256 == (uncovered ? std::string(64, 'e') : std::string{}),
+                    uncovered ? "uncovered shot end: the shot names the condition on disk" : "a placement without a condition to draw and none uncovered: no hash");
+        }
+    }
+}
+
 // The wrapper WithComposedOnUncheckedMark (what the session wraps the pair capture's job with), given a stand-in job that hands its completion a
 // run: the wrapper gives the row, the record and the log line that the development window's pair capture gives (SavePairReview: the shared
 // sentence of RecalibrationComposedOnUncheckedRow, the state ComposedOnUncheckedCalibration with the state's code in the capture's record, and the
@@ -3415,6 +3521,7 @@ int main(int argc, char* argv[]) {
     Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
     Run("TestDecidedPairPositionAndRevisionLine", TestDecidedPairPositionAndRevisionLine);
     Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);
+    Run("TestUncoveredPlacementShots", TestUncoveredPlacementShots);
     Run("TestPairCaptureMarkIsTheWindows", TestPairCaptureMarkIsTheWindows);
     Run("TestSettingsPlaceAgrees", TestSettingsPlaceAgrees);
     Run("TestShaImplementationsAgree", TestShaImplementationsAgree);

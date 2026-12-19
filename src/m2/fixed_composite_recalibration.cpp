@@ -396,6 +396,9 @@ render::BgrImage CropImage(const render::BgrImage& image,unsigned x,unsigned y,u
     return out;
 }
 
+WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
+    const render::CameraProjection& camera_b,int prior_x,int prior_y);
+
 WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& parent){
     WideStart out;
     const auto& a=*in.camera_a;const auto& b=*in.camera_b;
@@ -431,6 +434,14 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         }
         prior_x=static_cast<int>(std::lround(d.x));prior_y=static_cast<int>(std::lround(d.y));
     }
+    return WideStartFromPrior(a,b,turns,parent.camera_a,parent.camera_b,prior_x,prior_y);
+}
+
+// R1 after the prior: the two stored pictures are turned upright, matched, and the matched points are carried back to the stored order and
+// fitted. `camera_a` and `camera_b` are the cameras whose document points the matches are read against; the pose is measured on camera_b.
+WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
+    const render::CameraProjection& camera_b,int prior_x,int prior_y){
+    WideStart out;
     std::optional<render::BgrImage> turned_a,turned_b;
     if(turns.left.Count()!=0)turned_a=TurnImage(a,turns.left);
     if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
@@ -471,12 +482,12 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         }
         ia=UnturnPoint(ia,a.width,a.height,turns.left);ib=UnturnPoint(ib,b.width,b.height,turns.right);
         Point da{},db{};
-        if(TryDocumentPointOfRawPixel(parent.camera_a,ia,da) && TryDocumentPointOfRawPixel(parent.camera_b,ib,db))pairs.push_back({da,db});
+        if(TryDocumentPointOfRawPixel(camera_a,ia,da) && TryDocumentPointOfRawPixel(camera_b,ib,db))pairs.push_back({da,db});
     }
     out.correspondences=static_cast<unsigned>(pairs.size());
     // Three unknowns, two equations a point: fewer than two points cannot determine them.
     if(pairs.size()<2){out.reason="no-correspondence";return out;}
-    const PoseModel model(parent.camera_b);
+    const PoseModel model(camera_b);
     PoseParameters pose{};
     if(!FitRigidShift(model,pairs,pose)){out.reason="fit-failed";return out;}
     std::vector<double> r;
@@ -513,6 +524,76 @@ WideStart EstimateWideStart(const Inputs& in){
     ValidateInputs(in,true);
     const auto parent=BindFixedCompositeProfileV3(in.active,in.profile_bytes,in.hash);
     return WideStartOn(in,parent.parameters);
+}
+
+WideStart EstimateWideStartOfCameras(const render::BgrImage& left,const render::BgrImage& right,const RigPlacement& placement,
+    const render::CameraProjection& left_camera,const render::CameraProjection& right_camera){
+    for(const auto* image:{&left,&right})
+        if(image->width==0 || image->height==0 || image->bgr.size()!=render::PixelCount(image->width,image->height)*3)Reject("a picture is not a complete BGR image");
+    if(left.width!=right.width || left.height!=right.height)Reject("the two pictures differ in size");
+    const SideTurns turns=SideTurnsOf(placement);
+    WideStart out;
+    // The middle of each picture, as a point of the document, and the middle of the two points: the one place that both cameras are given as
+    // seeing. Each camera is asked where that point lies in its own picture, and the difference of the two upright positions is the prior.
+    const render::Point centre{(static_cast<double>(left.width)-1.0)/2.0,(static_cast<double>(left.height)-1.0)/2.0};
+    Point document_left{},document_right{},raw_left{},raw_right{};
+    if(!TryDocumentPointOfRawPixel(left_camera,centre,document_left) || !TryDocumentPointOfRawPixel(right_camera,centre,document_right)){
+        out.reason="prior-rejected";return out;
+    }
+    const Point middle{(document_left.x+document_right.x)/2.0,(document_left.y+document_right.y)/2.0};
+    if(!render::TryProjectDocument(left_camera,middle,raw_left) || !render::TryProjectDocument(right_camera,middle,raw_right)){
+        out.reason="prior-rejected";return out;
+    }
+    const Point upright_left=TurnPoint(raw_left,left.width,left.height,turns.left),upright_right=TurnPoint(raw_right,right.width,right.height,turns.right);
+    const double dx=upright_left.x-upright_right.x,dy=upright_left.y-upright_right.y;
+    if(!std::isfinite(dx) || !std::isfinite(dy)){out.reason="prior-rejected";return out;}
+    // The estimator takes a prior with 0 < x < width and |y| < height of the window it is given (overlap_similarity.cpp); a prior beyond that
+    // is moved to the nearest value it takes, and the search over the whole range of overlaps finds the real one.
+    const auto size_left=TurnedSize(left.width,left.height,turns.left),size_right=TurnedSize(right.width,right.height,turns.right);
+    const long long common_width=std::min(size_left.width,size_right.width),common_height=std::min(size_left.height,size_right.height);
+    if(common_width<2 || common_height<2){out.reason="prior-rejected";return out;}
+    const auto clamp=[](long long value,long long low,long long high){return value<low?low:value>high?high:value;};
+    const int prior_x=static_cast<int>(clamp(static_cast<long long>(std::llround(dx)),1,common_width-1));
+    const int prior_y=static_cast<int>(clamp(static_cast<long long>(std::llround(dy)),-(common_height-1),common_height-1));
+    return WideStartFromPrior(left,right,turns,left_camera,right_camera,prior_x,prior_y);
+}
+
+render::CameraProjection CameraMovedBy(const render::CameraProjection& camera,const PoseParameters& pose){
+    auto moved=camera;
+    moved.document_to_image=PoseModel(camera).CameraHomography(pose);
+    return moved;
+}
+
+std::optional<LeftEdgeSeen> RasterSeenFromTheLeftBy(const render::OutputRaster& raster,const render::CameraProjection& camera_a,double margin_mm){
+    if(!std::isfinite(margin_mm) || margin_mm<0)Reject("the margin is not a length");
+    render::OutputToCamera map;
+    try{map=render::DocumentOutputToCamera(raster,camera_a);}
+    catch(const std::invalid_argument&){return std::nullopt;}
+    bool seen_on_every_row=true;
+    for(std::uint32_t row=0;row<raster.height_pixels && seen_on_every_row;++row)
+        if(!Covered(map,0.0,static_cast<double>(row)))seen_on_every_row=false;
+    if(seen_on_every_row)return LeftEdgeSeen{raster,0};
+    // Where the covered run of each row begins: the camera sees the whole raster from the largest of them on.
+    double first_seen=0.0;
+    for(std::uint32_t row=0;row<raster.height_pixels;++row){
+        const auto run=RunOfRow(map,static_cast<double>(row));
+        if(!run)return std::nullopt;
+        first_seen=std::max(first_seen,run->left);
+    }
+    const double removed_real=std::ceil(first_seen+margin_mm*static_cast<double>(raster.dpi)/25.4);
+    if(!std::isfinite(removed_real) || removed_real<1.0 || removed_real>=static_cast<double>(raster.width_pixels))return std::nullopt;
+    const auto removed=static_cast<std::uint32_t>(removed_real);
+    // The left edge moves in whole micrometres, to the right of the removed columns; the right edge, the top, the bottom and the DPI stay.
+    const std::int64_t dpi=raster.dpi;
+    const std::int64_t left_um=raster.region_um.left+(static_cast<std::int64_t>(removed)*25400+dpi-1)/dpi;
+    if(!(raster.region_um.right>left_um))return std::nullopt;
+    const std::int64_t width=((raster.region_um.right-left_um)*dpi+25399)/25400;
+    if(width<1 || width>static_cast<std::int64_t>(render::kMaximumImageDimension))return std::nullopt;
+    render::OutputRaster moved(render::DocumentRegionUm{left_um,raster.region_um.top,raster.region_um.right,raster.region_um.bottom},raster.dpi,
+        static_cast<std::uint32_t>(width),raster.height_pixels);
+    try{render::ValidateOutputRaster(moved);}
+    catch(const std::invalid_argument&){return std::nullopt;}
+    return LeftEdgeSeen{moved,removed};
 }
 
 // ===== R3 =====================================================================================================================

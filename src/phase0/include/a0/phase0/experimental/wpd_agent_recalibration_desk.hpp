@@ -55,6 +55,9 @@ struct WpdAgentRecalibrationFacts {
     // The placement of the two bodies in force (rig_placement.hpp); empty when the session does not say it. No row reads it now: a placement
     // whose bodies are turned one by an odd and one by an even count is calibrated like any other, so the way in warns of none.
     std::optional<a0::m2::experimental::RigPlacement> placement;
+    // The placement in force has no condition that can draw it (the condition's code layout_uncovered): the way in says so in one row and the
+    // calibration starts from the two photographs it takes.
+    bool placement_uncovered{};
 };
 
 // What the desk needs from the outside. The product's are made by MakeWpdAgentProductRecalibrationBoundaries; a test gives its own.
@@ -1100,6 +1103,7 @@ private:
         }
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
+        if (facts.placement_uncovered) AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryUncoveredText());
         if (facts.position_set_by_hand) AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
         return rows;
     }

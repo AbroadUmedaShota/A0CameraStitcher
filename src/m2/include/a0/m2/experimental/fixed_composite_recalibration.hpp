@@ -444,6 +444,30 @@ struct Proposal {
 [[nodiscard]] render::OutputRaster ProposeRasterForCameras(const FixedCompositeConditionV3& active,const FixedCompositeProfileBinding& parent,
     const render::CameraProjection& camera_a_after,const render::CameraProjection& camera_b_after,RasterPlacement placement,SeamPlacement seam);
 
+// R1 for two cameras given by themselves (the left one, the reference, first), without a condition: the pictures are stored in each body's
+// own order, turned upright by the placement's counts, matched over the whole range of overlaps, and the pose is the rigid shift of the right
+// camera that carries its document points onto the left camera's. Only MakeProvisionalConditionFromDrawing calls it: it makes a provisional
+// condition again from the photographs of the drawing when the cameras carried from the revision in force leave a gap between their covers.
+// The prior is the middle of the two cameras' document points of the pictures' centres, projected into each camera, turned upright and
+// differenced, then moved to the nearest prior the estimator takes. Two covers that are far apart still give a prior; the real overlap is found
+// by the search over the whole range of overlaps (overlap_similarity.cpp), and a search that finds none ends with its own reason.
+// Throws std::invalid_argument for a programming error (an empty or incomplete picture, two sizes).
+[[nodiscard]] WideStart EstimateWideStartOfCameras(const render::BgrImage& left,const render::BgrImage& right,const RigPlacement& placement,
+    const render::CameraProjection& left_camera,const render::CameraProjection& right_camera);
+
+// The camera moved by the pose, the matrix made as the stages make it (PoseModel::CameraHomography, not normalised).
+[[nodiscard]] render::CameraProjection CameraMovedBy(const render::CameraProjection& camera,const content_registration::PoseParameters& pose);
+
+// The raster with its left edge pulled in until `camera_a` sees every row from the first column on, or the raster itself when it already
+// does (removed_columns 0, no margin added). A pull-in adds margin_mm to the column where the camera's cover begins on its worst row, rounded
+// up to a whole pixel. The right edge, the top, the bottom and the DPI stay: the raster is only narrowed. nullopt when a row has no cover at all,
+// when nothing would be left, or when the narrowed raster is not a valid raster.
+struct LeftEdgeSeen {
+    render::OutputRaster raster;
+    std::uint32_t removed_columns{};
+};
+[[nodiscard]] std::optional<LeftEdgeSeen> RasterSeenFromTheLeftBy(const render::OutputRaster& raster,const render::CameraProjection& camera_a,double margin_mm);
+
 // One camera's reading of the mat photograph, in plain numbers, as the caller's grid measurement reports it. This header does not include the grid
 // measurement parts and they do not include this one: whoever measures fills this in. `measured` false: the measurement refused, `refusal` is its own code
 // (ASCII) and no other number is meant. A reading that was refused is never turned into stage inputs.
