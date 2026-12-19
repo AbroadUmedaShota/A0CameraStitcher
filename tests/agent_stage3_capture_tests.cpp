@@ -6213,6 +6213,9 @@ void QuarterTurnCaptureSaysItIsNotCalibrated() {
         // The result says once, after the unconfirmed row, that the placement was not calibrated; nothing refuses the remake.
         expect(RowTexts(done.result, "uncalibratedLayout") == std::vector<std::string>{sentence_3}, "the result says sentence 3 once");
         expect(RowIndexOf(done.result, "unconfirmed") < RowIndexOf(done.result, "uncalibratedLayout"), "sentence 3 comes after the unconfirmed row");
+        // #464 M-15: the row of the originals is for a result that offers the originals only; this one has a composite.
+        expect(std::ranges::none_of(done.result.rows, [](const auto& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }),
+            "a result with a composite does not say that the originals stand as shot");
         expect(RowTexts(done.result, "remakeRefused").empty() && LineCount(rig.lines, "remake_basis refused") == 0,
             "the report agrees with the capture, so the remake is not refused");
         expect(done.remake.has_value() && done.remake->condition_sha256 == placed->file_sha256 && done.remake->run_id == rig.last_run,
@@ -6359,6 +6362,45 @@ void UndrawablePlacementStillSavesTheOriginals() {
             "a placement that cannot be drawn: no row of the condition that could not be read is shown");
     Check(std::ranges::find(done.result.choices, WpdAgentV3Choice::Calibrate) != done.result.choices.end(),
         "a placement that cannot be drawn: the calibration is offered");
+}
+
+// #464 M-15: a result that offers its originals (no composite) and was taken with a body turned at a placement that is not today's says once
+// that the originals are saved as the bodies took them. Today's placements (A on the left with no turn or both turned a half), B on the left
+// with no turn and a setup without a placement say nothing more: their rows are the rows of a capture with no placement, byte for byte. The row
+// changes nothing of the capture: the same shutters, A then B, and both originals.
+void TurnedOriginalsSayTheyStandAsShot() {
+    const auto& defaults = DefaultBodySettings();
+    const std::string draft(rig_layout_text::kResultOriginalsAsShotDraft);
+    const auto rows_of = [&](const std::optional<m2::CompositePlacement>& composite, const std::string& said) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.setup.composite_placement = composite;
+        rig.ResetCounts();
+        const auto done = rig.RunPair();
+        Check(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0") &&
+                rig.HoldsEmpty(), (said + "one shutter to each body, A then B, and no hold").c_str());
+        Check(done.result.kind == WpdAgentV3ResultKind::OriginalsOnly && done.result.images.size() == 2,
+            (said + "the result offers the two originals and no composite").c_str());
+        std::vector<std::string> rows;
+        for (const auto& row : done.result.rows) rows.push_back(row.kind + "|" + row.text);
+        return rows;
+    };
+    const auto count_of = [&draft](const std::vector<std::string>& rows) {
+        return std::ranges::count(rows, "result|" + draft);
+    };
+    const auto baseline = rows_of(std::nullopt, "no placement: ");
+    Check(count_of(baseline) == 0, "no placement: the originals are not said to stand as shot");
+    for (std::size_t index = 0; index < kTwelvePlacements.size(); ++index) {
+        const auto& placement = kTwelvePlacements[index];
+        const std::string said = "placement [" + std::to_string(index) + "]: ";
+        m2::CompositePlacement composite;
+        composite.placement = placement;
+        const auto rows = rows_of(composite, said);
+        const bool turned = rig_layout_text::OriginalsStandAsShot(placement);
+        Check(turned == (index != 0 && index != 1 && index != 4), (said + "the placements that are turned and not today's").c_str());
+        Check(count_of(rows) == (turned ? 1 : 0), (said + (turned ? "the row is said once" : "the row is not said")).c_str());
+        if (index == 0 || index == 4) Check(rows == baseline, (said + "today's placement: the rows of a capture with no placement").c_str());
+    }
 }
 
 // Item 8 with quarter turns: the remake draws with the placement and the provisional mark of the capture. A report of another placement of the
@@ -6510,6 +6552,7 @@ int main() {
         QuarterTurnCaptureSaysItIsNotCalibrated();
         TodaysPlacementsKeepTheReportV13();
         UndrawablePlacementStillSavesTheOriginals();
+        TurnedOriginalsSayTheyStandAsShot();
         RemakeBasisIsRefusedForAnotherQuarterTurn();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';

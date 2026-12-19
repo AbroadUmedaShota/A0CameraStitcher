@@ -475,9 +475,10 @@ public:
     // ---- the placement of the two cameras (#463) ----
     // The placement now, whether the condition in force was calibrated for it, and its serial. Reads the record once and, while no session has
     // read the condition after the last change, the condition once more (no log line, no lane); sends nothing and writes nothing.
+    // After ForgetRigCondition the condition is read once more, so a revision that a calibration wrote is said without a start of Live.
     [[nodiscard]] AgentRigView RigView(){
         EnsureRigRecord();
-        const AgentCondition& condition=(condition_ && condition_rig_serial_==rig_serial_)?*condition_:RigProbe();
+        const AgentCondition& condition=(condition_ && condition_rig_serial_==rig_serial_ && !rig_condition_forgotten_)?*condition_:RigProbe();
         AgentRigView view;
         view.placement=condition.rig.placement;
         view.uncovered=condition.code==AgentConditionCode::layout_uncovered;
@@ -485,6 +486,24 @@ public:
         view.record_unreadable=rig_record_.state==a0::m2::experimental::RigLayoutRecordState::unreadable;
         view.serial=rig_serial_;
         return view;
+    }
+    // The condition files may have changed on disk (a calibration wrote a new revision): RigView reads the condition again at its next call
+    // instead of the copy it holds. Only the view of the placement is concerned: the condition in force of a running session, its lanes and its
+    // log are left as they are, no session is begun or ended and nothing is sent. The next BeginLanesOrThrow reads the condition anyway.
+    void ForgetRigCondition(){
+        rig_probe_.reset();
+        rig_condition_forgotten_=true;
+    }
+    // The state of each registered camera as stage 1 says it (the cameras of State(), without the rows, the composite and the level that
+    // State() builds). Read only; it takes stage 1's mutex for a moment and sends nothing. Empty when stage 1 gives no state.
+    [[nodiscard]] std::vector<WpdAgentCameraState> LiveCameraStates(){
+        std::vector<WpdAgentCameraState> states;
+        const auto reply=base_.State();
+        const auto* live=std::get_if<WpdAgentStatePayload>(&reply);
+        if(!live)return states;
+        states.reserve(live->cameras.size());
+        for(const auto& camera:live->cameras)states.push_back(camera.state);
+        return states;
     }
     // The press of the host that changes the placement is taken: the record is written first (once; a failure leaves the placement as it is
     // here and the change is said as not kept), the serial moves, and when both cameras run the lanes are begun again for the new placement
@@ -653,6 +672,7 @@ private:
         rig_probe_.reset();
         condition_=ReadAgentCondition(boundaries_.settings_folder,boundaries_.hash,rig_record_,rig_specified_,boundaries_.provisional_condition);
         condition_rig_serial_=rig_serial_;
+        rig_condition_forgotten_=false;
         std::string line="C agent_condition result="+std::string(AgentConditionLogCode(condition_->code));
         if(condition_->Read())line+=" condition_tag="+AgentConditionTag(condition_->sha256);
         LaneLog(line+" quality_accepted=0");
@@ -961,6 +981,8 @@ private:
     std::uint64_t condition_rig_serial_{1};
     // A change was taken and no session has begun since: the next BeginLanesOrThrow has the machine begin as one of another condition.
     bool rig_forget_condition_{false};
+    // ForgetRigCondition was called and no session has read the condition since: RigView reads it again instead of condition_.
+    bool rig_condition_forgotten_{false};
     std::optional<AgentCondition> rig_probe_;
     std::vector<AgentLevelRow> level_rows_;
     bool closing_{false};

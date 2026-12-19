@@ -5,7 +5,55 @@ import math
 import numpy as np
 import pytest
 
-from a0seam import record
+from a0seam import record, request
+from a0seam.errors import InputError
+
+
+def _layout(left, left_turns, right, right_turns):
+    return {"left": {"camera": left, "quarterTurns": left_turns}, "right": {"camera": right, "quarterTurns": right_turns}}
+
+
+@pytest.mark.parametrize("layout", [None, _layout("CAM-A", 0, "CAM-B", 0), _layout("CAM-A", 2, "CAM-B", 2)])
+def test_todays_placement_is_taken(layout):
+    record.check_today_placement(layout)
+
+
+@pytest.mark.parametrize("layout, words", [
+    (_layout("CAM-B", 0, "CAM-A", 0), "CAM-B at the left"),
+    (_layout("CAM-B", 2, "CAM-A", 2), "CAM-B at the left"),
+    (_layout("CAM-A", 1, "CAM-B", 1), "by 90 degrees"),
+    (_layout("CAM-A", 3, "CAM-B", 3), "by 270 degrees"),
+    (_layout("CAM-A", 1, "CAM-B", 3), "differently"),
+    (_layout("CAM-A", 0, "CAM-B", 2), "differently"),
+])
+def test_another_placement_is_refused_with_its_reason(layout, words):
+    with pytest.raises(InputError, match=words):
+        record.check_today_placement(layout)
+
+
+@pytest.mark.parametrize("layout", [
+    [],
+    {"left": {"camera": "CAM-A", "quarterTurns": 0}},
+    dict(_layout("CAM-A", 0, "CAM-B", 0), extra=1),
+    {"left": {"camera": "CAM-A"}, "right": {"camera": "CAM-B", "quarterTurns": 0}},
+    _layout("CAM-C", 0, "CAM-B", 0),
+    _layout("CAM-A", 4, "CAM-B", 0),
+    _layout("CAM-A", -1, "CAM-B", 0),
+    _layout("CAM-A", True, "CAM-B", True),
+    _layout("CAM-A", 0.0, "CAM-B", 0.0),
+    _layout("CAM-A", 0, "CAM-A", 0),
+])
+def test_a_malformed_placement_is_refused(layout):
+    with pytest.raises(InputError):
+        record.check_today_placement(layout)
+
+
+def test_a_request_that_says_another_placement_is_refused(tmp_path):
+    # The request reader takes no placement yet: a request carrying one is refused before anything is read from it.
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({"schema": request.SCHEMA, "rigLayout": _layout("CAM-B", 0, "CAM-A", 0)}), encoding="utf-8")
+    with pytest.raises(InputError, match="rigLayout"):
+        request.load_request(path)
 
 
 def test_numbers_use_six_decimals_and_no_negative_zero():

@@ -51,6 +51,9 @@ struct WpdAgentRecalibrationSessionFacts {
     std::optional<std::uint32_t> sequence_in_force;
     // The position that the live view is drawn with was set by hand (placement.source is manual).
     bool position_set_by_hand{};
+    // The placement of the two bodies in force, when the stage 2 session says one. Only the rows of the way in read it (a warning before the
+    // shots when the bodies are turned one by an odd and one by an even count of quarter turns); nothing is refused by it.
+    std::optional<a0::m2::experimental::RigPlacement> placement;
 };
 
 // The kinds of the presses that are not the calibration's (the flow's RecalibrationOtherPress). The session maps each press to its kind in

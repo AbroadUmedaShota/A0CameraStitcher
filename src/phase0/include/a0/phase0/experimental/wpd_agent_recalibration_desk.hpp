@@ -50,6 +50,10 @@ struct WpdAgentRecalibrationFacts {
     // The position that the live view is drawn with was set by hand (placement.source is manual). Only the rows of the way in read it: a
     // position by hand is dropped when a calibration is used, and the rows say so.
     bool position_set_by_hand{};
+    // The placement of the two bodies in force (rig_placement.hpp); empty when the session does not say it. Only the rows of the way in read
+    // it: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is refused by the job after the two
+    // pairs, and the rows warn of it before the shots. Nothing is refused for it here.
+    std::optional<a0::m2::experimental::RigPlacement> placement;
 };
 
 // What the desk needs from the outside. The product's are made by MakeWpdAgentProductRecalibrationBoundaries; a test gives its own.
@@ -1034,7 +1038,9 @@ private:
 
     // The rows of the way in (`entryRows` of the answer to `calibration`, wpd_camera_agent_v3_calibration.hpp):
     // with a condition, when to calibrate, what not to touch and what the level will say, and the row of the hand position only while the
-    // position was set by hand; without a condition, when to calibrate and the warning, and nothing that needs a condition.
+    // position was set by hand; without a condition, when to calibrate and the warning, and nothing that needs a condition. With a condition
+    // and a placement whose turns differ in shape (RecalibrationSidesDifferInShape), a warning row last, in the words of the refusal that the
+    // job would give after the two pairs (#304); the way in stays open.
     std::vector<WpdAgentV3Row> EntryRows(const WpdAgentRecalibrationFacts& facts) const {
         using wpd_agent_recalibration_desk_detail::AddRow;
         std::vector<WpdAgentV3Row> rows;
@@ -1046,6 +1052,8 @@ private:
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
         if (facts.position_set_by_hand) AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
+        if (facts.placement && RecalibrationSidesDifferInShape(*facts.placement))
+            AddRow(rows, RecalibrationRowKind::warning, RecalibrationPlacementTurnsDifferWarningText());
         return rows;
     }
 

@@ -92,6 +92,16 @@ inline constexpr std::string_view kTurnBothLeftButtonDraft = "2 台とも左に 
 // that say that the condition could not be read, which send the person to the development screen.
 inline constexpr std::string_view kResultPlacementUncoveredDraft = "原画像は保存しました。この並び・向きでは、つないだ画像を作れませんでした";
 inline constexpr std::string_view kResultPlacementUncoveredNextDraft = "並び・向きを戻すか、「設置・校正」で校正してください";
+// Draft wording; to be confirmed by the owner. The row of a result that offers the originals when a body was turned at a placement that is not
+// today's (#464 M-15): the original of each body is saved as the body took it, not turned as the screen shows it.
+inline constexpr std::string_view kResultOriginalsAsShotDraft = "元の画像は、カメラで撮ったままの向きで保存しています";
+
+// Whether a result taken at `placement` says kResultOriginalsAsShotDraft: a body is turned, and the placement is not today's (CAM-A on the
+// left, both 0 or both two quarter turns, the placements that the report v13 already says). Today's placements give no row.
+[[nodiscard]] constexpr bool OriginalsStandAsShot(const a0::m2::experimental::RigPlacement& placement) noexcept {
+    using namespace a0::m2::experimental;
+    return !IsMountOrientationPlacement(placement) && (placement.left.turns.Count() != 0 || placement.right.turns.Count() != 0);
+}
 
 // Sentence 5 followed by kRecordNotKeptDraft: the note when the record could not be read and a press taken since could not be written either.
 // Sentence 5 itself is not changed; the draft follows it after a full stop.

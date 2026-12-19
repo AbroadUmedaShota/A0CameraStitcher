@@ -92,7 +92,8 @@ void TestDraftsAreDrafts() {
     const std::vector<std::string_view> drafts{words::kRecordWriteFailedDraft, words::kPlacementChangedDraft, words::kRemakeRefusedDraft,
         words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft, words::kChangeRefusedFocusDraft,
         words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft, words::kTurnBothRightButtonDraft,
-        words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft};
+        words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
+        words::kResultOriginalsAsShotDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -128,6 +129,21 @@ void TestDraftsAreDrafts() {
         "draft: the result of a capture at a placement without a condition");
     Check(words::kResultPlacementUncoveredNextDraft == "並び・向きを戻すか、「設置・校正」で校正してください",
         "draft: what to do after such a capture");
+    // #464 M-15: the originals of a turned body are saved as the body took them.
+    Check(words::kResultOriginalsAsShotDraft == "元の画像は、カメラで撮ったままの向きで保存しています", "draft: the originals stand as shot");
+}
+
+// #464 M-15: which placements say that the originals stand as shot. Today's placements (A on the left, both 0 or both two quarter turns) and
+// the placements with no turn say nothing; a turned body at any other placement says it.
+void TestOriginalsStandAsShot() {
+    Check(!words::OriginalsStandAsShot(RigPlacement{}), "today, no turn: no row");
+    Check(!words::OriginalsStandAsShot(Placement(RigBody::cam_a, 2, RigBody::cam_b, 2)), "today, both turned by two: no row");
+    Check(!words::OriginalsStandAsShot(Swapped()), "swapped, no turn: no row");
+    Check(words::OriginalsStandAsShot(Placement(RigBody::cam_a, 1, RigBody::cam_b, 1)), "A on the left, both turned by one: the row");
+    Check(words::OriginalsStandAsShot(Placement(RigBody::cam_a, 0, RigBody::cam_b, 2)), "A on the left, one body turned by two: the row");
+    Check(words::OriginalsStandAsShot(Placement(RigBody::cam_b, 2, RigBody::cam_a, 2)), "swapped, both turned by two: the row");
+    Check(words::OriginalsStandAsShot(Placement(RigBody::cam_b, 3, RigBody::cam_a, 0)), "swapped, one body turned by three: the row");
+    Check(words::kResultOriginalsAsShotDraft.find("CAM") == std::string_view::npos, "the row names no camera alias");
 }
 
 // #464 H-3: the finding of the bodies turned one odd and one even is said with its own draft, for the job's check (placement-unusable) and for
@@ -329,6 +345,7 @@ int main() {
     TestApprovedSentences();
     TestPipeSentencesNameNoCamera();
     TestDraftsAreDrafts();
+    TestOriginalsStandAsShot();
     TestTurnsDifferFinding();
     TestSideWords();
     TestSideNotesAndKinds();

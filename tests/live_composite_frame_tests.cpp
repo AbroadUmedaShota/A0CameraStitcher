@@ -909,7 +909,8 @@ void QuarterTurnDrawing(const px::FixedPreviewSource& loaded){
     }
 }
 
-// #464 H-2: a caller that gives no placement (the development window) gives the frames with camera A at the left. For each of the twelve
+// #464 H-2: a caller that gives no placement gives the frames with camera A at the left (neither the camera agent nor the development window
+// is such a caller: both give the placement of their LiveCompositeArrangement, WindowArrangementDrawsLikeTheAgent below). For each of the twelve
 // placements, a condition that puts camera B at the left is refused by that caller (orientation_differs with the detail of the placement,
 // nothing planned, nothing drawn), whatever the counts; a condition with camera A at the left gives that caller the choice it had before (the
 // same as ChoosePreviewC), and the caller that gives the placement is never refused.
@@ -957,6 +958,116 @@ void NoPlacementRefusesCameraBLeft(const px::FixedPreviewSource& loaded){
     }
     // A record v3 (no placement) is never refused.
     Check(!px::LiveConditionPutsCameraBLeft(loaded) && !px::LiveConditionPutsCameraBLeft(px::FixedPreviewSource{}),"a record without a placement is not camera B at the left");
+}
+
+// #464 H-2: the development window draws C as the camera agent's lane does. The lane is given the frames in the order of the placement of its
+// condition (the session's ReadFramesInSlots), turns them by the condition's counts and gives that placement to Refresh. The window's merge loop
+// holds the frames in registered order (CAM-A, CAM-B) and calls ReduceLivePairInSlots, SnapshotReducedLivePairInSlots and Refresh with its
+// arrangement: the placement of the condition (LiveCompositeArrangementOf) and the counts of its mount orientation (SideTurnsOfMount; the window's
+// WindowCompositeArrangement, wpd_window_rig_read.hpp, is that call). For each of the twelve placements and each mount orientation:
+//  - the arrangement's placement is the condition's placement;
+//  - when the mount orientation says the condition's counts, the window's pair, choice and picture are the lane's, byte for byte, camera B at
+//    the left included, with the S of the test and with the build's S (the window gives none);
+//  - otherwise the window draws nothing and says orientation_differs, as it always did for a count that its mount orientation does not say,
+//    and never the refusal of the placement;
+//  - the pair of the estimate (the snapshot) is the pair that C is drawn from.
+// For today's placement (#0 normal, #4 rotated by 180 degrees) the window's new calls give the pixels of its calls before (ReduceLivePair and
+// the form of Refresh with one MountOrientation, no placement), byte for byte, and the same refusal for the other mount orientation.
+void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"WindowArrangementDrawsLikeTheAgent: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto same_pixels=[](const px::LiveFramePixels& a,const px::LiveFramePixels& b){return a.width==b.width && a.height==b.height && a.bytes==b.bytes;};
+    // Not a mount orientation: the window holds no arrangement without a condition v3 other than camera A at the left.
+    Check(px::LiveCompositeArrangementOf(px::FixedPreviewSource{},m2::SideTurnsOfMount(m2::MountOrientation::rotated_180)).placement==m2::RigPlacement{},
+        "an arrangement without a condition v3 has camera A at the left");
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const auto turns=m2::SideTurnsOf(placement);
+        const std::string label="WindowArrangementDrawsLikeTheAgent #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto& profile=source.loaded_v3->profile.parameters;
+        // The frames as the cameras give them, painted with the S of the camera at each side; the window holds them in registered order.
+        const auto in_slots=px::LiveViewMapsInSlots(placement,w,h,&maps);
+        const auto frame_left=MarkedFrame(profile.camera_a,in_slots.camera_a,w,h),frame_right=MarkedFrame(profile.camera_b,in_slots.camera_b,w,h);
+        const bool b_left=placement.left.body==m2::RigBody::cam_b;
+        const auto& camera_a=b_left?frame_right:frame_left;
+        const auto& camera_b=b_left?frame_left:frame_right;
+        // The lane: the frames in slot order, the condition's counts, the condition's placement.
+        const auto lane=px::LiveCompositeArrangementOf(source,turns);
+        Check(lane.placement==placement && lane.turns==turns,label+": the lane's arrangement is the condition's placement and counts");
+        const auto lane_pair=px::ReduceLivePair(frame_left,frame_right,turns);
+        const auto lane_in_slots=px::ReduceLivePairInSlots(camera_a,camera_b,lane);
+        Check(SameImage(lane_in_slots.a,lane_pair.a) && SameImage(lane_in_slots.b,lane_pair.b) && lane_in_slots.view_width==lane_pair.view_width &&
+            lane_in_slots.view_height==lane_pair.view_height,label+": the frames in registered order are put in the slots of the placement");
+        for(const auto* given:{&maps,static_cast<const px::LiveViewMaps*>(nullptr)}){
+            const std::string with=label+(given?" (the S of the test)":" (the build's S)");
+            px::LiveCompositeChoice lane_choice;
+            CHECK(lane_choice.Refresh(source,turns,lane_pair.view_width,lane_pair.view_height,given,&lane.placement));
+            if(!lane_choice.choice){Check(false,with+": the lane chooses");continue;}
+            for(const auto mount:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+                const std::string case_label=with+" "+std::string(m2::MountOrientationName(mount));
+                const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
+                Check(window.placement==placement,case_label+": the window's placement is the condition's");
+                // The merge loop: the pair in the slots of the arrangement, the size of the left frame, the arrangement's placement.
+                const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
+                px::LiveCompositeChoice window_choice;
+                CHECK(window_choice.Refresh(source,window.turns,window_pair.a.width,window_pair.a.height,given,&window.placement));
+                if(!window_choice.choice){Check(false,case_label+": the window chooses");continue;}
+                Check(!px::IsLiveCompositePlacementRefusal(*window_choice.choice),case_label+": never the refusal of the placement");
+                // The snapshot of the estimate is the pair that C is drawn from; a pair that is not fresh is not taken.
+                render::BgrImage snap_left,snap_right;
+                const SteadyTime now=SteadyTime{}+std::chrono::hours(1);
+                Check(px::SnapshotReducedLivePairInSlots(camera_a,camera_b,now,now,now,window,snap_left,snap_right) &&
+                    SameImage(snap_left,window_pair.a) && SameImage(snap_right,window_pair.b),case_label+": the pair of the estimate");
+                Check(!px::SnapshotReducedLivePairInSlots(camera_a,camera_b,now-std::chrono::hours(1),now,now,window,snap_left,snap_right),
+                    case_label+": a pair that is not fresh is not taken");
+                if(window.turns==turns){
+                    Check(SameImage(window_pair.a,lane_pair.a) && SameImage(window_pair.b,lane_pair.b),case_label+": the lane's pair");
+                    Check(window_choice.choice->mode==lane_choice.choice->mode && window_choice.choice->plan.skip==lane_choice.choice->plan.skip,
+                        case_label+": the lane's choice");
+                    if(lane_choice.choice->mode!=px::PreviewCMode::fixed_composite){
+                        // With the S of the test the condition is drawn (QuarterTurnDrawing); the build's S may say otherwise for both.
+                        if(given)Check(false,case_label+": the lane draws");
+                        continue;
+                    }
+                    const auto lane_frame=px::DrawLiveComposite(*lane_choice.choice,lane_pair.a,lane_pair.b);
+                    const auto window_frame=px::DrawLiveComposite(*window_choice.choice,window_pair.a,window_pair.b);
+                    Check(lane_frame.outcome==px::LiveCompositeOutcome::drawn && window_frame.outcome==px::LiveCompositeOutcome::drawn &&
+                        same_pixels(window_frame.pixels,lane_frame.pixels) && window_frame.seam_column==lane_frame.seam_column,case_label+": the lane's picture, byte for byte");
+                }else{
+                    Check(window_choice.choice->mode==px::PreviewCMode::unavailable &&
+                        window_choice.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": a count the mount orientation does not say is refused as before");
+                    const auto window_frame=px::DrawLiveComposite(*window_choice.choice,window_pair.a,window_pair.b);
+                    Check(window_frame.outcome==px::LiveCompositeOutcome::unavailable && window_frame.pixels.bytes.empty() &&
+                        window_frame.skip==m2::FixedCompositeSkip::orientation_differs,case_label+": nothing drawn, and the reason is said");
+                }
+            }
+        }
+        // Today's placement: the window's calls of before, byte for byte (no S given, as the window gives none).
+        if(i==0 || i==4){
+            for(const auto mount:{m2::MountOrientation::normal,m2::MountOrientation::rotated_180}){
+                const std::string case_label=label+" "+std::string(m2::MountOrientationName(mount))+": the window's calls of before";
+                const auto before_pair=px::ReduceLivePair(camera_a,camera_b,mount);
+                px::LiveCompositeChoice before;
+                CHECK(before.Refresh(source,mount,before_pair.a.width,before_pair.a.height));
+                const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
+                const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
+                px::LiveCompositeChoice now_choice;
+                CHECK(now_choice.Refresh(source,window.turns,window_pair.a.width,window_pair.a.height,nullptr,&window.placement));
+                Check(SameImage(window_pair.a,before_pair.a) && SameImage(window_pair.b,before_pair.b),case_label+": the pair");
+                if(!before.choice || !now_choice.choice){Check(false,case_label+": chosen");continue;}
+                Check(now_choice.choice->mode==before.choice->mode && now_choice.choice->plan.skip==before.choice->plan.skip &&
+                    now_choice.choice->plan.view_width==before.choice->plan.view_width && now_choice.choice->plan.view_height==before.choice->plan.view_height &&
+                    now_choice.choice->plan.lens_aware==before.choice->plan.lens_aware && now_choice.choice->plan.seam_shift==before.choice->plan.seam_shift,
+                    case_label+": the choice");
+                const auto before_frame=px::DrawLiveComposite(*before.choice,before_pair.a,before_pair.b);
+                const auto now_frame=px::DrawLiveComposite(*now_choice.choice,window_pair.a,window_pair.b);
+                Check(now_frame.outcome==before_frame.outcome && now_frame.skip==before_frame.skip && same_pixels(now_frame.pixels,before_frame.pixels) &&
+                    now_frame.seam_column==before_frame.seam_column,case_label+": the picture");
+            }
+        }
+    }
 }
 
 // #0 and #4 through the forms that take counts: the pixels of the code before the move (the reference of DrawnPictures), byte for byte.
@@ -1023,6 +1134,8 @@ int main(int argc,char* argv[]){
         QuarterTurnDrawing(LoadSource(wide_root));
         step("no placement refuses camera B at the left");
         NoPlacementRefusesCameraBLeft(LoadSource(wide_root));
+        step("the window draws as the camera agent");
+        WindowArrangementDrawsLikeTheAgent(LoadSource(wide_root));
         std::error_code ignored;
         for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

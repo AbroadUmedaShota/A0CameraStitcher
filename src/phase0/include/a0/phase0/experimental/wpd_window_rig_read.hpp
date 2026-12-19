@@ -3,13 +3,17 @@
 // The placement of the two cameras (#463) as the development window reads it: only reads, and through the one reader that the camera agent
 // reads it with (ReadAgentRigRecord and ReadAgentCondition of agent_stage2_condition.hpp), so that the window and the Agent draw the same
 // placement from the same record and condition. The window writes no record of the placement, sends no press of it and has no button for it; a
-// change of the placement is made by the Agent only (stage 3 brings the buttons here). The window's own call gives no reader of the record
-// yet (the root of the settings folder is made by the Agent's calibration alone), so the placement it reads is the one that the condition says.
-// The window's merge loop gives the frames with CAM-A at the left, so it draws the joined picture only for a condition that puts CAM-A at the
-// left; for one that puts CAM-B at the left it says why and draws none (#464 H-2, live_composite_frame.hpp: LiveCompositePlacementRefusal).
+// change of the placement is made by the Agent only (a button of the window would make a second writer of the record, which waits for the
+// owner's word). The window's own call gives no reader of the record yet (the root of the settings folder is made by the Agent's calibration
+// alone), so the placement it reads is the one that the condition says.
+// The window draws the joined picture the way the Agent draws it (#464 H-2): the frames in the order of the placement of the condition it read,
+// that placement given to the choice, and the same functions (live_composite_frame.hpp: ReduceLivePairInSlots, LiveCompositeChoice::Refresh,
+// SnapshotReducedLivePairInSlots). The arrangement of the window is WindowCompositeArrangement below; the one place where it differs from the
+// Agent's is the counts, which the window takes from its own mount orientation (see there).
 //
 // This header holds no window, no lock, no thread and no clock. The one place that the window calls the boundary reader is ReadWindowRig.
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
+#include "a0/phase0/experimental/live_composite_frame.hpp"
 #include "a0/phase0/experimental/rig_layout_text.hpp"
 
 #include <cstddef>
@@ -46,6 +50,18 @@ struct WindowRigRead {
         read = WindowRigRead{};
     }
     return read;
+}
+
+// The arrangement of the window's frames for C (#464 H-2): the placement of the condition that the window draws with (`source`, the condition
+// read for the session; LiveCompositeArrangementOf) and the counts of the window's mount orientation (`mount`: the mount orientation settings
+// or the command line, as the window has always turned its frames). The Agent gives the same placement and the condition's own counts
+// (AgentCondition::turns). The two agree whenever the mount orientation says the condition's counts; when it does not, the plan refuses the
+// window's counts (orientation_differs) and the window draws no joined picture, while the Agent draws with the condition's counts (#464 M-12:
+// which of the two is right is the rule text's to say, and this keeps the window as it was). A placement whose counts one mount orientation
+// cannot say (a camera turned by 90 or 270 degrees, or the two cameras turned differently) is refused by the window for that reason.
+[[nodiscard]] inline LiveCompositeArrangement WindowCompositeArrangement(const FixedPreviewSource& source,
+    a0::m2::experimental::MountOrientation mount) {
+    return LiveCompositeArrangementOf(source, a0::m2::experimental::SideTurnsOfMount(mount));
 }
 
 // The name of a camera in a heading of the window: the alias and the side it is shown at, "CAM-A（左）" for today's placement (the words the

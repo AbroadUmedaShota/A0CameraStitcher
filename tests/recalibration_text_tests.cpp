@@ -1171,7 +1171,8 @@ void FlowSendable() {
     std::vector<std::string> all{RecalibrationGuideTitle(), RecalibrationMatSecondGuideTitle(), RecalibrationSingleShotGuideLine(), RecalibrationMatFirstGuideLine(),
         RecalibrationCapturingTitle(), RecalibrationCapturingText(), RecalibrationComputingTitle(), RecalibrationComputingLiveStoppedText(), RecalibrationAbortLineText(true),
         RecalibrationAbortLineText(false), RecalibrationCommittingText(), RecalibrationComposingText(), RecalibrationEntryWhenText(), RecalibrationEntryHandsOffText(),
-        RecalibrationEntryLevelText(), RecalibrationHandResetText(), RecalibrationNoConditionWarningText(), RecalibrationMatShotGuideText(), RecalibrationDrawingShotGuideText(),
+        RecalibrationEntryLevelText(), RecalibrationHandResetText(), RecalibrationNoConditionWarningText(), RecalibrationPlacementTurnsDifferWarningText(),
+        RecalibrationMatShotGuideText(), RecalibrationDrawingShotGuideText(),
         RecalibrationDrawingLiveStoppedText(), RecalibrationMatShotTitle(), RecalibrationDrawingShotTitle(), RecalibrationUnusableNoteText(), RecalibrationNoUndoText(),
         RecalibrationUncheckedChoiceWarningText(), RecalibrationNotStartedText(), RecalibrationUncheckedChipText(), RecalibrationLiveResumedText(), RecalibrationAbortedText(),
         RecalibrationQuitText(), RecalibrationLeftText(true), RecalibrationLeftText(false), RecalibrationInsideSettingsText(), RecalibrationShotFailedText(),
@@ -1186,6 +1187,68 @@ void FlowSendable() {
     // The sentences of the flow never use the words of a verdict that the screens do not make, nor the words of the code.
     for (const auto& text : all)
         for (const char* bad : {"合格", "通った", "成功", "良い", "保証", "CAM-", "HWND", "run-"}) CHECK(!Has(text, bad));
+}
+
+// #464 M-16: the notes after the word of a side (RecalibrationResultFacts::side_notes) reach the sentences of the tilt and of the grid, by side.
+// Empty notes give today's lines, byte for byte; the job leaves them empty, so its lines name no camera alias.
+void SideNotes() {
+    RecalibrationResultFacts plain;
+    plain.mat_path = true;
+    plain.display = MatDisplay();
+    plain.display.mat_lines.tilt_deg = {3.9, 4.2};
+    plain.display.mat_lines.tilt_state = {rc::MatLineShown::exceeded, rc::MatLineShown::exceeded};
+    auto swapped = plain;
+    swapped.side_notes = {"（CAM-B）", "（CAM-A）"};
+    const RecalibrationFinding tilt{FindingClass::rejected, "mat-refused", "mat-tilt-exceeded"};
+    const auto plain_tilt = RecalibrationFindingSentence(tilt, nullptr, &plain);
+    const auto named_tilt = RecalibrationFindingSentence(tilt, nullptr, &swapped);
+    CHECK(Has(plain_tilt.reason, "左のカメラは 3.9°、右のカメラは 4.2°") && !Has(plain_tilt.reason, "CAM-"));
+    CHECK(Has(named_tilt.reason, "左のカメラ（CAM-B）は 3.9°、右のカメラ（CAM-A）は 4.2°") && named_tilt.remedy == plain_tilt.remedy);
+    // The same for the code of the stage on its own and for the boundary.
+    CHECK(Has(RecalibrationFindingSentence({FindingClass::rejected, "mat-tilt-exceeded", {}}, nullptr, &swapped).reason, "左のカメラ（CAM-B）は 3.9°"));
+    auto edge = swapped;
+    edge.display.mat_lines.tilt_state = {rc::MatLineShown::inside, rc::MatLineShown::boundary};
+    const auto boundary = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-tilt-boundary"}, nullptr, &edge);
+    CHECK(Has(boundary.reason, "右のカメラ（CAM-A）は 4.2°") && !Has(boundary.reason, "左のカメラ"));
+    // A note on one side only (one body moved is not a placement, but the text takes each note as it is).
+    auto one = plain;
+    one.side_notes = {"", "（CAM-A）"};
+    CHECK(Has(RecalibrationFindingSentence(tilt, nullptr, &one).reason, "左のカメラは 3.9°、右のカメラ（CAM-A）は 4.2°"));
+    // Empty notes are today's sentences, byte for byte.
+    auto empty = plain;
+    empty.side_notes = {"", ""};
+    CHECK(RecalibrationFindingSentence(tilt, nullptr, &empty).reason == plain_tilt.reason);
+
+    // The grid that was not read: the note of the side the finding is about.
+    swapped.mat_grid_refused = {false, true};
+    plain.mat_grid_refused = {false, true};
+    const std::vector<RecalibrationFinding> grid{{FindingClass::rejected, "mat-grid-not-measured", "no-grid-found"}};
+    const auto plain_lines = RecalibrationScreenLines(RecalibrationVerdict::unusable, grid, plain);
+    const auto named_lines = RecalibrationScreenLines(RecalibrationVerdict::unusable, grid, swapped);
+    CHECK(plain_lines.size() >= 2 && named_lines.size() == plain_lines.size());
+    CHECK(Has(plain_lines[1], "右のカメラで撮ったマットの方眼") && !Has(plain_lines[1], "CAM-"));
+    CHECK(Has(named_lines[1], "右のカメラ（CAM-A）で撮ったマットの方眼") && !Has(named_lines[1], "CAM-B"));
+    // A camera that is not known takes no note.
+    CHECK(!Has(RecalibrationFindingSentence(grid[0], nullptr, &swapped, -1).reason, "CAM-"));
+    // Only the lines of the side words change: every other line is the same.
+    auto empty_lines = plain;
+    empty_lines.side_notes = {"", ""};
+    CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, grid, empty_lines) == plain_lines);
+}
+
+// #304: the warning at the entrance of the calibration for a placement whose turns differ in shape is the draft of the refusal, as a row.
+void PlacementTurnsDifferWarning() {
+    const auto text = RecalibrationPlacementTurnsDifferWarningText();
+    CHECK(text == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferDraft) + "。");
+    CHECK(Sendable(text) && Short(text) && !Has(text, "CAM-"));
+    // It is the line that the refusal after the two pairs says (reason。remedy), so the person reads the same words before and after.
+    const auto refusal = RecalibrationFindingSentence({FindingClass::no_candidate, "placement-unusable", "sides-differ-in-shape"});
+    CHECK(text == refusal.reason + "。" + refusal.remedy + "。");
+    // It is one of the fixed rows, as a warning.
+    bool found = false;
+    for (const auto& row : RecalibrationFixedRows())
+        if (row.text == text) found = row.kind == RecalibrationRowKind::warning;
+    CHECK(found);
 }
 
 void Nudge() {
@@ -1216,6 +1279,8 @@ int main() {
         FlowWindowWords();
         FlowTime();
         FlowSendable();
+        SideNotes();
+        PlacementTurnsDifferWarning();
         Nudge();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';

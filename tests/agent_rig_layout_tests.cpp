@@ -24,7 +24,9 @@
 //    placement, the same drawn condition and the same plan, and without a record both give today's placement and the condition file itself;
 //  - what is drawn (#464 H-2): the window's call (no placement, the frames with CAM-A at the left) refuses a condition that puts CAM-B at the
 //    left and draws nothing, the Agent's call (with the placement) draws it as before, and today's condition gives both the same picture;
-//  - a partial file that a write of the record left does not stop the next press from writing the record (#464 M-2).
+//  - a partial file that a write of the record left does not stop the next press from writing the record (#464 M-2);
+//  - after ForgetRigCondition the view reads the condition again, so a condition written for the placement now is said calibrated without a
+//    start of Live (#465 Q2).
 // The maker of the provisional condition is the product's: MakeProvisionalCondition with the raster and the seam of the calibration.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
@@ -674,9 +676,10 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
         CHECK(window.condition.code == AgentConditionCode::layout_uncovered && !window.condition.source.loaded_v3 && !agent.source.loaded_v3);
     }
 
-    // #464 H-2: what the window and the Agent draw, not only the plans. The development window gives the frames with CAM-A at the left and no
-    // placement (LiveCompositeChoice::Refresh without one, as its merge loop calls it); the Agent gives the frames in the order of its placement
-    // and the placement with them. The world's two frames stand for CAM-A's and CAM-B's.
+    // #464 H-2: what a caller that gives no placement and the Agent draw, not only the plans. Such a caller gives the frames with CAM-A at the
+    // left (LiveCompositeChoice::Refresh without a placement; the development window gives its placement since the arrangement of
+    // wpd_window_rig_read.hpp, and is held to the Agent in live_composite_frame_tests.cpp); the Agent gives the frames in the order of its
+    // placement and the placement with them. The world's two frames stand for CAM-A's and CAM-B's.
     LiveFramePixels frame_a{kFrameWidth, kFrameHeight, {}}, frame_b{kFrameWidth, kFrameHeight, {}};
     {
         std::lock_guard lock(world.mutex);
@@ -774,6 +777,49 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
     }
     RemoveAll(folder);
 }
+
+// #465 Q2 (L-3): a change to a placement that the condition was not calibrated for is said not calibrated. A calibration then writes the
+// condition for that placement while Live is stopped: the view keeps the condition it read until it is told to forget it
+// (ForgetRigCondition), and then says the placement calibrated, with no start of Live, no body looked for, no camera made and nothing
+// written. The serial of the placement does not move.
+void ViewFollowsANewConditionWithoutAStartOfLive(const fs::path& normal, const fs::path& turned) {
+    ClearLog();
+    const auto own = ReadAgentCondition(turned, kHash);
+    CHECK(own.Read() && !own.rig.provisional && !(own.rig.placement == kToday));
+    if (!own.Read() || own.rig.placement == kToday) return;
+    const auto target = own.rig.placement;
+    const auto folder = NewFolder("rig-new-condition");
+    CopyFolder(normal, folder);
+    WriterLog writes;
+    auto agent = MakeAgent(folder, {}, writes.Writer());
+    const auto first = StartAndDraw(*agent);
+    CHECK(first.has_value());
+    if (!first) {
+        StopAndWait(*agent);
+        RemoveAll(folder);
+        return;
+    }
+    const auto change = agent->session.ChangeRigLayout(target);
+    CHECK(change.saved && writes.Count() == 1);
+    StopAndWait(*agent);
+    const auto before = agent->session.RigView();
+    CHECK(before.placement == target && !before.calibrated);
+    const int discovered = world.discover_calls.load(), made = world.cameras_made.load();
+
+    // The calibration writes the condition for the placement now (here: the files of the folder whose own placement it is).
+    CopyFolder(turned, folder);
+    CHECK(!agent->session.RigView().calibrated);   // the condition the session read is still said until it is forgotten
+    agent->session.ForgetRigCondition();
+    const auto after = agent->session.RigView();
+    CHECK(after.placement == target && after.calibrated && !after.uncovered && after.serial == before.serial);
+    CHECK(agent->session.RigView().calibrated);    // a second read says the same, from the condition read once
+    // Nothing was started, looked for, made or written.
+    CHECK(world.discover_calls.load() == discovered && world.cameras_made.load() == made);
+    CHECK(writes.Count() == 1 && !agent->session.LanesRunning());
+    const auto state = State(*agent);
+    CHECK(std::ranges::none_of(state.cameras, [](const auto& camera) { return camera.state == WpdAgentCameraState::Live; }));
+    RemoveAll(folder);
+}
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -819,6 +865,8 @@ int main(int argc, char* argv[]) {
         FrozenViewKeepsThePlacementAndTheOldSerialIsStale(normal);
         step("a swapped placement is the same for the window and the Agent");
         SwappedLayoutIsTheSameForTheWindowAndTheAgent();
+        step("the view follows a new condition without a start of Live");
+        ViewFollowsANewConditionWithoutAStartOfLive(normal, turned);
         RemoveAll(normal);
         RemoveAll(turned);
     } catch (const std::exception& e) {

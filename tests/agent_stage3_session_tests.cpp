@@ -174,6 +174,15 @@ struct FakeLive {
     bool rig_record_unreadable{false};
     bool rig_hand_busy{false};
     unsigned stage2_presses{};
+    // The full State of FakeStage2Rig was built this often (#465 Q1: the answer to rigLayout builds none).
+    unsigned stage2_state_reads{};
+    // Whether the view of the placement says it calibrated, and what the condition files say (#465 Q2): the view keeps its copy until the stage 3
+    // session tells FakeStage2Rig to forget it (ForgetRigCondition, counted), as the product's stage 2 keeps the condition it read.
+    bool rig_calibrated{true};
+    bool rig_files_calibrated{true};
+    unsigned rig_forgets{};
+    // The view of the position machine that FakeStage2RigWithView says (#465 Q3). Empty: no runtime.
+    std::optional<LivePlacementView> rig_placement_view;
 };
 
 class FakeStage2 {
@@ -316,8 +325,18 @@ struct FakeRigChange {
 class FakeStage2Rig : public FakeStage2 {
 public:
     using FakeStage2::FakeStage2;
-    FakeRigView RigView() { return {live_.rig_placement, true, false, live_.rig_record_unreadable, live_.rig_serial}; }
+    FakeRigView RigView() { return {live_.rig_placement, live_.rig_calibrated, false, live_.rig_record_unreadable, live_.rig_serial}; }
     bool HandBusy() const { return live_.rig_hand_busy; }
+    std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
+        ++live_.stage2_state_reads;
+        return FakeStage2::State();
+    }
+    // The states of the cameras alone, as the product's stage 2 session gives them (the cameras of State, without the rest).
+    std::vector<WpdAgentCameraState> LiveCameraStates() { return {live_.camera, live_.camera}; }
+    void ForgetRigCondition() {
+        ++live_.rig_forgets;
+        live_.rig_calibrated = live_.rig_files_calibrated;
+    }
     FakeRigChange ChangeRigLayout(const a0::m2::experimental::RigPlacement& placement) {
         live_.rig_changes.push_back(placement);
         live_.rig_placement = placement;
@@ -328,6 +347,16 @@ public:
         ++live_.stage2_presses;
         return FakeStage2::Press(request);
     }
+};
+
+// FakeStage2Rig with the view of the position machine and the two words of the end of a session (#465 Q3): whether the camera sessions are
+// closed (stage 1's own judgment) and whether the session before still ends, as FakeStage2Ending says them.
+class FakeStage2RigWithView : public FakeStage2Rig {
+public:
+    using FakeStage2Rig::FakeStage2Rig;
+    [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return live_.rig_placement_view; }
+    bool LiveSessionsClosed() { return live_.start_allowed; }
+    bool LiveStartWaitsForSessionEnd() const { return live_.session_ending; }
 };
 
 using Session = WpdCameraAgentV3Session<FakeStage2>;
@@ -5303,6 +5332,171 @@ void TestPlacementLeavesThePressesAndThePairCaptureAlone() {
     }
 }
 
+// #465 Q1 (M-4): the screen reads rigLayout every 100 ms. A read builds no full state of stage 2, and the record of an earlier settings write
+// (up to 16 MB) is read again only once the decision kept from the last read is older than the age the session allows; within it the bytes
+// of the answer are the same. A press of the placement reads the record afresh, and the answer then says what the press was judged by.
+void TestRigLayoutReadsNeitherTheRecordNorTheWholeStateAgain() {
+    unsigned record_reads = 0;
+    bool record_blocks = false;
+    auto now = WpdAgentStillClock::now();
+    RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+        boundaries.settings_write_hold = [&record_reads, &record_blocks] {
+            ++record_reads;
+            return record_blocks ? SettingsWriteHoldsCapture(std::optional<std::string_view>("incomplete"), true)
+                                 : SettingsWriteHoldsCapture(std::nullopt, true);
+        };
+        boundaries.clock = [&now] { return now; };
+    });
+    WpdAgentV3Request ask;
+    ask.request_id = "test-rig-layout";
+    ask.operation = WpdAgentV3Operation::RigLayout;
+    const auto wire = BuildWpdAgentV3Request(ask);
+    const auto states_before = rig.live.stage2_state_reads;
+    const auto first = rig.dispatcher->Handle(wire);
+    const auto reads_after_first = record_reads;
+    Check(reads_after_first <= 1U, "the first read of the placement reads the record at most once");
+    for (int read = 0; read < 20; ++read)
+        Check(rig.dispatcher->Handle(wire) == first, "a read of the placement within the age gives the same bytes");
+    Check(record_reads == reads_after_first, "twenty more reads of the placement within the age read the record no more");
+    Check(rig.live.stage2_state_reads == states_before, "no read of the placement builds the full state of stage 2");
+    const auto layout = ReadRigLayout(*rig.dispatcher);
+    Check(layout.swap_sides.allowed && layout.swap_sides.reason.empty() && layout.turn.has_value() && *layout.turn == layout.swap_sides &&
+              layout.calibrated && layout.line.empty(),
+        "the answer is the one of today: the exchange and the turns are allowed, the placement is calibrated and no line is said");
+
+    // Past the age, the next read reads the record once more.
+    now += std::chrono::milliseconds{1001};
+    const auto reads_before_age = record_reads;
+    Check(rig.dispatcher->Handle(wire) == first && record_reads == reads_before_age + 1U,
+        "past the age the record is read once more, and the bytes are the same");
+
+    // A press reads the record afresh: an earlier write that holds capture refuses it, and the answer after it says the same refusal.
+    record_blocks = true;
+    ExpectSwapRefused(rig, Code::SettingsWriteHold, "while the record of an earlier write holds capture (read by the press)");
+    const auto reads_after_press = record_reads;
+    ExpectRigReason(rig, rig_layout_text::kChangeRefusedReason, "after the press read the record that holds capture");
+    Check(record_reads == reads_after_press, "the answer after the press says what the press read, without reading the record again");
+
+    // Once the record no longer holds capture and the age has passed, the answer allows the exchange again, as the press does.
+    record_blocks = false;
+    now += std::chrono::milliseconds{1001};
+    Check(ReadRigLayout(*rig.dispatcher).swap_sides.allowed, "past the age the answer reads the record again and allows the exchange");
+    Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+        "and the press is taken, as the answer says");
+}
+
+// #465 Q2 (L-3): after an exchange the view says the placement is not calibrated. A calibration that writes a new revision for it ends its
+// flow (the tick with resume_live): the stage 3 session has stage 2 forget the condition it holds, so the next answer to rigLayout says it
+// calibrated with no line, without a start of Live. Nothing is started, stopped or pressed on stage 2.
+void TestRigLayoutFollowsACalibrationWithoutAStartOfLive() {
+    RecalibrationProbe probe;
+    bool advancing = false;
+    unsigned advances = 0;
+    RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+        auto boundary = probe.Boundary();
+        boundary.advancing = [&advancing] { return advancing; };
+        boundary.advance = [&advancing, &advances](const WpdAgentRecalibrationSessionFacts&) {
+            advancing = false;
+            ++advances;
+            WpdAgentRecalibrationAdvance tick;
+            tick.resume_live = true;
+            return tick;
+        };
+        boundaries.recalibration = std::move(boundary);
+    });
+    // The calibration runs with Live stopped.
+    rig.live.camera = WpdAgentCameraState::Stopped;
+    rig.live.start_allowed = true;
+    rig.live.frame_age_ms.reset();
+    Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+        "the exchange is taken while Live is stopped");
+    // The condition in force was not calibrated for the exchanged placement.
+    rig.live.rig_calibrated = false;
+    rig.live.rig_files_calibrated = false;
+    const auto before = ReadRigLayout(*rig.dispatcher);
+    Check(!before.calibrated && before.line == rig_layout_text::kNotCalibratedLine, "after the exchange the placement is said not calibrated");
+    const auto mark = MarkOf(rig);
+
+    // The calibration writes a new revision; the view keeps what it read until the flow ends.
+    rig.live.rig_files_calibrated = true;
+    rig.dispatcher->Tick();
+    Check(rig.live.rig_forgets == 0U && !ReadRigLayout(*rig.dispatcher).calibrated,
+        "while the flow has not ended the session asks nothing of stage 2, and the view says what it read");
+
+    advancing = true;
+    rig.dispatcher->Tick();
+    Check(advances == 1U, "the flow ended in one tick");
+    Check(rig.live.rig_forgets == 1U, "the end of the flow has stage 2 read the condition again");
+    const auto after = ReadRigLayout(*rig.dispatcher);
+    Check(after.calibrated && after.line.empty(), "the answer says calibrated and no line, without a start of Live");
+    Check(MarkOf(rig) == mark && rig.live.camera == WpdAgentCameraState::Stopped,
+        "Live was not started or stopped, no press reached stage 2 and the placement did not change");
+}
+
+// #465 Q3 (#304 LOW): an estimate that was asked for and waits while Live is stopped and its sessions are closed cannot run until a person
+// starts Live, and the next session asks for it again with the condition of the placement then. Then the exchange and the turns are not
+// refused (no sentence of an alignment that would end by itself). While Live runs, while the session before still ends, or while the estimate
+// is computed, the refusal stays the one of the alignment, with the same code.
+void TestRigLayoutIsNotRefusedForAnEstimateOnlyKept() {
+    using KeptRig = OneCameraSessionRig<FakeStage2RigWithView>;
+    const auto view_of = [](LivePlacementActivity activity) {
+        LivePlacementView view;
+        view.activity = activity;
+        return view;
+    };
+    const auto stop_live = [](KeptRig& rig) {
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+    };
+    {   // Kept for the next start: the exchange is offered and taken, and sends nothing; the request stays as it was.
+        KeptRig rig;
+        stop_live(rig);
+        rig.live.rig_placement_view = view_of(LivePlacementActivity::requested);
+        const auto layout = ReadRigLayout(*rig.dispatcher);
+        Check(layout.swap_sides.allowed && layout.swap_sides.reason.empty() && layout.turn.has_value() && *layout.turn == layout.swap_sides,
+            "an estimate only kept for the next start: the exchange and the turns are offered");
+        const auto before = MarkOf(rig);
+        Check(SendRigPress(*rig.dispatcher, Press::SwapSides, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence).success,
+            "an estimate only kept for the next start: the exchange is taken");
+        const auto after = MarkOf(rig);
+        Check(after.changes == before.changes + 1U && after.stage2_presses == before.stage2_presses && after.starts == before.starts &&
+                  after.stops == before.stops && after.freezes == before.freezes,
+            "the exchange sent nothing: no Live start or stop, no press of stage 2, no capture");
+        Check(rig.live.rig_placement_view && rig.live.rig_placement_view->activity == LivePlacementActivity::requested,
+            "the request of the estimate is left for the next start");
+    }
+    {   // Live runs: the estimate will run, so the refusal is the one of the alignment.
+        KeptRig rig;
+        rig.live.rig_placement_view = view_of(LivePlacementActivity::requested);
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while an estimate is asked for and Live runs");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while an estimate is asked for and Live runs");
+    }
+    {   // Live is stopped but the session before still ends.
+        KeptRig rig;
+        stop_live(rig);
+        rig.live.session_ending = true;
+        rig.live.rig_placement_view = view_of(LivePlacementActivity::requested);
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while an estimate is asked for and the session before still ends");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while an estimate is asked for and the session before still ends");
+    }
+    {   // The estimate is computed: it ends by itself.
+        KeptRig rig;
+        stop_live(rig);
+        rig.live.rig_placement_view = view_of(LivePlacementActivity::estimating);
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while an estimate is computed with Live stopped");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while an estimate is computed with Live stopped");
+    }
+    {   // A check of a hand step still refuses, whatever the estimate.
+        KeptRig rig;
+        stop_live(rig);
+        rig.live.rig_placement_view = view_of(LivePlacementActivity::requested);
+        rig.live.rig_hand_busy = true;
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while a check of a hand step runs and an estimate is only kept");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while a check of a hand step runs and an estimate is only kept");
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
@@ -5355,6 +5549,9 @@ int main(int argc, char** argv) {
         TestRigRecordNoteAfterPressesThatAreNotKept();
         TestSwapSidesLeavesHoldsAndApprovalAlone();
         TestPlacementLeavesThePressesAndThePairCaptureAlone();
+        TestRigLayoutReadsNeitherTheRecordNorTheWholeStateAgain();
+        TestRigLayoutFollowsACalibrationWithoutAStartOfLive();
+        TestRigLayoutIsNotRefusedForAnEstimateOnlyKept();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

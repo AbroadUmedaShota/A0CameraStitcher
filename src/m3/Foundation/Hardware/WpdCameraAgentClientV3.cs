@@ -807,8 +807,10 @@ public sealed class WpdCameraAgentClientV3 :
 
     /// <summary>
     /// One request with no field and no press ID: it changes nothing in the Agent, sends nothing to a camera and is not a press (#463). The
-    /// answer is read against the cameras of <c>hello</c>; an answer that breaks the agreement is a violation and distrusts the Agent, as
-    /// for any other read. An Agent without the part refuses with <c>UnsupportedOperation</c>.
+    /// answer is read against the cameras of <c>hello</c>. The placement is only shown, so an answer whose content breaks the agreement is
+    /// set aside by itself and does not distrust the Agent (#465): it comes back as a refusal with
+    /// <see cref="WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode"/>, and Live View and capture go on. A fault of the envelope is
+    /// still a violation that distrusts the Agent, as for any other read. An Agent without the part refuses with <c>UnsupportedOperation</c>.
     /// </summary>
     public Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default)
     {
@@ -818,7 +820,7 @@ public sealed class WpdCameraAgentClientV3 :
         return ExchangeAsync(
             request,
             _requestTimeout,
-            json => WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponse(json, requestId, aliases),
+            json => WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponseForDisplay(json, requestId, aliases),
             cancellationToken);
     }
 

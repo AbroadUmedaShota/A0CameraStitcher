@@ -112,6 +112,12 @@ inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
 // two pictures stand one upright and one on its side, so the wide search could not match them however the two overlap. The same reason as the
 // wide search gives for two pictures of different shapes (recalibration::WideStart::reason), for the callers that do not pass this check.
 inline constexpr std::string_view kSidesDifferInShapeReason="sides-differ-in-shape";
+// Whether the calibration of `placement` is refused with kSidesDifferInShapeReason: one body turned by an odd count of quarter turns and the
+// other by an even one. The job's check and the warning at the entrance of the calibration (wpd_agent_recalibration_desk.hpp) ask this one
+// function, so the warning is said exactly where the refusal would come.
+[[nodiscard]] constexpr bool RecalibrationSidesDifferInShape(const a0::m2::experimental::RigPlacement& placement) noexcept {
+    return placement.left.turns.Odd()!=placement.right.turns.Odd();
+}
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -452,7 +458,12 @@ struct RecalibrationLines {std::vector<std::string> lines;std::size_t reasons_en
 [[nodiscard]] inline bool RecalibrationFindingIsCallerMistake(const std::string& code){
     return code=="staging-exists" || code=="live-not-stopped" || code=="staging-in-settings";
 }
-[[nodiscard]] inline RecalibrationLines RecalibrationDisplayLines(const RecalibrationJobOutcome& outcome){
+// `form` says how the words of a side are written (rig_layout_text.hpp). RigWordForm::plain gives the job's own lines (outcome.screen_lines),
+// which go through the pipe and so never name a camera alias. RigWordForm::with_alias_when_moved is for a screen that shows the lines itself:
+// at a placement whose body on a side is not today's, the lines are made again with the alias of that body after the word of the side
+// ("左のカメラ（CAM-B）は 3.9°"); at today's placement, and when the outcome has no placement, the lines are the job's own, byte for byte.
+[[nodiscard]] inline RecalibrationLines RecalibrationDisplayLines(const RecalibrationJobOutcome& outcome,
+    rig_layout_text::RigWordForm form=rig_layout_text::RigWordForm::plain){
     RecalibrationLines result;
     for(const auto& finding:outcome.findings)
         if(RecalibrationFindingIsCallerMistake(finding.code)){
@@ -460,6 +471,14 @@ struct RecalibrationLines {std::vector<std::string> lines;std::size_t reasons_en
             result.reasons_end=2;return result;
         }
     result.lines=outcome.screen_lines;
+    if(form==rig_layout_text::RigWordForm::with_alias_when_moved && outcome.rig_layout && a0::m2::experimental::IsValidPlacement(*outcome.rig_layout)){
+        const auto notes=rig_layout_text::SideAliasNotes(*outcome.rig_layout);
+        if(!notes[0].empty() || !notes[1].empty()){
+            RecalibrationResultFacts facts=outcome.facts;
+            facts.side_notes=notes;
+            result.lines=RecalibrationScreenLines(outcome.verdict,outcome.findings,facts);
+        }
+    }
     result.reasons_end=std::min(result.lines.size(),1+outcome.findings.size());
     return result;
 }
@@ -972,7 +991,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // A body turned by an odd count and the other by an even one (#464 H-3): the wide search matches two upright pictures of one shape and
         // cannot match these, so the job ends here with the reason named, before the staging folder is made and before any photograph is
         // read. Two bodies turned alike (today's placement, both turned 180 degrees, both a quarter) are not stopped here.
-        if(layout.left.turns.Odd()!=layout.right.turns.Odd()){
+        if(RecalibrationSidesDifferInShape(layout)){
             log_line("recalibration_placement_refused reason="+std::string(kSidesDifferInShapeReason)+" "+m2e::RigLayoutLogFields(layout));
             find(FindingClass::no_candidate,kPlacementUnusableCode.data(),std::string(kSidesDifferInShapeReason));
             return finish();
@@ -1048,14 +1067,19 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 log_line(std::string("recalibration_mat_grid camera=")+(i?"b":"a")+" measured="+(r.measured?"1":"0")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal)+
                     " tilt_deg="+Num(r.tilt_deg)+" method_spread_deg="+Num(r.method_spread_deg)+" fit_rms_px="+Num(r.fit.rms_px)+" visible_fraction="+Num(r.visible_fraction)+
                     " nodes="+std::to_string(r.nodes.size()));
-                if(!r.measured){
-                    find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[i]=true;refused=true;
-                    // A placement that is not the condition's: the refusal says on one line which way the cameras were placed and turned, so
-                    // that a grid that could not be read after a turn is told apart from one that could not be read at all. Today's
-                    // placement logs nothing more.
-                    if(placement_differs)
-                        log_line("recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(layout)+" camera="+(i?"b":"a")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal));
-                }
+                // A placement that is not the condition's: the refusal says on one line which way the cameras were placed and turned, so
+                // that a grid that could not be read after a turn is told apart from one that could not be read at all. Today's
+                // placement logs nothing more.
+                if(!r.measured && placement_differs)
+                    log_line("recalibration_mat_grid_refused "+m2e::RigLayoutLogFields(layout)+" camera="+(i?"b":"a")+" refusal="+(r.refusal.empty()?std::string("-"):r.refusal));
+            }
+            // The findings and the flags of the screen are by side (RecalibrationResultFacts::mat_grid_refused is 0 = left, 1 = right, and the
+            // n-th finding of the grid is said of the n-th refused side, left first), while the readings are in alias order: each side takes the
+            // reading of the body that sits on it. With CAM-A on the left this is the alias order, so the findings are those of before.
+            for(const auto side:{m2e::RigSide::left,m2e::RigSide::right}){
+                const auto& r=grid.reading[m2e::RegisteredIndexAt(layout,side)];
+                if(r.measured)continue;
+                find(FindingClass::rejected,"mat-grid-not-measured",r.refusal);out.facts.mat_grid_refused[m2e::SlotOf(side)]=true;refused=true;
             }
             out.mat_grid=std::move(grid);
             if(refused)return finish();

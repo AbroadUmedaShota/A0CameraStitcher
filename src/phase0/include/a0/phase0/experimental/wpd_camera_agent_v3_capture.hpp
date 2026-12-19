@@ -451,6 +451,17 @@ inline void AddRow(WpdAgentV3Result& result, std::string_view kind, std::string 
     result.rows.push_back({std::string(kind), std::move(fitted)});
 }
 
+// #464 M-15: a result that offers its originals (no composite, WpdAgentV3ResultKind::OriginalsOnly) and was taken with a body turned at a
+// placement that is not today's says that the originals are saved as the bodies took them, not turned as the screen showed them. One row of
+// the kind "result" (rig_layout_text.hpp kResultOriginalsAsShotDraft, a draft). Today's placements, a placement with no turn, a result with a
+// composite and a setup without a placement add nothing.
+inline void AddOriginalsAsShotRow(WpdAgentV3Result& result, const std::optional<a0::m2::experimental::CompositePlacement>& placement) {
+    if (result.kind != WpdAgentV3ResultKind::OriginalsOnly || result.images.empty() || !placement ||
+        !rig_layout_text::OriginalsStandAsShot(placement->placement))
+        return;
+    AddRow(result, "result", std::string(rig_layout_text::kResultOriginalsAsShotDraft));
+}
+
 using PipeSentence = std::pair<WpdAgentV3WarningCode, std::string>;
 
 // One sentence for each code: a second sentence of the same code goes after the first, joined with "。" (the agreement does not give
@@ -1206,6 +1217,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             AppendRows(result, reason);
             AddCheckRefusalRows(result, pair, reason, request.setup.composite_placement);
         }
+        // The shots of a calibration end in the flow of the calibration, which shows its own rows: only a pair capture says this here.
+        if (request.purpose == WpdAgentCapturePurpose::pair) AddOriginalsAsShotRow(result, request.setup.composite_placement);
         if (hold_up) AppendRows(result, ResultReason::HoldNotice);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load()) ||
@@ -1429,6 +1442,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         seam_view.reset();
         AppendRows(result, ResultReason::SaveUnavailable);
     }
+    AddOriginalsAsShotRow(result, setup.composite_placement);
     if (shot.hold_up) AppendRows(result, ResultReason::HoldNotice);
     return result;
 }

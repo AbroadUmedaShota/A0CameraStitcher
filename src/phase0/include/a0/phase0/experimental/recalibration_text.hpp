@@ -238,6 +238,11 @@ struct RecalibrationResultFacts {
     // one camera as the cause. `mat_grid_refused` says which camera's grid was not read (0 = left, 1 = right).
     bool mat_path{};
     std::array<bool,2> mat_grid_refused{};
+    // The notes after the word of each side (0 = left, 1 = right) in the sentences that name a side: the alias of the body on that side in
+    // brackets when it is not the body that is there in today's placement (rig_layout_text.hpp SideAliasNotes). Empty gives today's sentences,
+    // byte for byte. The job leaves them empty: its lines go through the pipe, which refuses a displayed text that names a camera alias. Only a
+    // screen that shows the lines itself fills them (RecalibrationDisplayLines with RigWordForm::with_alias_when_moved).
+    std::array<std::string,2> side_notes{};
 };
 
 // ---- The sentence for each finding ----
@@ -331,7 +336,9 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
 }
 
 // The sentence of a refusal of the stage of the mat (the lower-level code that `mat-refused` carries as its reason). `display` carries the numbers.
-[[nodiscard]] inline RecalibrationSentence RecalibrationMatStageSentence(const std::string& r,const a0::m2::experimental::recalibration::Display* display=nullptr){
+// `notes` follow the words of the two sides in the sentences of the tilt (see recalibration_text_detail::CameraWord); the default gives today's.
+[[nodiscard]] inline RecalibrationSentence RecalibrationMatStageSentence(const std::string& r,const a0::m2::experimental::recalibration::Display* display=nullptr,
+    const std::array<std::string_view,2>& notes={}){
     namespace d=recalibration_text_detail;
     using registration_text_detail::Q;
     using registration_text_detail::Unit;
@@ -345,14 +352,14 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(r=="mat-shape-degenerate")return {"マットの方眼のマスの形が、つぶれて読めました",d::RestartFromMat()};
     if(r=="mat-frame-degenerate")return {"マットの方眼と図面の向きの対応を決められませんでした",d::RestartFromMat()};
     if(r=="mat-tilt-exceeded"){
-        const auto parts=numbers?d::TiltParts(*display,Shown::exceeded):std::string{};
+        const auto parts=numbers?d::TiltParts(*display,Shown::exceeded,notes):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、マットに対して止める線の "+line+" を超えています":
             "マットに対する傾きが、"+parts+" で、止める線の "+line+" を超えています",
             "カメラの向きを直してから、図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     }
     if(r=="mat-tilt-boundary"){
-        const auto parts=numbers?d::TiltParts(*display,Shown::boundary):std::string{};
+        const auto parts=numbers?d::TiltParts(*display,Shown::boundary,notes):std::string{};
         const auto line=Q(d::TiltLine(display),Unit::deg);
         return {parts.empty()?"カメラの傾きが、"+line+" の境目で、内とは言えません":
             "マットに対する傾きが、"+parts+" で、"+line+" の境目で、内とは言えません",
@@ -408,18 +415,22 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
 }
 
 // The sentences that only the path of the mat gives: its own codes, and the findings of the grid and of the pair on the mat alone.
-// `camera` is the camera that a `mat-grid-not-measured` finding is about (0 left, 1 right, -1 not known).
+// `camera` is the camera that a `mat-grid-not-measured` finding is about (0 left, 1 right, -1 not known). `notes` follow the words of the two
+// sides (see recalibration_text_detail::CameraWord); the default gives today's sentences.
 [[nodiscard]] inline std::optional<RecalibrationSentence> RecalibrationMatSentence(const RecalibrationFinding& finding,
-    const a0::m2::experimental::recalibration::Display* display,int camera){
+    const a0::m2::experimental::recalibration::Display* display,int camera,const std::array<std::string_view,2>& notes={}){
     namespace d=recalibration_text_detail;
     const auto& c=finding.code;
     if(c=="mat-grid-unavailable")return RecalibrationSentence{"この画面では、マットの方眼を読めません","前の校正のまま使えます。技術担当へ知らせてください"};
-    if(c=="mat-grid-not-measured")return RecalibrationSentence{d::CameraWord(camera)+"で撮ったマットの方眼を、読めませんでした（"+d::GridPartReason(finding.reason)+"）",d::GridNextStep()};
+    if(c=="mat-grid-not-measured"){
+        const std::string_view note=camera==0 || camera==1?notes[static_cast<std::size_t>(camera)]:std::string_view{};
+        return RecalibrationSentence{d::CameraWord(camera,note)+"で撮ったマットの方眼を、読めませんでした（"+d::GridPartReason(finding.reason)+"）",d::GridNextStep()};
+    }
     if(c=="mat-pair-decode-failed")return RecalibrationSentence{"マットだけで撮った写真を読めませんでした","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-hash-mismatch")return RecalibrationSentence{"マットだけで撮った写真が、撮影の記録と一致しません","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
     if(c=="mat-pair-size-mismatch")return RecalibrationSentence{"マットだけで撮った写真の大きさが、校正が想定する大きさと違います","図面を外して、マットだけの撮影（1/2）からやり直してください。前の校正のままです"};
-    if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display);
-    if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display);
+    if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
+    if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
     return std::nullopt;
 }
@@ -432,7 +443,9 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     const RecalibrationResultFacts* facts=nullptr,int grid_camera=-1){
     const auto& c=finding.code;
     const auto& r=finding.reason;
-    if(const auto mat=RecalibrationMatSentence(finding,facts?&facts->display:nullptr,grid_camera))return *mat;
+    const std::array<std::string_view,2> notes=facts?std::array<std::string_view,2>{facts->side_notes[0],facts->side_notes[1]}:
+        std::array<std::string_view,2>{};
+    if(const auto mat=RecalibrationMatSentence(finding,facts?&facts->display:nullptr,grid_camera,notes))return *mat;
     if(facts && (facts->mat_path || facts->display.has_mat))
         if(const auto range=RecalibrationMatRangeSentence(finding))return *range;
     // Lane-level codes (before or after the computation).
@@ -949,6 +962,11 @@ struct RecalibrationRow {
 [[nodiscard]] inline std::string RecalibrationHandResetText(){return "手で直した位置は、この校正を使うと消え、校正の位置からになります。";}
 // The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.
 [[nodiscard]] inline std::string RecalibrationNoConditionWarningText(){return RecalibrationPressRefusalText("noCondition").value_or(std::string{})+"。";}
+// The placement in force has one body turned by an odd count of quarter turns and the other by an even one (#464 H-3, #304): the calibration
+// of this placement is refused after the two pairs (`placement-unusable`, `sides-differ-in-shape`). Said at the entrance as a warning row, in
+// the words of that refusal (rig_layout_text.hpp kPlacementTurnsDifferDraft, a draft), so that the person knows it before the shots. The
+// entrance itself is not refused by it.
+[[nodiscard]] inline std::string RecalibrationPlacementTurnsDifferWarningText(){return std::string(rig_layout_text::kPlacementTurnsDifferDraft)+"。";}
 // The head rows of the stages of the two shots. Proposals.
 [[nodiscard]] inline std::string RecalibrationMatShotGuideText(){
     return "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。";
@@ -1075,6 +1093,7 @@ struct RecalibrationRow {
     add(K::text,RecalibrationEntryLevelText());
     add(K::hand_reset,RecalibrationHandResetText());
     add(K::warning,RecalibrationNoConditionWarningText());
+    add(K::warning,RecalibrationPlacementTurnsDifferWarningText());
     add(K::head,RecalibrationMatShotGuideText());
     add(K::head,RecalibrationDrawingShotGuideText());
     add(K::warning,RecalibrationDrawingLiveStoppedText());

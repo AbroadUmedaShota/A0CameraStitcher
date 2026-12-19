@@ -15,6 +15,7 @@
 #include "a0/phase0/experimental/live_composite_point.hpp"
 #include "a0/phase0/experimental/preview_pair_fresh.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -114,6 +115,54 @@ bool SnapshotReducedLivePair(const Frame& a,const Frame& b,std::chrono::steady_c
     return SnapshotReducedLivePair(a,b,time_a,time_b,now,a0::m2::experimental::SideTurnsOfMount(orientation),out_a,out_b);
 }
 
+// How a host gives the two frames of C (#464 H-2): the placement that the frames are put in by side (the frame of the camera at the left first)
+// and that is given to LiveCompositeChoice::Refresh with them, and the quarter turns by side that each frame is turned by. The operator app's
+// camera agent gives the placement of the condition it read and that condition's counts (AgentCompositeLane::Config, whose frames its session
+// gives in the placement's order). The development window gives the placement of the condition it read and the counts of its own mount
+// orientation (wpd_window_rig_read.hpp, WindowCompositeArrangement). The default is camera A at the left with no turn.
+struct LiveCompositeArrangement {
+    a0::m2::experimental::RigPlacement placement{};
+    a0::m2::experimental::SideTurns turns{};
+};
+// The arrangement for the condition `source` and the counts `turns`: the placement of a condition v3 (PlacementOfCondition: the placement of a
+// v4 record, camera A at the left with the record's orientation otherwise), camera A at the left for every other source. A placement that does
+// not put each camera on one side is not taken: camera A at the left stands for it, and a condition that puts camera B at the left is then
+// refused by the choice (LiveCompositePlacementRefusal, below), as for a caller that gives no placement.
+[[nodiscard]] inline LiveCompositeArrangement LiveCompositeArrangementOf(const FixedPreviewSource& source,a0::m2::experimental::SideTurns turns){
+    LiveCompositeArrangement arrangement;
+    arrangement.turns=turns;
+    if(source.loaded_v3){
+        const auto placement=a0::m2::experimental::PlacementOfCondition(source.loaded_v3->condition);
+        if(a0::m2::experimental::IsValidPlacement(placement))arrangement.placement=placement;
+    }
+    return arrangement;
+}
+// The two frames of a pair in the order of the picture (the first the frame of the camera at the left), from the frames in registered order
+// (`camera_a` the frame of CAM-A, `camera_b` the frame of CAM-B), by RegisteredIndexAt (ToSides): the order in which the camera agent's session
+// gives its frames to the lane. With camera A at the left it is (camera_a, camera_b).
+template<class Frame>
+[[nodiscard]] std::array<const Frame*,2> LiveFramesInSlots(const a0::m2::experimental::RigPlacement& placement,const Frame& camera_a,const Frame& camera_b){
+    return a0::m2::experimental::ToSides(placement,std::array<const Frame*,2>{&camera_a,&camera_b});
+}
+// ReduceLivePair of the frames in registered order: put in the order of the arrangement's placement, then reduced and turned by its counts by
+// side. With camera A at the left and both counts of one mount orientation it is ReduceLivePair(camera_a, camera_b, that orientation).
+template<class Frame>
+LiveReducedPair ReduceLivePairInSlots(const Frame& camera_a,const Frame& camera_b,const LiveCompositeArrangement& arrangement){
+    const auto sides=LiveFramesInSlots(arrangement.placement,camera_a,camera_b);
+    return ReduceLivePair(*sides[0],*sides[1],arrangement.turns);
+}
+// SnapshotReducedLivePair of the frames in registered order (`time_a` and `time_b` the times of CAM-A's and CAM-B's frame), in the order of the
+// arrangement's placement: `out_left` is the frame of the camera at the left. The pair that the estimate reads is then the pair that C is drawn
+// from (ReduceLivePairInSlots).
+template<class Frame>
+bool SnapshotReducedLivePairInSlots(const Frame& camera_a,const Frame& camera_b,std::chrono::steady_clock::time_point time_a,
+    std::chrono::steady_clock::time_point time_b,std::chrono::steady_clock::time_point now,const LiveCompositeArrangement& arrangement,
+    a0::m2::render::BgrImage& out_left,a0::m2::render::BgrImage& out_right){
+    const auto sides=LiveFramesInSlots(arrangement.placement,camera_a,camera_b);
+    const auto times=a0::m2::experimental::ToSides(arrangement.placement,std::array<std::chrono::steady_clock::time_point,2>{time_a,time_b});
+    return SnapshotReducedLivePair(*sides[0],*sides[1],times[0],times[1],now,arrangement.turns,out_left,out_right);
+}
+
 // The detail of the refusal below, for the log (#464 H-2). The skip is orientation_differs, the nearest of FixedCompositeSkip; the detail names
 // the placement.
 inline constexpr std::string_view kLiveCompositePlacementDetail=
@@ -128,7 +177,8 @@ inline constexpr std::string_view kLiveCompositePlacementDetail=
 
 // The choice of a caller that gives the frames with camera A at the left (it gives no placement) for a condition that puts camera B at the left
 // (#464 H-2): C is not drawn, and nothing is planned, so no table is baked and no estimate has a plan to run on. The frames of each camera are
-// still shown by the caller, and a capture is not stopped by it.
+// still shown by the caller, and a capture is not stopped by it. Neither the camera agent nor the development window is such a caller: both
+// give the placement of the condition they read (LiveCompositeArrangement); the refusal stays for every caller that gives none.
 [[nodiscard]] inline FixedPreviewChoice LiveCompositePlacementRefusal(unsigned view_width,unsigned view_height,a0::m2::experimental::SideTurns turns={}){
     FixedPreviewChoice choice;
     choice.mode=PreviewCMode::unavailable;
@@ -187,8 +237,9 @@ inline FixedPreviewChoice ChooseLiveComposite(const FixedPreviewSource& source,a
 
 // How C is drawn depends on the condition and on the size of the reduced frames, not on what the frames show, so it is chosen when the size
 // is first seen or changes and kept while it stays. `maps` (see ChooseLiveComposite) must be the same for every call of one object.
-// `placement` is the placement that the frames are given in (the Agent gives it). A caller that gives none (the development window) gives the
-// frames with camera A at the left, and a condition that puts camera B at the left is refused (LiveCompositePlacementRefusal, #464 H-2).
+// `placement` is the placement that the frames are given in (the camera agent and the development window give the placement of their
+// LiveCompositeArrangement). A caller that gives none gives the frames with camera A at the left, and a condition that puts camera B at the
+// left is refused (LiveCompositePlacementRefusal, #464 H-2).
 struct LiveCompositeChoice {
     std::optional<FixedPreviewChoice> choice;
     unsigned width{},height{};

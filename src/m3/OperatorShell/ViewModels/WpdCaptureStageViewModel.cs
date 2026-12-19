@@ -217,8 +217,6 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanes;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
     private WpdRigLayoutView? _placedPanesFor;
-    private bool _swapRefused;
-    private bool _turnRefused;
     private ImageSource? _oneCameraImage;
 
     // The hand adjustment of the result on the screen (#445, optional): the Agent's answer as it came. An Agent without it answers
@@ -971,23 +969,24 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (_rigLayout is not { } shown)
             return;
         var seenSerial = shown.RigLayoutSerial;
-        _swapRefused = false;
+        // Whether this press was refused is kept in this call only: a press of the swap or of a turn made while this one waits for the
+        // Agent's lock or for its own end must not read or clear the mark of another (#465).
+        var refused = false;
         await SendAsync(async (client, token) =>
             {
                 var reply = await ((IWpdRigLayoutClient)client)
                     .SwapSidesAsync(new WpdV3SwapSidesPress { SeenRigLayoutSerial = seenSerial }, token).ConfigureAwait(true);
                 await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
-                _swapRefused = reply.Refusal is not null;
+                refused = reply.Refusal is not null;
                 return reply;
             },
             canSend: () => CanSendSwapSides() && _rigLayout?.RigLayoutSerial == seenSerial,
             namesOwnSerial: true).ConfigureAwait(true);
-        if (_swapRefused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
+        if (refused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
         {
             _notice = reread.SwapReason;
         }
 
-        _swapRefused = false;
         NotifyControls();
     }
 
@@ -1057,7 +1056,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (alias is null || !CanTurnCamera(alias) || _rigLayout is not { } shown)
             return;
         var seenSerial = shown.RigLayoutSerial;
-        _turnRefused = false;
+        // Kept in this call only, as for the swap: the turn of one camera and the turn of both cameras do not share a mark (#465).
+        var refused = false;
         await SendAsync(async (client, token) =>
             {
                 var reply = await ((IWpdRigLayoutClient)client).TurnCameraAsync(new WpdV3TurnCameraPress
@@ -1067,17 +1067,16 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                         Direction = direction,
                     }, token).ConfigureAwait(true);
                 await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
-                _turnRefused = reply.Refusal is not null;
+                refused = reply.Refusal is not null;
                 return reply;
             },
             canSend: () => CanSendTurnCamera(alias) && _rigLayout?.RigLayoutSerial == seenSerial,
             namesOwnSerial: true).ConfigureAwait(true);
-        if (_turnRefused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
+        if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
             _notice = reread.TurnReason;
         }
 
-        _turnRefused = false;
         NotifyControls();
     }
 
@@ -1099,7 +1098,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (!CanTurnBoth || _rigLayout is not { } shown)
             return;
         var seenSerial = shown.RigLayoutSerial;
-        _turnRefused = false;
+        // Kept in this call only: the turn of both cameras does not share its mark with the turn of one camera (#465).
+        var refused = false;
         await SendAsync(async (client, token) =>
             {
                 var reply = await ((IWpdRigLayoutClient)client).TurnBothAsync(new WpdV3TurnBothPress
@@ -1108,17 +1108,16 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                         Direction = direction,
                     }, token).ConfigureAwait(true);
                 await ReadRigLayoutAsync(client, token).ConfigureAwait(true);
-                _turnRefused = reply.Refusal is not null;
+                refused = reply.Refusal is not null;
                 return reply;
             },
             canSend: () => CanSendTurnBoth() && _rigLayout?.RigLayoutSerial == seenSerial,
             namesOwnSerial: true).ConfigureAwait(true);
-        if (_turnRefused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
+        if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
             _notice = reread.TurnReason;
         }
 
-        _turnRefused = false;
         NotifyControls();
     }
 
@@ -1135,6 +1134,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         var reply = await layoutClient.ReadRigLayoutAsync(token).ConfigureAwait(true);
         if (reply.Value is not { } answer)
         {
+            // An answer whose content broke the agreement was set aside by the client (#465). The layout is only shown, so the read is
+            // dropped as a refused one is and everything else goes on; the line names the rule and no value of the answer.
+            if (reply.Refusal is { ResultCode: WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode } notUsed)
+                _lastStateCommunicationIssue = $"read rig layout answer not used: {notUsed.Detail}";
             var unsupported = reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation;
             if (_supportsRigLayout != true && unsupported)
                 _supportsRigLayout = false;

@@ -253,6 +253,7 @@ private:
         facts.sessions_closed = session.stage3.sessions_closed;
         facts.sequence_in_force = session.sequence_in_force;
         facts.position_set_by_hand = session.position_set_by_hand;
+        facts.placement = session.placement;
         if (facts.flow.condition_sha256 != condition_seen_) {
             condition_seen_ = facts.flow.condition_sha256;
             desk_.RefreshMarkOfSession(condition_seen_);

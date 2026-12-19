@@ -20,10 +20,17 @@ public static partial class WpdCameraAgentProtocolV3Codec
         Serialize(requestId, WpdCameraAgentProtocolV3.Operations.RigLayout, static _ => { });
 
     /// <summary>
+    /// The result code of a read of the placement whose answer was not used (#465). It is made here and never sent by an Agent: the Agent
+    /// answered inside a valid envelope, but the content of the answer broke a rule of the agreement. It is returned as a refusal of the read
+    /// by <see cref="DeserializeRigLayoutResponseForDisplay"/>.
+    /// </summary>
+    public const string RigLayoutNotUsedResultCode = "RigLayoutNotUsed";
+
+    /// <summary>
     /// Reads the answer to <c>rigLayout</c> (#463). An Agent built without it refuses with <c>UnsupportedOperation</c>, which is returned as
     /// a refusal: the app then keeps the order of <c>hello</c>. An answer that breaks one rule is a violation, and no part of it is handed
     /// on. <paramref name="registeredAliases"/> are the cameras of <c>hello</c>: when they are given, both bodies must be among them; the
-    /// client always gives them.
+    /// client always gives them. The client reads the answer with <see cref="DeserializeRigLayoutResponseForDisplay"/> instead.
     /// </summary>
     public static WpdV3Reply<WpdV3RigLayout> DeserializeRigLayoutResponse(
         string json,
@@ -31,6 +38,39 @@ public static partial class WpdCameraAgentProtocolV3Codec
         IReadOnlyList<string>? registeredAliases = null)
     {
         using var envelope = ParseEnvelope(json, requestId);
+        return ReadRigLayoutReply(envelope, registeredAliases);
+    }
+
+    /// <summary>
+    /// The read of the placement for the client (#465). The placement is only shown, so an answer that sits in a valid envelope for this
+    /// request but whose content breaks one rule (a field, a code, a sentence, a refusal the read does not have) is dropped by itself: it is
+    /// returned as a refusal with <see cref="RigLayoutNotUsedResultCode"/> and the rule in <see cref="WpdV3Refusal.Detail"/>, never a value of
+    /// the answer, and no part of it is handed on. It is not a violation, so the Agent is not distrusted and Live View and capture go on. A
+    /// fault of the envelope (the size, the JSON, the version, the request ID) is still a violation: it says that the pipe is not speaking the
+    /// agreement, which no read can set aside.
+    /// </summary>
+    public static WpdV3Reply<WpdV3RigLayout> DeserializeRigLayoutResponseForDisplay(
+        string json,
+        string requestId,
+        IReadOnlyList<string>? registeredAliases = null)
+    {
+        using var envelope = ParseEnvelope(json, requestId);
+        try
+        {
+            return ReadRigLayoutReply(envelope, registeredAliases);
+        }
+        catch (HardwareProtocolViolationException exception)
+        {
+            return WpdV3Reply<WpdV3RigLayout>.Refused(new WpdV3Refusal
+            {
+                ResultCode = RigLayoutNotUsedResultCode,
+                Detail = exception.Message,
+            });
+        }
+    }
+
+    private static WpdV3Reply<WpdV3RigLayout> ReadRigLayoutReply(ParsedEnvelope envelope, IReadOnlyList<string>? registeredAliases)
+    {
         if (!envelope.Success)
         {
             return WpdV3Reply<WpdV3RigLayout>.Refused(ReadRefusal(envelope, RigLayoutRefusalCodes, null, null));

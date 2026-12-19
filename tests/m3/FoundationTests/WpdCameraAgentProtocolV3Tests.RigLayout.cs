@@ -170,7 +170,22 @@ static partial class WpdCameraAgentProtocolV3Tests
 
     public static Task BrokenRigLayoutAnswersAreViolationsAsync()
     {
-        var breakages = new (string Name, Action<JsonObject> Edit)[]
+        foreach (var (name, edit) in RigLayoutBreakages())
+        {
+            var payload = RigLayoutPayload();
+            edit(payload);
+            Check.True(
+                Throws<HardwareProtocolViolationException>(() => ReadRigLayoutAnswer(RigLayoutAnswer(payload))),
+                $"{name}: an answer that breaks one rule is a violation.");
+        }
+
+        return BrokenRigLayoutEnvelopeAnswersAreViolations();
+    }
+
+    // The ways in which the content of the answer of the sample breaks one rule of the agreement. The strict reader throws on each of them; the
+    // reader of the client sets each aside as a read that was not used (#465).
+    internal static (string Name, Action<JsonObject> Edit)[] RigLayoutBreakages() =>
+        new (string Name, Action<JsonObject> Edit)[]
         {
             ("serial 0", payload => payload["rigLayoutSerial"] = 0),
             ("serial as a string", payload => payload["rigLayoutSerial"] = "3"),
@@ -203,15 +218,9 @@ static partial class WpdCameraAgentProtocolV3Tests
             ("a member that is missing", payload => payload.Remove("recordNote")),
             ("a member that is missing: the turn", payload => payload.Remove("turn")),
         };
-        foreach (var (name, edit) in breakages)
-        {
-            var payload = RigLayoutPayload();
-            edit(payload);
-            Check.True(
-                Throws<HardwareProtocolViolationException>(() => ReadRigLayoutAnswer(RigLayoutAnswer(payload))),
-                $"{name}: an answer that breaks one rule is a violation.");
-        }
 
+    private static Task BrokenRigLayoutEnvelopeAnswersAreViolations()
+    {
         // The envelope: another success code, an answer for another request, a success that says it failed.
         Check.True(
             Throws<HardwareProtocolViolationException>(() => ReadRigLayoutAnswer(Mutate("hello.response.json", root =>
@@ -230,6 +239,75 @@ static partial class WpdCameraAgentProtocolV3Tests
         Check.True(
             WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponse(RigLayoutAnswer(other), RigLayoutRequestId).Succeeded,
             "Without the cameras of hello a camera of a good shape is read.");
+        return Task.CompletedTask;
+    }
+
+    // The read that the client uses (#465): a broken content is a refusal that was made here, and everything else is read exactly as the strict
+    // reader reads it. The sentence is the rule that was broken and holds no value of the answer.
+    public static Task RigLayoutDisplayReadSetsAsideTheContentOfABrokenAnswerAsync()
+    {
+        static WpdV3Reply<WpdV3RigLayout> ForDisplay(string json, string requestId = RigLayoutRequestId) =>
+            WpdCameraAgentProtocolV3Codec.DeserializeRigLayoutResponseForDisplay(json, requestId, Registered);
+
+        foreach (var (name, edit) in RigLayoutBreakages())
+        {
+            var payload = RigLayoutPayload();
+            edit(payload);
+            var json = RigLayoutAnswer(payload);
+            string? strictMessage = null;
+            try
+            {
+                ReadRigLayoutAnswer(json);
+            }
+            catch (HardwareProtocolViolationException exception)
+            {
+                strictMessage = exception.Message;
+            }
+
+            Check.True(strictMessage is not null, $"{name}: the strict reader throws.");
+            var reply = ForDisplay(json);
+            Check.True(
+                !reply.Succeeded && reply.Refusal!.ResultCode == WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode,
+                $"{name}: a broken content is a read that was not used.");
+            Check.Equal(strictMessage!, reply.Refusal!.Detail);
+            Check.True(reply.Refusal.Detail.Length > 0, $"{name}: the rule that was broken is written.");
+            Check.False(reply.Refusal.Detail.Contains("CAM-", StringComparison.Ordinal), $"{name}: the sentence holds no camera of the answer.");
+        }
+
+        // A refusal that the read does not have, and a success code that is not the read's, are content as well.
+        var notARefusalOfTheRead = Mutate("rig-layout-unsupported.response.json", root =>
+        {
+            root["requestId"] = RigLayoutRequestId;
+            root["resultCode"] = "PressNotAllowed";
+            root["payload"] = new JsonObject { ["detail"] = WpdCameraAgentProtocolV3.RefusalDetails["PressNotAllowed"] };
+        });
+        Check.Equal(WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode, ForDisplay(notARefusalOfTheRead).Refusal!.ResultCode);
+        var wrongSuccessCode = Mutate("hello.response.json", root =>
+        {
+            root["requestId"] = RigLayoutRequestId;
+            root["resultCode"] = "Hello";
+            root["payload"] = RigLayoutPayload();
+        });
+        Check.Equal(WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode, ForDisplay(wrongSuccessCode).Refusal!.ResultCode);
+
+        // A good answer and a refusal that the read has are read as the strict reader reads them.
+        var good = ForDisplay(RigLayoutAnswer(RigLayoutPayload()));
+        Check.True(good.Succeeded && good.Value!.Left.Camera == "CAM-B" && good.Value.RigLayoutSerial == 3, "A good answer is read.");
+        var unsupported = ForDisplay(Mutate("rig-layout-unsupported.response.json", root => root["requestId"] = RigLayoutRequestId));
+        Check.True(!unsupported.Succeeded && unsupported.Refusal!.ResultCode == "UnsupportedOperation", "A refusal of the read is handed on as it came.");
+
+        // A fault of the envelope is still a violation.
+        Check.True(
+            Throws<HardwareProtocolViolationException>(() => ForDisplay(RigLayoutAnswer(RigLayoutPayload(), "wd-9999"))),
+            "An answer for another request is a violation.");
+        Check.True(Throws<HardwareProtocolViolationException>(() => ForDisplay("{ \"requestId\": ")), "A malformed answer is a violation.");
+        Check.True(
+            Throws<HardwareProtocolViolationException>(() => ForDisplay(Mutate("rig-layout.response.json", root =>
+            {
+                root["requestId"] = RigLayoutRequestId;
+                root["schemaVersion"] = "a0.camera-agent.wpd-dual.v2";
+            }))),
+            "An envelope of another version is a violation.");
         return Task.CompletedTask;
     }
 
@@ -734,8 +812,8 @@ static partial class WpdCameraAgentClientV3Tests
             Check.Equal("CAM-A", reply.Value.Right.Camera);
         }
 
-        // An answer that breaks the agreement is not handed on, and the Agent is distrusted: one camera on both sides, and a camera that hello
-        // did not list (the client gives the cameras of hello to the reader).
+        // An answer whose content breaks the agreement is not handed on as a layout. It is set aside as a read that was not used and the Agent
+        // stays trusted (#465): one camera on both sides, and a camera that hello did not list (the client gives the cameras of hello to the reader).
         foreach (var breakage in new[] { "same", "camera" })
         {
             var broken = new ScriptedTransport(request =>
@@ -758,9 +836,86 @@ static partial class WpdCameraAgentClientV3Tests
 
                 return WpdCameraAgentProtocolV3Tests.RigLayoutAnswer(payload, requestId);
             });
-            var distrusted = await AcceptedClientAsync(broken);
-            await Check.ThrowsAsync<HardwareProtocolViolationException>(() => ((IWpdRigLayoutClient)distrusted).ReadRigLayoutAsync());
-            Check.True(distrusted.IsDistrusted, $"{breakage}: an answer that breaks the agreement distrusts the Agent.");
+            var kept = await AcceptedClientAsync(broken);
+            var notUsed = await ((IWpdRigLayoutClient)kept).ReadRigLayoutAsync();
+            Check.True(
+                !notUsed.Succeeded && notUsed.Refusal!.ResultCode == WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode,
+                $"{breakage}: an answer that breaks the agreement is a read that was not used.");
+            Check.False(kept.IsDistrusted, $"{breakage}: an answer that breaks the content does not distrust the Agent.");
+        }
+    }
+
+    // The content of a read that breaks the agreement is set aside; the Agent stays trusted and live and capture go on (#465). Each breakage is
+    // one request that is not sent again, the next requests are answered as before, and a good answer after it is read.
+    public static async Task RigLayoutAnswerThatBreaksTheContentIsNotUsedAndDoesNotDistrustAsync()
+    {
+        var mode = "broken";
+        var edit = (Action<JsonObject>)(_ => { });
+        var transport = new ScriptedTransport(request =>
+        {
+            var requestId = JsonNode.Parse(request)!["requestId"]!.GetValue<string>();
+            if (OperationOf(request) != "rigLayout")
+            {
+                return AnswerLikeAnAgent(request);
+            }
+
+            var payload = WpdCameraAgentProtocolV3Tests.RigLayoutPayload();
+            if (mode == "broken")
+            {
+                edit(payload);
+            }
+
+            return WpdCameraAgentProtocolV3Tests.RigLayoutAnswer(payload, requestId);
+        });
+        var client = await AcceptedClientAsync(transport);
+        var rig = (IWpdRigLayoutClient)client;
+
+        foreach (var (name, change) in WpdCameraAgentProtocolV3Tests.RigLayoutBreakages())
+        {
+            mode = "broken";
+            edit = change;
+            var before = transport.Requests.Count;
+            var reply = await rig.ReadRigLayoutAsync();
+            Check.Equal(before + 1, transport.Requests.Count);
+            Check.Equal("rigLayout", OperationOf(transport.Requests[^1]));
+            Check.True(
+                !reply.Succeeded && reply.Refusal!.ResultCode == WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode,
+                $"{name}: the read is not used.");
+            Check.False(client.IsDistrusted, $"{name}: the Agent stays trusted.");
+
+            // What the screen goes on with: the state, a Live View frame and the start of Live View are still answered.
+            var state = await client.GetStateAsync();
+            Check.True(state.Succeeded, $"{name}: the state is still read.");
+            Check.False(client.IsDistrusted, $"{name}: reading the state does not distrust the Agent.");
+        }
+
+        mode = "good";
+        var good = await rig.ReadRigLayoutAsync();
+        Check.True(good.Succeeded, "A good answer after the broken ones is read.");
+        Check.Equal("CAM-B", good.Value!.Left.Camera);
+        Check.False(client.IsDistrusted, "A good answer does not distrust the Agent.");
+    }
+
+    // Only the content is set aside. An answer that is not the envelope of this request (another request ID, a broken envelope) means that the
+    // pipe may be out of step, so it still distrusts the Agent as before.
+    public static async Task RigLayoutAnswerThatBreaksTheEnvelopeStillDistrustsAsync()
+    {
+        foreach (var fault in new[] { "request id", "malformed" })
+        {
+            var transport = new ScriptedTransport(request =>
+            {
+                if (OperationOf(request) != "rigLayout")
+                {
+                    return AnswerLikeAnAgent(request);
+                }
+
+                return fault == "request id"
+                    ? WpdCameraAgentProtocolV3Tests.RigLayoutAnswer(WpdCameraAgentProtocolV3Tests.RigLayoutPayload(), "wd-9999")
+                    : "{ \"requestId\": ";
+            });
+            var client = await AcceptedClientAsync(transport);
+            await Check.ThrowsAsync<HardwareProtocolViolationException>(() => ((IWpdRigLayoutClient)client).ReadRigLayoutAsync());
+            Check.True(client.IsDistrusted, $"{fault}: an answer that breaks the envelope distrusts the Agent.");
         }
     }
 

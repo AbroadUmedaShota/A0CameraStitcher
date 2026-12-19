@@ -19,6 +19,7 @@
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 #include "agent_stage2_harness.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 #include "live_hand_lane_reference.hpp"
 
 #include <map>
@@ -233,6 +234,64 @@ void CompositePixelsAgree(const fs::path& normal, const fs::path& rotated) {
     }
     // Written out for the report: whether the two orientations draw different pictures from these frames.
     std::cerr << "  normal and rotated pictures with the nominal S are " << (shas["normal with the nominal S"] == shas["rotated with the nominal S"] ? "the same" : "different") << std::endl;
+}
+
+// #464 H-2: the development window's merge loop draws C with the same functions and the same arguments as the Agent's lane. The window reads the
+// condition and its mount orientation as its main does (the condition file by the preview's reader, the mount orientation file of the folder), holds
+// the two frames in registered order (CAM-A, CAM-B), and calls ReduceLivePairInSlots and LiveCompositeChoice::Refresh with its arrangement
+// (WindowCompositeArrangement: the condition's placement, the counts of the mount orientation) and the size of the left frame. For both mount
+// orientations and both S, its arrangement is the Agent's (the placement of the Agent's rig, the Agent's counts), and its picture is the Agent's
+// picture of the same frames, byte for byte. A condition that puts CAM-B at the left is drawn by the same functions with the frames in its order
+// (live_composite_frame_tests, WindowArrangementDrawsLikeTheAgent); these tests make no condition of that placement.
+void WindowArrangementAgreesWithTheAgent(const fs::path& normal, const fs::path& rotated) {
+    const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
+    for (const bool turned : {false, true}) {
+        for (const bool given : {false, true}) {
+            const auto& root = turned ? rotated : normal;
+            const std::string label = std::string(turned ? "rotated" : "normal") + (given ? " with a made-up S" : " with the nominal S");
+            const LiveViewMaps* maps = given ? &synthetic : nullptr;
+            Agent agent(Boundaries(root, given ? std::optional<LiveViewMaps>(synthetic) : std::nullopt));
+            const auto picture = StartAndDraw(agent);
+            Expect(picture.has_value(), "a picture: " + label);
+            if (!picture) continue;
+            const auto last = agent.session.LastPicture();
+            Expect(last.has_value(), "the lane keeps its picture: " + label);
+            if (!last) continue;
+            // The window's reading of the folder.
+            const auto source = LoadFixedPreviewSource(AgentConditionFile(root), kHash);
+            m2::MountOrientation mount = m2::MountOrientation::normal;
+            if (const auto read = LoadMountOrientationSettings(root / kMountOrientationSettingsName)) mount = *read;
+            Expect(mount == (turned ? m2::MountOrientation::rotated_180 : m2::MountOrientation::normal), "the window's mount orientation: " + label);
+            const auto arrangement = WindowCompositeArrangement(source, mount);
+            // The Agent's arrangement of the same condition: the placement of its rig and its counts.
+            const auto condition = ReadAgentCondition(root, kHash);
+            Expect(condition.Read() && arrangement.placement == condition.rig.placement && arrangement.turns == condition.turns,
+                "the window's arrangement is the Agent's placement and counts: " + label);
+            Expect(LiveCompositeArrangementOf(condition.source, condition.turns).placement == arrangement.placement,
+                "the Agent's condition gives the same placement: " + label);
+            // The merge loop's calls on the frames of the world, in registered order.
+            LiveFramePixels camera_a{kFrameWidth, kFrameHeight, {}}, camera_b{kFrameWidth, kFrameHeight, {}};
+            {
+                std::lock_guard lock(world.mutex);
+                camera_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+                camera_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+            }
+            const auto reduced = ReduceLivePairInSlots(camera_a, camera_b, arrangement);
+            LiveCompositeChoice selection;
+            Expect(selection.Refresh(source, arrangement.turns, reduced.a.width, reduced.a.height, maps, &arrangement.placement) && selection.choice.has_value(),
+                "the window chooses: " + label);
+            if (!selection.choice) continue;
+            Expect(selection.choice->mode == PreviewCMode::fixed_composite, "the window draws with the condition: " + label);
+            const auto window_frame = DrawLiveComposite(*selection.choice, reduced.a, reduced.b);
+            Expect(window_frame.outcome == LiveCompositeOutcome::drawn && window_frame.pixels.bytes == last->pixels.bytes &&
+                window_frame.pixels.width == last->pixels.width && window_frame.pixels.height == last->pixels.height,
+                "the window's picture is the Agent's, byte for byte: " + label);
+            // And the window's calls of before (ReferenceFrame: ReduceLivePair and the choice with one MountOrientation) give the same bytes.
+            const auto before = ReferenceFrame(root, mount, maps);
+            Expect(before.pixels.bytes == window_frame.pixels.bytes && before.seam_column == window_frame.seam_column,
+                "the window's picture is the one it drew before: " + label);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -724,7 +783,10 @@ void NamesAreThePreviewsNames(const fs::path& root_of_repository, const fs::path
     CHECK(AgentSettingsFolder() == WpdPhase0Folder());
     CHECK(AgentConditionFile(AgentSettingsFolder()) == WpdPhase0Folder() / m2::kFixedCompositeConditionName);
     CHECK(AgentConditionFile(folder).filename() == fs::path(m2::kFixedCompositeConditionName));
-    // The mount orientation file that the Agent reads is the one that the preview's main reads, by the same constant.
+    // The mount orientation: the preview's main reads the mount orientation file of the folder by the constant, and turns its frames by it. The Agent
+    // turns its frames by the condition (AgentCondition::turns; its `mount` is the condition's orientation): with a condition v3 it does not read
+    // that file (#464 M-12). Below, the file and the condition say the same orientation (the development tool makes the condition from the file),
+    // so the two agree; a file that says another orientation than the condition is in MountFileAndConditionDisagree.
     const auto window_main = Source(root_of_repository, "src/phase0/experimental/wpd_dual_preview_main.cpp");
     CHECK(Count(window_main, "WpdPhase0Folder()/kMountOrientationSettingsName") == 1);
     const auto rotated = MakeSettings("names-rotated", true, kRegion);
@@ -740,6 +802,26 @@ void NamesAreThePreviewsNames(const fs::path& root_of_repository, const fs::path
     CHECK(Count(controls, "return MakeLiveHandChecker(loaded,cover_gate,scan_threads);") == 1);
     const auto session = Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp");
     CHECK(Count(session, "setup.hand_check=MakeLiveHandChecker(loaded,cover_gate_);") == 1);
+}
+
+// #464 M-12, as the code is: a mount orientation file that says another orientation than the condition v3. The Agent turns by the condition (its
+// `mount` and `turns` are the condition's); the window turns by the file (its arrangement has the file's counts) and its choice refuses them
+// (orientation_differs), so it draws no joined picture. Which of the two is right is the rule text's to say; this fixes what each does now.
+void MountFileAndConditionDisagree(const fs::path& folder) {
+    const fs::path root = FolderCopy(folder, "mount-disagrees");
+    WriteAll(root / kMountOrientationSettingsName, kRotated);
+    const auto agent = ReadAgentCondition(root, kHash);
+    CHECK(agent.Read() && agent.mount == m2::MountOrientation::normal && agent.turns == m2::SideTurns{});
+    const auto file = LoadMountOrientationSettings(root / kMountOrientationSettingsName);
+    CHECK(file.has_value() && *file == m2::MountOrientation::rotated_180);
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(root), kHash);
+    const auto arrangement = WindowCompositeArrangement(source, file.value_or(m2::MountOrientation::normal));
+    CHECK(arrangement.placement == agent.rig.placement && arrangement.turns != agent.turns);
+    LiveCompositeChoice selection;
+    CHECK(selection.Refresh(source, arrangement.turns, kFrameWidth, kFrameHeight, nullptr, &arrangement.placement));
+    CHECK(selection.choice && selection.choice->mode == PreviewCMode::unavailable &&
+        selection.choice->plan.skip == m2::FixedCompositeSkip::orientation_differs && !IsLiveCompositePlacementRefusal(*selection.choice));
+    RemoveAll(root);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1034,6 +1116,8 @@ int main(int argc, char* argv[]) {
         const auto rotated = MakeSettings("rotated", true, kRegion);
         step("composite pixels");
         CompositePixelsAgree(normal, rotated);
+        step("the window's arrangement and picture are the Agent's");
+        WindowArrangementAgreesWithTheAgent(normal, rotated);
         step("position against the window");
         PositionAgreesWithWindow(normal);
         step("what a capture is given");
@@ -1056,6 +1140,8 @@ int main(int argc, char* argv[]) {
         NothingOfTheFolderLeaves();
         step("names");
         NamesAreThePreviewsNames(root, normal);
+        step("a mount orientation file that says another orientation than the condition");
+        MountFileAndConditionDisagree(normal);
         step("presses send nothing to a body");
         PressesSendNothingToABody(root, normal);
         step("the two stages refuse each other");

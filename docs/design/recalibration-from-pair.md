@@ -97,7 +97,8 @@ p_b に大きな値を入れずに profile を作り直す理由: p_b は「校�
 
 | 符号 | どこで | 下位の理由 | 報告に出す数 |
 |---|---|---|---|
-| `no-overlap` | R1 が決まらない | R1 の理由: `prior-rejected`・`no-tiles`・`insufficient-tiles`・`outside-image`・`tied-starts`・`no-correspondence`・`fit-failed` | `wideSearch`（合意したタイルと対応の数） |
+| `no-overlap` | R1 が決まらない | R1 の理由: `prior-rejected`・`no-tiles`・`insufficient-tiles`・`outside-image`・`tied-starts`・`no-correspondence`・`fit-failed`、`sides-differ-in-shape`（片方のカメラが奇数回・もう片方が偶数回の 90° 回しで、2 枚の写真の縦横が違う。ジョブの手前の確かめを通らない呼び手の時だけ R1 から出る） | `wideSearch`（合意したタイルと対応の数） |
+| `placement-unusable` | 今の並び・向きで校正を始められない。ステージングを作る前に止まる（#463） | `sides-differ-in-shape`（片方のカメラが奇数回・もう片方が偶数回の 90° 回し。R1 を走らせる前にジョブが止める）、`uncovered`・`invalid`（並びへ運んだ仮の条件を作れない。`MakeProvisionalCondition` の断り） | 出さない（ログの 1 行: `recalibration_placement_refused` は並びも出す、`recalibration_provisional_refused` は仮の条件の断りと詳しい理由を出す） |
 | `band-uncovered` | 範囲に B が写らない行がある、または範囲に共通の列が無い。始めの姿勢 p0 と、R2 の姿勢 p-hat のどちらでも出る | `top`・`bottom`・`top-and-bottom`（その端の行を B が写していない）、`all-rows`（どの行にも写っていない）、`no-common-column`（どの行にも重なりはあるが、上から下まで共通の列が無い） | `display.targetCoverShortfall`（どちらの姿勢か、上と下の行数と mm） |
 | `range-collapsed` | 範囲の右端が左端を越える | `no-width` | 新しい側の値は出さない（`display.widthNewPx` は null） |
 

@@ -462,6 +462,105 @@ void MatPathTurnsDiffer(){
     // B on the left, both unturned) go through the whole job.
 }
 
+// ---- The words of a side in the lines of a refused calibration (#464 M-16) -------------------------------------------------------------------
+// The job's own lines (outcome.screen_lines) go through the pipe and never name a camera alias: they name the side where the body sits now. A
+// screen that shows the lines itself (RecalibrationDisplayLines with RigWordForm::with_alias_when_moved) adds the alias of the body after the word of
+// a side whose body is not today's. At today's placement both forms are the job's own lines, byte for byte.
+RecalibrationJobOutcome RunRefusedMatJob(const std::string& tag,const std::optional<m2e::RigPlacement>& layout,RecalibrationComputation computation){
+    const auto settings=MakeSettings("settings-"+tag);
+    const auto pair=ps::WriteFrames(NewFolder("pair-"+tag),ps::Flat(kPairGrey[0]),ps::Flat(kPairGrey[1]));
+    const auto mat=ps::WriteFrames(NewFolder("mat-"+tag),ps::Flat(kMatGrey[0]),ps::Flat(kMatGrey[1]));
+    RecalibrationJobRequest request;
+    request.original_a=pair.a;request.original_b=pair.b;request.pair_id="pair-0042";request.measured_at_utc=kMeasuredAt;
+    RecalibrationMatPair mat_pair;
+    mat_pair.original_a=mat.a;mat_pair.original_b=mat.b;mat_pair.pair_id="pair-0007";mat_pair.measured_at_utc="2000-01-01T00:00:05Z";
+    request.mat_pair=mat_pair;
+    request.rig_layout=layout;
+    request.settings_folder=settings;request.staging_folder=root/("staging-"+tag);
+    request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
+    request.computation=std::move(computation);
+    const auto before=Snapshot(settings);
+    auto o=RunRecalibrationJob(request);
+    CHECK(Snapshot(settings)==before);
+    CHECK(!o.candidate);
+    return o;
+}
+bool AnyLineHas(const std::vector<std::string>& lines,const std::string& part){
+    return std::any_of(lines.begin(),lines.end(),[&](const std::string& l){return Has(l,part);});
+}
+bool NoAlias(const std::vector<std::string>& lines){return !AnyLineHas(lines,"CAM-");}
+
+void SideWordsOfARefusal(){
+    std::cout<<"the words of a side in a refused calibration\n";
+    const auto swapped=PlacedBoth(m2e::RigBody::cam_b,0);
+    // 1. The grid of CAM-A is not read. With B on the left CAM-A is the right camera: the finding is said of the right side.
+    const auto grid_refused=[]{
+        RecalibrationComputation c;
+        c.measure_grid=[](const render::BgrImage&,std::string_view alias,const render::CameraProjection&){
+            if(alias!="CAM-A")return ReadingOf(1);
+            rc::MatGridReading refused;
+            refused.measured=false;
+            refused.refusal="no-grid-found";
+            return refused;
+        };
+        c.propose_from_mat=[](const rc::Inputs&,const std::array<rc::MatGridReading,2>&,const std::array<std::string,2>&,std::int64_t){
+            Check(false,"nothing is proposed after a grid that was not read",__LINE__);
+            return rc::Proposal{};
+        };
+        return c;
+    };
+    {
+        const auto today=RunRefusedMatJob("grid-today",std::nullopt,grid_refused());
+        CHECK(today.facts.mat_grid_refused[0] && !today.facts.mat_grid_refused[1]);
+        CHECK(AnyLineHas(today.screen_lines,"左のカメラで撮ったマットの方眼") && NoAlias(today.screen_lines));
+        CHECK(RecalibrationDisplayLines(today).lines==today.screen_lines);
+        CHECK(RecalibrationDisplayLines(today,rig_layout_text::RigWordForm::with_alias_when_moved).lines==today.screen_lines);
+
+        const auto moved=RunRefusedMatJob("grid-swapped",swapped,grid_refused());
+        // The flags and the finding are by side: CAM-A sits on the right.
+        CHECK(!moved.facts.mat_grid_refused[0] && moved.facts.mat_grid_refused[1]);
+        CHECK(AnyLineHas(moved.screen_lines,"右のカメラで撮ったマットの方眼") && !AnyLineHas(moved.screen_lines,"左のカメラで撮ったマットの方眼"));
+        CHECK(NoAlias(moved.screen_lines) && RecalibrationDisplayLines(moved).lines==moved.screen_lines);
+        const auto shown=RecalibrationDisplayLines(moved,rig_layout_text::RigWordForm::with_alias_when_moved);
+        CHECK(AnyLineHas(shown.lines,"右のカメラ（CAM-A）で撮ったマットの方眼") && !AnyLineHas(shown.lines,"CAM-B"));
+        CHECK(shown.lines.size()==moved.screen_lines.size() && shown.reasons_end==RecalibrationDisplayLines(moved).reasons_end);
+        // The log keeps its alias order and says the camera by alias.
+        bool logged=false;
+        for(const auto& l:moved.log_lines)logged=logged || (Has(l,"recalibration_mat_grid_refused") && Has(l,"camera=a refusal=no-grid-found"));
+        CHECK(logged);
+    }
+    // 2. The mat stage refuses the tilt of the body that tilts 2.5 degrees (CAM-B, ReadingOf(1)); the numbers are in slots, as the computation gives them.
+    const auto tilt_refused=[]{
+        RecalibrationComputation c;
+        c.measure_grid=[](const render::BgrImage&,std::string_view alias,const render::CameraProjection&){return ReadingOf(alias=="CAM-A"?0:1);};
+        c.propose_from_mat=[](const rc::Inputs&,const std::array<rc::MatGridReading,2>& readings,const std::array<std::string,2>&,std::int64_t){
+            rc::Proposal p;
+            p.refusals={rc::Refusal::mat_refused};
+            p.refusal_reason[rc::Refusal::mat_refused]="mat-tilt-exceeded";
+            p.display.has_mat=true;
+            p.display.mat_lines.lines=rc::mat::kRecalibrationStopLines;
+            for(std::size_t slot=0;slot<2;++slot){
+                p.display.mat_lines.tilt_deg[slot]=readings[slot].tilt_deg;
+                p.display.mat_lines.tilt_state[slot]=readings[slot].tilt_deg>2.0?rc::MatLineShown::exceeded:rc::MatLineShown::inside;
+            }
+            return p;
+        };
+        return c;
+    };
+    {
+        const auto today=RunRefusedMatJob("tilt-today",std::nullopt,tilt_refused());
+        CHECK(AnyLineHas(today.screen_lines,"右のカメラは 2.5°") && !AnyLineHas(today.screen_lines,"左のカメラは") && NoAlias(today.screen_lines));
+        CHECK(RecalibrationDisplayLines(today,rig_layout_text::RigWordForm::with_alias_when_moved).lines==today.screen_lines);
+
+        const auto moved=RunRefusedMatJob("tilt-swapped",swapped,tilt_refused());
+        CHECK(AnyLineHas(moved.screen_lines,"左のカメラは 2.5°") && !AnyLineHas(moved.screen_lines,"右のカメラは") && NoAlias(moved.screen_lines));
+        const auto shown=RecalibrationDisplayLines(moved,rig_layout_text::RigWordForm::with_alias_when_moved);
+        CHECK(AnyLineHas(shown.lines,"左のカメラ（CAM-B）は 2.5°") && !AnyLineHas(shown.lines,"CAM-A"));
+        // Only the words of the side change: the verdict line and the remedy are the job's own.
+        CHECK(!shown.lines.empty() && shown.lines.front()==moved.screen_lines.front());
+    }
+}
+
 void Guard(const char* name,const std::function<void()>& section){
     try{section();}
     catch(const std::exception& error){++checks;++failures;std::cerr<<"FAILED: "<<name<<" threw: "<<error.what()<<'\n';}
@@ -481,6 +580,7 @@ int main(int argc,char** argv){
         Guard("B on the left",[&]{ThroughTheMatPath("b-left",PlacedBoth(m2e::RigBody::cam_b,0));});
         Guard("one pair after a turn",[&]{OnePairAfterATurn();});
         Guard("mat path, turns that differ",[&]{MatPathTurnsDiffer();});
+        Guard("the words of a side in a refused calibration",[&]{SideWordsOfARefusal();});
         std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";
         std::error_code ignored;fs::remove_all(root,ignored);
         return failures?1:0;

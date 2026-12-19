@@ -92,7 +92,9 @@ public sealed record WpdV3TurnBothPress
 /// The placement of the two bodies (#463, optional). A refusal of <see cref="ReadRigLayoutAsync"/> with UnsupportedOperation means the
 /// Agent has no such part, and the screen keeps the order of <c>hello</c>; a refusal of a press with UnknownPress means the Agent does not
 /// offer that press (an Agent from before stage 2 offers no turn). Reading changes nothing in the Agent. The presses send nothing to a camera and
-/// are sent only for a person's press; one call sends one request and nothing is sent again.
+/// are sent only for a person's press; one call sends one request and nothing is sent again. A read whose answer comes in a sound envelope
+/// but breaks the agreement in its content is returned as a refusal with RigLayoutNotUsed: that read is set aside and the Agent stays trusted,
+/// because the placement is only shown (#464 M-11). The answer of a press that breaks the agreement is still a violation.
 /// </summary>
 public interface IWpdRigLayoutClient
 {

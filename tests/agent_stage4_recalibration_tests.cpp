@@ -1053,6 +1053,66 @@ void TestEntryRowsAgainstSamples() {
     }
 }
 
+// #304: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is refused by the job after the two pairs
+// (placement-unusable, sides-differ-in-shape). The rows of the way in warn of it, as the last row, in the words of that refusal; the way in stays
+// open and the shot of the mat is still taken (no new refusal). A placement whose turns are alike, and a desk that is not told the placement,
+// have the rows of the samples, byte for byte.
+void TestEntryRowsWarnOfTurnsThatDiffer() {
+    namespace m2e = a0::m2::experimental;
+    const auto placed = [](m2e::RigBody left, int left_turns, int right_turns) {
+        return m2e::RigPlacement{m2e::PlacedCamera{left, m2e::QuarterTurns::Check(left_turns)},
+            m2e::PlacedCamera{m2e::OtherBody(left), m2e::QuarterTurns::Check(right_turns)}};
+    };
+    const auto warning_kind = std::string(RecalibrationRowKindCode(RecalibrationRowKind::warning));
+    const auto warns = [&](const std::vector<WpdAgentV3Row>& rows) {
+        return std::ranges::count_if(rows, [&](const WpdAgentV3Row& row) {
+            return row.kind == warning_kind && row.text == RecalibrationPlacementTurnsDifferWarningText();
+        }) == 1;
+    };
+    for (const auto& placement : {placed(m2e::RigBody::cam_a, 1, 0), placed(m2e::RigBody::cam_a, 0, 3), placed(m2e::RigBody::cam_b, 2, 1),
+             placed(m2e::RigBody::cam_b, 3, 2)}) {
+        Check(RecalibrationSidesDifferInShape(placement), "the placement's turns differ in shape");
+        DeskRig rig;
+        rig.facts.placement = placement;
+        const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
+        Check(warns(rows) && rows.back().text == RecalibrationPlacementTurnsDifferWarningText(),
+            "turns that differ in shape: the warning is the last row of the way in");
+        // The rows before the warning are the rows of the sample.
+        DeskRig plain;
+        const auto without = plain.desk->StateOf(plain.facts).entry_rows;
+        Check(rows.size() == without.size() + 1, "turns that differ in shape: one row more than the sample");
+        for (std::size_t i = 0; i < without.size() && i < rows.size(); ++i)
+            Check(rows[i].kind == without[i].kind && rows[i].text == without[i].text, "turns that differ in shape: the rows before it are the sample's");
+        // The warning refuses nothing: the way in is open and the shot of the mat is taken.
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "turns that differ in shape: the way in and the mat shot are not refused");
+        // With a hand position too, the warning is still the last row.
+        DeskRig manual;
+        manual.facts.placement = placement;
+        manual.facts.position_set_by_hand = true;
+        const auto with_hand = manual.desk->StateOf(manual.facts).entry_rows;
+        Check(warns(with_hand) && with_hand.back().text == RecalibrationPlacementTurnsDifferWarningText() &&
+                with_hand[with_hand.size() - 2].kind == RecalibrationRowKindCode(RecalibrationRowKind::hand_reset),
+            "turns that differ in shape with a hand position: the hand row, then the warning");
+    }
+    // The placements whose turns are alike (today's, both turned 180 degrees, both a quarter, B on the left) have the sample's rows.
+    for (const auto& placement : {m2e::RigPlacement{}, placed(m2e::RigBody::cam_a, 2, 2), placed(m2e::RigBody::cam_a, 1, 3),
+             placed(m2e::RigBody::cam_b, 0, 0), placed(m2e::RigBody::cam_b, 1, 1)}) {
+        Check(!RecalibrationSidesDifferInShape(placement), "the placement's turns are alike in shape");
+        DeskRig rig;
+        rig.facts.placement = placement;
+        Check(!warns(rig.desk->StateOf(rig.facts).entry_rows), "turns alike in shape: no warning");
+        ExpectCalibrationLike("calibration-state-guide", rig.desk->StateOf(rig.facts), true);
+    }
+    // Without a condition the way in has its own warning and nothing that needs a condition, whatever the placement.
+    {
+        DeskRig rig;
+        rig.facts.placement = placed(m2e::RigBody::cam_a, 1, 0);
+        rig.facts.flow.condition_available = false;
+        rig.facts.sequence_in_force.reset();
+        ExpectCalibrationLike("calibration-state-guide-no-condition", rig.desk->StateOf(rig.facts), true);
+    }
+}
+
 // The sentence under a composite made on an unchecked calibration is one function for the development window and the agent: the same
 // words for the three unchecked states (`unknown` included), and none for a checked calibration or one that no one made.
 void TestComposedOnUncheckedRowIsShared() {
@@ -3193,6 +3253,7 @@ int main(int argc, char* argv[]) {
     Run("TestTables", TestTables);
     Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
     Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
+    Run("TestEntryRowsWarnOfTurnsThatDiffer", TestEntryRowsWarnOfTurnsThatDiffer);
     Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
     Run("TestDecidedPairPositionAndRevisionLine", TestDecidedPairPositionAndRevisionLine);
     Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);

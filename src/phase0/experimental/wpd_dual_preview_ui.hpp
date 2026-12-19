@@ -127,10 +127,10 @@ std::string ConditionFileSha256(){
 // The one place the window calls the boundary reader of the placement. The window gives no reader of the record and no maker of a provisional
 // condition yet: the root of the settings folder that the record is read under is made by the Agent's calibration alone (the store's one maker,
 // whose callers are not increased here), so the placement read is the one that the condition itself says. The headings follow it. The merge loop
-// gives the frames with CAM-A at the left (cameras[0] first) and gives no placement to LiveCompositeChoice::Refresh, so C is drawn only for a
-// condition that puts CAM-A at the left; for a condition that puts CAM-B at the left (a v4 record) C is not drawn, its reason is shown and logged
-// as for any condition that C cannot be drawn with (reason=orientation-differs detail=placement), no estimate is asked for (PrepareLiveRuntime
-// makes no runtime), and the frames of each camera and the pair capture go on (#464 H-2). Drawing such a placement is stage 3's work. A line is
+// draws C as the Agent's lane does (#464 H-2): the frames in the order of the placement of the condition read for the session, turned by the
+// counts of the window's mount orientation, and that placement given to LiveCompositeChoice::Refresh (WindowCompositeArrangement,
+// wpd_window_rig_read.hpp); the estimate reads the same pair (SnapshotLivePair). A condition that puts CAM-B at the left is drawn with CAM-B's
+// frame at the left. Counts that the mount orientation does not say are refused by the plan (reason=orientation-differs), as before. A line is
 // logged here only when the placement is not the condition's own, no composite can be made for it, or the record could not be read; today's
 // placement logs nothing new.
 void ReadWindowPlacement(const std::filesystem::path& folder){
@@ -230,12 +230,9 @@ void PrepareLiveRuntime(){
     live_runtime.reset();
     struct LayoutRefresh {~LayoutRefresh(){RefreshHandLayout();}} layout_refresh; // the hand buttons come and go with the runtime
     if(!fixed_source.loaded_v3)return;
-    // #464 H-2: a condition that puts CAM-B at the left is not drawn by this window (the merge loop gives the frames with CAM-A at the left), so no
-    // estimate is asked for it: no runtime is made. The position carried from the session before stays in live_placement_carry.
-    if(LiveConditionPutsCameraBLeft(fixed_source)){
-        Log("C live_registration_session skipped=placement live_enabled=0 estimate_asked=0 follow_up=0 quality_accepted=0");
-        return;
-    }
+    // #464 H-2: a condition that puts CAM-B at the left is drawn by this window as by the Agent (the frames in the order of its placement, the
+    // estimate on the same pair), so its runtime is made like every other. The counts are the window's mount orientation (setup.mount), which
+    // is the arrangement's (WindowCompositeArrangement).
     const auto& loaded=*fixed_source.loaded_v3;
     try{
         // The configuration is made by live_hand_lane.hpp (LiveRuntimeConfigFor), the one place that the operator app's camera agent makes it as well: a
@@ -311,7 +308,9 @@ void LogPreviewChoice(const FixedPreviewChoice& choice){
     }
     else if(choice.mode==PreviewCMode::unavailable){
         line<<" reason="<<a0::m2::experimental::FixedCompositeSkipCode(*plan.skip);
-        // #464 H-2: the condition puts CAM-B at the left and the window gives the frames with CAM-A at the left. Only this refusal adds the field.
+        // #464 H-2: the condition puts CAM-B at the left and the frames are given with CAM-A at the left. The merge loop gives the frames in
+        // the placement of the condition (WindowCompositeArrangement), so it is seen only for a placement that is not taken. Only this refusal
+        // adds the field.
         if(IsLiveCompositePlacementRefusal(choice))line<<" detail=placement";
     }
     Log(line.str());
@@ -444,17 +443,18 @@ void PublishFixedC(const FixedPreviewChoice& choice,const a0::m2::render::BgrIma
 }
 // The frames that the worker of the live registration estimates from (#417 LC): the same reduced and oriented pair that C is drawn
 // from. LivePairReady is cheap (timestamps only); SnapshotLivePair copies and reduces. Neither holds a camera lock longer than a copy. When a pair is
-// fresh and how it is reduced is live_composite_frame.hpp (LiveEstimatePairReady, SnapshotReducedLivePair), which the operator app's camera agent calls too.
+// fresh and how it is reduced is live_composite_frame.hpp (LiveEstimatePairReady, SnapshotReducedLivePairInSlots), which the operator app's camera agent calls too.
+// The pair is in the order of the arrangement that the merge loop draws with (`small_left` the frame of the camera at the left, #464 H-2).
 bool LivePairReady(){
     std::array<Clock::time_point,2> time{};std::array<bool,2> present{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);time[i]=c.last;present[i]=!c.pixels.bytes.empty();}
     return !stopping && LiveEstimatePairReady(present[0],present[1],time[0],time[1],Clock::now());
 }
-bool SnapshotLivePair(a0::m2::render::BgrImage& small_a,a0::m2::render::BgrImage& small_b){
+bool SnapshotLivePair(const LiveCompositeArrangement& arrangement,a0::m2::render::BgrImage& small_left,a0::m2::render::BgrImage& small_right){
     Pixels a,b;Clock::time_point time_a{},time_b{};
     for(int i=0;i<2;++i){auto& c=*cameras[i];std::lock_guard lock(c.mutex);
         if(i==0){a=c.pixels;time_a=c.last;}else{b=c.pixels;time_b=c.last;}}
-    return SnapshotReducedLivePair(a,b,time_a,time_b,Clock::now(),mount_orientation,small_a,small_b);
+    return SnapshotReducedLivePairInSlots(a,b,time_a,time_b,Clock::now(),arrangement,small_left,small_right);
 }
 // The loop of C. With a live registration (condition v3) a second thread runs for as long as this loop does: the worker that
 // estimates, bakes camera B's table again and swaps the plan. This loop only reads the plan in force (a shared_ptr under a mutex), so
@@ -463,6 +463,10 @@ void MergeLoop(std::stop_token stop){
     std::uint64_t last_a{},last_b{},last_revision=~std::uint64_t{};
     LiveCompositeChoice selection;const auto& choice=selection.choice;
     const auto runtime=live_runtime;
+    // The order and the counts of the frames of C for this session (#464 H-2): the placement of the condition read for it and the counts of the
+    // window's mount orientation, made by the window's one function of them (wpd_window_rig_read.hpp). fixed_source and mount_orientation do not
+    // change while this loop runs. With CAM-A at the left it is the order and the counts the loop always had.
+    const LiveCompositeArrangement arrangement=WindowCompositeArrangement(fixed_source,mount_orientation);
     std::jthread live_worker;
     if(runtime){
         try{
@@ -472,13 +476,13 @@ void MergeLoop(std::stop_token stop){
             // ranges) is live_registration_runtime.hpp (MakeRuntimeLiveEstimator), the one place that the operator app's camera agent connects it.
             const LiveEstimator estimator=live_estimator_override?live_estimator_override:
                 MakeRuntimeLiveEstimator(runtime,ConnectedLiveEstimatorEntrance(),LiveRegistrationRangesOfSource(fixed_source));
-            live_worker=std::jthread([runtime,estimator](std::stop_token live_stop){
+            live_worker=std::jthread([runtime,estimator,arrangement](std::stop_token live_stop){
                 // The worker's priority is the one place of every host (kLiveRegistrationWorkerPriority): as it was started, unless it says one step lower.
                 std::optional<ScopedThreadPriority> lowered;
                 if constexpr(kLiveRegistrationWorkerPriority==LiveWorkerPriority::below_normal)lowered.emplace(THREAD_PRIORITY_BELOW_NORMAL);
                 LiveFrameSource frames;
                 frames.ready=[]{return LivePairReady();};
-                frames.snapshot=[](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(a,b);};
+                frames.snapshot=[arrangement](a0::m2::render::BgrImage& a,a0::m2::render::BgrImage& b){return SnapshotLivePair(arrangement,a,b);};
                 runtime->Work(live_stop,[]{return stopping.load();},frames,estimator,std::chrono::milliseconds(50));
             });
         // No worker draws in this session: a position corrected from the photos that waits to be drawn is dropped now, and said (#437).
@@ -495,10 +499,13 @@ void MergeLoop(std::stop_token stop){
         if(PreviewPairFresh(Clock::now(),time_a,time_b) && !a.bytes.empty() && !b.bytes.empty() &&
             (sequence_a!=last_a || sequence_b!=last_b || revision!=last_revision)){
             try{
-                // Proposal, manual shifts and render all share the oriented frame.
-                auto reduced=ReduceLivePair(a,b,mount_orientation);auto& small_a=reduced.a;auto& small_b=reduced.b;
-                // #401: how C is drawn depends on the condition file and the frame size, not on the frame content.
-                if(selection.Refresh(fixed_source,mount_orientation,small_a.width,small_a.height)){
+                // Proposal, manual shifts and render all share the oriented frame. small_a is the frame of the camera at the left (CAM-A's for
+                // today's placement), small_b the one at the right (#464 H-2: the order of the arrangement, as the Agent's session gives its lane).
+                auto reduced=ReduceLivePairInSlots(a,b,arrangement);auto& small_a=reduced.a;auto& small_b=reduced.b;
+                // #401: how C is drawn depends on the condition file and the frame size, not on the frame content. The placement goes with the
+                // frames, as the Agent's lane gives it (#464 H-2). The size is the left frame's, as it always was (the counts of one mount
+                // orientation keep the stored size).
+                if(selection.Refresh(fixed_source,arrangement.turns,small_a.width,small_a.height,nullptr,&arrangement.placement)){
                     LogPreviewChoice(*choice);
                     // #417: the plan chosen for this size is the fixed mapping; the worker bakes B's table from it.
                     if(runtime){if(choice->mode==PreviewCMode::fixed_composite && choice->plan.live)runtime->PublishBase(choice->plan);else runtime->ClearBase();}

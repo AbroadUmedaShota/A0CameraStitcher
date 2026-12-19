@@ -28,7 +28,9 @@ struct WpdAgentRigPressFacts {
     bool remake_running{false};
     // A calibration is open in any phase but idle.
     bool calibration_open{false};
-    // An estimate is asked for or runs, or a check of a hand step runs.
+    // An estimate is asked for or runs, or a check of a hand step runs. An estimate that is only kept for the next start of Live (asked for
+    // and not computed, while Live is stopped and its sessions are closed, so it cannot run until a person starts Live) is not counted: the
+    // next session asks for it again.
     bool estimate_busy{false};
     // The start or the stop of Live View is under way.
     bool live_changing{false};

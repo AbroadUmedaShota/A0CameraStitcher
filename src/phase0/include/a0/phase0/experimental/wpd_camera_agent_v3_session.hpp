@@ -1864,11 +1864,43 @@ private:
     bool SettingsWriteBlocked() const {
         try {
             // The record of an earlier write, or a read or a write of the settings screen that runs, or a block the screen holds.
-            return boundaries_.settings_write_hold().BlocksCapture() ||
-                (boundaries_.settings_write.supported() && boundaries_.settings_write.holds_capture());
+            return SettingsRecordBlocks() || (boundaries_.settings_write.supported() && boundaries_.settings_write.holds_capture());
         } catch (...) {
             return true;
         }
+    }
+
+    // How long the answer to rigLayout may say the record of an earlier write as it was last read. Every other reader reads the record
+    // afresh (and so renews what is kept), and a press of the placement is judged with a fresh read.
+    static constexpr std::chrono::milliseconds kSettingsRecordViewAge{1000};
+
+    // SettingsWriteBlocked for the answer to rigLayout, which the screen reads every 100 ms: the record of an earlier write (up to 16 MB) is
+    // read only when the decision kept from the last read is older than kSettingsRecordViewAge. The block that the settings screen holds is in
+    // memory and is read every time. While the settings screen reads or writes, nothing kept is used.
+    bool SettingsWriteBlockedForView() const {
+        try {
+            if (SettingsBusy()) {
+                settings_record_seen_.reset();
+                return SettingsWriteBlocked();
+            }
+            bool record_blocks = false;
+            const auto now = Now();
+            if (settings_record_seen_ && settings_record_seen_->at <= now && now - settings_record_seen_->at < kSettingsRecordViewAge)
+                record_blocks = settings_record_seen_->blocks;
+            else record_blocks = SettingsRecordBlocks();
+            return record_blocks || (boundaries_.settings_write.supported() && boundaries_.settings_write.holds_capture());
+        } catch (...) {
+            return true;
+        }
+    }
+
+    // A fresh read of the record of an earlier write; the decision is kept with the time it was read (SettingsWriteBlockedForView). A read
+    // that fails throws, and nothing is kept.
+    bool SettingsRecordBlocks() const {
+        settings_record_seen_.reset();
+        const bool blocks = boundaries_.settings_write_hold().BlocksCapture();
+        settings_record_seen_ = SettingsRecordSeen{blocks, Now()};
+        return blocks;
     }
 
     bool SettingsBusy() const {
@@ -2007,6 +2039,17 @@ private:
         return {};
     }
 
+    // A calibration may have written a new revision of the condition (L-3): the view of the placement reads the condition again at its next
+    // read, so its calibrated flag and its line follow without a start of Live. Nothing is started, stopped or sent; the lanes keep the
+    // condition they draw with until the next start. Nothing with a stage 2 session that has no placement.
+    void ForgetRigCondition() {
+        if constexpr (requires(Stage2Session& stage) { stage.ForgetRigCondition(); }) {
+            try {
+                stage2_.ForgetRigCondition();
+            } catch (...) {}
+        }
+    }
+
     // The words that name CAM-A and CAM-B in the sentences of the settings: the place each stands in now ("左" or "右"). The sentences go
     // through the pipe, whose displayed sentences never name an alias (the state would be refused), so no alias is added. The order is the
     // order of the cameras, not of the sides.
@@ -2032,25 +2075,59 @@ private:
         return rig_layout_text::kChangeRefusedReason;
     }
 
+    // An estimate that was asked for is only kept for the next start of Live (#304): it waits (requested, no worker computes it), Live was
+    // stopped, its camera sessions are closed and the session before has ended, so it cannot run until a person starts Live again. The next
+    // session asks for it again with the condition of the placement then (a change of the placement makes it ask anew), so a press of the
+    // placement does not disturb it. An estimate that is computed is not only kept: it ends by itself. False with a stage 2 session that
+    // cannot say these (the estimate is then held as running, as before).
+    bool EstimateOnlyKept() {
+        if constexpr (requires(Stage2Session& stage) {
+                          stage.PlacementView();
+                          stage.LiveSessionsClosed();
+                          stage.LiveStartWaitsForSessionEnd();
+                      }) {
+            const auto view = stage2_.PlacementView();
+            if (!view) return false;
+            using Activity = std::remove_cvref_t<decltype(view->activity)>;
+            return view->activity == Activity::requested && stage2_.LiveSessionsClosed() && !stage2_.LiveStartWaitsForSessionEnd();
+        } else {
+            return false;
+        }
+    }
+
+    // Whether the start or the stop of Live View is under way. From the states of the cameras alone when the stage 2 session gives them
+    // (LiveCameraStates: the cameras of its State, without the rest that State builds); from its State otherwise.
+    bool LiveChanging() {
+        const auto changing = [](WpdAgentCameraState state) {
+            return state == WpdAgentCameraState::Starting || state == WpdAgentCameraState::Stopping;
+        };
+        if constexpr (requires(Stage2Session& stage) { stage.LiveCameraStates(); }) {
+            return std::ranges::any_of(stage2_.LiveCameraStates(), changing);
+        } else {
+            const auto base = stage2_.State();
+            if (const auto* live = std::get_if<WpdAgentV2StatePayload>(&base))
+                return std::ranges::any_of(live->cameras, [&](const auto& camera) { return changing(camera.state); });
+            return false;
+        }
+    }
+
+    // Which read of the record of an earlier write the facts take: a fresh one (a press), or the one kept for the answer to rigLayout.
+    enum class RigFactsFor { press, view };
+
     // The facts that the press of the placement is judged by (wpd_agent_rig_layout_press.hpp). Reads only: nothing is sent or changed.
-    WpdAgentRigPressFacts RigPressFacts() {
+    WpdAgentRigPressFacts RigPressFacts(RigFactsFor purpose) {
         WpdAgentRigPressFacts facts;
         facts.preparing = PreparationBlocksControls();
         facts.capturing = capture_.has_value() || capture_close_unconfirmed_;
         facts.remake_running = RemakeRunning();
         facts.calibration_open = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras).has_value();
-        facts.estimate_busy = EstimateAskedOrRunning();
+        facts.estimate_busy = EstimateAskedOrRunning() && !EstimateOnlyKept();
         if constexpr (requires(Stage2Session& stage) { stage.HandBusy(); }) facts.estimate_busy = facts.estimate_busy || stage2_.HandBusy();
         facts.focus_busy = FocusBusy();
         facts.result_open = capture_result_.has_value();
-        facts.settings_busy = SettingsBusy() || SettingsWriteBlocked();
+        facts.settings_busy = SettingsBusy() || (purpose == RigFactsFor::view ? SettingsWriteBlockedForView() : SettingsWriteBlocked());
         facts.close_unconfirmed = LiveRestartBlocked();
-        const auto base = stage2_.State();
-        if (const auto* live = std::get_if<WpdAgentV2StatePayload>(&base)) {
-            facts.live_changing = std::ranges::any_of(live->cameras, [](const auto& camera) {
-                return camera.state == WpdAgentCameraState::Starting || camera.state == WpdAgentCameraState::Stopping;
-            });
-        }
+        facts.live_changing = LiveChanging();
         return facts;
     }
 
@@ -2088,7 +2165,8 @@ public:
                 layout.record_note = rig_record_note_.empty() ? std::string(rig_layout_text::kRecordUnreadableNote)
                                                               : rig_layout_text::RecordUnreadableNoteAfterPress();
             else layout.record_note = rig_record_note_;
-            const auto facts = RigPressFacts();
+            // The screen reads this every 100 ms: the record of an earlier write is said as last read, for up to kSettingsRecordViewAge.
+            const auto facts = RigPressFacts(RigFactsFor::view);
             const bool allowed = RigLayoutChangeAllowed(facts);
             layout.swap_sides.allowed = allowed;
             if (!allowed) layout.swap_sides.reason = std::string(RigChangeRefusedReason(RigLayoutPressScene(facts)));
@@ -2126,7 +2204,7 @@ private:
                           stage.RigView();
                           stage.ChangeRigLayout(std::declval<const a0::m2::experimental::RigPlacement&>());
                       }) {
-            auto facts = RigPressFacts();
+            auto facts = RigPressFacts(RigFactsFor::press);
             const auto view = stage2_.RigView();
             facts.seen_serial = request.seen_rig_layout_serial;
             facts.serial = view.serial;
@@ -2250,6 +2328,8 @@ private:
             facts.position_set_by_hand = placement.source == WpdAgentV3PlacementSource::Manual;
             if (placement.source == WpdAgentV3PlacementSource::None) facts.sequence_in_force.reset();
         }
+        // The placement in force, for the rows of the way in only (a warning before the shots; nothing is refused by it).
+        if constexpr (requires(Stage2Session& stage) { stage.RigView(); }) facts.placement = RigPlacementNow();
         return facts;
     }
 
@@ -2282,7 +2362,10 @@ private:
         if (SettingsBusy()) return Code::SettingsWriteHold;
         const auto end = boundaries_.recalibration.press(request, RecalibrationFacts(),
             [this](WpdAgentCapturePurpose purpose) { return BeginCalibrationCapture(purpose); });
-        if (end.resume_live) (void)ResumeLiveOnce();
+        if (end.resume_live) {
+            ForgetRigCondition();
+            (void)ResumeLiveOnce();
+        }
         // The calibration was opened from the result on the screen: the start of Live View that was kept for it is sent now, once (#449).
         if (!end.refusal && request.recalibration_action == WpdAgentV3RecalibrationAction::Open) UseLiveOwed("calibration_open", true);
         return end.refusal;
@@ -2327,6 +2410,9 @@ private:
         if (capture_ || !boundaries_.recalibration.advancing()) return;
         auto tick = boundaries_.recalibration.advance(RecalibrationFacts());
         const bool composed = tick.composed.has_value();
+        // The flow ended or composed: a revision of the condition may have been written. Before Live View is resumed or kept, so that a start
+        // that follows reads the condition anyway.
+        if (tick.resume_live || composed) ForgetRigCondition();
         if (tick.composed) ShowCalibrationResult(std::move(*tick.composed), tick.composed_purpose, std::move(tick.seam_view));
         if (tick.resume_live) {
             // A composite that is shown as a result keeps the start of Live View for when that result is put away (#449). A resume that comes
@@ -3686,6 +3772,13 @@ private:
     bool preparation_attempted_{};
     // The note under the placement when the last change could not be kept (a draft sentence); empty otherwise.
     std::string rig_record_note_;
+    // The decision of the last fresh read of the record of an earlier write and when it was read (SettingsRecordBlocks). Only the answer to
+    // rigLayout uses it (SettingsWriteBlockedForView); every reader is on the host lock's thread.
+    struct SettingsRecordSeen {
+        bool blocks{false};
+        WpdAgentStillClock::time_point at{};
+    };
+    mutable std::optional<SettingsRecordSeen> settings_record_seen_;
     bool preparation_close_unconfirmed_{};
     // The session is stopping (set by RequestStop); the settings screen stops its worker and offers nothing.
     bool settings_stopping_{};
