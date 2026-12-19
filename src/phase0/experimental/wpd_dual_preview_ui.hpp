@@ -529,9 +529,9 @@ void MergeLoop(std::stop_token stop){
                 // today's placement), small_b the one at the right (#464 H-2: the order of the arrangement, as the Agent's session gives its lane).
                 auto reduced=ReduceLivePairInSlots(a,b,arrangement);auto& small_a=reduced.a;auto& small_b=reduced.b;
                 // #401: how C is drawn depends on the condition file and the frame size, not on the frame content. The placement goes with the
-                // frames, as the Agent's lane gives it (#464 H-2). The size is the left frame's, as it always was (the counts of one mount
-                // orientation keep the stored size).
-                if(selection.Refresh(fixed_source,arrangement.turns,small_a.width,small_a.height,nullptr,&arrangement.placement)){
+                // frames, as the Agent's lane gives it (#464 H-2). The size is the stored size of the reduced frames, which the plan is made for and
+                // the Agent's lane gives: a frame turned a quarter has its sides exchanged, so its own size is not that one (#464 M-12).
+                if(selection.Refresh(fixed_source,arrangement.turns,reduced.view_width,reduced.view_height,nullptr,&arrangement.placement)){
                     LogPreviewChoice(*choice);
                     // #417: the plan chosen for this size is the fixed mapping; the worker bakes B's table from it.
                     if(runtime){if(choice->mode==PreviewCMode::fixed_composite && choice->plan.live)runtime->PublishBase(choice->plan);else runtime->ClearBase();}

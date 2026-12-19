@@ -94,10 +94,10 @@ struct WindowSide {
             a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
             b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
         }
-        // The merge loop's calls: the frames in registered order put in the slots of the arrangement, the size of the left frame, the placement.
+        // The merge loop's calls: the frames in registered order put in the slots of the arrangement, the stored size of the reduced frames, the placement.
         const auto reduced = ReduceLivePairInSlots(a, b, drawing.arrangement);
         LiveCompositeChoice selection;
-        Expect(selection.Refresh(source, drawing.arrangement.turns, reduced.a.width, reduced.a.height, maps, &drawing.arrangement.placement) &&
+        Expect(selection.Refresh(source, drawing.arrangement.turns, reduced.view_width, reduced.view_height, maps, &drawing.arrangement.placement) &&
             selection.choice.has_value(), "the window side chooses");
         if (!selection.choice) return;
         const auto& choice = *selection.choice;
@@ -286,7 +286,7 @@ void CompositePixelsAgree(const fs::path& normal, const fs::path& rotated) {
 // #464 H-2: the development window's merge loop draws C with the same functions and the same arguments as the Agent's lane. The window reads the
 // condition and its mount orientation as its main does (the condition file by the preview's reader, the mount orientation file of the folder), holds
 // the two frames in registered order (CAM-A, CAM-B), and calls ReduceLivePairInSlots and LiveCompositeChoice::Refresh with its arrangement
-// (WindowDrawingOf: the placement and the counts of the condition that the Agent's reader drew, #464 M-12) and the size of the left frame. For both
+// (WindowDrawingOf: the placement and the counts of the condition that the Agent's reader drew, #464 M-12) and the stored size of the reduced frames. For both
 // mount orientations and both S, its arrangement is the Agent's (the placement of the Agent's rig, the Agent's counts), the mount orientation it gives
 // the runtime and the capture is the Agent's, nothing differs from the mount file, and its picture is the Agent's picture of the same frames, byte for
 // byte. A condition that puts CAM-B at the left is held in WindowAndAgentAgreeWithCamBAtTheLeft below, and conditions that turn both cameras a
@@ -332,7 +332,7 @@ void WindowArrangementAgreesWithTheAgent(const fs::path& normal, const fs::path&
             }
             const auto reduced = ReduceLivePairInSlots(camera_a, camera_b, arrangement);
             LiveCompositeChoice selection;
-            Expect(selection.Refresh(source, arrangement.turns, reduced.a.width, reduced.a.height, maps, &arrangement.placement) && selection.choice.has_value(),
+            Expect(selection.Refresh(source, arrangement.turns, reduced.view_width, reduced.view_height, maps, &arrangement.placement) && selection.choice.has_value(),
                 "the window chooses: " + label);
             if (!selection.choice) continue;
             Expect(selection.choice->mode == PreviewCMode::fixed_composite, "the window draws with the condition: " + label);
@@ -1192,7 +1192,7 @@ void MountFileAndConditionDisagree(const fs::path& folder) {
     }
     const auto reduced = ReduceLivePairInSlots(camera_a, camera_b, drawing.arrangement);
     LiveCompositeChoice selection;
-    CHECK(selection.Refresh(source, drawing.arrangement.turns, reduced.a.width, reduced.a.height, nullptr, &drawing.arrangement.placement));
+    CHECK(selection.Refresh(source, drawing.arrangement.turns, reduced.view_width, reduced.view_height, nullptr, &drawing.arrangement.placement));
     CHECK(selection.choice && selection.choice->mode == PreviewCMode::fixed_composite && !IsLiveCompositePlacementRefusal(*selection.choice));
     if (selection.choice && last) {
         const auto window_frame = DrawLiveComposite(*selection.choice, reduced.a, reduced.b);
