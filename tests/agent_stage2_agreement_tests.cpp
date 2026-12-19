@@ -10,8 +10,9 @@
 //  - what a capture is given: the P that was drawn, bit for bit, with the serial of the picture; not a P that was not drawn; frozen until it ends;
 //  - a condition that puts CAM-B at the left: the window's path (WindowDrawingOf) and the Agent's give the same arrangement, picture, P after a
 //    step and P given to the capture; a mount file that says another orientation than the condition does not stop the window (#464 M-12);
-//  - a condition that turns both cameras a quarter (CAM-A at the left, and CAM-B at the left): the same, and the window, whose mount file says
-//    normal and cannot say a quarter turn, writes its one line that the file differs and does not stop;
+//  - a condition that turns the cameras by counts that one mount orientation cannot say (both a quarter, both 270 degrees, a quarter and 270
+//    degrees, no turn and a half turn; each with CAM-A and with CAM-B at the left): the same, and the window, whose mount file says normal and
+//    cannot say such counts, writes its one line that the file differs and does not stop;
 //  - the level rows, the band's rows and the step sizes, byte for byte, from the functions or the sentences of the design;
 //  - a new session: another condition puts P back to the condition's with the serial one higher and drops the hand's amounts; the same condition keeps
 //    P and its serial; a press made on a picture from before the change is refused with the preview's sentence and moves nothing;
@@ -538,12 +539,14 @@ fs::path MakeQuarterTurnSettings(const std::string& name, const m2::RigPlacement
     return root;
 }
 
-// The development window's path and the operator app's camera agent's path, for a condition that turns both cameras a quarter (#463; 90 and 270
-// degree conditions are drawn by the window since #464 M-12): the window reads the folder as its main does (the condition by the preview's
-// reader, the placement by ReadWindowRig, its mount file: normal) and draws through WindowDrawingOf, ReduceLivePairInSlots and
-// LiveCompositeChoice::Refresh, with a runtime given the drawing's mount orientation, counts and placement (PrepareLiveRuntime). The Agent is the
-// real stage 2 session. Both are given the S of the test. What is held is what WindowAndAgentAgreeWithCamBAtTheLeft holds:
-//  - the arrangement is the Agent's (the condition's placement and its counts, a quarter on each side);
+// The development window's path and the operator app's camera agent's path, for a condition whose counts one mount orientation cannot say (#463;
+// 90 and 270 degree conditions are drawn by the window since #464 M-12; the placements are the ones where the counts are not a uniform 0 or 180
+// degrees, so that the mount file's normal differs from them and the condition's own orientation is normal): the window reads the folder as its
+// main does (the condition by the preview's reader, the placement by ReadWindowRig, its mount file: normal) and draws through WindowDrawingOf,
+// ReduceLivePairInSlots and LiveCompositeChoice::Refresh, with a runtime given the drawing's mount orientation, counts and placement
+// (PrepareLiveRuntime). The Agent is the real stage 2 session. Both are given the S of the test. What is held is what
+// WindowAndAgentAgreeWithCamBAtTheLeft holds:
+//  - the arrangement is the Agent's (the condition's placement and its counts, whatever they are on each side);
 //  - the window's merge loop draws the Agent's picture of the same frames, byte for byte, and the plan of P is the same;
 //  - after a hand step P is the same, bit for bit, in both, the picture is the drawing of P with the frames turned, and it moved;
 //  - what a capture is given is the drawn P, the same in both (the grant), and the orientation the window gives the capture's geometry is the
@@ -1517,6 +1520,31 @@ int main(int argc, char* argv[]) {
         WindowAndAgentAgreeWithQuarterTurns(kTwelvePlacements[3], "CAM-B at the left, both turned a quarter",
             "C mount_orientation_differs mount_orientation=normal rig_left=CAM-B rig_left_turns=1 rig_right=CAM-A rig_right_turns=1 "
             "drawn_with=condition quality_accepted=0");
+        // The same for the other placements that one mount orientation cannot say (the line is built from the placement; the two literals above
+        // pin its format): both turned 270 degrees, the two sides a half turn apart (a quarter and three quarters, no turn and a half turn),
+        // each with camera A and with camera B at the left.
+        const auto camera_name = [](m2::RigBody body) { return std::string(body == m2::RigBody::cam_a ? "CAM-A" : "CAM-B"); };
+        const auto run_quarter_turns = [&camera_name](const m2::RigPlacement& placement, const std::string& label) {
+            WindowAndAgentAgreeWithQuarterTurns(placement, label,
+                "C mount_orientation_differs mount_orientation=normal rig_left=" + camera_name(placement.left.body) +
+                    " rig_left_turns=" + std::to_string(placement.left.turns.Count()) + " rig_right=" + camera_name(placement.right.body) +
+                    " rig_right_turns=" + std::to_string(placement.right.turns.Count()) + " drawn_with=condition quality_accepted=0");
+        };
+        run_quarter_turns(kTwelvePlacements[6], "CAM-A at the left, both turned 270 degrees");
+        run_quarter_turns(kTwelvePlacements[7], "CAM-B at the left, both turned 270 degrees");
+        run_quarter_turns(kTwelvePlacements[8], "CAM-A at the left, 90 and 270 degrees");
+        run_quarter_turns(kTwelvePlacements[9], "CAM-A at the left, 270 and 90 degrees");
+        run_quarter_turns(kTwelvePlacements[10], "CAM-B at the left, 90 and 270 degrees");
+        run_quarter_turns(kTwelvePlacements[11], "CAM-B at the left, 270 and 90 degrees");
+        {
+            using rig_turn_cases_detail::A;
+            using rig_turn_cases_detail::B;
+            using rig_turn_cases_detail::Placed;
+            run_quarter_turns(Placed(A, 0, B, 2), "CAM-A at the left, no turn and a half turn");
+            run_quarter_turns(Placed(A, 2, B, 0), "CAM-A at the left, a half turn and no turn");
+            run_quarter_turns(Placed(B, 0, A, 2), "CAM-B at the left, no turn and a half turn");
+            run_quarter_turns(Placed(B, 2, A, 0), "CAM-B at the left, a half turn and no turn");
+        }
         step("position against the window");
         PositionAgreesWithWindow(normal);
         step("what a capture is given");

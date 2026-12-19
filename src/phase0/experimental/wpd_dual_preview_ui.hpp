@@ -542,7 +542,11 @@ void MergeLoop(std::stop_token stop){
                 bool align=false;
                 {std::lock_guard lock(merged.mutex);
                     merged.source_width=small_a.width;merged.source_height=small_a.height;
-                    if(!merged.overlap_pixels)merged.overlap_pixels=small_a.width*30/100;
+                    // The overlap is part of the geometry that a pair capture is validated with (it must be below the width). With a fixed
+                    // condition it is not used to draw, so one left from an earlier session on frames of another width (a quarter turn
+                    // exchanges width and height) is not kept when it no longer fits: the capture would be refused for it.
+                    if(!merged.overlap_pixels || (choice->mode!=PreviewCMode::uncalibrated && merged.overlap_pixels>=static_cast<unsigned>(small_a.width)))
+                        merged.overlap_pixels=small_a.width*30/100;
                     overlap=merged.overlap_pixels;
                     merged.decided=true;merged.mode=choice->mode;merged.fixed_plan=shown->plan;
                     // With a fixed condition no alignment request moves C (#401): nothing is estimated or applied.

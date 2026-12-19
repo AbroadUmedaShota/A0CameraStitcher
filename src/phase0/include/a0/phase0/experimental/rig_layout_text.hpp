@@ -99,6 +99,11 @@ inline constexpr std::string_view kResultOriginalsAsShotDraft = "元の画像は
 // calibration (no reader, writer or maker of the condition of a placement): a press would only lose the joined picture, so it is never taken
 // (#464 M-5). The build of the product, which has the parts, never says it.
 inline constexpr std::string_view kChangeRefusedNoPartsDraft = "この組み方では、入れ替えと回転はできません";
+// Draft wording; to be confirmed by the owner. The reason of a refused swap or turn after the close of a camera session was not confirmed (a
+// capture, the preparation of the recording destination or the settings screen, #304): nothing ends it but a new start of the camera agent,
+// so it does not say that the change is possible when something ends, as the sentences of the scenes above do.
+inline constexpr std::string_view kChangeRefusedCloseUnconfirmedDraft =
+    "カメラとの接続を閉じた事を確かめられませんでした。アプリを閉じて開き直すと、入れ替えと回転ができます";
 // Draft wording; to be confirmed by the owner. The warning at the entrance of the calibration when one body is turned by an odd count of
 // quarter turns and the other by an even one (#304): the calibration has not started yet, so the sentence does not ask to start it again.
 // The refusal after the two pairs keeps kPlacementTurnsDifferDraft.

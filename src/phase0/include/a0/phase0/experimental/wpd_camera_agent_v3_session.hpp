@@ -373,32 +373,28 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 // The rows that a capture adds after its composite is made (they are not in the result of a remake, which is made from the copy taken before
 // them): a version remade from the saved photos carries them over from the version shown, so that a notice of the capture does not read as
 // solved when the version changes.
+// The row "uncalibratedLayout" (a composite made with a condition that was not calibrated for the placement, #304) is one of them: it is added
+// after the composite too, and the version remade says it as the version shown does.
 [[nodiscard]] inline bool IsCarriedCaptureRowKind(std::string_view kind) noexcept {
     return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning" ||
-        kind == capture_stage_text::kSettingsUnapprovedRowKind;
-}
-
-// The rows that the limit of the rows never drops (the same kinds as ResultRowRank keeps, with the row of the version and the warning of a
-// capture whose settings were not approved: #458).
-[[nodiscard]] inline bool IsKeptResultRowKind(std::string_view kind) noexcept {
-    return kind == "result" || kind == "unconfirmed" || kind == "revision" || kind == "calibrationMark" || kind == "calibration" ||
-        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+        kind == "uncalibratedLayout" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
 }
 
 // #458: adds the row of the kind "settingsUnapproved" to the result of a pair capture whose shutters were sent while the approval record did
 // not match. It goes right after the leading rows that the limit never drops (result, unconfirmed, revision, the calibration's rows), once.
-// A full list gives up its last row that may be dropped, other than the notice of the hold; when there is none, the row is not added.
+// A full list gives up its last row that may be dropped, other than the notice of the hold (RowToGiveUp of wpd_camera_agent_v3_capture.hpp);
+// when there is none, the row is not added.
 inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
     const auto kind = capture_stage_text::kSettingsUnapprovedRowKind;
     if (std::ranges::any_of(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; })) return;
     if (result.rows.size() >= kWpdAgentV3MaxRows) {
-        const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
-            [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind) && row.kind != "holdNotice"; });
-        if (droppable == result.rows.rend()) return;
-        result.rows.erase(std::next(droppable).base());
+        const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(result.rows, false);
+        if (!give_up) return;
+        result.rows.erase(result.rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
     }
     auto row = capture_stage_text::DescribeSettingsUnapproved();
-    const auto place = std::ranges::find_if(result.rows, [](const WpdAgentV3Row& other) { return !IsKeptResultRowKind(other.kind); });
+    const auto place = std::ranges::find_if(result.rows,
+        [](const WpdAgentV3Row& other) { return !wpd_agent_still_capture_detail::IsKeptResultRowKind(other.kind); });
     result.rows.insert(place, WpdAgentV3Row{std::string(row.kind), std::move(row.text)});
 }
 
@@ -407,6 +403,14 @@ inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
 // never dropped; the others go at the end while there is room. A row of the same kind and text that the remade result already has is not
 // added again. A full list gives up its last row that may be dropped for calibrationMark and settingsUnapproved. The rows of the remade
 // result are changed only when all of them could be carried (a throw leaves them as they were). The text of a row is not changed.
+//
+// The notice of a hold is never the row that is left out (#304), as AppendHoldNotice keeps it on the version shown: a row of the others takes
+// no place that the notice still needs, and the notice itself gives up the last row that may be dropped when the list is already full.
+// The count (the rows a version remade holds, each a fixed count of AddComposite): the result 1, unconfirmed 1, revision 1, the registration
+// lines 7 at most, tolerance 1, the notes 3 at most: 14. A pair capture leaves nothing before its composite (Compose is given the rows of an
+// empty result), so a version remade holds 14 rows at most before the rows below; the calibrationMark (a calibration's composite) and
+// settingsUnapproved (any other pair capture, FinishCapture) never come together, so 15 at most with the mark, and the notice makes 16 = the
+// limit. With the row "uncalibratedLayout" that is 17, which is why the others wait for the notice.
 inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& remade) {
     auto rows = remade.rows;
     const auto has = [&rows](const WpdAgentV3Row& row) {
@@ -421,13 +425,13 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
     for (auto& mark : marks) {
         if (has(mark)) continue;
         if (rows.size() >= kWpdAgentV3MaxRows) {
-            const auto droppable = std::find_if(rows.rbegin(), rows.rend(),
-                [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
-            if (droppable == rows.rend()) continue;
-            rows.erase(std::next(droppable).base());
+            const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(rows, false);
+            if (!give_up) continue;
+            rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
         }
         if (mark.kind == capture_stage_text::kSettingsUnapprovedRowKind) {
-            const auto place = std::ranges::find_if(rows, [](const WpdAgentV3Row& row) { return !IsKeptResultRowKind(row.kind); });
+            const auto place = std::ranges::find_if(rows,
+                [](const WpdAgentV3Row& row) { return !wpd_agent_still_capture_detail::IsKeptResultRowKind(row.kind); });
             rows.insert(place, std::move(mark));
             continue;
         }
@@ -439,9 +443,19 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
         if (place == rows.end()) place = after("result");
         rows.insert(place == rows.end() ? rows.begin() : std::next(place), std::move(mark));
     }
+    bool notice_waits = std::ranges::any_of(others, [&has](const WpdAgentV3Row& row) { return row.kind == "holdNotice" && !has(row); });
     for (auto& row : others) {
-        if (rows.size() >= kWpdAgentV3MaxRows) break;
         if (has(row)) continue;
+        if (row.kind == "holdNotice") {
+            notice_waits = false;
+            if (rows.size() >= kWpdAgentV3MaxRows) {
+                const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(rows, false);
+                if (!give_up) continue;
+                rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
+            }
+        } else if (rows.size() + (notice_waits ? 1U : 0U) >= kWpdAgentV3MaxRows) {
+            continue;
+        }
         rows.push_back(std::move(row));
     }
     remade.rows = std::move(rows);
@@ -2067,7 +2081,7 @@ private:
 
     // The reason of a refused exchange or turn by the scene that refuses it (#464 M-7): the approved sentence 4 for a capture, a remake, a
     // calibration and the camera settings, a draft of its own for the others (a build without the parts of the calibration included, #464
-    // M-5). Never empty for a refusal.
+    // M-5, and a close of a camera that was not confirmed, which no scene ends: #304). Never empty for a refusal.
     static std::string_view RigChangeRefusedReason(WpdAgentRigPressScene scene) noexcept {
         switch (scene) {
         case WpdAgentRigPressScene::result: return rig_layout_text::kChangeRefusedResultDraft;
@@ -2075,6 +2089,7 @@ private:
         case WpdAgentRigPressScene::alignment: return rig_layout_text::kChangeRefusedAlignmentDraft;
         case WpdAgentRigPressScene::focus: return rig_layout_text::kChangeRefusedFocusDraft;
         case WpdAgentRigPressScene::build_without_parts: return rig_layout_text::kChangeRefusedNoPartsDraft;
+        case WpdAgentRigPressScene::close_unconfirmed: return rig_layout_text::kChangeRefusedCloseUnconfirmedDraft;
         case WpdAgentRigPressScene::none:
         case WpdAgentRigPressScene::capture_calibration_settings: break;
         }
@@ -2135,7 +2150,9 @@ private:
         facts.focus_busy = FocusBusy();
         facts.result_open = capture_result_.has_value();
         facts.settings_busy = SettingsBusy() || (purpose == RigFactsFor::view ? SettingsWriteBlockedForView() : SettingsWriteBlocked());
-        facts.close_unconfirmed = LiveRestartBlocked();
+        // A close that was not confirmed after a capture, the settings screen or the preparation of the recording destination: it ends only with
+        // this camera agent (#304), so the reason is the sentence of a close that was not confirmed and not that of a capture that is under way.
+        facts.close_unconfirmed = LiveRestartBlocked() || preparation_close_unconfirmed_;
         facts.live_changing = LiveChanging();
         return facts;
     }
@@ -2975,15 +2992,16 @@ private:
             rows.push_back({"result", std::string(rig_layout_text::kResultOriginalsAsShotDraft)});
         for (auto& row : kept) rows.push_back(std::move(row));
         // Six rows at most (two sentences of the end or of the capture's own reason, two of a refused check or the deadline, the row of the
-        // original as shot, the notices of the hold and of the hand presses), so this does not happen today. Over the limit, the newest row
-        // that is not the notice of a hold goes first (#304), and the others keep their order.
+        // original as shot, the notices of the hold and of the hand presses), so this does not happen today. Over the limit, the row that a full
+        // list gives up goes first (#304: the newest row that is neither a notice of a hold nor of a kept kind, as AppendHoldNotice chooses it),
+        // and the others keep their order.
         while (rows.size() > kWpdAgentV3MaxRows) {
-            const auto droppable = std::find_if(rows.rbegin(), rows.rend(), [](const WpdAgentV3Row& row) { return row.kind != "holdNotice"; });
-            if (droppable == rows.rend()) {
+            const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(rows, true);
+            if (!give_up) {
                 rows.resize(kWpdAgentV3MaxRows);
                 break;
             }
-            rows.erase(std::next(droppable).base());
+            rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
         }
         result.rows = std::move(rows);
         return result;

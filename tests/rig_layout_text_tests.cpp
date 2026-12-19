@@ -74,13 +74,14 @@ void TestPipeSentencesNameNoCamera() {
              words::kRemakeRefusedDraft, words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
              words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft,
              words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft, words::kResultOriginalsAsShotDraft,
-             std::string_view(note_after_press)}) {
+             words::kChangeRefusedCloseUnconfirmedDraft, std::string_view(note_after_press)}) {
         Check(sentence.find("CAM") == std::string_view::npos, "a sentence of the pipe names no camera alias");
         Check(!sentence.empty() && sentence.size() <= 512U, "and is a text of the pipe's size");
     }
     // Every reason of a refused exchange names the exchange and the turn, since the turn carries the same reason (#464 M-7).
     for (const std::string_view reason : {words::kChangeRefusedReason, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
-             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kChangeRefusedNoPartsDraft}) {
+             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kChangeRefusedNoPartsDraft,
+             words::kChangeRefusedCloseUnconfirmedDraft}) {
         Check(reason.find("入れ替え") != std::string_view::npos && reason.find("回転") != std::string_view::npos,
             "a reason of a refused change says both the exchange and the turn");
     }
@@ -94,7 +95,8 @@ void TestDraftsAreDrafts() {
         words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft, words::kChangeRefusedFocusDraft,
         words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft, words::kTurnBothRightButtonDraft,
         words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
-        words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft};
+        words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft,
+        words::kChangeRefusedCloseUnconfirmedDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -141,6 +143,14 @@ void TestDraftsAreDrafts() {
     Check(words::kPlacementTurnsDifferEntryDraft.find("やり直") == std::string_view::npos &&
               words::kPlacementTurnsDifferDraft.find("やり直") != std::string_view::npos,
         "the entrance does not ask to start again; the refusal after the pairs does");
+    // #304: a close of a camera that was not confirmed is refused until the application is opened again, so the sentence does not say that the
+    // change is possible when something ends (the drafts of the scenes that end by themselves do).
+    Check(words::kChangeRefusedCloseUnconfirmedDraft ==
+              "カメラとの接続を閉じた事を確かめられませんでした。アプリを閉じて開き直すと、入れ替えと回転ができます",
+        "draft: refused after a close of a camera was not confirmed");
+    Check(words::kChangeRefusedCloseUnconfirmedDraft.find("終わる") == std::string_view::npos &&
+              words::kChangeRefusedCloseUnconfirmedDraft.find("開き直") != std::string_view::npos,
+        "and it says to open the application again, not that it ends");
 }
 
 // #464 M-15: which placements say that the originals stand as shot. Today's placements (A on the left, both 0 or both two quarter turns) and

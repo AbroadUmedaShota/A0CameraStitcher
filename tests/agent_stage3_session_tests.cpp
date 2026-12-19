@@ -5134,6 +5134,32 @@ void TestSwapSidesIsRefusedWhereTheCamerasAreHeld() {
             return status != nullptr && status->status != WpdAgentV3RecordingDestinationPreparationStatus::Running;
         }, "the end of the preparation");
     }
+    {   // #304: the close of a camera after the preparation was not confirmed. No scene ends it (the cameras stay held until the camera agent
+        // starts again), so the reason is the sentence of that, not sentence 4, whose "during" reads as if the change were possible later.
+        RigStageRig rig({}, [&](WpdAgentStage3Boundaries<FakeStage2Rig>& boundaries) {
+            boundaries.prepare_recording_destination = [](std::string_view, std::stop_token, WpdAgentStillClock::time_point) {
+                return RecordingDestinationPreparationPairResult{
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::CloseUnconfirmed},
+                    RecordingDestinationPreparationResult{RecordingDestinationPreparationStatus::AlreadyCameraMemory}};
+            };
+        });
+        rig.live.camera = WpdAgentCameraState::Stopped;
+        rig.live.start_allowed = true;
+        rig.live.frame_age_ms.reset();
+        Check(!rig.Send(Press::PrepareRecordingDestination), "the preparation of the recording destination is taken");
+        WaitForRig(rig, [&] {
+            WpdAgentV3Request ask;
+            ask.request_id = "preparation-close-state";
+            ask.operation = WpdAgentV3Operation::RecordingDestinationPreparation;
+            const auto received = ParseWpdAgentV3Response(rig.dispatcher->Handle(BuildWpdAgentV3Request(ask)),
+                Expect::ForRecordingDestinationPreparation(ask.request_id, kAliases));
+            const auto* status = received.ok && received.response.success ?
+                std::get_if<WpdAgentV3RecordingDestinationPreparation>(&received.response.payload) : nullptr;
+            return status != nullptr && status->status != WpdAgentV3RecordingDestinationPreparationStatus::Running;
+        }, "the end of the preparation");
+        ExpectSwapRefused(rig, Code::CaptureRunning, "after the close of a camera was not confirmed");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedCloseUnconfirmedDraft, "after the close of a camera was not confirmed");
+    }
     {   // Live is starting or stopping: the cameras are changing.
         for (const auto camera : {WpdAgentCameraState::Starting, WpdAgentCameraState::Stopping}) {
             RigStageRig rig;

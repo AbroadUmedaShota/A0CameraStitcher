@@ -365,12 +365,33 @@ if (args is ["--wpd-rig-turn"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigTurnAsync);
-        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was (windows, never resized); hardwareOperations=0");
+        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was; the reason of a press not sent never covers another notice, the mark of a refused turn is per press, and a set-aside layout read leaves one line in the diagnostics (windows, never resized); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)
     {
         Console.Error.WriteLine($"FAIL the turn of a camera's picture: {error}");
+        return 1;
+    }
+}
+if (args is ["--wpd-rig-mouse"])
+{
+    // This group moves the real mouse (an interactive desktop, a hand off the mouse, about ten seconds). It reports SKIP, not PASS, for what it could not do.
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigMouseAsync);
+        if (WpdCaptureStageContracts.RigMouseSkipReason is { } skipped)
+        {
+            Console.WriteLine($"SKIP the placement through the real mouse was not (fully) run: {skipped}; hardwareOperations=0");
+            return 0;
+        }
+
+        Console.WriteLine("PASS a heading band dragged onto the other with the real mouse sends one swap and a refused drag sends nothing and shows the reason, and a click on the picture turned once reaches the pixel of the JPEG as it was sent (window on the screen, the cursor put back); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the placement through the real mouse: {error}");
         return 1;
     }
 }
@@ -421,7 +442,7 @@ if (args is ["--wpd-rig-layout-stage"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutStageAsync);
-        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read and one swap press reaches the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken (no window); hardwareOperations=0");
+        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read and one swap press reaches the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken, and stay held when the read after a press fails and are let go by the next good read (no window); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)

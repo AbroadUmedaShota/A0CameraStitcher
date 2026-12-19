@@ -1011,10 +1011,11 @@ void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
                 const std::string case_label=with+" "+std::string(m2::MountOrientationName(mount));
                 const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
                 Check(window.placement==placement,case_label+": the window's placement is the condition's");
-                // The merge loop: the pair in the slots of the arrangement, the size of the left frame, the arrangement's placement.
+                // The merge loop: the pair in the slots of the arrangement, the stored size of the reduced frames (what the camera agent gives; the
+                // turned frames have the other order at a quarter turn), the arrangement's placement.
                 const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
                 px::LiveCompositeChoice window_choice;
-                CHECK(window_choice.Refresh(source,window.turns,window_pair.a.width,window_pair.a.height,given,&window.placement));
+                CHECK(window_choice.Refresh(source,window.turns,window_pair.view_width,window_pair.view_height,given,&window.placement));
                 if(!window_choice.choice){Check(false,case_label+": the window chooses");continue;}
                 Check(!px::IsLiveCompositePlacementRefusal(*window_choice.choice),case_label+": never the refusal of the placement");
                 // The snapshot of the estimate is the pair that C is drawn from; a pair that is not fresh is not taken.
@@ -1056,7 +1057,7 @@ void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
                 const auto window=px::LiveCompositeArrangementOf(source,m2::SideTurnsOfMount(mount));
                 const auto window_pair=px::ReduceLivePairInSlots(camera_a,camera_b,window);
                 px::LiveCompositeChoice now_choice;
-                CHECK(now_choice.Refresh(source,window.turns,window_pair.a.width,window_pair.a.height,nullptr,&window.placement));
+                CHECK(now_choice.Refresh(source,window.turns,window_pair.view_width,window_pair.view_height,nullptr,&window.placement));
                 Check(SameImage(window_pair.a,before_pair.a) && SameImage(window_pair.b,before_pair.b),case_label+": the pair");
                 if(!before.choice || !now_choice.choice){Check(false,case_label+": chosen");continue;}
                 Check(now_choice.choice->mode==before.choice->mode && now_choice.choice->plan.skip==before.choice->plan.skip &&
@@ -1068,6 +1069,101 @@ void WindowArrangementDrawsLikeTheAgent(const px::FixedPreviewSource& loaded){
                 Check(now_frame.outcome==before_frame.outcome && now_frame.skip==before_frame.skip && same_pixels(now_frame.pixels,before_frame.pixels) &&
                     now_frame.seam_column==before_frame.seam_column,case_label+": the picture");
             }
+        }
+    }
+}
+
+// #464 L-7: the form of Refresh with one MountOrientation keeps the counts of its choice (SideTurnsOfMount of it), like the form with the
+// counts does. A call of the other form with the same counts keeps the choice, and with other counts chooses again. Before, the first form left
+// `turns` at its default, so the counts of a rotated choice were read as {0,0}: the form with the counts chose again for nothing, and a call
+// with {0,0} on the same size kept a rotated choice. Calls of one form only (today's callers) give the same results as before.
+void OrientationFormKeepsItsCounts(const fs::path& normal_root,const fs::path& rotated_root){
+    const auto [a,b]=FramesOf(kScenes[1]);
+    const auto pair=px::ReduceLivePair(a,b,m2::MountOrientation::normal);
+    const unsigned w=pair.view_width,h=pair.view_height;
+    const auto normal_counts=m2::SideTurnsOfMount(m2::MountOrientation::normal);
+    const auto rotated_counts=m2::SideTurnsOfMount(m2::MountOrientation::rotated_180);
+    CHECK(!(normal_counts==rotated_counts));
+    const auto rotated_source=LoadSource(rotated_root);
+    const auto normal_source=LoadSource(normal_root);
+    {
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // The counts of the choice in force: kept.
+        CHECK(!selection.Refresh(rotated_source,rotated_counts,w,h));
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // Other counts on the same size: chosen again, and the counts are the new ones.
+        CHECK(selection.Refresh(rotated_source,normal_counts,w,h));
+        CHECK(selection.turns==normal_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable &&
+            selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+    }
+    {
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(normal_source,m2::MountOrientation::normal,w,h));
+        CHECK(selection.turns==normal_counts);
+        CHECK(!selection.Refresh(normal_source,normal_counts,w,h));
+        CHECK(selection.Refresh(normal_source,rotated_counts,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::unavailable &&
+            selection.choice->plan.skip==m2::FixedCompositeSkip::orientation_differs);
+    }
+    {
+        // The form with the counts first: the form with one orientation of the same size and counts keeps the choice and its counts.
+        px::LiveCompositeChoice selection;
+        CHECK(selection.Refresh(rotated_source,rotated_counts,w,h));
+        CHECK(!selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w,h));
+        CHECK(selection.turns==rotated_counts);
+        CHECK(selection.choice && selection.choice->mode==px::PreviewCMode::fixed_composite);
+        // A new size through the form with one orientation chooses again and keeps the counts of that orientation.
+        CHECK(selection.Refresh(rotated_source,m2::MountOrientation::rotated_180,w/2,h/2));
+        CHECK(selection.turns==rotated_counts && selection.width==w/2 && selection.height==h/2);
+    }
+}
+
+// The development window with two stored sizes that differ (the two live frames of different sizes). Since 5a36de85 the merge loop gives the
+// stored size of the reduced pair (0 x 0 when the two differ), as the camera agent does, so C is refused for its size with the sentence of the
+// shared refusal, and nothing is drawn; the frames are still there for the estimate and the capture. Before, the plan was made for the size of
+// the left frame, the draw failed and the window said the failed-to-draw sentence (checked below for the placement of today, where the turned
+// size is the stored size). Held for the twelve placements, with the S of the test and with the build's S (the window gives none), and for the
+// arrangement of the condition, with camera B at the left included: the refusal is the one of the size, never the one of the placement.
+void WindowRefusesDifferingStoredSizes(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"WindowRefusesDifferingStoredSizes: the condition is read");return;}
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(640,424);
+    const auto camera_a=TexturedFrame(640,424,1),camera_b=TexturedFrame(640,427,2);
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const std::string label="WindowRefusesDifferingStoredSizes #"+std::to_string(i);
+        const auto source=SourceAt(loaded,placement);
+        const auto arrangement=px::LiveCompositeArrangementOf(source,m2::SideTurnsOf(placement));
+        const auto reduced=px::ReduceLivePairInSlots(camera_a,camera_b,arrangement);
+        Check(reduced.view_width==0 && reduced.view_height==0 && !reduced.a.bgr.empty() && !reduced.b.bgr.empty(),label+": the size 0 x 0 and the frames are there");
+        for(const auto* given:{&maps,static_cast<const px::LiveViewMaps*>(nullptr)}){
+            const std::string with=label+(given?" (the S of the test)":" (the build's S)");
+            px::LiveCompositeChoice selection;
+            Check(selection.Refresh(source,arrangement.turns,reduced.view_width,reduced.view_height,given,&arrangement.placement),with+": chosen");
+            if(!selection.choice){Check(false,with+": a choice is held");continue;}
+            Check(selection.choice->mode==px::PreviewCMode::unavailable && selection.choice->plan.skip==m2::FixedCompositeSkip::size_differs &&
+                !px::IsLiveCompositePlacementRefusal(*selection.choice),with+": the refusal is the one of the size");
+            const auto frame=px::DrawLiveComposite(*selection.choice,reduced.a,reduced.b);
+            Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs &&
+                frame.pixels.bytes.empty() && WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs),
+                with+": nothing drawn and the sentence is the shared one");
+        }
+    }
+    // The window's call of before (the size of the left frame; today's placement, where it is the stored size): the plan was made, the draw failed.
+    {
+        const auto source=SourceAt(loaded,kTwelvePlacements[0]);
+        const auto arrangement=px::LiveCompositeArrangementOf(source,m2::SideTurnsOf(kTwelvePlacements[0]));
+        const auto reduced=px::ReduceLivePairInSlots(camera_a,camera_b,arrangement);
+        px::LiveCompositeChoice before;
+        CHECK(before.Refresh(source,arrangement.turns,reduced.a.width,reduced.a.height,&maps,&arrangement.placement));
+        CHECK(before.choice && before.choice->mode==px::PreviewCMode::fixed_composite);
+        if(before.choice){
+            const auto frame=px::DrawLiveComposite(*before.choice,reduced.a,reduced.b);
+            CHECK(frame.outcome==px::LiveCompositeOutcome::failed && WidenUtf8Strict(frame.text)==kOldFailedText);
         }
     }
 }
@@ -1127,6 +1223,7 @@ int main(int argc,char* argv[]){
         step("drawn pictures");DrawnPictures(setups);
         step("baked plan");BakedPlan(normal_root);
         step("choice");ChoiceKeepsItsSize(normal_root);
+        step("the form with one orientation keeps the counts");OrientationFormKeepsItsCounts(normal_root,rotated_root);
         step("not drawn");NotDrawn(normal_root,rotated_root);
         step("quarter turns");
         QuarterTurnReduction();
@@ -1138,6 +1235,8 @@ int main(int argc,char* argv[]){
         NoPlacementRefusesCameraBLeft(LoadSource(wide_root));
         step("the window draws as the camera agent");
         WindowArrangementDrawsLikeTheAgent(LoadSource(wide_root));
+        step("the window refuses two stored sizes that differ");
+        WindowRefusesDifferingStoredSizes(LoadSource(wide_root));
         std::error_code ignored;
         for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

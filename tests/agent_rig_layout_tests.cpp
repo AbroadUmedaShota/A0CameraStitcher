@@ -150,6 +150,24 @@ void PressJudgement() {
     no_parts.capturing = true;
     no_parts.result_open = true;
     CHECK(RigLayoutPressScene(no_parts) == WpdAgentRigPressScene::build_without_parts);
+    // #304: a close that was not confirmed ends only with the camera agent, so it has a scene of its own that comes before the scenes that end
+    // (a capture, a result, Live, an estimate, a focus press) and after the build without the parts. The press is refused as before.
+    auto latched = quiet;
+    latched.close_unconfirmed = true;
+    CHECK(RigLayoutPressScene(latched) == WpdAgentRigPressScene::close_unconfirmed);
+    CHECK(DecideRigLayoutPress(latched) == Decision::CaptureRunning && !RigLayoutChangeAllowed(latched));
+    for (const auto member : {&WpdAgentRigPressFacts::preparing, &WpdAgentRigPressFacts::capturing, &WpdAgentRigPressFacts::remake_running,
+             &WpdAgentRigPressFacts::calibration_open, &WpdAgentRigPressFacts::settings_busy, &WpdAgentRigPressFacts::result_open,
+             &WpdAgentRigPressFacts::live_changing, &WpdAgentRigPressFacts::estimate_busy, &WpdAgentRigPressFacts::focus_busy}) {
+        auto with_other = latched;
+        with_other.*member = true;
+        CHECK(RigLayoutPressScene(with_other) == WpdAgentRigPressScene::close_unconfirmed);
+    }
+    latched.parts_missing = true;
+    CHECK(RigLayoutPressScene(latched) == WpdAgentRigPressScene::build_without_parts);
+    auto capture_only = quiet;
+    capture_only.capturing = true;
+    CHECK(RigLayoutPressScene(capture_only) == WpdAgentRigPressScene::capture_calibration_settings);
     CHECK(IsRigLayoutPress(WpdAgentV3Press::SwapSides) && IsRigLayoutPress(WpdAgentV3Press::TurnCamera) && IsRigLayoutPress(WpdAgentV3Press::TurnBoth));
     CHECK(!IsRigLayoutPress(WpdAgentV3Press::CapturePair) && !IsRigLayoutPress(WpdAgentV3Press::StepPosition));
 }
@@ -223,6 +241,8 @@ void ConditionFollowsThePlacement(const fs::path& folder) {
         CHECK(swapped.code == AgentConditionCode::layout_uncovered && !swapped.Read() && !swapped.source.loaded_v3 && !swapped.rig.refusal.empty());
         CHECK(AgentConditionText(swapped.code) == std::string(rig_layout_text::kCannotDrawLine));
         CHECK(AgentConditionLogCode(swapped.code) == "layout-uncovered");
+        // The profile of N puts the cameras side by side, so the sides are still said for this placement.
+        CHECK(!swapped.profile_without_sides);
     }
     // The same placement from a record, and the host's memory before the record.
     const auto record = ReadAgentRigRecord(ReaderOf(FolderRead(1, kBLeft)));
@@ -232,7 +252,7 @@ void ConditionFollowsThePlacement(const fs::path& folder) {
     // Without a maker (the standard Agent build) a placement that is not N's cannot be drawn: layout_uncovered, the cameras untouched.
     const auto no_maker = ReadAgentCondition(folder, kHash, record);
     CHECK(no_maker.code == AgentConditionCode::layout_uncovered && !no_maker.source.loaded_v3 && no_maker.rig.placement == kBLeft);
-    CHECK(no_maker.sha256 == base.sha256);
+    CHECK(no_maker.sha256 == base.sha256 && !no_maker.profile_without_sides);
     const auto memory_wins = ReadAgentCondition(folder, kHash, record, kToday, Maker());
     CHECK(memory_wins.Read() && !memory_wins.rig.provisional && memory_wins.rig.placement == kToday && memory_wins.rig.drawing_sha256 == base.sha256);
     // A record that cannot be read: the condition's placement, and it is said.
@@ -255,6 +275,14 @@ void MountFileIsReadOnlyWithoutCondition() {
     const auto neither = NewFolder("rig-mount-neither");
     WriteAll(neither / kMountOrientationSettingsName, "{\"schema\":1}");
     CHECK(ReadAgentCondition(neither, kHash).code == AgentConditionCode::mount_unreadable);
+    // The placement the host pressed is still said when nothing can be drawn (no condition, no readable record, a broken mount file).
+    const auto pressed = ReadAgentCondition(neither, kHash, {}, kBLeft);
+    CHECK(pressed.code == AgentConditionCode::mount_unreadable && !pressed.Read() && pressed.rig.placement == kBLeft);
+    const auto pressed_with_bad_record = ReadAgentCondition(neither, kHash, ReadAgentRigRecord(ReaderOf(FolderUnreadable(2))), kBLeft);
+    CHECK(pressed_with_bad_record.code == AgentConditionCode::mount_unreadable && pressed_with_bad_record.rig.placement == kBLeft &&
+        pressed_with_bad_record.rig.RecordUnreadable());
+    // Without a pressed placement the placement stays the default (nothing is made up).
+    CHECK(ReadAgentCondition(neither, kHash).rig.placement == AgentCondition{}.rig.placement);
     // A record (readable) and no condition: the condition is what is missing.
     CHECK(ReadAgentCondition(neither, kHash, ReadAgentRigRecord(ReaderOf(FolderRead(1, kBLeft)))).code == AgentConditionCode::absent);
     RemoveAll(with_condition);

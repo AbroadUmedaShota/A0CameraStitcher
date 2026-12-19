@@ -872,6 +872,9 @@ private:
         const bool read=condition_->Read();
         const bool uncovered=condition_->code==AgentConditionCode::layout_uncovered;
         if(!read && !uncovered)return std::nullopt;
+        // A placement that no condition covers, under a profile that does not put the cameras side by side (top and bottom): there are no sides
+        // to say, so the words keep the place in the registered order, as they did before the sides were said for a placement of that kind.
+        if(uncovered && condition_->profile_without_sides)return std::nullopt;
         // The placement was changed after the condition was read (no session has read it again): the order says the placement now.
         if(condition_rig_serial_!=rig_serial_ && rig_specified_ && (uncovered || condition_->camera_order))return OrderOf(*rig_specified_);
         if(read)return condition_->camera_order;

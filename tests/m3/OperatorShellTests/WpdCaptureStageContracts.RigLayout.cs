@@ -27,6 +27,8 @@ internal static partial class WpdCaptureStageContracts
         await RigLayoutSideAfWaitsForTheLayoutAfterAPressAsync();
         await RigLayoutSetAsideReadsDoNotHideAnotherIssueAsync();
         await RigLayoutPressNotSentSaysTheReasonAsync();
+        await RigLayoutDropNotTakenDoesNotCoverAnotherNoticeAsync();
+        await RigLayoutRefusalOfOneTurnIsNotToldForAnotherAsync();
         RigLayoutBandDragModel();
         RigLayoutSideWords();
         await RigLayoutWindowAsync();
@@ -577,6 +579,7 @@ internal static partial class WpdCaptureStageContracts
             await AfPollAsync(client, stage);
             Check.True(RigStageIssueLine(stage).EndsWith("read rig layout answer not used: rule-one", StringComparison.Ordinal),
                 "The read set aside is told while no other issue is.");
+            Check.Equal(0, RigSetAsideLines(stage).Length);
 
             // A state read that is refused is told over it, and the reads set aside after it do not write over that.
             client.StateReplyOverride = () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Refused(OnePressNotAllowed("busy-now", "busy-sentence")));
@@ -590,6 +593,19 @@ internal static partial class WpdCaptureStageContracts
                 await AfPollAsync(client, stage);
             Check.Equal(readsBefore + 3, client.RigReads);
             Check.Equal(other, RigStageIssueLine(stage));
+
+            // #464 S4: the read set aside is still told, in a line of its own that holds the rule only, and the passes do not add lines.
+            var told = RigSetAsideLines(stage);
+            Check.Equal(1, told.Length);
+            Check.True(told[0].EndsWith("=rule-one", StringComparison.Ordinal), "The rule of the read set aside is told beside the other issue.");
+            client.ReadRefusal = RigNotUsed("rule-two");
+            for (var pass = 0; pass < 3; pass++)
+                await AfPollAsync(client, stage);
+            told = RigSetAsideLines(stage);
+            Check.Equal(1, told.Length);
+            Check.True(told[0].EndsWith("=rule-two", StringComparison.Ordinal), "The line holds the rule of the last read set aside.");
+            Check.False(told[0].Contains("CAM-", StringComparison.Ordinal), "The line holds no value of the answer.");
+            Check.Equal(other, RigStageIssueLine(stage));
         }
         finally
         {
@@ -599,6 +615,11 @@ internal static partial class WpdCaptureStageContracts
 
         Console.WriteLine("  wpd-rig-layout reads set aside again do not hide another issue from the diagnostics");
     }
+
+    // The lines of the diagnostic text that tell the rule of a read of the layout that was set aside while another issue holds the issue line.
+    private static string[] RigSetAsideLines(WpdCaptureStageViewModel stage) =>
+        stage.DiagnosticText.Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.Contains("State last rig layout answer not used=", StringComparison.Ordinal)).ToArray();
 
     // Starts a state read whose read of the layout is held, makes a press while it waits, and lets the read give the next layout before the
     // press goes out: the press then names a serial that is no longer the one on the screen.
@@ -661,6 +682,123 @@ internal static partial class WpdCaptureStageContracts
         }
 
         Console.WriteLine("  wpd-rig-layout a press of the placement not sent after the layout changed tells the Agent's reason");
+    }
+
+    // #464 S3: the reason of a band drop that is not taken fills an empty notice or replaces an earlier reason of the placement, and is never
+    // written over a notice of another kind. Here that other notice is the one of a press whose answer did not come (the first text a person
+    // needs to act on); the reason of the drop is told once that notice is gone.
+    private static async Task RigLayoutDropNotTakenDoesNotCoverAnotherNoticeAsync()
+    {
+        var client = new RigFake { Layout = RigLayoutOf(3, "CAM-A", "CAM-B", swapAllowed: false, swapReason: "reason-drop-first") };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            var drop = new WpdBandDrop("CAM-A", "CAM-B");
+
+            // A press whose answer did not come: the notice that says so is shown, and the drop does not take its place.
+            client.FocusFailure = _ => new IOException("answer did not come");
+            Check.True(stage.AfOneCommand.CanExecute("Left"), "The AF button of the left camera can be pressed.");
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            client.FocusFailure = null;
+            await AfPollAsync(client, stage);
+            Check.True(stage.IsRigLayoutAvailable, "The layout is read again once the state is back.");
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            Check.Equal(0, client.SwapPresses.Count);
+
+            // With no notice shown, the reason is told; a later reason of the placement replaces it, as the layout on the screen changed.
+            await AfPollAsync(client, stage);
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            Check.Equal(string.Empty, stage.Notice);
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal("reason-drop-first", stage.Notice);
+            client.Layout = RigLayoutOf(4, "CAM-A", "CAM-B", swapAllowed: false, swapReason: "reason-drop-later");
+            await AfPollAsync(client, stage);
+            Check.Equal("reason-drop-first", stage.Notice);
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal("reason-drop-later", stage.Notice);
+
+            // A notice of another kind that comes after the reason is kept as well.
+            client.FocusFailure = _ => new IOException("answer did not come");
+            await AfPollAsync(client, stage);
+            stage.AfOneCommand.Execute("Left");
+            await OneSettleAsync();
+            client.FocusFailure = null;
+            await AfPollAsync(client, stage);
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            Check.Equal(0, client.SwapPresses.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout a drop that is not taken does not cover another notice");
+    }
+
+    // #464 S2: whether a press was refused is kept in the call of that press. A turn that the Agent refused is told in its own reason; the next
+    // press of another turn button that the Agent takes is told nothing, whatever the refusal before it left behind.
+    private static async Task RigLayoutRefusalOfOneTurnIsNotToldForAnotherAsync()
+    {
+        var client = new RigFake { OffersTurns = true, Layout = RigLayoutOf(1, "CAM-A", "CAM-B", turnAllowed: true) };
+        var (stage, root) = AfStage(client);
+        try
+        {
+            await AfPollAsync(client, stage);
+            client.OnTurn = _ => OnePressNotAllowed("busy-now", "busy-sentence");
+            client.AfterTurn = _ => client.Layout = RigLayoutOf(2, "CAM-A", "CAM-B", turnAllowed: false, turnReason: "reason-turn-refused");
+            stage.TurnCameraClockwiseCommand.Execute("CAM-A");
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnCameraPresses.Count);
+            Check.Equal("reason-turn-refused", stage.Notice);
+
+            // The Agent allows a turn again; the press of both cameras is taken, and nothing of the refusal before it is told.
+            client.OnTurn = null;
+            client.AfterTurn = null;
+            client.Layout = RigLayoutOf(3, "CAM-A", "CAM-B", turnAllowed: true);
+            await AfPollAsync(client, stage);
+            client.AfterTurnBoth = _ => client.Layout = RigLayoutOf(4, "CAM-A", "CAM-B", leftTurns: 1, rightTurns: 1, turnAllowed: true);
+            stage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(1, client.TurnBothPresses.Count);
+            Check.Equal(string.Empty, stage.Notice);
+
+            // The same the other way: a refused press of both cameras is not told for the turn of one camera that is taken after it.
+            client.OnTurnBoth = _ => OnePressNotAllowed("busy-now", "busy-sentence");
+            client.AfterTurnBoth = _ => client.Layout = RigLayoutOf(5, "CAM-A", "CAM-B", leftTurns: 1, rightTurns: 1, turnAllowed: false, turnReason: "reason-both-refused");
+            await AfPollAsync(client, stage);
+            stage.TurnBothClockwiseCommand.Execute(null);
+            await OneSettleAsync();
+            Check.Equal(2, client.TurnBothPresses.Count);
+            Check.Equal("reason-both-refused", stage.Notice);
+            client.OnTurnBoth = null;
+            client.AfterTurnBoth = null;
+            client.Layout = RigLayoutOf(6, "CAM-A", "CAM-B", leftTurns: 1, rightTurns: 1, turnAllowed: true);
+            await AfPollAsync(client, stage);
+            stage.TurnCameraClockwiseCommand.Execute("CAM-B");
+            await OneSettleAsync();
+            Check.Equal(2, client.TurnCameraPresses.Count);
+            Check.Equal(string.Empty, stage.Notice);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-rig-layout the refusal of one turn press is not told for another");
     }
 
     // One drag makes at most one drop, and only on the band of the other camera.

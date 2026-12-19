@@ -1273,25 +1273,58 @@ void TestHoldNoticeStaysAtTheLimit() {
               count_of(composite, capture_stage_text::kSettingsUnapprovedRowKind) == 1U,
         "the warning of the settings did not drop the notice of the hold");
 
-    // A full list (not made by today's rows): the notice drops the newest other row, which is the row of the originals as shot.
+    // A full list (not made by today's rows): the notice drops the newest row that may be dropped (RowToGiveUp, the one choice of the row that
+    // gives way). The row of the originals as shot is of the kind "result", a kept kind, so it stays and the newest "reason" row goes (#304:
+    // before, the newest row of any kind went, which was this row).
     WpdAgentV3Result originals;
     originals.kind = WpdAgentV3ResultKind::OriginalsOnly;
     originals.rows.push_back({"result", "撮影できませんでした。もう一度撮影してください"});
     for (std::size_t i = 0; originals.rows.size() + 1 < kWpdAgentV3MaxRows; ++i) originals.rows.push_back({"reason", "行" + std::to_string(i)});
     originals.rows.push_back({"result", std::string(rig_layout_text::kResultOriginalsAsShotDraft)});
     Check(originals.rows.size() == kWpdAgentV3MaxRows, "the list of the originals is full");
-    const std::vector<WpdAgentV3Row> kept(originals.rows.begin(), originals.rows.end() - 1);
+    auto kept = originals.rows;
+    kept.erase(kept.end() - 2);
     capture::AppendHoldNotice(originals);
     Check(originals.rows.size() == kWpdAgentV3MaxRows && originals.rows.back().kind == "holdNotice" &&
-              std::ranges::none_of(originals.rows, [](const WpdAgentV3Row& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }),
-        "a full list drops the row of the originals as shot for the notice");
+              std::ranges::any_of(originals.rows, [](const WpdAgentV3Row& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }) &&
+              std::ranges::none_of(originals.rows, [](const WpdAgentV3Row& row) { return row.text == "行13"; }),
+        "a full list drops the newest row of a kind that may be dropped for the notice, and keeps the row of the originals as shot");
     Check(std::equal(kept.begin(), kept.end(), originals.rows.begin(),
               [](const WpdAgentV3Row& a, const WpdAgentV3Row& b) { return a.kind == b.kind && a.text == b.text; }),
         "the other rows keep their order");
-    // A second notice on the full list drops the next newest other row, never the first notice.
+    // A second notice on the full list drops the next newest row that may be dropped, never the first notice.
     capture::AppendHoldNotice(originals);
-    Check(originals.rows.size() == kWpdAgentV3MaxRows && count_of(originals, "holdNotice") == 2U,
+    Check(originals.rows.size() == kWpdAgentV3MaxRows && count_of(originals, "holdNotice") == 2U &&
+              std::ranges::none_of(originals.rows, [](const WpdAgentV3Row& row) { return row.text == "行12"; }),
         "a second notice drops another row, not the first notice");
+    // A full list in which every row is of a kept kind: the notice is still never left out, and takes the place of the newest of them.
+    WpdAgentV3Result all_kept;
+    all_kept.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+    all_kept.rows.front() = {"result", "合成しました"};
+    capture::AppendHoldNotice(all_kept);
+    Check(all_kept.rows.size() == kWpdAgentV3MaxRows && all_kept.rows.back().kind == "holdNotice" && count_of(all_kept, "holdNotice") == 1U &&
+              all_kept.rows.front().kind == "result",
+        "a list of kept rows only still takes the notice, in place of its newest row");
+    // The one choice of the row that gives way: the newest row that is neither a notice nor of a kept kind, else (when asked) the newest
+    // row that is not a notice, else none.
+    const std::vector<WpdAgentV3Row> choose{{"result", "a"}, {"reason", "b"}, {"holdNotice", "c"}, {"calibration", "d"}, {"holdNotice", "e"}};
+    Check(capture::RowToGiveUp(choose, false) == std::optional<std::size_t>(1U) && capture::RowToGiveUp(choose, true) == std::optional<std::size_t>(1U),
+        "the row that gives way is the newest of a kind that may be dropped, never a notice");
+    const std::vector<WpdAgentV3Row> only_kept{{"result", "a"}, {"holdNotice", "b"}, {"calibration", "c"}};
+    Check(!capture::RowToGiveUp(only_kept, false) && capture::RowToGiveUp(only_kept, true) == std::optional<std::size_t>(2U),
+        "with kept rows only, nothing gives way unless the caller asks for a kept row, and then it is the newest");
+    // The desk of the calibration ranks the rows by its own table (wpd_agent_recalibration_desk.hpp, ResultRowRank, which also says where a row
+    // stands); the rows it never drops are the kept kinds of IsKeptResultRowKind, but for the two kinds that a composite of the desk never has
+    // (the row of a remade version and the warning of unapproved settings).
+    for (const std::string_view kind : {"result", "unconfirmed", "calibrationMark", "calibration", "calibrationRevision", "registration", "tolerance",
+             "warningNote", "uncalibratedLayout", "remakeRefused", "holdNotice", "handNotice", "settingsWarning", "reason", "originals"})
+        Check((desk::ResultRowRank(kind) < 4) == capture::IsKeptResultRowKind(kind), "the desk and the capture keep the same kinds of rows");
+    Check(capture::IsKeptResultRowKind("revision") && capture::IsKeptResultRowKind(capture_stage_text::kSettingsUnapprovedRowKind) &&
+              desk::ResultRowRank("revision") == 4 && desk::ResultRowRank(capture_stage_text::kSettingsUnapprovedRowKind) == 4,
+        "the two kinds that only the capture's own rows have are kept by the capture and ranked after the others by the desk");
+    const std::vector<WpdAgentV3Row> no_rows;
+    const std::vector<WpdAgentV3Row> only_notices(2U, WpdAgentV3Row{"holdNotice", "a"});
+    Check(!capture::RowToGiveUp(no_rows, true) && !capture::RowToGiveUp(only_notices, true), "an empty list or a list of notices gives nothing");
     // A list with room takes the notice at its end and drops nothing.
     WpdAgentV3Result roomy;
     roomy.rows.push_back({"result", "撮影できませんでした。もう一度撮影してください"});
@@ -1299,6 +1332,126 @@ void TestHoldNoticeStaysAtTheLimit() {
     Check(roomy.rows.size() == 2U && roomy.rows[0].kind == "result" && roomy.rows[1].kind == "holdNotice" &&
               roomy.rows[1].text == notice.front().text,
         "a list with room takes the notice at its end, as before");
+}
+
+// #304: a version remade from the saved photos carries the rows that the capture added after its composite (CarryCaptureRows), and the notice
+// of a hold is never the one left out. The count that says when the list is full: the rows that a remake makes by itself are the result 1,
+// unconfirmed 1, revision 1, the registration lines 7 at most, tolerance 1 and the notes 3 at most = 14 (a pair capture gives its composite
+// an empty list of rows); the calibrationMark and the warning of settings that were not approved never come together (the first is a
+// calibration's composite, the second is any other pair capture's), so 15 at most with one of them and 16 = the limit with the notice. The row
+// "uncalibratedLayout" (a placement whose condition was not calibrated) is carried too, and with it the list would be one over, so it takes no
+// place that the notice still needs.
+void TestCarryKeepsTheHoldNotice() {
+    namespace session = wpd_agent_v3_session_detail;
+    const std::string unapproved(capture_stage_text::kSettingsUnapprovedRowKind);
+    const auto kinds_of = [](const WpdAgentV3Result& result) {
+        std::vector<std::string> kinds;
+        for (const auto& row : result.rows) kinds.push_back(row.kind);
+        return kinds;
+    };
+    const auto count_of = [](const WpdAgentV3Result& result, std::string_view kind) {
+        return static_cast<std::size_t>(std::ranges::count_if(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; }));
+    };
+    // The rows that a remake makes by itself, `registration` lines of the registration and `notes` notes.
+    const auto remade_with = [](std::size_t registration, std::size_t notes) {
+        WpdAgentV3Result remade;
+        remade.rows.push_back({"result", "両方のカメラの写真を撮り、つないだ画像を作りました"});
+        remade.rows.push_back({"unconfirmed", "位置は未確認です"});
+        remade.rows.push_back({"revision", "これは作り直した 2 版目です"});
+        for (std::size_t i = 0; i < registration; ++i) remade.rows.push_back({"registration", "登録の行" + std::to_string(i)});
+        remade.rows.push_back({"tolerance", "許容の行"});
+        for (std::size_t i = 0; i < notes; ++i) remade.rows.push_back({"warningNote", "知らせの行" + std::to_string(i)});
+        return remade;
+    };
+    const auto shown_with = [](std::initializer_list<std::string_view> kinds) {
+        WpdAgentV3Result shown;
+        shown.rows.push_back({"result", "両方のカメラの写真を撮り、つないだ画像を作りました"});
+        for (const auto kind : kinds) shown.rows.push_back({std::string(kind), "元の版の行（" + std::string(kind) + "）"});
+        return shown;
+    };
+    constexpr std::size_t kMostRemadeRows = 14;
+    Check(remade_with(7, 3).rows.size() == kMostRemadeRows && kMostRemadeRows + 1 + 1 <= kWpdAgentV3MaxRows,
+        "a remade version of the most rows, one of the two marks and the notice fit the limit");
+
+    // The most rows with the warning of unapproved settings: the other rows wait for the notice and the notice takes the last place.
+    {
+        auto remade = remade_with(7, 3);
+        const auto shown = shown_with({unapproved, "uncalibratedLayout", "holdNotice", "handNotice", "settingsWarning"});
+        session::CarryCaptureRows(shown, remade);
+        Check(remade.rows.size() == kWpdAgentV3MaxRows && remade.rows.back().kind == "holdNotice" && count_of(remade, "holdNotice") == 1U,
+            "a remade version of the most rows keeps the notice of the hold");
+        Check(count_of(remade, unapproved) == 1U && remade.rows[3].kind == unapproved && remade.rows[2].kind == "revision",
+            "the warning of unapproved settings is right after the leading rows that are never dropped");
+        Check(count_of(remade, "uncalibratedLayout") == 0U && count_of(remade, "handNotice") == 0U && count_of(remade, "settingsWarning") == 0U,
+            "the rows that do not fit are left out, not the notice");
+        Check(count_of(remade, "warningNote") == 3U && count_of(remade, "registration") == 7U, "no row of the version itself was dropped");
+    }
+    // The same with the mark of the calibration, in the place after the row of the version.
+    {
+        auto remade = remade_with(7, 3);
+        const auto shown = shown_with({"calibrationMark", "holdNotice", "handNotice"});
+        session::CarryCaptureRows(shown, remade);
+        Check(remade.rows.size() == kWpdAgentV3MaxRows && remade.rows.back().kind == "holdNotice" && remade.rows[3].kind == "calibrationMark" &&
+                  remade.rows[2].kind == "revision" && count_of(remade, "handNotice") == 0U,
+            "the mark of the calibration and the notice are both carried by a version of the most rows");
+    }
+    // The row of an uncalibrated placement is carried when the list has room for it and the notice, in the order the version shown had.
+    {
+        auto remade = remade_with(3, 0);
+        const auto shown = shown_with({"uncalibratedLayout", "holdNotice", "handNotice", "settingsWarning"});
+        session::CarryCaptureRows(shown, remade);
+        const auto kinds = kinds_of(remade);
+        Check(kinds.size() == 7U + 4U && std::ranges::equal(std::vector<std::string>(kinds.end() - 4, kinds.end()),
+                  std::vector<std::string>{"uncalibratedLayout", "holdNotice", "handNotice", "settingsWarning"}),
+            "with room, the rows that the capture added come back at the end in the order they had");
+        Check(remade.rows[kinds.size() - 4].text == "元の版の行（uncalibratedLayout）", "the sentence of a carried row is not changed");
+    }
+    // Two places left take the row of the uncalibrated placement and the notice; one place left takes the notice alone.
+    {
+        auto two_places = remade_with(7, 3);
+        Check(two_places.rows.size() == kMostRemadeRows, "the premise: the most rows of a remake leave two places");
+        session::CarryCaptureRows(shown_with({"uncalibratedLayout", "holdNotice"}), two_places);
+        Check(two_places.rows.size() == kWpdAgentV3MaxRows && count_of(two_places, "uncalibratedLayout") == 1U &&
+                  two_places.rows.back().kind == "holdNotice" && two_places.rows[kWpdAgentV3MaxRows - 2U].kind == "uncalibratedLayout",
+            "with two places left the row of the uncalibrated placement and the notice both come, in their order");
+        auto one_place = remade_with(7, 3);
+        one_place.rows.push_back({"warningNote", "埋めの行"});
+        session::CarryCaptureRows(shown_with({"uncalibratedLayout", "holdNotice"}), one_place);
+        Check(one_place.rows.size() == kWpdAgentV3MaxRows && one_place.rows.back().kind == "holdNotice" && count_of(one_place, "uncalibratedLayout") == 0U,
+            "with one place left the notice takes it and the row of the uncalibrated placement is left out");
+    }
+    // A list that is already full (not made by today's rows, the rig of agent_stage3_capture_tests pads one): the notice gives up the last row
+    // that may be dropped, as the mark does, and the rows that are never dropped stay.
+    {
+        auto remade = remade_with(7, 3);
+        while (remade.rows.size() < kWpdAgentV3MaxRows) remade.rows.push_back({"warningNote", "埋めの行"});
+        const auto shown = shown_with({"calibrationMark", unapproved, "holdNotice", "handNotice"});
+        session::CarryCaptureRows(shown, remade);
+        Check(remade.rows.size() == kWpdAgentV3MaxRows && remade.rows.back().kind == "holdNotice" && count_of(remade, "holdNotice") == 1U,
+            "a full version still takes the notice of the hold");
+        Check(count_of(remade, "calibrationMark") == 1U && count_of(remade, unapproved) == 1U && count_of(remade, "revision") == 1U &&
+                  count_of(remade, "result") == 1U && count_of(remade, "unconfirmed") == 1U && count_of(remade, "handNotice") == 0U,
+            "the rows that are never dropped stay, both marks come, and the row of the hand is left out");
+    }
+    // A notice that the version already has is not added twice, and a second call adds nothing.
+    {
+        auto remade = remade_with(2, 0);
+        remade.rows.push_back({"holdNotice", "元の版の行（holdNotice）"});
+        const auto shown = shown_with({"holdNotice"});
+        session::CarryCaptureRows(shown, remade);
+        session::CarryCaptureRows(shown, remade);
+        Check(count_of(remade, "holdNotice") == 1U, "the notice is carried once");
+    }
+    // A list of rows that are never dropped only: nothing gives way, so the notice is left out and the rows stay as they were.
+    {
+        WpdAgentV3Result remade;
+        remade.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+        const auto before = remade.rows;
+        session::CarryCaptureRows(shown_with({"holdNotice"}), remade);
+        Check(remade.rows.size() == before.size() && count_of(remade, "holdNotice") == 0U &&
+                  std::ranges::equal(remade.rows, before, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text),
+            "with nothing that may be dropped the rows of the version are not touched");
+    }
 }
 
 // The row `calibration` of a composite of the calibration: exactly one, with the sentence given, and the kept rows ahead of every other row.
@@ -2325,6 +2478,7 @@ int main() {
         TestPurposeAtTheSessionSpots();
         TestResultRowsKeptAtTheLimit();
         TestHoldNoticeStaysAtTheLimit();
+        TestCarryKeepsTheHoldNotice();
         TestFactsEachObstacle();
         TestOtherPressTable();
         TestRecalibrationRefusedByOtherWork();

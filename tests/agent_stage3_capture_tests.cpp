@@ -5125,7 +5125,10 @@ void ResultRemakeKeepsTheCaptureRows() {
 }
 
 // M-7 with the rows at the limit: the mark of the calibration still comes, and takes the place of the last row that the limit may drop; the
-// row of the result, the unconfirmed row and the row of the version stay; the notices that do not fit are left out.
+// row of the result, the unconfirmed row and the row of the version stay; the notice of the hold still comes too (#304: it is never the notice
+// that is left out, so it takes the place of the next last row that may be dropped) and the notices of the hand and of the settings, which do
+// not fit, are left out. A version remade has at most 14 rows by itself (agent_stage4_session_tests.cpp, TestCarryKeepsTheHoldNotice), so a
+// full list here is the rig's padding, not a version that a remake makes.
 void ResultRemakeKeepsTheCaptureRowsWhenFull() {
     using Action = WpdAgentV3ResultAdjustAction;
     AdjustRig rig;
@@ -5150,11 +5153,16 @@ void ResultRemakeKeepsTheCaptureRowsWhenFull() {
     const auto version = std::ranges::find_if(expected, [](const auto& row) { return row.first == "revision"; });
     Check(version != expected.end(), "the remade version has the row of its number");
     expected.insert(std::next(version), rig.extra_rows.front());
+    // The notice of the hold takes the place of the next last row that may be dropped and stands last.
+    Check(expected.size() == kWpdAgentV3MaxRows && expected.back().first == "warningNote", "the premise: the list is full and still ends in a row that may be dropped");
+    expected.pop_back();
+    expected.push_back(rig.extra_rows[1]);
     const auto rows = RowsOfResult(*shown);
-    Check(rows == expected && rows.size() == kWpdAgentV3MaxRows, "the mark of the calibration took the place of the last row that may be dropped");
-    for (const char* kept : {"result", "unconfirmed", "revision", "calibrationMark"})
+    Check(rows == expected && rows.size() == kWpdAgentV3MaxRows,
+        "the mark of the calibration and the notice of the hold took the places of the last rows that may be dropped");
+    for (const char* kept : {"result", "unconfirmed", "revision", "calibrationMark", "holdNotice"})
         Check(std::ranges::any_of(rows, [kept](const auto& row) { return row.first == kept; }), "a row that is never dropped is still there");
-    for (const char* left_out : {"holdNotice", "handNotice", "settingsWarning"})
+    for (const char* left_out : {"handNotice", "settingsWarning"})
         Check(std::ranges::none_of(rows, [left_out](const auto& row) { return row.first == left_out; }), "a notice that does not fit is left out");
 }
 

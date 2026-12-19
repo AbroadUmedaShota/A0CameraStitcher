@@ -420,7 +420,10 @@ void ParseRejects(){
     bad(Replace(good,"unapproved","approved"),"approved");
     bad(Replace(good,"\"approval\":\"unapproved\"","\"approval\":true"),"approval not a string");
     bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v2"),"v2 schema");
-    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v4"),"future schema");
+    // v4 is a version that the reader knows (a record with a placement, see QuarterTurnPlacements): a v3 text that only says v4 is refused because its
+    // members are v3's, and a version that nothing knows (v5) is refused with every member in place, so that the version alone is what is wrong.
+    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v4"),"v3 members under the v4 schema");
+    bad(Replace(good,"fixed-composite-condition.v3","fixed-composite-condition.v5"),"future schema (v5, a version that no reader knows)");
     bad(Replace(good,"\"schema\":\"a0.fixed-composite-condition.v3\"","\"schema\":3"),"schema not a string");
     // Kinds of value.
     bad(Replace(good,"\"sequence\":1","\"sequence\":\"1\""),"sequence a string");
@@ -961,6 +964,13 @@ void AnyEntrance(){
     }
     // A name that is not the condition file's is read as itself: nothing there is nothing.
     CHECK(!detail::LoadFixedCompositeConditionAnyWith(chain.settings/"nothing.json",kHash,true));
+    // A version that nothing knows (v5), in a file whose members are all a v3 record's: the entrance reads the schema first and refuses it as an unknown
+    // schema, so the version alone is what is wrong (the first check of this function reads the same record under its own version).
+    {
+        const auto future=chain.settings/"future-condition.json";
+        WriteAll(future,Replace(chain.texts[0],"fixed-composite-condition.v3","fixed-composite-condition.v5"));
+        REJECT(detail::LoadFixedCompositeConditionAnyWith(future,kHash,true));
+    }
     // With the switch off the reader is v2's, byte for byte: the revisions folder is not looked at and a revision file is refused.
     REJECT(detail::LoadFixedCompositeConditionAnyWith(revision,kHash,false));
     CHECK(!detail::LoadFixedCompositeConditionAnyWith(legacy_name,kHash,false));

@@ -216,6 +216,9 @@ struct AgentCondition {
     // The quarter turns of the two placed cameras by side, which every part that turns a picture reads: SideTurnsOf(rig.placement) for a
     // condition v3 (and for the provisional condition of a placement that is not N's), SideTurnsOfMount(mount) otherwise.
     a0::m2::experimental::SideTurns turns{};
+    // Set only with layout_uncovered (where the source is dropped): the profile of the condition N does not put the cameras side by side
+    // (a top/bottom profile), so the words must not say left and right for it.
+    bool profile_without_sides{false};
 
     [[nodiscard]] bool Read() const noexcept { return code == AgentConditionCode::read && source.loaded_v3.has_value(); }
 };
@@ -274,6 +277,8 @@ struct AgentCondition {
                 result = AgentCondition{};
                 result.rig.record_state = record.state;
                 result.rig.record_number = record.number;
+                // The placement that is in force is still said: the host pressed it, and the answer shows it whatever is drawn.
+                if (chosen) result.rig.placement = *chosen;
                 result.code = AgentConditionCode::mount_unreadable;
                 return result;
             }
@@ -311,6 +316,9 @@ struct AgentCondition {
                 if (!refusal.empty()) {
                     // The cameras go on: only the composite is not drawn. The detail never leaves (no path, no exception text).
                     result.code = AgentConditionCode::layout_uncovered;
+                    // The profile is known here and is dropped with the source: keep only whether it has sides.
+                    result.profile_without_sides =
+                        result.source.loaded_v3->profile.parameters.layout != a0::m2::StitchLayout::camera_a_left_camera_b_right;
                     result.source = FixedPreviewSource{};
                     result.rig.refusal = std::move(refusal);
                     result.rig.drawing_sha256.clear();
@@ -335,6 +343,9 @@ struct AgentCondition {
         if (result.code != AgentConditionCode::read) result.source = FixedPreviewSource{};
     } catch (...) {
         result = AgentCondition{};
+        result.rig.record_state = record.state;
+        result.rig.record_number = record.number;
+        if (chosen) result.rig.placement = *chosen;
         result.code = AgentConditionCode::unreadable;
     }
     return result;

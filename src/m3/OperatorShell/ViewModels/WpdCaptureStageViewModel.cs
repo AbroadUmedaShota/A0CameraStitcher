@@ -224,6 +224,14 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     // The beginning of the line of the diagnostics for a read of the layout that was set aside.
     private const string RigLayoutNotUsedIssue = "read rig layout answer not used: ";
+
+    // The rule that the last read of the layout set aside broke (#464 S4), kept apart from the one issue line so that another issue shown
+    // there does not hide it. One value that is written over, never a line added for each read; let go with the connection.
+    private string? _lastRigLayoutNotUsed;
+
+    // The text of the notice when it is the Agent's reason for the placement of a press that was refused or not sent (#464 S3). A notice of
+    // another kind is never replaced by the reason of a press that was not sent.
+    private string _placementNotice = string.Empty;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanes;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
     private WpdRigLayoutView? _placedPanesFor;
@@ -524,6 +532,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                 detail += $"\napp: State last confirmed capture={DescribeCapture(previous)}";
             if (_lastStateCommunicationIssue is { } issue)
                 detail += $"\napp: State last communication issue={issue}";
+            // A read of the layout that was set aside, while the line above tells another issue (#464 S4): the rule only, as in that line.
+            if (_lastRigLayoutNotUsed is { } notUsedRule &&
+                _lastStateCommunicationIssue?.StartsWith(RigLayoutNotUsedIssue, StringComparison.Ordinal) != true)
+                detail += $"\napp: State last rig layout answer not used={notUsedRule}";
             detail += ResultOriginalsDiagnosticLine;
             return _host?.DiagnosticText is { Length: > 0 } agent ? detail + "\n\n" + agent : detail;
         }
@@ -1002,7 +1014,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             namesOwnSerial: true).ConfigureAwait(true);
         if (refused && _rigLayout is { SwapAllowed: false, SwapReason.Length: > 0 } reread)
         {
-            _notice = reread.SwapReason;
+            SetPlacementNotice(reread.SwapReason);
         }
         else if (!sent)
         {
@@ -1030,14 +1042,25 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     // The one place that tells a press of the placement that was not sent: a drop that is not taken, and a press of the swap or of a turn
     // that the screen did not send after all (#464 L-10). The sentence is the Agent's own reason for the layout on the screen now
-    // (swapSides.reason or turn.reason); the screen makes none. No reason, a closing screen, or a notice that tells the Agent has gone says
-    // nothing. True when the notice was set.
+    // (swapSides.reason or turn.reason); the screen makes none. No reason and a closing screen say nothing. A notice that is already shown
+    // stays whatever it tells (the Agent has gone, a press whose answer did not come, the refusal of another press, an export): the reason
+    // of a press that was not sent is the least of them and is never written over one. Only a notice that was itself a reason for the
+    // placement (this one's earlier text, or the reason read again after a refused press) is replaced, by the reason of the layout shown
+    // now. True when the notice was set.
     private bool SayPlacementPressNotTaken(string reason)
     {
-        if (_closing || _closed || reason.Length == 0 || _notice == WpdLiveStageText.AlertAgentGone)
+        if (_closing || _closed || reason.Length == 0 || (_notice.Length > 0 && _notice != _placementNotice))
             return false;
-        _notice = reason;
+        SetPlacementNotice(reason);
         return true;
+    }
+
+    // The notice is the Agent's reason for the placement (swapSides.reason or turn.reason): kept, so that a later reason of the same kind
+    // may replace it and a notice of any other kind may not be replaced by it.
+    private void SetPlacementNotice(string reason)
+    {
+        _notice = reason;
+        _placementNotice = reason;
     }
 
     // Called in the hold of a press of the placement, just before it goes out (#464 U1). The AF buttons of one camera are held from here: an
@@ -1127,7 +1150,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             namesOwnSerial: true).ConfigureAwait(true);
         if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
-            _notice = reread.TurnReason;
+            SetPlacementNotice(reread.TurnReason);
         }
         else if (!sent)
         {
@@ -1175,7 +1198,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             namesOwnSerial: true).ConfigureAwait(true);
         if (refused && _rigLayout is { TurnOffered: true, TurnAllowed: false, TurnReason.Length: > 0 } reread)
         {
-            _notice = reread.TurnReason;
+            SetPlacementNotice(reread.TurnReason);
         }
         else if (!sent)
         {
@@ -1201,11 +1224,16 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             // An answer whose content broke the agreement was set aside by the client (#465). The layout is only shown, so the read is
             // dropped as a refused one is and everything else goes on; the line names the rule and no value of the answer. The layout is
             // read at every pass, so the line is written only while no other issue is told there: a read set aside again does not hide an
-            // issue of another read from the diagnostics (#464 U2).
-            if (reply.Refusal is { ResultCode: WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode } notUsed &&
-                (_lastStateCommunicationIssue is null ||
-                 _lastStateCommunicationIssue.StartsWith(RigLayoutNotUsedIssue, StringComparison.Ordinal)))
-                _lastStateCommunicationIssue = RigLayoutNotUsedIssue + notUsed.Detail;
+            // issue of another read from the diagnostics (#464 U2). While another issue holds that line, the rule is kept in a line of its
+            // own, one value written over at each read, so that the read set aside is still told once (#464 S4).
+            if (reply.Refusal is { ResultCode: WpdCameraAgentProtocolV3Codec.RigLayoutNotUsedResultCode } notUsed)
+            {
+                _lastRigLayoutNotUsed = notUsed.Detail;
+                if (_lastStateCommunicationIssue is null ||
+                    _lastStateCommunicationIssue.StartsWith(RigLayoutNotUsedIssue, StringComparison.Ordinal))
+                    _lastStateCommunicationIssue = RigLayoutNotUsedIssue + notUsed.Detail;
+            }
+
             var unsupported = reply.Refusal?.ResultCode == WpdCameraAgentProtocolV3.RefusalCodes.UnsupportedOperation;
             if (_supportsRigLayout != true && unsupported)
                 _supportsRigLayout = false;
@@ -2393,6 +2421,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _sentAgainst = null;
         _lastConfirmedCapture = null;
         _lastStateCommunicationIssue = null;
+        _lastRigLayoutNotUsed = null;
         _failedReads = 0;
         _waitingForCapture = false;
         _resultSpansFlow = false;

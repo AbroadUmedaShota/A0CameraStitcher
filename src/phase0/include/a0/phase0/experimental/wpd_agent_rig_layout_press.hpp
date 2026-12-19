@@ -38,7 +38,8 @@ struct WpdAgentRigPressFacts {
     bool estimate_busy{false};
     // The start or the stop of Live View is under way.
     bool live_changing{false};
-    // A close of the cameras after a capture or after the settings screen was not confirmed (Live is not started again in this process).
+    // A close of the cameras after a capture, the preparation of the recording destination or the settings screen was not confirmed (Live is
+    // not started again in this process). It ends only with the camera agent, so no scene ends it (#304).
     bool close_unconfirmed{false};
     // A focus press owns a camera.
     bool focus_busy{false};
@@ -62,15 +63,16 @@ enum class WpdAgentRigPressDecision { Accept, CaptureRunning, SettingsWriteHold,
 
 // The scene that a refused press of the placement is said by (#464 M-7). It chooses the sentence of the reason only: the refusal code stays
 // the one DecideRigLayoutPress gives. A build without the parts of the calibration comes first: no scene ends it, so no other sentence would
-// be true. Then the scenes of the approved sentence 4 (a capture or its preparation, a remake, a calibration, the settings screen, a close
-// that was not confirmed); then the result on the screen, which waits for a person; then the start or the stop of Live, the estimate or the
-// check of a hand step, and a focus press, which end by themselves. `none` when the press is allowed.
-enum class WpdAgentRigPressScene { none, capture_calibration_settings, result, live, alignment, focus, build_without_parts };
+// be true. Then a close that was not confirmed (#304): it too ends only with the camera agent, so the sentence of a scene that ends would not
+// be true either, whatever else is going on. Then the scenes of the approved sentence 4 (a capture or its preparation, a remake, a
+// calibration, the settings screen); then the result on the screen, which waits for a person; then the start or the stop of Live, the
+// estimate or the check of a hand step, and a focus press, which end by themselves. `none` when the press is allowed.
+enum class WpdAgentRigPressScene { none, capture_calibration_settings, result, live, alignment, focus, build_without_parts, close_unconfirmed };
 
 [[nodiscard]] constexpr WpdAgentRigPressScene RigLayoutPressScene(const WpdAgentRigPressFacts& facts) noexcept {
     if (facts.parts_missing) return WpdAgentRigPressScene::build_without_parts;
-    if (facts.preparing || facts.capturing || facts.remake_running || facts.calibration_open || facts.settings_busy ||
-        facts.close_unconfirmed)
+    if (facts.close_unconfirmed) return WpdAgentRigPressScene::close_unconfirmed;
+    if (facts.preparing || facts.capturing || facts.remake_running || facts.calibration_open || facts.settings_busy)
         return WpdAgentRigPressScene::capture_calibration_settings;
     if (facts.result_open) return WpdAgentRigPressScene::result;
     if (facts.live_changing) return WpdAgentRigPressScene::live;

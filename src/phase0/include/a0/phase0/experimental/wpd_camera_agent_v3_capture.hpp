@@ -121,9 +121,31 @@ inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
     for (auto& row : text::DescribeResult(reason)) result.rows.push_back({std::string(row.kind), std::move(row.text)});
 }
 
+// The rows that the limit of the rows never drops (the same kinds as ResultRowRank of wpd_agent_recalibration_desk.hpp keeps, with the row of
+// the version and the warning of a capture whose settings were not approved: #458).
+[[nodiscard]] inline bool IsKeptResultRowKind(std::string_view kind) noexcept {
+    return kind == "result" || kind == "unconfirmed" || kind == "revision" || kind == "calibrationMark" || kind == "calibration" ||
+        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+}
+
+// The row that a full list of rows gives up to make room (#304): the newest row that is neither a notice of a hold nor of a kept kind
+// (IsKeptResultRowKind). With `may_take_kept`, when every such row is of a kept kind, the newest row that is not a notice of a hold; the
+// caller that must not leave its row out (the notice of a hold) says so. Nothing when there is no such row. This is the one place that says
+// which row gives way: AppendHoldNotice, the result of a one-camera capture and the session's own rows (AddSettingsUnapprovedRow,
+// CarryCaptureRows) all ask it.
+[[nodiscard]] inline std::optional<std::size_t> RowToGiveUp(const std::vector<WpdAgentV3Row>& rows, bool may_take_kept) noexcept {
+    for (std::size_t index = rows.size(); index-- > 0;)
+        if (rows[index].kind != "holdNotice" && !IsKeptResultRowKind(rows[index].kind)) return index;
+    if (may_take_kept) {
+        for (std::size_t index = rows.size(); index-- > 0;)
+            if (rows[index].kind != "holdNotice") return index;
+    }
+    return std::nullopt;
+}
+
 // The notice of a hold (ResultReason::HoldNotice), the last rows of a capture's result. It is never left out and never makes the list longer
-// than the limit: when the list is full, the newest row that is not a notice of a hold is dropped first (for a result that offers its
-// originals that is the row that says they stand as shot), and the other rows keep their order.
+// than the limit: when the list is full, the newest row that is not a notice of a hold and not of a kept kind is dropped first (RowToGiveUp;
+// the newest row that is not a notice when every row is of a kept kind), and the other rows keep their order.
 //
 // The count (#304), the most rows a result of the capture holds before the notice (each a fixed count of AddRow or AppendRows):
 //   - a composite (AddComposite): the result 1, unconfirmed 1, the registration lines 7 at most (level, position, photo correction, pose
@@ -137,10 +159,9 @@ inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
 inline void AppendHoldNotice(WpdAgentV3Result& result) {
     for (auto& row : text::DescribeResult(ResultReason::HoldNotice)) {
         if (result.rows.size() >= kWpdAgentV3MaxRows) {
-            const auto droppable = std::find_if(result.rows.rbegin(), result.rows.rend(),
-                [](const WpdAgentV3Row& other) { return other.kind != "holdNotice"; });
-            if (droppable == result.rows.rend()) continue;
-            result.rows.erase(std::next(droppable).base());
+            const auto give_up = RowToGiveUp(result.rows, true);
+            if (!give_up) continue;
+            result.rows.erase(result.rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
         }
         result.rows.push_back({std::string(row.kind), std::move(row.text)});
     }

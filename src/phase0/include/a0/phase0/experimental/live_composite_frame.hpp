@@ -257,7 +257,7 @@ struct LiveCompositeChoice {
         }else{
             choice=ChooseLiveComposite(source,orientation,view_width,view_height,maps);
         }
-        width=view_width;height=view_height;
+        width=view_width;height=view_height;turns=a0::m2::experimental::SideTurnsOfMount(orientation);
         return true;
     }
     // The same with the quarter turns by side: chooses again also when the counts differ from the ones of the choice in force.
@@ -276,7 +276,8 @@ struct LiveCompositeChoice {
         width=view_width;height=view_height;turns=side_turns;
         return true;
     }
-    // The counts of the choice in force, for the form that takes them (the form with one MountOrientation does not keep them).
+    // The counts of the choice in force. Both forms keep them (the form with one MountOrientation keeps SideTurnsOfMount of it), so a call of
+    // one form after a call of the other form with the same counts keeps the choice.
     a0::m2::experimental::SideTurns turns{};
 };
 

@@ -2363,6 +2363,31 @@ void TestDeskDecidedAtTheConditionsOwnPosition(std::vector<std::string>& summary
     }
 }
 
+// The condition that the desk wrote is what the session reads next: the settings folder after a "use" is read with the reader that the v2 session
+// calls at each start of the live view (ReadAgentCondition), and with the reader that the handover to the v3 session uses (ReadConditionV3InForce).
+// Both give the revision that was written, the placement it carries and its camera order. This is the written-then-read-back part of the chain
+// only: the v3 session and the v2 session are not built here (this scene has no fake cameras; they are built in agent_stage3_session_tests.cpp and
+// agent_stage2_host_tests.cpp, which have no desk that writes).
+void TestDeskWrittenConditionIsReadBack(std::vector<std::string>& summary) {
+    DriveWorld world(1300);
+    Check(world.ToResult(), "written then read back: the result is reached");
+    Check(world.PressDecide(RecalibrationDecision::use_unchecked), "written then read back: use unchecked is taken");
+    Check(world.Pump([&] { return world.desk->Phase() == RecalibrationPhase::idle; }, std::chrono::seconds(600)), "written then read back: the flow ends after the writing");
+    Check(world.ticks.condition_written, "written then read back: a revision was written");
+    const auto in_force = Active(world.Settings());
+    Check(in_force.has_value() && in_force->file_sha256 != world.ConditionSha(), "written then read back: the condition in force is the new revision");
+    if (!in_force) return;
+    const auto handover = ReadConditionV3InForce(world.Settings(), ps::Hash());
+    Check(handover.has_value() && handover->file_sha256 == in_force->file_sha256, "written then read back: the handover reader gives the written revision");
+    const auto read = ReadAgentCondition(world.Settings(), ps::Hash());
+    Check(read.Read() && read.sha256 == in_force->file_sha256, "written then read back: the session's reader gives the written revision");
+    Check(read.rig.placement == m2e::PlacementOfCondition(in_force->condition) && !read.rig.provisional,
+        "written then read back: the placement is the one the written condition carries, and it is drawn as it is");
+    Check(read.camera_order.has_value() && *read.camera_order == (std::vector<std::string>{"CAM-A", "CAM-B"}),
+        "written then read back: the order of the cameras is the condition's own");
+    summary.push_back("desk written condition read back sha=" + read.sha256);
+}
+
 // One more revision on top of the one in force, as another tool leaves it while a result is on the screen: a hand adjustment, written the way the
 // scene of the mark tests writes it (a revision of the kind manual_adjustment carries the entered values and the largest seam displacement and no
 // member of another kind).
@@ -3284,6 +3309,7 @@ int main(int argc, char* argv[]) {
         TestDeskQuit(summary);
         TestDeskDecidedAtAHandPosition(summary);
         TestDeskDecidedAtTheConditionsOwnPosition(summary);
+        TestDeskWrittenConditionIsReadBack(summary);
         TestDeskDecidedAfterTheConditionMoved(summary);
         TestDeskDecidedWithARefusedCondition(summary);
         TestDeskDecidedWithAnUnreadableCondition(summary);
