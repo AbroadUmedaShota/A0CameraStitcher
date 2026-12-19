@@ -76,7 +76,8 @@ std::pair<Pixels, Pixels> WorldFrames() {
     std::lock_guard lock(world.mutex);
     return {world.a, world.b};
 }
-// SnapshotLivePair of the window: the newest frames of the two cameras, new now.
+// SnapshotLivePair of the window: the newest frames of the two cameras, new now. The window gives them in the order of the sides of its
+// arrangement (SnapshotReducedLivePairInSlots); with CAM-A at the left, as here, that is this call, byte for byte (live_composite_frame_tests.cpp).
 bool SnapshotOfTheWorld(render::BgrImage& a, render::BgrImage& b) {
     const auto [frame_a, frame_b] = WorldFrames();
     const auto now = SteadyClock::now();
@@ -408,7 +409,8 @@ void WindowCallsTheSharedFunctions(const fs::path& root) {
             Count(window, "MakeLiveEstimator(") == 0,
         "the window connects the estimate by MakeRuntimeLiveEstimator with the condition's ranges, and in no other way");
     Expect(Count(window, "LiveEstimatePairReady(present[0],present[1],time[0],time[1],Clock::now())") == 1 &&
-            Count(window, "SnapshotReducedLivePair(a,b,time_a,time_b,Clock::now(),mount_orientation,small_a,small_b)") == 1,
+            Count(window, "SnapshotReducedLivePairInSlots(a,b,time_a,time_b,Clock::now(),arrangement,small_left,small_right)") == 1 &&
+            Count(window, "SnapshotReducedLivePair(") == 0,
         "the window's worker reads its frames by the shared functions");
     Expect(Count(window, "runtime->PublishBase(choice->plan)") == 1 && Count(window, "BakedChoiceInForce(*choice,runtime)") == 1,
         "the window's loop of C publishes the chosen plan and draws with the plan in force");

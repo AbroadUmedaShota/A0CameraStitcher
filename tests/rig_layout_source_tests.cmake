@@ -261,7 +261,8 @@ endif()
 # 4. The allow tables. Relative to the repository.
 #    Files of phase0 that may name RigPlacement or its header: the text of the placement, the stage 2 session and its lanes, the Agent
 #    session and the capture of it, the readers of the placement, the calibration and the boundaries of the product's calibration (which give
-#    the session the reader, the writer and the maker of the provisional condition), the screen of the development preview.
+#    the session the reader, the writer and the maker of the provisional condition, and carry the placement in force from the session to the
+#    rows of the calibration's way in), the screen of the development preview.
 set(placement_allowed
     src/phase0/include/a0/phase0/experimental/rig_layout_text.hpp
     src/phase0/include/a0/phase0/experimental/agent_rig_layout_parts.hpp
@@ -273,6 +274,7 @@ set(placement_allowed
     src/phase0/include/a0/phase0/experimental/recalibration_confirm_core.hpp
     src/phase0/include/a0/phase0/experimental/recalibration_job_core.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_product_recalibration.hpp
+    src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration.hpp
     src/phase0/include/a0/phase0/experimental/wpd_agent_recalibration_desk.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_session.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v3_capture.hpp
