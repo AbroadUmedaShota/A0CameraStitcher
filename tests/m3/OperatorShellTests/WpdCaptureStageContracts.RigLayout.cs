@@ -710,12 +710,17 @@ internal static partial class WpdCaptureStageContracts
             await OneSettleAsync();
             Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
             Check.Equal(0, client.SwapPresses.Count);
+            // #304: the notice stays, and the Agent's reason of the drop is shown in the line of its own (W2), as the Agent gave it.
+            Check.Equal("reason-drop-first", stage.PlacementAsideReason);
+            Check.True(stage.IsPlacementAsideReasonVisible, "The line of the reason is shown beside the notice.");
 
             // With no notice shown, the reason is told; a later reason of the placement replaces it, as the layout on the screen changed.
             await AfPollAsync(client, stage);
             stage.AfOneCommand.Execute("Left");
             await OneSettleAsync();
             Check.Equal(string.Empty, stage.Notice);
+            Check.Equal(string.Empty, stage.PlacementAsideReason);
+            Check.False(stage.IsPlacementAsideReasonVisible, "The next press of any kind takes the line away.");
             stage.DropBand(drop);
             await OneSettleAsync();
             Check.Equal("reason-drop-first", stage.Notice);
@@ -738,6 +743,17 @@ internal static partial class WpdCaptureStageContracts
             await OneSettleAsync();
             Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
             Check.Equal(0, client.SwapPresses.Count);
+            Check.Equal("reason-drop-later", stage.PlacementAsideReason);
+
+            // The reason follows the layout on the screen: an Agent that gives no reason leaves the line empty, and the notice stays.
+            client.Layout = RigLayoutOf(5, "CAM-A", "CAM-B", swapAllowed: false, swapReason: string.Empty);
+            await AfPollAsync(client, stage);
+            stage.DropBand(drop);
+            await OneSettleAsync();
+            Check.Equal(WpdCaptureStageViewModel.UnconfirmedOperation, stage.Notice);
+            Check.Equal(string.Empty, stage.PlacementAsideReason);
+            Check.False(stage.IsPlacementAsideReasonVisible, "No reason of the Agent, no line.");
+            Check.Equal(0, client.SwapPresses.Count);
         }
         finally
         {
@@ -745,7 +761,7 @@ internal static partial class WpdCaptureStageContracts
             root.Delete(recursive: true);
         }
 
-        Console.WriteLine("  wpd-rig-layout a drop that is not taken does not cover another notice");
+        Console.WriteLine("  wpd-rig-layout a drop that is not taken does not cover another notice, and its reason is shown beside it");
     }
 
     // #464 S2: whether a press was refused is kept in the call of that press. A turn that the Agent refused is told in its own reason; the next
@@ -918,6 +934,8 @@ internal static partial class WpdCaptureStageContracts
         await RigTurnBothIsNotOfferedWithoutTheTurnAsync();
         RigTurnSources();
         await RigTurnWindowAsync();
+        await RigTurnGridAndCalloutAsync();
+        await RigResultAllAsync();
     }
 
     // The pixel of the picture as the camera sent it (width x height) that is shown at (u, v) of the picture drawn turned by k clockwise

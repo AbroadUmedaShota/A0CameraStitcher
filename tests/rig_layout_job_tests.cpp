@@ -416,14 +416,15 @@ void OnePairAfterATurn(){
 }
 
 // ---- The path of the mat with the bodies turned one odd and one even (#464 H-3) -----------------------------------------------------------------
-// The wide search matches two upright pictures of one shape; one body turned a quarter and the other not give one picture upright and one on its
-// side. Every such placement of the 32 ends early with placement-unusable and the reason sides-differ-in-shape: before the staging folder is made,
-// before any photograph is read (the paths below do not exist), and before the mat is measured or anything is proposed. The settings are not touched.
+// One body turned a quarter and the other not give one upright picture and one on its side; the wide search cuts two windows of one size from them,
+// so such a placement is treated by the same rule as every other: it is not refused by name. The photographs below do not exist, so a placement that
+// gets past the provisional condition stops at the decode of the mat (mat-pair-decode-failed) with nothing measured or proposed; one whose provisional
+// condition is refused says so with the provisional condition's own reason (uncovered or invalid). The job writes nothing into the settings.
 void MatPathTurnsDiffer(){
     std::cout<<"the path of the mat with turns that differ\n";
     const auto settings=MakeSettings("settings-turns-differ");
     const auto before=Snapshot(settings);
-    int refused=0,mixed=0,index=0;
+    int went_on=0,refused=0,mixed=0,index=0;
     for(const auto& layout:AllPlacements()){
         if(layout.left.turns.Odd()==layout.right.turns.Odd())continue;
         ++mixed;
@@ -442,24 +443,32 @@ void MatPathTurnsDiffer(){
         request.hash=kHash;request.live_view_stopped=true;request.thread_count=1;request.now=kNow;
         request.computation=StandIn(seen);
         const auto o=RunRecalibrationJob(request);
-        bool named=false;
-        for(const auto& f:o.findings)named=named || (f.code=="placement-unusable" && f.reason=="sides-differ-in-shape");
-        CHECK(named && o.findings.size()==1 && !o.candidate && !fs::exists(request.staging_folder) && o.provisional_sha256.empty());
-        CHECK(o.rig_layout && *o.rig_layout==layout);
+        // Not refused for the turns that differ: no such finding, no such line on the log, no such sentence on the screen.
+        bool by_shape=false,changed=false,decode_failed=false,provisional_refused=false;
+        for(const auto& f:o.findings){
+            by_shape=by_shape || f.reason=="sides-differ-in-shape";
+            changed=changed || f.code=="placement-changed";
+            decode_failed=decode_failed || f.code=="mat-pair-decode-failed";
+            provisional_refused=provisional_refused || (f.code=="placement-unusable" && (f.reason=="uncovered" || f.reason=="invalid"));
+        }
+        CHECK(!by_shape && !changed);
+        for(const auto& l:o.log_lines)CHECK(!Has(l,"recalibration_placement_refused") && !Has(l,"sides-differ-in-shape"));
+        for(const auto& l:o.screen_lines)CHECK(!Has(l,"2 台の向きがそろっていないため"));
+        CHECK(o.findings.size()==1 && (decode_failed!=provisional_refused));
+        CHECK(!o.candidate && o.rig_layout && *o.rig_layout==layout);
         CHECK(seen.grid_aliases.empty() && seen.proposed==0);
-        bool logged=false;
-        for(const auto& l:o.log_lines)logged=logged || Has(l,"recalibration_placement_refused reason=sides-differ-in-shape");
-        CHECK(logged);
-        bool said=false;
-        for(const auto& l:o.screen_lines)said=said || Has(l,"2 台の向きがそろっていないため");
-        CHECK(said);
-        refused+=named?1:0;
+        if(provisional_refused){
+            CHECK(!fs::exists(request.staging_folder) && o.provisional_sha256.empty());
+            ++refused;
+        }else{
+            CHECK(o.provisional_sha256.size()==64);
+            ++went_on;
+        }
     }
     // Of the 32 placements, the 16 whose two counts differ in parity (each body has two odd and two even counts, on either side).
-    CHECK(mixed==16 && refused==mixed);
+    CHECK(mixed==16 && went_on+refused==mixed);
+    std::cout<<"  mixed placements: "<<mixed<<" went on to the mat: "<<went_on<<" provisional condition refused: "<<refused<<"\n";
     CHECK(Snapshot(settings)==before);
-    // The placements whose two bodies are turned alike are not stopped by this check: the two runs of ThroughTheMatPath above (A on the left,
-    // B on the left, both unturned) go through the whole job.
 }
 
 // ---- The words of a side in the lines of a refused calibration (#464 M-16) -------------------------------------------------------------------

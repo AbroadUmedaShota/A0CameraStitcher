@@ -405,12 +405,16 @@ inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
 // result are changed only when all of them could be carried (a throw leaves them as they were). The text of a row is not changed.
 //
 // The notice of a hold is never the row that is left out (#304), as AppendHoldNotice keeps it on the version shown: a row of the others takes
-// no place that the notice still needs, and the notice itself gives up the last row that may be dropped when the list is already full.
+// no place that the notice still needs, and the notice itself takes the place of the last row that may be dropped when the list is already
+// full, a row of a kept kind when every row is of one (the same choice as AppendHoldNotice: RowToGiveUp with `may_take_kept`).
+// The row "uncalibratedLayout" is a warning, so it is carried as the marks are: when the list has no room for it and the notice that still
+// waits, rows that may be dropped give way (the newest first, RowToGiveUp), and it is left out only when they cannot make the room.
 // The count (the rows a version remade holds, each a fixed count of AddComposite): the result 1, unconfirmed 1, revision 1, the registration
 // lines 7 at most, tolerance 1, the notes 3 at most: 14. A pair capture leaves nothing before its composite (Compose is given the rows of an
 // empty result), so a version remade holds 14 rows at most before the rows below; the calibrationMark (a calibration's composite) and
 // settingsUnapproved (any other pair capture, FinishCapture) never come together, so 15 at most with the mark, and the notice makes 16 = the
-// limit. With the row "uncalibratedLayout" that is 17, which is why the others wait for the notice.
+// limit. With the row "uncalibratedLayout" that is 17, so the newest of the version's own notes gives way to it. A placement that is
+// calibrated has no such row, and nothing is dropped.
 inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& remade) {
     auto rows = remade.rows;
     const auto has = [&rows](const WpdAgentV3Row& row) {
@@ -449,10 +453,25 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
         if (row.kind == "holdNotice") {
             notice_waits = false;
             if (rows.size() >= kWpdAgentV3MaxRows) {
-                const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(rows, false);
+                const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(rows, true);
                 if (!give_up) continue;
                 rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
             }
+        } else if (row.kind == "uncalibratedLayout") {
+            // Made on a copy: when the rows that may be dropped cannot make the room, the list is left as it was.
+            auto trial = rows;
+            const std::size_t waiting = notice_waits ? 1U : 0U;
+            bool room = true;
+            while (trial.size() + waiting >= kWpdAgentV3MaxRows) {
+                const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(trial, false);
+                if (!give_up) {
+                    room = false;
+                    break;
+                }
+                trial.erase(trial.begin() + static_cast<std::ptrdiff_t>(*give_up));
+            }
+            if (!room) continue;
+            rows = std::move(trial);
         } else if (rows.size() + (notice_waits ? 1U : 0U) >= kWpdAgentV3MaxRows) {
             continue;
         }
@@ -2087,6 +2106,7 @@ private:
         case WpdAgentRigPressScene::result: return rig_layout_text::kChangeRefusedResultDraft;
         case WpdAgentRigPressScene::live: return rig_layout_text::kChangeRefusedLiveDraft;
         case WpdAgentRigPressScene::alignment: return rig_layout_text::kChangeRefusedAlignmentDraft;
+        case WpdAgentRigPressScene::alignment_until_live: return rig_layout_text::kChangeRefusedAlignmentUntilLiveDraft;
         case WpdAgentRigPressScene::focus: return rig_layout_text::kChangeRefusedFocusDraft;
         case WpdAgentRigPressScene::build_without_parts: return rig_layout_text::kChangeRefusedNoPartsDraft;
         case WpdAgentRigPressScene::close_unconfirmed: return rig_layout_text::kChangeRefusedCloseUnconfirmedDraft;
@@ -2111,6 +2131,26 @@ private:
             if (!view) return false;
             using Activity = std::remove_cvref_t<decltype(view->activity)>;
             return view->activity == Activity::requested && stage2_.LiveSessionsClosed() && !stage2_.LiveStartWaitsForSessionEnd();
+        } else {
+            return false;
+        }
+    }
+
+    // Whether what holds the alignment can end only with a new start of Live View (#304): the camera sessions are closed (stage 1 would take a
+    // StartLive) and the session before has ended (no check of a hand step runs and no lane of C has still to end), so nothing that ends by
+    // itself is left, and what remains of the alignment is a hand step that waits to be drawn or presses that wait for it. The next start of
+    // Live View drops them. An estimate that is being computed (it ends by itself) is not counted. Reads only. False with a stage 2 session
+    // that cannot say these.
+    bool AlignmentWaitsForLive() {
+        if constexpr (requires(Stage2Session& stage) {
+                          stage.PlacementView();
+                          stage.LiveSessionsClosed();
+                          stage.LiveStartWaitsForSessionEnd();
+                      }) {
+            if (!stage2_.LiveSessionsClosed() || stage2_.LiveStartWaitsForSessionEnd()) return false;
+            const auto view = stage2_.PlacementView();
+            using Activity = std::remove_cvref_t<decltype(view->activity)>;
+            return !(view && view->activity == Activity::estimating);
         } else {
             return false;
         }
@@ -2147,6 +2187,7 @@ private:
         facts.calibration_open = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras).has_value();
         facts.estimate_busy = EstimateAskedOrRunning() && !EstimateOnlyKept();
         if constexpr (requires(Stage2Session& stage) { stage.HandBusy(); }) facts.estimate_busy = facts.estimate_busy || stage2_.HandBusy();
+        facts.alignment_waits_for_live = facts.estimate_busy && AlignmentWaitsForLive();
         facts.focus_busy = FocusBusy();
         facts.result_open = capture_result_.has_value();
         facts.settings_busy = SettingsBusy() || (purpose == RigFactsFor::view ? SettingsWriteBlockedForView() : SettingsWriteBlocked());
@@ -2459,8 +2500,14 @@ private:
     bool CaptureReady(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement, bool live, CaptureKind kind) {
         switch (kind) {
         case CaptureKind::pair: {
+            // A composite that is not drawn waits for the capture, except when the condition is read and C is decided not to be drawn at the
+            // size of the frames: the capture then goes on without it, as in the development window (a session without the question keeps
+            // waiting). The freeze (boundaries_.capture_ready) still asks the stage 2 session about the cameras and the frames.
+            bool undrawable_by_condition = false;
+            if constexpr (requires(Stage2Session& stage) { stage.CompositeUndrawableByCondition(); })
+                undrawable_by_condition = stage2_.CompositeUndrawableByCondition();
             const bool composite_ready = placement.source == WpdAgentV3PlacementSource::None ||
-                state.composite.status != WpdAgentV2CompositeStatus::Unavailable;
+                state.composite.status != WpdAgentV2CompositeStatus::Unavailable || undrawable_by_condition;
             return composite_ready && (!CaptureConnected() || (live && boundaries_.capture_lifetime_permits() &&
                 boundaries_.capture_ready(stage2_)));
         }

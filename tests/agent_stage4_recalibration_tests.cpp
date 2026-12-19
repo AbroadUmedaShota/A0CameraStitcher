@@ -1053,55 +1053,45 @@ void TestEntryRowsAgainstSamples() {
     }
 }
 
-// #304: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is refused by the job after the two pairs
-// (placement-unusable, sides-differ-in-shape). The rows of the way in warn of it, as the last row, in the words of that refusal; the way in stays
-// open and the shot of the mat is still taken (no new refusal). A placement whose turns are alike, and a desk that is not told the placement,
-// have the rows of the samples, byte for byte.
-void TestEntryRowsWarnOfTurnsThatDiffer() {
+// #464 H-3: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is calibrated like any other (the wide
+// search cuts two windows of one size from the two pictures), so the way in warns of nothing for it: its rows are the rows of the samples, byte for
+// byte, as for a placement whose turns are alike and for a desk that is not told the placement. The way in stays open and the shot of the mat is taken.
+void TestEntryRowsOfTurnsThatDiffer() {
     namespace m2e = a0::m2::experimental;
     const auto placed = [](m2e::RigBody left, int left_turns, int right_turns) {
         return m2e::RigPlacement{m2e::PlacedCamera{left, m2e::QuarterTurns::Check(left_turns)},
             m2e::PlacedCamera{m2e::OtherBody(left), m2e::QuarterTurns::Check(right_turns)}};
     };
     const auto warning_kind = std::string(RecalibrationRowKindCode(RecalibrationRowKind::warning));
-    const auto warns = [&](const std::vector<WpdAgentV3Row>& rows) {
-        return std::ranges::count_if(rows, [&](const WpdAgentV3Row& row) {
-            return row.kind == warning_kind && row.text == RecalibrationPlacementTurnsDifferWarningText();
-        }) == 1;
+    const auto same_rows = [](const std::vector<WpdAgentV3Row>& a, const std::vector<WpdAgentV3Row>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (a[i].kind != b[i].kind || a[i].text != b[i].text) return false;
+        return true;
     };
+    DeskRig plain;
+    const auto sample = plain.desk->StateOf(plain.facts).entry_rows;
+    DeskRig plain_hand;
+    plain_hand.facts.position_set_by_hand = true;
+    const auto sample_hand = plain_hand.desk->StateOf(plain_hand.facts).entry_rows;
+    // Turns that differ in parity (A on the left or B on the left), and turns that are alike: the same rows, with or without a hand position.
     for (const auto& placement : {placed(m2e::RigBody::cam_a, 1, 0), placed(m2e::RigBody::cam_a, 0, 3), placed(m2e::RigBody::cam_b, 2, 1),
-             placed(m2e::RigBody::cam_b, 3, 2)}) {
-        Check(RecalibrationSidesDifferInShape(placement), "the placement's turns differ in shape");
+             placed(m2e::RigBody::cam_b, 3, 2), placed(m2e::RigBody::cam_a, 2, 2), placed(m2e::RigBody::cam_a, 1, 3), placed(m2e::RigBody::cam_b, 0, 0),
+             placed(m2e::RigBody::cam_b, 1, 1), m2e::RigPlacement{}}) {
         DeskRig rig;
         rig.facts.placement = placement;
         const auto rows = rig.desk->StateOf(rig.facts).entry_rows;
-        Check(warns(rows) && rows.back().text == RecalibrationPlacementTurnsDifferWarningText(),
-            "turns that differ in shape: the warning is the last row of the way in");
-        // The rows before the warning are the rows of the sample.
-        DeskRig plain;
-        const auto without = plain.desk->StateOf(plain.facts).entry_rows;
-        Check(rows.size() == without.size() + 1, "turns that differ in shape: one row more than the sample");
-        for (std::size_t i = 0; i < without.size() && i < rows.size(); ++i)
-            Check(rows[i].kind == without[i].kind && rows[i].text == without[i].text, "turns that differ in shape: the rows before it are the sample's");
-        // The warning refuses nothing: the way in is open and the shot of the mat is taken.
-        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "turns that differ in shape: the way in and the mat shot are not refused");
-        // With a hand position too, the warning is still the last row.
+        Check(same_rows(rows, sample), "a placement: the rows of the way in are the sample's, with no warning of its turns");
+        Check(std::ranges::count_if(rows, [&](const WpdAgentV3Row& row) { return row.kind == warning_kind; }) ==
+                std::ranges::count_if(sample, [&](const WpdAgentV3Row& row) { return row.kind == warning_kind; }),
+            "a placement: no warning row more than the sample has");
+        ExpectCalibrationLike("calibration-state-guide", rig.desk->StateOf(rig.facts), true);
+        // The way in is open and the shot of the mat is taken.
+        Check(rig.Open() && rig.Shoot(RecalibrationShot::mat), "a placement: the way in and the mat shot are not refused");
         DeskRig manual;
         manual.facts.placement = placement;
         manual.facts.position_set_by_hand = true;
-        const auto with_hand = manual.desk->StateOf(manual.facts).entry_rows;
-        Check(warns(with_hand) && with_hand.back().text == RecalibrationPlacementTurnsDifferWarningText() &&
-                with_hand[with_hand.size() - 2].kind == RecalibrationRowKindCode(RecalibrationRowKind::hand_reset),
-            "turns that differ in shape with a hand position: the hand row, then the warning");
-    }
-    // The placements whose turns are alike (today's, both turned 180 degrees, both a quarter, B on the left) have the sample's rows.
-    for (const auto& placement : {m2e::RigPlacement{}, placed(m2e::RigBody::cam_a, 2, 2), placed(m2e::RigBody::cam_a, 1, 3),
-             placed(m2e::RigBody::cam_b, 0, 0), placed(m2e::RigBody::cam_b, 1, 1)}) {
-        Check(!RecalibrationSidesDifferInShape(placement), "the placement's turns are alike in shape");
-        DeskRig rig;
-        rig.facts.placement = placement;
-        Check(!warns(rig.desk->StateOf(rig.facts).entry_rows), "turns alike in shape: no warning");
-        ExpectCalibrationLike("calibration-state-guide", rig.desk->StateOf(rig.facts), true);
+        Check(same_rows(manual.desk->StateOf(manual.facts).entry_rows, sample_hand), "a placement with a hand position: the sample's rows");
     }
     // Without a condition the way in has its own warning and nothing that needs a condition, whatever the placement.
     {
@@ -2145,6 +2135,114 @@ void CheckDeskCompositeRows(const WpdAgentV3Result& result, const std::string& c
     Check(in_order, label + ": the kept rows come first, in the order result, unconfirmed, calibrationMark, calibration");
 }
 
+// #464 H-4: the warning on the result of a calibration whose revision is the first one of the new record format (v4). The decision is made on
+// the text that the confirmation writes and on the chain of revisions, with the reader that tells a v4 record (ParseFixedCompositeConditionV3:
+// `placement` is set exactly for a v4, and the writer writes a v4 exactly for a condition with a placement). The desk reaches a candidate with
+// a placement only through a job at another placement, which this program does not drive (the job's own scene is in
+// recalibration_rig_layout_tests); so the decision is held here on the function the desk calls, and the desk is held on today's placement,
+// which must show no row (TestDeskUse).
+void TestFirstNewFormatRevisionNotice(const RecalibrationJobOutcome& base) {
+    namespace detail = wpd_agent_recalibration_desk_detail;
+    Check(base.candidate.has_value(), "first v4 notice: the outcome of the scene has a candidate");
+    if (!base.candidate) return;
+    const std::string today_text = base.candidate->text;
+    Check(!m2e::ParseFixedCompositeConditionV3(today_text).placement, "first v4 notice: the candidate of today's placement is a v3 record");
+
+    // A v4 record: the candidate's condition at a placement that v3 cannot say (B on the left, no turn).
+    const m2e::RigPlacement placement{m2e::PlacedCamera{m2e::RigBody::cam_b, m2e::QuarterTurns::Check(0)},
+        m2e::PlacedCamera{m2e::RigBody::cam_a, m2e::QuarterTurns::Check(0)}};
+    Check(!m2e::IsMountOrientationPlacement(placement), "first v4 notice: B on the left is a placement that v3 cannot say");
+    auto condition = base.candidate->condition;
+    condition.placement = placement;
+    condition.orientation = m2e::UniformMountOrientation(placement).value_or(m2e::MountOrientation::normal);
+    std::string v4_text;
+    try {
+        v4_text = m2e::FormatFixedCompositeConditionV3(condition) + "\n";
+    } catch (const std::exception& error) {
+        Check(false, std::string("first v4 notice: the v4 record is made (") + error.what() + ")");
+        return;
+    }
+    Check(m2e::ParseFixedCompositeConditionV3(v4_text).placement == std::optional<m2e::RigPlacement>(placement),
+        "first v4 notice: the reader tells the v4 record by its placement");
+
+    Sandbox box;
+    const auto settings = MakeSettingsIn(box.Settings(), false);
+    const auto revisions = settings / std::string(m2e::kFixedCompositeRevisionFolderName);
+    const auto write = [](const fs::path& path, const std::string& text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto hash = ps::Hash();
+
+    // The chain alone: no revision at all is not a chain to compare with; links of the old format only hold no new one; one new one holds it.
+    {
+        RecalibrationRevisionLink old_link, new_link;
+        new_link.new_format = true;
+        Check(!detail::ChainHasNoNewFormatRevision({}), "first v4 notice: an empty chain says no row");
+        Check(detail::ChainHasNoNewFormatRevision({old_link, old_link}), "first v4 notice: a chain of the old format only holds no new one");
+        Check(!detail::ChainHasNoNewFormatRevision({old_link, new_link}) && !detail::ChainHasNoNewFormatRevision({new_link, old_link}) &&
+                !detail::ChainHasNoNewFormatRevision({old_link, new_link, old_link}),
+            "first v4 notice: a chain with a new one in it, at any place, holds it");
+    }
+
+    // Today's placement: the record is v3, so there is no row, whatever the chain holds.
+    Check(!detail::WritesFirstNewFormatRevision(today_text, settings, hash), "first v4 notice: a v3 record is not the first of the new format");
+    // A v4 record and a chain of v3 records only (the reader of the chain reads the files): the first of the new format.
+    {
+        RecalibrationFolderMarkSource source(settings, fs::path{}, hash);
+        const auto chain = source.ReadRevisionChain();
+        Check(chain.size() == 1 && !chain.front().new_format, "first v4 notice: the chain of the scene is one revision of the old format");
+    }
+    Check(detail::WritesFirstNewFormatRevision(v4_text, settings, hash), "first v4 notice: a v4 record on a chain without a v4 is the first");
+    // A partial file is not a revision of the chain (the reader of the chain does not count it).
+    write(revisions / (m2e::FixedCompositeRevisionFileName(2) + ".partial"), v4_text);
+    Check(detail::WritesFirstNewFormatRevision(v4_text, settings, hash), "first v4 notice: a partial file is not a v4 revision of the chain");
+
+    // A v4 revision that is not the newest: v1 old format, v2 new format, v3 old format. Whether the reader of the chain takes this chain (it
+    // checks the parents and the profile of the newest only, as far as this scene knows: not run) is looked at, and the answer is no row either way.
+    {
+        const auto first_sha = Active(settings)->file_sha256;
+        auto second = condition;
+        second.revision.sequence = 2;
+        second.revision.parent_sha256 = first_sha;
+        const auto second_text = m2e::FormatFixedCompositeConditionV3(second) + "\n";
+        write(revisions / m2e::FixedCompositeRevisionFileName(2), second_text);
+        auto third = base.candidate->condition;
+        third.revision.sequence = 3;
+        third.revision.parent_sha256 = hash(std::vector<unsigned char>(second_text.begin(), second_text.end()));
+        write(revisions / m2e::FixedCompositeRevisionFileName(3), m2e::FormatFixedCompositeConditionV3(third) + "\n");
+        std::vector<RecalibrationRevisionLink> chain;
+        try {
+            RecalibrationFolderMarkSource source(settings, fs::path{}, hash);
+            chain = source.ReadRevisionChain();
+        } catch (const std::exception&) {
+            chain.clear();
+        }
+        if (chain.size() == 3)
+            Check(!chain[0].new_format && chain[1].new_format && !chain[2].new_format, "first v4 notice: the reader of the chain says which revision is of the new format");
+        Check(!detail::WritesFirstNewFormatRevision(v4_text, settings, hash),
+            "first v4 notice: a chain that holds a v4 revision, newest or not, has its first already (or cannot be read: no row)");
+        Check(!detail::WritesFirstNewFormatRevision(today_text, settings, hash), "first v4 notice: a v3 record is still not the first of the new format");
+    }
+
+    // What cannot be read or told says no row (a warning that is missing stops nothing).
+    Check(!detail::WritesFirstNewFormatRevision(v4_text, box.Root() / "no-such-settings", hash), "first v4 notice: a settings folder that is not there says no row");
+    Check(!detail::WritesFirstNewFormatRevision(v4_text, fs::path{}, hash), "first v4 notice: an empty settings folder says no row");
+    Check(!detail::WritesFirstNewFormatRevision(v4_text, fs::path("relative-settings"), hash), "first v4 notice: a settings folder that is not absolute says no row");
+    Check(!detail::WritesFirstNewFormatRevision(v4_text, settings, m2e::FixedCompositeSha256{}), "first v4 notice: no SHA-256 provider says no row");
+    Check(!detail::WritesFirstNewFormatRevision(std::string{}, settings, hash) && !detail::WritesFirstNewFormatRevision("not a record", settings, hash),
+        "first v4 notice: a text that is not a record says no row");
+
+    // The sentence: the draft of rig_layout_text.hpp and a full stop, a row of the warning kind that no other row repeats.
+    const auto text = RecalibrationFirstNewFormatRevisionWarningText();
+    Check(text == std::string(a0::phase0::experimental::rig_layout_text::kFirstNewFormatRevisionDraft) + "。" && text.find("CAM") == std::string::npos,
+        "first v4 notice: the sentence is the draft and a full stop, and names no camera");
+    bool found = false;
+    for (const auto& row : RecalibrationFixedRows())
+        if (row.text == text) found = row.kind == RecalibrationRowKind::warning;
+    Check(found, "first v4 notice: it is one of the fixed rows, as a warning");
+}
+
 void TestDeskUse(std::vector<std::string>& summary) {
     DriveWorld world(400);
     Check(world.desk->Phase() == RecalibrationPhase::idle, "use: the desk starts idle");
@@ -2186,6 +2284,16 @@ void TestDeskUse(std::vector<std::string>& summary) {
         }
     }
     CheckNoNeedles(world, "use, result");
+    // #464 H-4: today's placement writes a v3 revision, so the result has no row of a first revision of the new format; the rows that were
+    // there (the warning that nothing can be undone among them) and the choices above are the same.
+    {
+        const auto has_row = [&](const std::string& text) {
+            return std::ranges::any_of(state.rows, [&](const WpdAgentV3Row& row) { return row.text == text; });
+        };
+        Check(!has_row(RecalibrationFirstNewFormatRevisionWarningText()), "use: today's placement shows no row of a first revision of the new format");
+        Check(has_row(RecalibrationNoUndoText()) && has_row(RecalibrationUncheckedChoiceWarningText()),
+            "use: the rows of the result that were there are still there");
+    }
 
     // The decision: only the one that the result offers writes, and it writes once.
     Check(!world.PressDecide(RecalibrationDecision::use), "use: use is not offered for an unchecked result");
@@ -2367,7 +2475,11 @@ void TestDeskDecidedAtTheConditionsOwnPosition(std::vector<std::string>& summary
 // calls at each start of the live view (ReadAgentCondition), and with the reader that the handover to the v3 session uses (ReadConditionV3InForce).
 // Both give the revision that was written, the placement it carries and its camera order. This is the written-then-read-back part of the chain
 // only: the v3 session and the v2 session are not built here (this scene has no fake cameras; they are built in agent_stage3_session_tests.cpp and
-// agent_stage2_host_tests.cpp, which have no desk that writes).
+// agent_stage2_host_tests.cpp, which have no desk that writes). What holds the links around it: the tick of a write has the v3 session make stage
+// 2 forget the condition (agent_stage3_session_tests.cpp, TestRigLayoutFollowsACalibrationWithoutAStartOfLive: `rig_forgets`), and the real stage 2 session says the placement
+// calibrated after ForgetRigCondition (agent_rig_layout_tests.cpp, ViewFollowsANewConditionWithoutAStartOfLive, with the files copied in place of a
+// write). One test through all four needs a program that links the stage 2 harness (fake cameras, agent_stage2_harness.hpp) and this desk's
+// boundaries together; the two sets of helpers define the same names, so it is a new program with its own build target (#304 U6).
 void TestDeskWrittenConditionIsReadBack(std::vector<std::string>& summary) {
     DriveWorld world(1300);
     Check(world.ToResult(), "written then read back: the result is reached");
@@ -2385,6 +2497,17 @@ void TestDeskWrittenConditionIsReadBack(std::vector<std::string>& summary) {
         "written then read back: the placement is the one the written condition carries, and it is drawn as it is");
     Check(read.camera_order.has_value() && *read.camera_order == (std::vector<std::string>{"CAM-A", "CAM-B"}),
         "written then read back: the order of the cameras is the condition's own");
+    // The view of the placement that the real stage 2 session gives after the handoff (ForgetRigCondition, then RigView, wpd_camera_agent_v2_session.hpp)
+    // is made from this same reader, given the placement now: calibrated is `!provisional && code != layout_uncovered`. Here the reader is run on
+    // the folder that the desk wrote, with the placement now given as the host gives it, so the part of the chain after the write that this scene
+    // can reach is held; the session itself is not built here (see the comment above).
+    {
+        const auto placement_now = m2e::PlacementOfCondition(in_force->condition);
+        const auto probe = ReadAgentCondition(world.Settings(), ps::Hash(), {}, placement_now);
+        Check(probe.code == AgentConditionCode::read && !probe.rig.provisional && probe.rig.placement == placement_now &&
+                probe.code != AgentConditionCode::layout_uncovered && probe.sha256 == in_force->file_sha256,
+            "written then read back: the stage 2 session's view of the placement now says calibrated, from the revision the desk wrote");
+    }
     summary.push_back("desk written condition read back sha=" + read.sha256);
 }
 
@@ -3288,7 +3411,7 @@ int main(int argc, char* argv[]) {
     Run("TestTables", TestTables);
     Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
     Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
-    Run("TestEntryRowsWarnOfTurnsThatDiffer", TestEntryRowsWarnOfTurnsThatDiffer);
+    Run("TestEntryRowsOfTurnsThatDiffer", TestEntryRowsOfTurnsThatDiffer);
     Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
     Run("TestDecidedPairPositionAndRevisionLine", TestDecidedPairPositionAndRevisionLine);
     Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);
@@ -3305,6 +3428,7 @@ int main(int argc, char* argv[]) {
         const RecalibrationJobOutcome* unchecked = PickUnchecked(outcomes);
         Check(unchecked != nullptr, "an unchecked outcome for the scenes of the mark");
         if (unchecked) TestMarkReader(*unchecked);
+        if (unchecked) TestFirstNewFormatRevisionNotice(*unchecked);
         TestDeskUse(summary);
         TestDeskQuit(summary);
         TestDeskDecidedAtAHandPosition(summary);

@@ -404,7 +404,9 @@ inline D810WriteScreenView BuildD810ChosenConfirmation(const D810WritePlan& plan
         if (!restorable_all) line += L"（元の値は本体でしか戻せません）";
         view.lines.push_back(std::move(line));
     }
-    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値になると、撮影の前に止まります。");
+    // Draft wording; to be confirmed by the owner (#464 L-12). Since #458 a capture taken with settings other than the approved ones goes
+    // ahead and its result carries a warning row, so this note no longer says that the capture stops.
+    if (a_written) view.lines.push_back(L"CAM-A は合成と校正の基準のカメラです。撮影用アプリでは、承認した撮影の設定と違う値で撮ると、結果に知らせが出ます。撮影は止まりません。");
     if (changed) view.lines.push_back(L"設定の画面を開いた後に、本体の値が変わった項目があります。");
     view.lines.push_back(L"よければ「書き込む（1回だけ）」、やめる時は「やめる」を押してください。");
     return view;

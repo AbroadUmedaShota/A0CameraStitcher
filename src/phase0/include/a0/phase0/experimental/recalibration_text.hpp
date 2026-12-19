@@ -462,9 +462,6 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     // The placement of the two cameras (#463): the placement changed between the two pairs or is not one that the path of one pair serves, and
     // the condition of the placement in force could not be made. The sentences are the placement's own.
     if(c=="placement-changed")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementChangedDraft);
-    // One body turned by an odd count and the other by an even one (#464 H-3): named, for the job's own check and for the wide search alike.
-    if((c=="placement-unusable" || c=="no-overlap") && r=="sides-differ-in-shape")
-        return RecalibrationSentenceOfLine(rig_layout_text::kPlacementTurnsDifferDraft);
     if(c=="placement-unusable")return RecalibrationSentenceOfLine(rig_layout_text::kPlacementUnusableDraft);
     // The computation's refusals.
     // `no-overlap` is the wide search's alone: it did not find the overlap of the two photographs. The reason is the wide search's.
@@ -962,12 +959,11 @@ struct RecalibrationRow {
 [[nodiscard]] inline std::string RecalibrationHandResetText(){return "手で直した位置は、この校正を使うと消え、校正の位置からになります。";}
 // The condition that the calibration starts from is missing: the sentence of the refusal `noCondition`, as a warning row.
 [[nodiscard]] inline std::string RecalibrationNoConditionWarningText(){return RecalibrationPressRefusalText("noCondition").value_or(std::string{})+"。";}
-// The placement in force has one body turned by an odd count of quarter turns and the other by an even one (#464 H-3, #304): the calibration
-// of this placement is refused after the two pairs (`placement-unusable`, `sides-differ-in-shape`). Said at the entrance as a warning row, so
-// that the person knows it before the shots, in a sentence of its own (rig_layout_text.hpp kPlacementTurnsDifferEntryDraft, a draft): the
-// calibration has not started, so the row does not ask to start it again. The refusal after the two pairs keeps kPlacementTurnsDifferDraft.
-// The entrance itself is not refused by it.
-[[nodiscard]] inline std::string RecalibrationPlacementTurnsDifferWarningText(){return std::string(rig_layout_text::kPlacementTurnsDifferEntryDraft)+"。";}
+// On the result of a calibration whose revision is the first one of the new record format (#464 H-4): the revision of this placement and
+// turns is written as v4 and no v4 is in the chain yet, and an older application cannot read a v4 revision. A warning row only: it asks for
+// nothing, stops nothing and adds no press; the choices of the result are as they are without it. The sentence is a draft
+// (rig_layout_text.hpp kFirstNewFormatRevisionDraft).
+[[nodiscard]] inline std::string RecalibrationFirstNewFormatRevisionWarningText(){return std::string(rig_layout_text::kFirstNewFormatRevisionDraft)+"。";}
 // The head rows of the stages of the two shots. Proposals.
 [[nodiscard]] inline std::string RecalibrationMatShotGuideText(){
     return "校正（1/2）図面を外して、マットだけにしてから押してください。カメラには触らないでください。";
@@ -1094,7 +1090,6 @@ struct RecalibrationRow {
     add(K::text,RecalibrationEntryLevelText());
     add(K::hand_reset,RecalibrationHandResetText());
     add(K::warning,RecalibrationNoConditionWarningText());
-    add(K::warning,RecalibrationPlacementTurnsDifferWarningText());
     add(K::head,RecalibrationMatShotGuideText());
     add(K::head,RecalibrationDrawingShotGuideText());
     add(K::warning,RecalibrationDrawingLiveStoppedText());
@@ -1110,6 +1105,7 @@ struct RecalibrationRow {
     add(K::text,RecalibrationUnusableNoteText());
     add(K::warning,RecalibrationUncheckedChoiceWarningText());
     add(K::warning,RecalibrationNoUndoText());
+    add(K::warning,RecalibrationFirstNewFormatRevisionWarningText());
     add(K::notice,RecalibrationAbortedText());
     add(K::notice,RecalibrationQuitText());
     add(K::warning,RecalibrationShotFailedText());

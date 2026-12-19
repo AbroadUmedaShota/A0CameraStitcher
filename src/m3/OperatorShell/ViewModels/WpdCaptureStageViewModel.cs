@@ -232,6 +232,9 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // The text of the notice when it is the Agent's reason for the placement of a press that was refused or not sent (#464 S3). A notice of
     // another kind is never replaced by the reason of a press that was not sent.
     private string _placementNotice = string.Empty;
+    // A press or drop of the placement that was not taken while another notice stayed: the reason is shown beside the layout lines (swap or turn).
+    private bool _placementAsideAsked;
+    private bool _placementAsideIsSwap;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanes;
     private IReadOnlyList<WpdLivePaneViewModel>? _placedPanesFrom;
     private WpdRigLayoutView? _placedPanesFor;
@@ -1018,7 +1021,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         }
         else if (!sent)
         {
-            SayPlacementPressNotTaken(SwapSidesReason);
+            SayPlacementPressNotTaken(SwapSidesReason, swap: true);
         }
 
         NotifyControls();
@@ -1036,7 +1039,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             return;
         }
 
-        if (SayPlacementPressNotTaken(SwapSidesReason))
+        if (SayPlacementPressNotTaken(SwapSidesReason, swap: true))
             NotifyControls();
     }
 
@@ -1046,11 +1049,27 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // stays whatever it tells (the Agent has gone, a press whose answer did not come, the refusal of another press, an export): the reason
     // of a press that was not sent is the least of them and is never written over one. Only a notice that was itself a reason for the
     // placement (this one's earlier text, or the reason read again after a refused press) is replaced, by the reason of the layout shown
-    // now. True when the notice was set.
-    private bool SayPlacementPressNotTaken(string reason)
+    // now. When another notice stays, the reason is shown in the one line beside the layout lines instead (PlacementAsideReason), so that a
+    // person who pressed or dropped is told why it was not taken without that notice being erased. True when something on the screen changed.
+    private bool SayPlacementPressNotTaken(string reason, bool swap = false)
     {
-        if (_closing || _closed || reason.Length == 0 || (_notice.Length > 0 && _notice != _placementNotice))
+        if (_closing || _closed)
             return false;
+        if (reason.Length == 0)
+        {
+            // A press that the Agent gives no reason for tells nothing, and takes the line of an earlier press away.
+            var hadAside = _placementAsideAsked;
+            _placementAsideAsked = false;
+            return hadAside;
+        }
+
+        if (_notice.Length > 0 && _notice != _placementNotice)
+        {
+            _placementAsideIsSwap = swap;
+            _placementAsideAsked = true;
+            return true;
+        }
+
         SetPlacementNotice(reason);
         return true;
     }
@@ -1061,7 +1080,30 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     {
         _notice = reason;
         _placementNotice = reason;
+        _placementAsideAsked = false;
     }
+
+    // The screen holds no reason of the placement for a connection that ended: the notice that was the old Agent's reason is let go (it would
+    // block the reason of the new Agent), and so is the line beside the layout lines. A notice of any other kind stays.
+    private void ForgetPlacementNotice()
+    {
+        if (_placementNotice.Length > 0 && _notice == _placementNotice)
+            _notice = string.Empty;
+        _placementNotice = string.Empty;
+        _placementAsideAsked = false;
+    }
+
+    /// <summary>
+    /// The Agent's own reason for the press or drop of the placement that was not taken while another notice is on the screen: the notice
+    /// stays, and the reason is shown in a line of its own. It is the reason of the layout shown now (swapSides.reason or turn.reason, as the
+    /// Agent gave it); the screen makes no sentence. Empty when no such press was made, when the Agent gives no reason, or when no other notice is shown.
+    /// </summary>
+    public string PlacementAsideReason =>
+        _placementAsideAsked && _notice.Length > 0 && _notice != _placementNotice
+            ? (_placementAsideIsSwap ? SwapSidesReason : TurnCameraReason)
+            : string.Empty;
+
+    public bool IsPlacementAsideReasonVisible => PlacementAsideReason.Length > 0;
 
     // Called in the hold of a press of the placement, just before it goes out (#464 U1). The AF buttons of one camera are held from here: an
     // answer that does not come may still be a press the Agent took. Gives back whether they were held before, for a refusal to put back.
@@ -2422,6 +2464,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _lastConfirmedCapture = null;
         _lastStateCommunicationIssue = null;
         _lastRigLayoutNotUsed = null;
+        ForgetPlacementNotice();
         _failedReads = 0;
         _waitingForCapture = false;
         _resultSpansFlow = false;
@@ -3447,6 +3490,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (capture)
             _capturePressDiagnostic = "not-sent";
         _sendsInFlight++;
+        _placementAsideAsked = false;
         _busy = true;
         _notice = string.Empty;
         NotifyControls();

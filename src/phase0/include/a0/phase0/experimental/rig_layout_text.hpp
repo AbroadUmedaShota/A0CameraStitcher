@@ -78,11 +78,6 @@ inline constexpr std::string_view kChangeRefusedResultDraft = "結果の画面�
 // Draft wording; to be confirmed by the owner. Said after sentence 5 when, while the record of the earlier placement could not be read, a press
 // of the placement was taken in this run of the camera agent and could not be written (#464 M-2): the placement now is lost at the next start.
 inline constexpr std::string_view kRecordNotKeptDraft = "入れ替えと回転は、次に開く時まで覚えられません";
-// Draft wording; to be confirmed by the owner. Shown when a calibration is refused because one body is turned by an odd count of quarter
-// turns and the other by an even one (#464 H-3): the two pictures stand one upright and one on its side, and the wide search cannot match
-// them. The finding is `placement-unusable` with the reason `sides-differ-in-shape`.
-inline constexpr std::string_view kPlacementTurnsDifferDraft =
-    "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してから、「設置・校正」をやり直してください";
 // Draft wording; to be confirmed by the owner. The labels of the buttons that turn both bodies by one quarter turn (the press TurnBoth),
 // placed beside the button of sentence 6 that exchanges the sides (#464 M-14).
 inline constexpr std::string_view kTurnBothRightButtonDraft = "2 台とも右に 90° 回す";
@@ -104,11 +99,17 @@ inline constexpr std::string_view kChangeRefusedNoPartsDraft = "この組み方�
 // so it does not say that the change is possible when something ends, as the sentences of the scenes above do.
 inline constexpr std::string_view kChangeRefusedCloseUnconfirmedDraft =
     "カメラとの接続を閉じた事を確かめられませんでした。アプリを閉じて開き直すと、入れ替えと回転ができます";
-// Draft wording; to be confirmed by the owner. The warning at the entrance of the calibration when one body is turned by an odd count of
-// quarter turns and the other by an even one (#304): the calibration has not started yet, so the sentence does not ask to start it again.
-// The refusal after the two pairs keeps kPlacementTurnsDifferDraft.
-inline constexpr std::string_view kPlacementTurnsDifferEntryDraft =
-    "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してください";
+// Draft wording; to be confirmed by the owner. The warning on the result of a calibration, before a person decides to use it, when the revision
+// that the decision writes is the first of its chain to be written in the newer format of the condition (v4, #464 H-4): an app of a version
+// before #463 cannot make the joined picture and the composite of that setting afterwards, and calibrating again at the earlier placement does
+// not bring it back. Capture and the saving of the originals go on. A row only: no press is refused or added.
+inline constexpr std::string_view kFirstNewFormatRevisionDraft =
+    "この並び・向きの校正を使うと、前の版のアプリでは、この設定でつないだ画像を作れなくなります。撮影と元の画像の保存は続きます";
+// Draft wording; to be confirmed by the owner. The reason of a refused swap or turn while Live View is stopped, its sessions are closed and no
+// result is on the screen, but the alignment (the automatic adjustment or the hand steps that wait to be drawn) is still held: nothing ends it
+// until Live View starts again (#304), so this sentence says to start Live View, where the sentence of the alignment under way says to wait.
+inline constexpr std::string_view kChangeRefusedAlignmentUntilLiveDraft =
+    "位置合わせが残っています。ライブを始めて位置合わせが終わると、入れ替えと回転ができます";
 
 // Whether a result taken at `placement` says kResultOriginalsAsShotDraft: a body is turned, and the placement is not today's (CAM-A on the
 // left, both 0 or both two quarter turns, the placements that the report v13 already says). Today's placements give no row.

@@ -72,16 +72,17 @@ void TestPipeSentencesNameNoCamera() {
     for (const std::string_view sentence : {words::kNotCalibratedLine, words::kCannotDrawLine, words::kResultNotCalibratedRow,
              words::kChangeRefusedReason, words::kRecordUnreadableNote, words::kRecordWriteFailedDraft, words::kPlacementChangedDraft,
              words::kRemakeRefusedDraft, words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
-             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft,
-             words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft, words::kResultOriginalsAsShotDraft,
-             words::kChangeRefusedCloseUnconfirmedDraft, std::string_view(note_after_press)}) {
+             words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft,
+             words::kChangeRefusedNoPartsDraft, words::kResultOriginalsAsShotDraft,
+             words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft,
+             std::string_view(note_after_press)}) {
         Check(sentence.find("CAM") == std::string_view::npos, "a sentence of the pipe names no camera alias");
         Check(!sentence.empty() && sentence.size() <= 512U, "and is a text of the pipe's size");
     }
     // Every reason of a refused exchange names the exchange and the turn, since the turn carries the same reason (#464 M-7).
     for (const std::string_view reason : {words::kChangeRefusedReason, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
              words::kChangeRefusedFocusDraft, words::kChangeRefusedResultDraft, words::kChangeRefusedNoPartsDraft,
-             words::kChangeRefusedCloseUnconfirmedDraft}) {
+             words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft}) {
         Check(reason.find("入れ替え") != std::string_view::npos && reason.find("回転") != std::string_view::npos,
             "a reason of a refused change says both the exchange and the turn");
     }
@@ -93,10 +94,10 @@ void TestDraftsAreDrafts() {
         words::kChangeRefusedReason, words::kRecordUnreadableNote, words::kSwapSidesButton, words::kTurnRightButton, words::kTurnLeftButton};
     const std::vector<std::string_view> drafts{words::kRecordWriteFailedDraft, words::kPlacementChangedDraft, words::kRemakeRefusedDraft,
         words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft, words::kChangeRefusedFocusDraft,
-        words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kPlacementTurnsDifferDraft, words::kTurnBothRightButtonDraft,
+        words::kChangeRefusedResultDraft, words::kRecordNotKeptDraft, words::kTurnBothRightButtonDraft,
         words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
-        words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft, words::kPlacementTurnsDifferEntryDraft,
-        words::kChangeRefusedCloseUnconfirmedDraft};
+        words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft,
+        words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -117,10 +118,6 @@ void TestDraftsAreDrafts() {
     Check(note == "前の並びの記録が読めなかったので、校正の時の並びで始めました。入れ替えと回転は、次に開く時まで覚えられません",
         "the note after a press that was not written: sentence 5, a full stop and the draft");
     Check(note.rfind(words::kRecordUnreadableNote, 0) == 0U, "and sentence 5 is the start of it, unchanged");
-    // #464 H-3: the bodies turned one by an odd count and one by an even count.
-    Check(words::kPlacementTurnsDifferDraft ==
-              "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してから、「設置・校正」をやり直してください",
-        "draft: the turns of the two bodies differ");
     // #464 M-14: the buttons that turn both bodies; the button text of the screen is to be the same text.
     Check(words::kTurnBothRightButtonDraft == "2 台とも右に 90° 回す" && words::kTurnBothLeftButtonDraft == "2 台とも左に 90° 回す",
         "draft: the two buttons that turn both bodies");
@@ -136,13 +133,6 @@ void TestDraftsAreDrafts() {
     Check(words::kResultOriginalsAsShotDraft == "元の画像は、カメラで撮ったままの向きで保存しています", "draft: the originals stand as shot");
     // #464 M-5: a build without the parts of the calibration refuses every swap and turn.
     Check(words::kChangeRefusedNoPartsDraft == "この組み方では、入れ替えと回転はできません", "draft: refused in a build without the parts");
-    // #304: the warning at the entrance for turns that differ; the same cause as the refusal after the pairs, and no "start again".
-    Check(words::kPlacementTurnsDifferEntryDraft ==
-              "2 台の向きがそろっていないため、この並びでは校正できません。2 台とも同じ向きに回してください",
-        "draft: the entrance warning of turns that differ");
-    Check(words::kPlacementTurnsDifferEntryDraft.find("やり直") == std::string_view::npos &&
-              words::kPlacementTurnsDifferDraft.find("やり直") != std::string_view::npos,
-        "the entrance does not ask to start again; the refusal after the pairs does");
     // #304: a close of a camera that was not confirmed is refused until the application is opened again, so the sentence does not say that the
     // change is possible when something ends (the drafts of the scenes that end by themselves do).
     Check(words::kChangeRefusedCloseUnconfirmedDraft ==
@@ -151,6 +141,20 @@ void TestDraftsAreDrafts() {
     Check(words::kChangeRefusedCloseUnconfirmedDraft.find("終わる") == std::string_view::npos &&
               words::kChangeRefusedCloseUnconfirmedDraft.find("開き直") != std::string_view::npos,
         "and it says to open the application again, not that it ends");
+    // #304: hand steps that wait while Live is stopped end only with a new start of Live, so the sentence says to start Live and not that the
+    // alignment ends by itself (the alignment sentence of the scenes that do end by themselves stays as it was).
+    Check(words::kChangeRefusedAlignmentUntilLiveDraft == "位置合わせが残っています。ライブを始めて位置合わせが終わると、入れ替えと回転ができます",
+        "draft: refused while an alignment waits for the next start of Live");
+    Check(words::kChangeRefusedAlignmentUntilLiveDraft.find("ライブを始めて") != std::string_view::npos &&
+              words::kChangeRefusedAlignmentUntilLiveDraft != words::kChangeRefusedAlignmentDraft,
+        "and it says to start Live, unlike the sentence of the alignment that ends by itself");
+    // #464 H-4: the warning on the result of a calibration that writes the first revision of the new format.
+    Check(words::kFirstNewFormatRevisionDraft ==
+              "この並び・向きの校正を使うと、前の版のアプリでは、この設定でつないだ画像を作れなくなります。撮影と元の画像の保存は続きます",
+        "draft: the first revision of the new format makes the older application unable to make the composite");
+    Check(words::kFirstNewFormatRevisionDraft.find("続きます") != std::string_view::npos &&
+              words::kFirstNewFormatRevisionDraft.find("止まり") == std::string_view::npos,
+        "and it says that the capture and the saving of the originals go on, and does not say that anything stops");
 }
 
 // #464 M-15: which placements say that the originals stand as shot. Today's placements (A on the left, both 0 or both two quarter turns) and
@@ -184,8 +188,8 @@ void TestOriginalsStandAsShot() {
     Check(!words::OriginalStandsAsShot(Placement(RigBody::cam_a, 1, RigBody::cam_b, 1), 2), "one body: an index outside 0..1 says nothing");
 }
 
-// #464 H-3: the finding of the bodies turned one odd and one even is said with its own draft, for the job's check (placement-unusable) and for
-// the wide search (no-overlap) alike. Without the reason, each code keeps its sentence.
+// #464 H-3: the bodies turned one odd and one even are calibrated like any other placement, so there is no sentence of their own: a finding that
+// names the removed reason is said as the code says it without that reason, and the sentences of the codes keep their words.
 void TestTurnsDifferFinding() {
     namespace text = a0::phase0::experimental;
     const auto sentence_of = [](std::string code, std::string reason) {
@@ -195,12 +199,12 @@ void TestTurnsDifferFinding() {
         const auto sentence = text::RecalibrationFindingSentence(finding);
         return sentence.remedy.empty() ? sentence.reason : sentence.reason + "。" + sentence.remedy;
     };
-    Check(sentence_of("placement-unusable", "sides-differ-in-shape") == words::kPlacementTurnsDifferDraft,
-        "placement-unusable, sides-differ-in-shape: the draft of the turns that differ");
-    Check(sentence_of("no-overlap", "sides-differ-in-shape") == words::kPlacementTurnsDifferDraft,
-        "no-overlap, sides-differ-in-shape: the same draft");
     Check(sentence_of("placement-unusable", "") == words::kPlacementUnusableDraft, "placement-unusable without the reason: as before");
-    Check(sentence_of("no-overlap", "no-overlap") != words::kPlacementTurnsDifferDraft, "no-overlap with another reason: not the new draft");
+    Check(sentence_of("placement-unusable", "sides-differ-in-shape") == words::kPlacementUnusableDraft,
+        "placement-unusable with the removed reason: the sentence of the code, not a draft of turns that differ");
+    const auto no_overlap = sentence_of("no-overlap", "no-overlap");
+    Check(no_overlap.find("向きがそろっていない") == std::string::npos && sentence_of("no-overlap", "sides-differ-in-shape").find("向きがそろっていない") == std::string::npos,
+        "no-overlap: no sentence says that the turns of the two bodies differ");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

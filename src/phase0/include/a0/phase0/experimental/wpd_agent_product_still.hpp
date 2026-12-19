@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a0/phase0/experimental/agent_stage2_composite.hpp"
 #include "a0/phase0/experimental/agent_stage2_condition.hpp"
 #include "a0/phase0/experimental/live_capture_handoff.hpp"
 #include "a0/phase0/experimental/live_hand_lane.hpp"
@@ -194,8 +195,13 @@ void InstallAgentRigLayout(Stage2Boundaries& boundaries, const AgentRigLayoutPar
     boundaries.provisional_condition = parts.provisional;
 }
 
+// `no_picture` is the geometry of a view frozen while the condition is read and C is decided not to be drawn at the size of the frames (the
+// development window's case "no picture by condition"): the view has no drawn plan and no grant, and the setup carries the condition and the
+// geometry that the window gives it (the stored size of the reduced frames, the overlap it gives with none held, no vertical shift, no
+// position), so the capture composes at the geometry level that needs none. A condition that is read with neither a view nor this still throws.
 inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition& condition,
-    const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant) {
+    const FixedPreviewPlan* drawn, const std::optional<LivePlacementGrant>& grant,
+    const std::optional<AgentUndrawableGeometry>& no_picture = std::nullopt) {
     namespace review = a0::m2::experimental;
     WpdAgentStillCaptureSetup setup;
     // The orientation of a report v13 (A left, both turned alike by 0 or 2): UniformMountOrientation is the only place that says it. Any other
@@ -214,6 +220,12 @@ inline WpdAgentStillCaptureSetup CaptureSetupFromFrozenView(const AgentCondition
     setup.composite_placement = std::move(composite);
     setup.placement_uncovered = condition.code == AgentConditionCode::layout_uncovered;
     if (!condition.Read()) return setup;
+    if (!drawn && !grant && no_picture) {
+        setup.geometry = {no_picture->capture_width, no_picture->capture_height, no_picture->overlap, 0, 0, mount};
+        (void)review::ScalePreviewReviewGeometry(setup.geometry, a0::m2::kD810SensorWidthPixels, a0::m2::kD810SensorHeightPixels);
+        setup.selection.loaded = *condition.source.loaded_v3;
+        return setup;
+    }
     if (!drawn || !grant) throw std::runtime_error("registered capture has no frozen view");
 
     // The report keeps the reduced source size and the nominal alignment fields
@@ -317,8 +329,12 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
             return std::nullopt;
         }
         // A one-camera capture composes nothing, so it needs no drawn view or placement of the frozen view: its setup is empty.
+        // A view frozen while C is decided not to be drawn (no_picture) carries the geometry for the capture instead of a drawn plan; a
+        // stage session whose view has no such member (a test's) never has one.
+        std::optional<AgentUndrawableGeometry> undrawn;
+        if constexpr (requires { view->no_picture; }) undrawn = view->no_picture;
         auto setup = IsOneCameraCapture(purpose) ? WpdAgentStillCaptureSetup{}
-                                                 : CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant);
+                                                 : CaptureSetupFromFrozenView(view->condition, view->drawn.get(), view->grant, undrawn);
         // The result's rows name the button "自動調整" exactly when this Agent has it (the entrance of the estimate was given).
         setup.estimate_button = stage.EstimateConnected();
         WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,

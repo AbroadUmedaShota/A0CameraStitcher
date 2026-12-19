@@ -108,16 +108,6 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 // (MakeProvisionalCondition refused). The code of a placement that is not the one the calibration may write for is
 // a0::m2::experimental::kPlacementChangedCode. Both are stopped before anything is made in the staging folder.
 inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
-// The reason of kPlacementUnusableCode when one body is turned by an odd count of quarter turns and the other by an even one (#464 H-3): the
-// two pictures stand one upright and one on its side, so the wide search could not match them however the two overlap. The same reason as the
-// wide search gives for two pictures of different shapes (recalibration::WideStart::reason), for the callers that do not pass this check.
-inline constexpr std::string_view kSidesDifferInShapeReason="sides-differ-in-shape";
-// Whether the calibration of `placement` is refused with kSidesDifferInShapeReason: one body turned by an odd count of quarter turns and the
-// other by an even one. The job's check and the warning at the entrance of the calibration (wpd_agent_recalibration_desk.hpp) ask this one
-// function, so the warning is said exactly where the refusal would come.
-[[nodiscard]] constexpr bool RecalibrationSidesDifferInShape(const a0::m2::experimental::RigPlacement& placement) noexcept {
-    return placement.left.turns.Odd()!=placement.right.turns.Odd();
-}
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -988,14 +978,6 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         if(placement_differs)log_line("recalibration_rig_layout "+m2e::RigLayoutLogFields(layout)+" condition_layout_differs=1");
         if(request.mat_pair && request.rig_layout_at_mat.value_or(layout)!=layout){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
         if(!request.mat_pair && !m2e::OnePairRecalibrationAllowed(layout,condition_placement)){find(FindingClass::no_candidate,m2e::kPlacementChangedCode.data());return finish();}
-        // A body turned by an odd count and the other by an even one (#464 H-3): the wide search matches two upright pictures of one shape and
-        // cannot match these, so the job ends here with the reason named, before the staging folder is made and before any photograph is
-        // read. Two bodies turned alike (today's placement, both turned 180 degrees, both a quarter) are not stopped here.
-        if(RecalibrationSidesDifferInShape(layout)){
-            log_line("recalibration_placement_refused reason="+std::string(kSidesDifferInShapeReason)+" "+m2e::RigLayoutLogFields(layout));
-            find(FindingClass::no_candidate,kPlacementUnusableCode.data(),std::string(kSidesDifferInShapeReason));
-            return finish();
-        }
         std::optional<m2e::ProvisionalCondition> provisional;
         if(placement_differs){
             const auto made=m2e::MakeProvisionalCondition(*active,profile_text,layout,request.raster,request.seam,request.hash);

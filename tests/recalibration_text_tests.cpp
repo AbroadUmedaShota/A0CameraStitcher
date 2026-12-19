@@ -1171,7 +1171,7 @@ void FlowSendable() {
     std::vector<std::string> all{RecalibrationGuideTitle(), RecalibrationMatSecondGuideTitle(), RecalibrationSingleShotGuideLine(), RecalibrationMatFirstGuideLine(),
         RecalibrationCapturingTitle(), RecalibrationCapturingText(), RecalibrationComputingTitle(), RecalibrationComputingLiveStoppedText(), RecalibrationAbortLineText(true),
         RecalibrationAbortLineText(false), RecalibrationCommittingText(), RecalibrationComposingText(), RecalibrationEntryWhenText(), RecalibrationEntryHandsOffText(),
-        RecalibrationEntryLevelText(), RecalibrationHandResetText(), RecalibrationNoConditionWarningText(), RecalibrationPlacementTurnsDifferWarningText(),
+        RecalibrationEntryLevelText(), RecalibrationHandResetText(), RecalibrationNoConditionWarningText(),
         RecalibrationMatShotGuideText(), RecalibrationDrawingShotGuideText(),
         RecalibrationDrawingLiveStoppedText(), RecalibrationMatShotTitle(), RecalibrationDrawingShotTitle(), RecalibrationUnusableNoteText(), RecalibrationNoUndoText(),
         RecalibrationUncheckedChoiceWarningText(), RecalibrationNotStartedText(), RecalibrationUncheckedChipText(), RecalibrationLiveResumedText(), RecalibrationAbortedText(),
@@ -1236,23 +1236,20 @@ void SideNotes() {
     CHECK(RecalibrationScreenLines(RecalibrationVerdict::unusable, grid, empty_lines) == plain_lines);
 }
 
-// #304: the warning at the entrance of the calibration for a placement whose turns differ in shape is a draft of its own, as a row.
-void PlacementTurnsDifferWarning() {
-    const auto text = RecalibrationPlacementTurnsDifferWarningText();
-    CHECK(text == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferEntryDraft) + "。");
-    CHECK(Sendable(text) && Short(text) && !Has(text, "CAM-"));
-    // The reason is the one that the refusal after the two pairs says, so the person reads the same cause before and after. The remedy is
-    // its own: at the entrance nothing was started, so it does not ask to start the calibration again; the refusal after the pairs does.
-    const auto refusal = RecalibrationFindingSentence({FindingClass::no_candidate, "placement-unusable", "sides-differ-in-shape"});
-    CHECK(text.rfind(refusal.reason + "。", 0) == 0);
-    CHECK(text != refusal.reason + "。" + refusal.remedy + "。");
-    CHECK(!Has(text, "やり直") && Has(refusal.remedy, "やり直"));
-    CHECK(refusal.reason + "。" + refusal.remedy == std::string(a0::phase0::experimental::rig_layout_text::kPlacementTurnsDifferDraft));
-    // It is one of the fixed rows, as a warning.
-    bool found = false;
-    for (const auto& row : RecalibrationFixedRows())
-        if (row.text == text) found = row.kind == RecalibrationRowKind::warning;
-    CHECK(found);
+// #464 H-3: turns that differ in shape are no longer refused, so there is no sentence for them: neither the entrance has a row of its own nor
+// does a finding say it. A finding that is still said by `no-overlap` keeps its sentence, and a reason that is not one of the known ones is not
+// given the words of the removed refusal.
+void TurnsThatDifferHaveNoSentence() {
+    for (const auto& row : RecalibrationFixedRows()) CHECK(!Has(row.text, "向きがそろっていない"));
+    for (const auto& finding : {RecalibrationFinding{FindingClass::no_candidate, "placement-unusable", "sides-differ-in-shape"},
+             RecalibrationFinding{FindingClass::no_candidate, "no-overlap", "sides-differ-in-shape"}}) {
+        const auto sentence = RecalibrationFindingSentence(finding);
+        CHECK(!Has(sentence.reason, "向きがそろっていない") && !Has(sentence.remedy, "向きがそろっていない"));
+        CHECK(!Has(sentence.reason, "2 台とも同じ向き") && !Has(sentence.remedy, "2 台とも同じ向き"));
+    }
+    // The reasons that `no-overlap` still has are said as before.
+    const auto prior = RecalibrationFindingSentence({FindingClass::no_candidate, "no-overlap", "prior-rejected"});
+    CHECK(!prior.reason.empty() && !prior.remedy.empty() && Sendable(prior.reason) && Sendable(prior.remedy));
 }
 
 void Nudge() {
@@ -1284,7 +1281,7 @@ int main() {
         FlowTime();
         FlowSendable();
         SideNotes();
-        PlacementTurnsDifferWarning();
+        TurnsThatDifferHaveNoSentence();
         Nudge();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: an exception: " << e.what() << '\n';

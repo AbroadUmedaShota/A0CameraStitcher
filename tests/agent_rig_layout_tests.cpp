@@ -379,8 +379,8 @@ void StartOfP0AndP2IsStageOne(const fs::path& normal, const fs::path& turned) {
         }
         const auto reduced = ReduceLivePair(a, b, mount);
         const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
-        const auto choice = ChooseLiveComposite(source, mount, reduced.a.width, reduced.a.height, nullptr);
-        std::string plan_line = "C agent_composite_plan width=" + std::to_string(reduced.a.width) + " height=" + std::to_string(reduced.a.height) +
+        const auto choice = ChooseLiveComposite(source, mount, reduced.view_width, reduced.view_height, nullptr);
+        std::string plan_line = "C agent_composite_plan width=" + std::to_string(reduced.view_width) + " height=" + std::to_string(reduced.view_height) +
             " mode=" + (choice.mode == PreviewCMode::fixed_composite ? "fixed-composite" : "unavailable");
         if (choice.mode == PreviewCMode::fixed_composite) plan_line += " " + LiveViewMapLogFields(choice.plan.view_maps);
         plan_line = AgentShortHashes(plan_line + " quality_accepted=0");
@@ -448,8 +448,8 @@ void RecordedPlacementDrawsInItsOrder(const fs::path& folder) {
                 right.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
             }
             const auto reduced = ReduceLivePair(left, right, expected.mount);
-            const auto maps = LiveViewMapsInSlots(expected.rig.placement, reduced.a.width, reduced.a.height, nullptr);
-            const auto choice = ChooseLiveComposite(expected.source, expected.mount, reduced.a.width, reduced.a.height, &maps);
+            const auto maps = LiveViewMapsInSlots(expected.rig.placement, reduced.view_width, reduced.view_height, nullptr);
+            const auto choice = ChooseLiveComposite(expected.source, expected.mount, reduced.view_width, reduced.view_height, &maps);
             if (choice.mode == PreviewCMode::fixed_composite) {
                 const auto frame = DrawLiveComposite(choice, reduced.a, reduced.b);
                 CHECK(frame.outcome == LiveCompositeOutcome::drawn && ShaOfFakeJpeg(picture->jpeg) == PixelsSha(frame.pixels));
@@ -744,7 +744,7 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
             CHECK(LiveConditionPutsCameraBLeft(source));
             // The window's call: refused before any plan is made, the reason is orientation_differs and the detail names the placement.
             LiveCompositeChoice window_way;
-            CHECK(window_way.Refresh(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+            CHECK(window_way.Refresh(source, m2::MountOrientation::normal, a_left.view_width, a_left.view_height));
             CHECK(window_way.choice && IsLiveCompositePlacementRefusal(*window_way.choice));
             if (window_way.choice) {
                 CHECK(window_way.choice->mode == PreviewCMode::unavailable && window_way.choice->plan.skip == m2::FixedCompositeSkip::orientation_differs);
@@ -754,12 +754,12 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
                 CHECK(drawn.skip == m2::FixedCompositeSkip::orientation_differs);
                 CHECK(drawn.text == LiveCompositeUtf8Of(FixedPreviewUnavailableText(m2::FixedCompositeSkip::orientation_differs)));
             }
-            CHECK(!window_way.Refresh(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));   // kept for the same size
+            CHECK(!window_way.Refresh(source, m2::MountOrientation::normal, a_left.view_width, a_left.view_height));   // kept for the same size
             // The same through the form with the counts by side, and through ChooseLiveComposite without S.
             LiveCompositeChoice window_turns;
             CHECK(window_turns.Refresh(source, m2::SideTurns{}, a_left.view_width, a_left.view_height));
             CHECK(window_turns.choice && IsLiveCompositePlacementRefusal(*window_turns.choice));
-            CHECK(IsLiveCompositePlacementRefusal(ChooseLiveComposite(source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height, nullptr)));
+            CHECK(IsLiveCompositePlacementRefusal(ChooseLiveComposite(source, m2::MountOrientation::normal, a_left.view_width, a_left.view_height, nullptr)));
             CHECK(IsLiveCompositePlacementRefusal(ChooseLiveComposite(source, m2::SideTurns{}, a_left.view_width, a_left.view_height, nullptr)));
             // Given S but no placement (a test's or a host's own S): still refused by the choice.
             const auto nominal = LiveViewMapsFor(a_left.view_width, a_left.view_height);
@@ -786,7 +786,7 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
             CHECK(by_agent.outcome == LiveCompositeOutcome::drawn && by_agent.pixels.bytes == by_direct.pixels.bytes);
         }
         LiveCompositeChoice window_way;
-        CHECK(window_way.Refresh(agent.source, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+        CHECK(window_way.Refresh(agent.source, m2::MountOrientation::normal, a_left.view_width, a_left.view_height));
         CHECK(window_way.choice && IsLiveCompositePlacementRefusal(*window_way.choice));
     }
     {
@@ -794,7 +794,7 @@ void SwappedLayoutIsTheSameForTheWindowAndTheAgent() {
         const auto today = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
         CHECK(!LiveConditionPutsCameraBLeft(today));
         LiveCompositeChoice window_way, agent_way;
-        CHECK(window_way.Refresh(today, m2::MountOrientation::normal, a_left.a.width, a_left.a.height));
+        CHECK(window_way.Refresh(today, m2::MountOrientation::normal, a_left.view_width, a_left.view_height));
         CHECK(agent_way.Refresh(today, m2::SideTurns{}, a_left.view_width, a_left.view_height, nullptr, &kToday));
         CHECK(window_way.choice && agent_way.choice);
         if (window_way.choice && agent_way.choice) {

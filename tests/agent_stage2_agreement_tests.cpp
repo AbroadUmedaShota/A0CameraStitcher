@@ -13,6 +13,9 @@
 //  - a condition that turns the cameras by counts that one mount orientation cannot say (both a quarter, both 270 degrees, a quarter and 270
 //    degrees, no turn and a half turn; each with CAM-A and with CAM-B at the left): the same, and the window, whose mount file says normal and
 //    cannot say such counts, writes its one line that the file differs and does not stop;
+//  - the size and the overlap that a pair capture is given with the picture: the window's merge loop makes them in one function (TakeLivePairPass)
+//    that this program calls, and for each of the twelve placements the values are the ones the Agent's capture takes from the plan it froze
+//    (the stored size of the frames and 30% of its width), which for no turn and a half turn are the values the window always gave;
 //  - the level rows, the band's rows and the step sizes, byte for byte, from the functions or the sentences of the design;
 //  - a new session: another condition puts P back to the condition's with the serial one higher and drops the hand's amounts; the same condition keeps
 //    P and its serial; a press made on a picture from before the change is refused with the preview's sentence and moves nothing;
@@ -57,6 +60,9 @@ struct WindowSide {
     // drew of the frames of the world at the start (DrawLiveComposite of its own choice).
     WindowDrawing drawing;
     LiveFramePixels first_picture;
+    // The pass of the window's merge loop over the frames of the world at the start (TakeLivePairPass): the reduced pair, the choice and the
+    // size and overlap that its pair capture is given (WindowGivesThePairCaptureTheAgentsGeometry).
+    LivePairPass pass;
     // The S that the window's choice is given (null: the build's own, as the window gives none).
     const LiveViewMaps* maps{nullptr};
 
@@ -95,11 +101,12 @@ struct WindowSide {
             a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
             b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
         }
-        // The merge loop's calls: the frames in registered order put in the slots of the arrangement, the stored size of the reduced frames, the placement.
-        const auto reduced = ReduceLivePairInSlots(a, b, drawing.arrangement);
+        // The merge loop's call (TakeLivePairPass, the one function that the window calls): the frames in registered order put in the slots of the
+        // arrangement, the stored size of the reduced frames, the placement, and the geometry that a pair capture is given with the picture.
         LiveCompositeChoice selection;
-        Expect(selection.Refresh(source, drawing.arrangement.turns, reduced.view_width, reduced.view_height, maps, &drawing.arrangement.placement) &&
-            selection.choice.has_value(), "the window side chooses");
+        pass = TakeLivePairPass(selection, source, drawing.arrangement, a, b, maps);
+        const auto& reduced = pass.reduced;
+        Expect(pass.chosen_now && selection.choice.has_value(), "the window side chooses");
         if (!selection.choice) return;
         const auto& choice = *selection.choice;
         Expect(choice.mode == PreviewCMode::fixed_composite && choice.plan.live, "the window side draws C");
@@ -331,10 +338,10 @@ void WindowArrangementAgreesWithTheAgent(const fs::path& normal, const fs::path&
                 camera_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
                 camera_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
             }
-            const auto reduced = ReduceLivePairInSlots(camera_a, camera_b, arrangement);
             LiveCompositeChoice selection;
-            Expect(selection.Refresh(source, arrangement.turns, reduced.view_width, reduced.view_height, maps, &arrangement.placement) && selection.choice.has_value(),
-                "the window chooses: " + label);
+            const auto pass = TakeLivePairPass(selection, source, arrangement, camera_a, camera_b, maps);
+            const auto& reduced = pass.reduced;
+            Expect(pass.chosen_now && selection.choice.has_value(), "the window chooses: " + label);
             if (!selection.choice) continue;
             Expect(selection.choice->mode == PreviewCMode::fixed_composite, "the window draws with the condition: " + label);
             const auto window_frame = DrawLiveComposite(*selection.choice, reduced.a, reduced.b);
@@ -647,6 +654,81 @@ void WindowAndAgentAgreeWithQuarterTurns(const m2::RigPlacement& placement, cons
         said("the capture's orientation is the condition's"));
     StopAndWait(agent);
     RemoveAll(root);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #304 MEDIUM (V1, V2): the size and the overlap that a pair capture is given with the picture of C.
+// ---------------------------------------------------------------------------------------------------------------------
+// The window's merge loop makes them with the choice of how C is drawn, in one function (TakeLivePairPass, live_composite_frame.hpp) that the
+// window and this test both call. The Agent's capture takes them from the plan that it froze (CaptureSetupFromFrozenView in
+// wpd_agent_product_still.hpp: the plan's view_width x view_height, and 30% of that width). With C drawn from a condition the two are the same
+// values for every placement: the stored size of the reduced frames, whatever the counts of the cameras (a frame turned a quarter has its sides
+// exchanged, so the size of the frame at the left is not that one), and, for the counts of today's placement (no turn or a half turn), the
+// values that the window always gave (the size of the frame at the left, 30% of its width).
+void WindowGivesThePairCaptureTheAgentsGeometry(const m2::RigPlacement& placement, const std::string& label) {
+    ClearLog();
+    const auto said = [&label](const std::string& what) { return label + ": " + what; };
+    const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
+    const auto uniform = m2::UniformMountOrientation(placement);
+    const bool mount_placement = m2::IsMountOrientationPlacement(placement) && uniform.has_value();
+    const auto root = mount_placement ? MakeSettings("pair-geometry", *uniform == m2::MountOrientation::rotated_180, kRegion)
+                                      : MakeQuarterTurnSettings("pair-geometry", placement);
+    const auto condition = ReadAgentCondition(root, kHash);
+    Expect(condition.Read() && condition.turns == m2::SideTurnsOf(placement), said("the Agent reads the condition of the placement"));
+    if (!condition.Read()) {
+        RemoveAll(root);
+        return;
+    }
+    Agent agent(Boundaries(root, synthetic));
+    WindowSide window;
+    window.BeginSession(root, &synthetic);
+    const auto picture = StartAndDraw(agent);
+    Expect(picture.has_value(), said("the Agent draws a picture"));
+    if (picture) {
+        Expect(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 30000), said("the Agent can freeze the view of its picture"));
+        auto frozen = agent.session.FreezeStillView(picture->placement_serial);
+        Expect(frozen.has_value() && frozen->drawn != nullptr, said("the Agent freezes the plan that its picture was drawn with"));
+        if (frozen && frozen->drawn) {
+            const unsigned agent_width = frozen->drawn->view_width, agent_height = frozen->drawn->view_height;
+            // What CaptureSetupFromFrozenView gives the capture from that plan (its line is pinned in TheWindowCallsThePass).
+            const unsigned agent_overlap = agent_width * 30U / 100U;
+            Expect(window.pass.mode == PreviewCMode::fixed_composite, said("the window draws with the condition"));
+            Expect(window.pass.capture_width == agent_width && window.pass.capture_height == agent_height,
+                said("the window's capture size is the Agent's: " + std::to_string(window.pass.capture_width) + "x" + std::to_string(window.pass.capture_height) +
+                    " | " + std::to_string(agent_width) + "x" + std::to_string(agent_height)));
+            Expect(window.pass.OverlapFor(0) == agent_overlap,
+                said("the window's overlap is the Agent's: " + std::to_string(window.pass.OverlapFor(0)) + " | " + std::to_string(agent_overlap)));
+            // The stored size, whatever the counts; the frame at the left is turned by its own count.
+            Expect(agent_width == kFrameWidth && agent_height == kFrameHeight, said("the size is the stored size of the frames"));
+            const bool left_quarter = placement.left.turns.Count() % 2 == 1;
+            Expect(window.pass.reduced.a.width == (left_quarter ? kFrameHeight : kFrameWidth) && window.pass.reduced.a.height == (left_quarter ? kFrameWidth : kFrameHeight),
+                said("the frame at the left is turned by its count"));
+            if (!left_quarter) {
+                // No turn or a half turn: the values that the window gave before (the size of the frame at the left, 30% of its width).
+                Expect(window.pass.capture_width == window.pass.reduced.a.width && window.pass.capture_height == window.pass.reduced.a.height &&
+                    window.pass.OverlapFor(0) == window.pass.reduced.a.width * 30 / 100, said("the values are the ones that the window always gave"));
+            }
+        }
+        if (frozen && frozen->runtime) frozen->runtime->EndCapture();
+    }
+    StopAndWait(agent);
+    RemoveAll(root);
+}
+
+// The sources: the window's merge loop makes the pass and the geometry with the shared function and with nothing else (so that a line of the
+// window that goes back to the size of the frame at the left is found), and the Agent's capture takes the geometry in the form that
+// WindowGivesThePairCaptureTheAgentsGeometry reads it in.
+void TheWindowCallsThePass(const fs::path& root_of_repository) {
+    const auto window = Source(root_of_repository, "src/phase0/experimental/wpd_dual_preview_ui.hpp");
+    Expect(Count(window, "auto pass=TakeLivePairPass(selection,fixed_source,arrangement,a,b);") == 1, "the window takes the pass of the merge loop from the shared function");
+    Expect(Count(window, "ReduceLivePairInSlots(") == 0 && Count(window, "selection.Refresh(") == 0 && Count(window, "ReduceLivePair(") == 0,
+        "the window does not reduce the pair or choose by itself");
+    Expect(Count(window, "merged.source_width=pass.capture_width;merged.source_height=pass.capture_height;") == 1 &&
+        Count(window, "merged.overlap_pixels=pass.OverlapFor(merged.overlap_pixels);") == 1 && Count(window, "small_a.width*30/100") == 0,
+        "the window gives the pair capture the size and the overlap of the pass");
+    const auto product = Source(root_of_repository, "src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp");
+    Expect(Count(product, "setup.geometry = {drawn->view_width, drawn->view_height, drawn->view_width * 30U / 100U,") == 1,
+        "the Agent's capture takes the size and the overlap from the plan it froze");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1193,9 +1275,10 @@ void MountFileAndConditionDisagree(const fs::path& folder) {
         camera_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
         camera_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
     }
-    const auto reduced = ReduceLivePairInSlots(camera_a, camera_b, drawing.arrangement);
     LiveCompositeChoice selection;
-    CHECK(selection.Refresh(source, drawing.arrangement.turns, reduced.view_width, reduced.view_height, nullptr, &drawing.arrangement.placement));
+    const auto pass = TakeLivePairPass(selection, source, drawing.arrangement, camera_a, camera_b);
+    const auto& reduced = pass.reduced;
+    CHECK(pass.chosen_now);
     CHECK(selection.choice && selection.choice->mode == PreviewCMode::fixed_composite && !IsLiveCompositePlacementRefusal(*selection.choice));
     if (selection.choice && last) {
         const auto window_frame = DrawLiveComposite(*selection.choice, reduced.a, reduced.b);
@@ -1544,6 +1627,11 @@ int main(int argc, char* argv[]) {
             run_quarter_turns(Placed(A, 2, B, 0), "CAM-A at the left, a half turn and no turn");
             run_quarter_turns(Placed(B, 0, A, 2), "CAM-B at the left, no turn and a half turn");
             run_quarter_turns(Placed(B, 2, A, 0), "CAM-B at the left, a half turn and no turn");
+        }
+        step("the pair capture is given the size and the overlap that the Agent's capture takes");
+        TheWindowCallsThePass(root);
+        for (std::size_t index = 0; index < kTwelvePlacements.size(); ++index) {
+            WindowGivesThePairCaptureTheAgentsGeometry(kTwelvePlacements[index], "placement #" + std::to_string(index));
         }
         step("position against the window");
         PositionAgreesWithWindow(normal);

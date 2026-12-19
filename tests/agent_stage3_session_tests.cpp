@@ -173,6 +173,9 @@ struct FakeLive {
     // scene of the estimate, #464 M-7). FakeStage2Rig says them; the other fakes never do.
     bool rig_record_unreadable{false};
     bool rig_hand_busy{false};
+    // Hand steps wait in the queue or are not drawn yet while no check runs (#304): they stay until the next start of Live. HandBusy says
+    // them, the end of the session before does not.
+    bool rig_hand_waits{false};
     unsigned stage2_presses{};
     // The full State of FakeStage2Rig was built this often (#465 Q1: the answer to rigLayout builds none).
     unsigned stage2_state_reads{};
@@ -326,7 +329,7 @@ class FakeStage2Rig : public FakeStage2 {
 public:
     using FakeStage2::FakeStage2;
     FakeRigView RigView() { return {live_.rig_placement, live_.rig_calibrated, false, live_.rig_record_unreadable, live_.rig_serial}; }
-    bool HandBusy() const { return live_.rig_hand_busy; }
+    bool HandBusy() const { return live_.rig_hand_busy || live_.rig_hand_waits; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         ++live_.stage2_state_reads;
         return FakeStage2::State();
@@ -356,7 +359,8 @@ public:
     using FakeStage2Rig::FakeStage2Rig;
     [[nodiscard]] std::optional<LivePlacementView> PlacementView() const { return live_.rig_placement_view; }
     bool LiveSessionsClosed() { return live_.start_allowed; }
-    bool LiveStartWaitsForSessionEnd() const { return live_.session_ending; }
+    // As the product's stage 2 says it: a check of a hand step that runs holds the start of Live like the session that ends.
+    bool LiveStartWaitsForSessionEnd() const { return live_.session_ending || live_.rig_hand_busy; }
 };
 
 using Session = WpdCameraAgentV3Session<FakeStage2>;
@@ -5730,6 +5734,26 @@ void TestRigLayoutIsNotRefusedForAnEstimateOnlyKept() {
         rig.live.rig_hand_busy = true;
         ExpectSwapRefused(rig, Code::CaptureRunning, "while a check of a hand step runs and an estimate is only kept");
         ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while a check of a hand step runs and an estimate is only kept");
+    }
+    {   // #304 LOW: hand steps wait or are not drawn while Live is stopped, its sessions are closed, nothing ends and no estimate is computed.
+        // They stay until the next start of Live, so the sentence does not say that the alignment ends by itself; the code stays the same.
+        KeptRig rig;
+        stop_live(rig);
+        rig.live.rig_hand_waits = true;
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while hand steps wait for the next start of Live");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentUntilLiveDraft, "while hand steps wait for the next start of Live");
+        const auto before = MarkOf(rig);
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while hand steps wait for the next start of Live, once more");
+        const auto after = MarkOf(rig);
+        Check(after.changes == before.changes && after.stage2_presses == before.stage2_presses && after.starts == before.starts &&
+                  after.stops == before.stops && after.freezes == before.freezes,
+            "the refusal for hand steps that wait sent nothing and changed nothing");
+    }
+    {   // The same waiting steps while Live runs end by themselves: the sentence of the alignment.
+        KeptRig rig;
+        rig.live.rig_hand_waits = true;
+        ExpectSwapRefused(rig, Code::CaptureRunning, "while hand steps wait and Live runs");
+        ExpectRigReason(rig, rig_layout_text::kChangeRefusedAlignmentDraft, "while hand steps wait and Live runs");
     }
 }
 

@@ -582,11 +582,22 @@ void NotDrawn(const fs::path& normal_root,const fs::path& rotated_root){
     for(const auto skip:{m2::FixedCompositeSkip::condition_absent,m2::FixedCompositeSkip::condition_invalid,m2::FixedCompositeSkip::orientation_differs,
             m2::FixedCompositeSkip::size_differs,m2::FixedCompositeSkip::seam_outside_overlap,m2::FixedCompositeSkip::profile_absent,
             m2::FixedCompositeSkip::profile_differs,m2::FixedCompositeSkip::pose_outside_envelope}){
+        // The plan of a refusal that comes from the condition was made for a size (the frames have one); only a pair whose two sizes differ
+        // is planned for 0 x 0 (checked right below).
         px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;choice.plan.skip=skip;
+        choice.plan.view_width=pair.a.width;choice.plan.view_height=pair.a.height;
         const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
         const std::string label=std::string("refusal ")+std::string(m2::FixedCompositeSkipCode(skip));
         Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==skip,label);
         Check(WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(skip),label+": sentence");
+    }
+    // The size refusal of a pair whose two sizes differ (planned for 0 x 0) has its own draft sentence; the approved one is not used for it.
+    {
+        px::FixedPreviewChoice choice;choice.mode=px::PreviewCMode::unavailable;choice.plan.skip=m2::FixedCompositeSkip::size_differs;
+        const auto frame=px::DrawLiveComposite(choice,pair.a,pair.b);
+        CHECK(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs);
+        CHECK(frame.text==px::LiveCompositeSizesDifferDraftText() && !frame.text.empty());
+        CHECK(WidenUtf8Strict(frame.text)!=px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs));
     }
     // An unavailable choice that names no refusal is a failure to draw, not a crash.
     {
@@ -919,8 +930,11 @@ void NoPlacementRefusesCameraBLeft(const px::FixedPreviewSource& loaded){
     const unsigned w=640,h=424;
     const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
     const auto [a,b]=FramesOf(kScenes[1]);
-    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
-        const auto& placement=kTwelvePlacements[i];
+    // The twelve, and one whose bodies are turned one by an odd and one by an even count (the wide search calibrates it, so the choice for it is held the same way).
+    std::vector<m2::RigPlacement> placements(kTwelvePlacements.begin(),kTwelvePlacements.end());
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,0,rig_turn_cases_detail::B,1));
+    for(std::size_t i=0;i<placements.size();++i){
+        const auto& placement=placements[i];
         const auto turns=m2::SideTurnsOf(placement);
         const std::string label="NoPlacementRefusesCameraBLeft #"+std::to_string(i);
         const auto source=SourceAt(loaded,placement);
@@ -1149,8 +1163,9 @@ void WindowRefusesDifferingStoredSizes(const px::FixedPreviewSource& loaded){
                 !px::IsLiveCompositePlacementRefusal(*selection.choice),with+": the refusal is the one of the size");
             const auto frame=px::DrawLiveComposite(*selection.choice,reduced.a,reduced.b);
             Check(frame.outcome==px::LiveCompositeOutcome::unavailable && frame.skip==m2::FixedCompositeSkip::size_differs &&
-                frame.pixels.bytes.empty() && WidenUtf8Strict(frame.text)==px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs),
-                with+": nothing drawn and the sentence is the shared one");
+                frame.pixels.bytes.empty() && WidenUtf8Strict(frame.text)==L"左右のカメラのライブビューの画像の大きさが違うため、Cを描きません" &&
+                frame.text==px::LiveCompositeSizesDifferDraftText() && WidenUtf8Strict(frame.text)!=px::FixedPreviewUnavailableText(m2::FixedCompositeSkip::size_differs),
+                with+": nothing drawn and the sentence is the draft one for the frames, not the approved one for the condition");
         }
     }
     // The window's call of before (the size of the left frame; today's placement, where it is the stored size): the plan was made, the draw failed.
@@ -1164,6 +1179,82 @@ void WindowRefusesDifferingStoredSizes(const px::FixedPreviewSource& loaded){
         if(before.choice){
             const auto frame=px::DrawLiveComposite(*before.choice,reduced.a,reduced.b);
             CHECK(frame.outcome==px::LiveCompositeOutcome::failed && WidenUtf8Strict(frame.text)==kOldFailedText);
+        }
+    }
+}
+
+// #304 (V1, V2, V3): the pass that the development window's merge loop makes over a pair of live frames (TakeLivePairPass: the one function that
+// the window calls) and what it gives the pair capture with the picture: the size of the frames and the overlap.
+//  - Drawn with a condition (fixed): the stored size of the reduced frames, whatever the counts of the cameras (the camera agent's capture takes the
+//    size of the plan it froze, which is made for that size), and 30% of its width when no overlap is held or the one held does not fit; for the
+//    counts of today's placement (no turn or a half turn) the size of the frame at the left, as the window always gave. A held overlap that is at
+//    least the width of the frame at the left once it is turned (a quarter exchanges width and height) is not kept.
+//  - Drawn without one (uncalibrated): the size of the frame at the left once it is turned, and the held overlap is kept, whatever it is.
+//  - Two stored sizes that differ: C is refused for its size, and the capture is given the size of the frame at the left, a geometry that the
+//    capture's validation accepts (ScalePreviewReviewGeometry), so that nothing is stopped for it.
+// The geometry is judged by the validation that the capture runs it through (ScalePreviewReviewGeometry), not by a copy of its rule.
+bool CaptureAccepts(unsigned width,unsigned height,unsigned overlap){
+    try{
+        (void)m2::ScalePreviewReviewGeometry(m2::PreviewReviewGeometry{width,height,overlap,0,1,m2::MountOrientation::normal},
+            static_cast<std::uint32_t>(a0::m2::kD810SensorWidthPixels),static_cast<std::uint32_t>(a0::m2::kD810SensorHeightPixels));
+        return true;
+    }catch(const std::exception&){return false;}
+}
+void PairPassGivesThePairCaptureItsGeometry(const px::FixedPreviewSource& loaded){
+    if(!loaded.loaded_v3){Check(false,"PairPassGivesThePairCaptureItsGeometry: the condition is read");return;}
+    const unsigned w=640,h=424;
+    const auto maps=synthetic_live_view_maps::SyntheticD810Maps(w,h);
+    const auto camera_a=TexturedFrame(w,h,1),camera_b=TexturedFrame(w,h,2),camera_b_taller=TexturedFrame(w,h+3,2);
+    const px::FixedPreviewSource none;   // no condition file: the uncalibrated C
+    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
+        const auto& placement=kTwelvePlacements[i];
+        const std::string label="PairPassGivesThePairCaptureItsGeometry #"+std::to_string(i);
+        const auto turns=m2::SideTurnsOf(placement);
+        const bool left_quarter=turns.left.Count()%2==1;
+        // C drawn with the condition.
+        {
+            const auto source=SourceAt(loaded,placement);
+            const auto arrangement=px::LiveCompositeArrangementOf(source,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,source,arrangement,camera_a,camera_b,&maps);
+            Check(pass.chosen_now && pass.mode==px::PreviewCMode::fixed_composite,label+": chosen, drawn with the condition");
+            Check(pass.capture_width==w && pass.capture_height==h,label+": the capture is given the stored size");
+            Check(pass.reduced.view_width==w && pass.reduced.view_height==h,label+": the stored size of the pass");
+            Check(pass.reduced.a.width==(left_quarter?h:w) && pass.reduced.a.height==(left_quarter?w:h),label+": the frame at the left is turned by its count");
+            if(!left_quarter)Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height,label+": the size that the window always gave");
+            // The overlap: none held is 30% of the width; one that fits is kept; one that is at least the width of the frame at the left once
+            // turned is not (500 is below the stored width and not below the turned width of a quarter); one at least the stored width is not.
+            Check(pass.OverlapFor(0)==w*30/100 && pass.OverlapFor(100)==100,label+": no overlap held and one that fits");
+            Check(pass.OverlapFor(500)==(left_quarter?w*30/100:500u),label+": an overlap of 500 held");
+            Check(pass.OverlapFor(700)==w*30/100,label+": an overlap past the stored width held");
+            for(const unsigned held:{0u,100u,500u,700u})
+                Check(CaptureAccepts(pass.capture_width,pass.capture_height,pass.OverlapFor(held)),label+": the capture accepts the geometry (held "+std::to_string(held)+")");
+        }
+        // C drawn without a condition: the frames as they are turned, and a held overlap stays.
+        {
+            const auto arrangement=px::LiveCompositeArrangementOf(none,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,none,arrangement,camera_a,camera_b);
+            Check(pass.chosen_now && pass.mode==px::PreviewCMode::uncalibrated,label+": chosen, uncalibrated");
+            Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height,label+": uncalibrated: the size of the turned frame at the left");
+            Check(pass.capture_width==(left_quarter?h:w),label+": uncalibrated: the turned width");
+            Check(pass.OverlapFor(0)==pass.capture_width*30/100,label+": uncalibrated: none held is 30% of the turned width");
+            Check(pass.OverlapFor(500)==500 && pass.OverlapFor(700)==700,label+": uncalibrated: a held overlap stays");
+        }
+        // Two stored sizes that differ: C is refused for the size, and the capture is not stopped for it.
+        {
+            const auto source=SourceAt(loaded,placement);
+            const auto arrangement=px::LiveCompositeArrangementOf(source,turns);
+            px::LiveCompositeChoice selection;
+            const auto pass=px::TakeLivePairPass(selection,source,arrangement,camera_a,camera_b_taller,&maps);
+            Check(pass.reduced.view_width==0 && pass.reduced.view_height==0,label+": the stored sizes differ");
+            Check(pass.mode==px::PreviewCMode::unavailable && selection.choice && selection.choice->plan.skip==m2::FixedCompositeSkip::size_differs,
+                label+": C is refused for its size");
+            Check(pass.capture_width==pass.reduced.a.width && pass.capture_height==pass.reduced.a.height && pass.capture_width>0,
+                label+": the capture is given the size of the frame at the left");
+            Check(pass.OverlapFor(0)==pass.capture_width*30/100,label+": 30% of that width");
+            for(const unsigned held:{0u,100u,700u})
+                Check(CaptureAccepts(pass.capture_width,pass.capture_height,pass.OverlapFor(held)),label+": the capture goes through (held "+std::to_string(held)+")");
         }
     }
 }
@@ -1237,6 +1328,8 @@ int main(int argc,char* argv[]){
         WindowArrangementDrawsLikeTheAgent(LoadSource(wide_root));
         step("the window refuses two stored sizes that differ");
         WindowRefusesDifferingStoredSizes(LoadSource(wide_root));
+        step("the pair capture's size and overlap");
+        PairPassGivesThePairCaptureItsGeometry(LoadSource(wide_root));
         std::error_code ignored;
         for(const auto& folder:{normal_root,rotated_root,v2_normal_root,v2_rotated_root,wide_root,nearer_profile_folder})fs::remove_all(folder,ignored);
     }catch(const std::exception& e){++failures;std::cerr<<"unexpected exception: "<<e.what()<<'\n';}

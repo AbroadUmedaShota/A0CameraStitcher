@@ -44,6 +44,7 @@
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -1373,7 +1374,8 @@ void TestCarryKeepsTheHoldNotice() {
     Check(remade_with(7, 3).rows.size() == kMostRemadeRows && kMostRemadeRows + 1 + 1 <= kWpdAgentV3MaxRows,
         "a remade version of the most rows, one of the two marks and the notice fit the limit");
 
-    // The most rows with the warning of unapproved settings: the other rows wait for the notice and the notice takes the last place.
+    // The most rows with the warning of unapproved settings: the row of the hand and of the settings wait for the notice, the notice takes the
+    // last place, and the row of an uncalibrated placement (a warning, U4 of #464) takes its place from the newest note of the version.
     {
         auto remade = remade_with(7, 3);
         const auto shown = shown_with({unapproved, "uncalibratedLayout", "holdNotice", "handNotice", "settingsWarning"});
@@ -1382,9 +1384,12 @@ void TestCarryKeepsTheHoldNotice() {
             "a remade version of the most rows keeps the notice of the hold");
         Check(count_of(remade, unapproved) == 1U && remade.rows[3].kind == unapproved && remade.rows[2].kind == "revision",
             "the warning of unapproved settings is right after the leading rows that are never dropped");
-        Check(count_of(remade, "uncalibratedLayout") == 0U && count_of(remade, "handNotice") == 0U && count_of(remade, "settingsWarning") == 0U,
-            "the rows that do not fit are left out, not the notice");
-        Check(count_of(remade, "warningNote") == 3U && count_of(remade, "registration") == 7U, "no row of the version itself was dropped");
+        Check(count_of(remade, "handNotice") == 0U && count_of(remade, "settingsWarning") == 0U,
+            "the rows that wait for room and find none are left out, not the notice");
+        Check(count_of(remade, "uncalibratedLayout") == 1U && remade.rows[kWpdAgentV3MaxRows - 2U].kind == "uncalibratedLayout",
+            "the warning of an uncalibrated placement is carried, right before the notice");
+        Check(count_of(remade, "warningNote") == 2U && count_of(remade, "registration") == 7U && count_of(remade, "tolerance") == 1U,
+            "the newest note of the version gave its place to the warning; the registration lines and the tolerance stayed");
     }
     // The same with the mark of the calibration, in the place after the row of the version.
     {
@@ -1417,8 +1422,40 @@ void TestCarryKeepsTheHoldNotice() {
         auto one_place = remade_with(7, 3);
         one_place.rows.push_back({"warningNote", "埋めの行"});
         session::CarryCaptureRows(shown_with({"uncalibratedLayout", "holdNotice"}), one_place);
-        Check(one_place.rows.size() == kWpdAgentV3MaxRows && one_place.rows.back().kind == "holdNotice" && count_of(one_place, "uncalibratedLayout") == 0U,
-            "with one place left the notice takes it and the row of the uncalibrated placement is left out");
+        // U4 of #464: with one place left the warning of the placement still comes; the newest row that may be dropped (the filler) gives way.
+        Check(one_place.rows.size() == kWpdAgentV3MaxRows && one_place.rows.back().kind == "holdNotice" && count_of(one_place, "uncalibratedLayout") == 1U &&
+                  one_place.rows[kWpdAgentV3MaxRows - 2U].kind == "uncalibratedLayout" && count_of(one_place, "warningNote") == 3U &&
+                  std::ranges::none_of(one_place.rows, [](const WpdAgentV3Row& row) { return row.text == "埋めの行"; }),
+            "with one place left the warning of the placement and the notice both come, and the filler row gave its place");
+    }
+    // U4 of #464: a version that is already full of rows that may be dropped gives up as many as the warning and the notice need, never the
+    // warning it has just made room for, and the rows that the version needs (the result, unconfirmed, revision, the registration) stay.
+    {
+        auto full = remade_with(7, 3);
+        while (full.rows.size() < kWpdAgentV3MaxRows) full.rows.push_back({"warningNote", "埋めの行"});
+        session::CarryCaptureRows(shown_with({"uncalibratedLayout", "holdNotice"}), full);
+        Check(full.rows.size() == kWpdAgentV3MaxRows && full.rows.back().kind == "holdNotice" && count_of(full, "uncalibratedLayout") == 1U &&
+                  full.rows[kWpdAgentV3MaxRows - 2U].kind == "uncalibratedLayout" && count_of(full, "warningNote") == 3U &&
+                  count_of(full, "registration") == 7U && count_of(full, "revision") == 1U,
+            "a full version gives up two rows of its own for the warning of the placement and the notice, and keeps both");
+    }
+    // A placement that was calibrated has no such row: nothing is dropped and nothing changes (the rows come back at the end, in order).
+    {
+        auto remade = remade_with(7, 3);
+        const auto before = remade.rows;
+        session::CarryCaptureRows(shown_with({"holdNotice", "handNotice"}), remade);
+        Check(remade.rows.size() == before.size() + 2U && std::ranges::equal(std::span(remade.rows).first(before.size()), before, {}, &WpdAgentV3Row::text,
+                  &WpdAgentV3Row::text) && remade.rows[before.size()].kind == "holdNotice" && remade.rows[before.size() + 1U].kind == "handNotice",
+            "without the row of an uncalibrated placement the rows of the version stay and the carried rows are added as before");
+    }
+    // Nothing that may be dropped (every row is of a kept kind): the warning of the placement is left out, and the list stays as it was.
+    {
+        WpdAgentV3Result remade;
+        remade.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+        const auto before = remade.rows;
+        session::CarryCaptureRows(shown_with({"uncalibratedLayout"}), remade);
+        Check(count_of(remade, "uncalibratedLayout") == 0U && std::ranges::equal(remade.rows, before, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text),
+            "with nothing that may be dropped the warning of the placement is left out and no row is lost for nothing");
     }
     // A list that is already full (not made by today's rows, the rig of agent_stage3_capture_tests pads one): the notice gives up the last row
     // that may be dropped, as the mark does, and the rows that are never dropped stay.
@@ -1442,15 +1479,35 @@ void TestCarryKeepsTheHoldNotice() {
         session::CarryCaptureRows(shown, remade);
         Check(count_of(remade, "holdNotice") == 1U, "the notice is carried once");
     }
-    // A list of rows that are never dropped only: nothing gives way, so the notice is left out and the rows stay as they were.
+    // U3 of #464: a list of rows of kept kinds only. The notice is a notice of safety, so it is carried as AppendHoldNotice puts it on the
+    // version shown (RowToGiveUp with a kept row allowed): it takes the place of the newest row, and the other rows stay as they were.
     {
         WpdAgentV3Result remade;
         remade.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+        remade.rows.front() = {"result", "合成しました"};
         const auto before = remade.rows;
         session::CarryCaptureRows(shown_with({"holdNotice"}), remade);
-        Check(remade.rows.size() == before.size() && count_of(remade, "holdNotice") == 0U &&
-                  std::ranges::equal(remade.rows, before, {}, &WpdAgentV3Row::text, &WpdAgentV3Row::text),
-            "with nothing that may be dropped the rows of the version are not touched");
+        Check(remade.rows.size() == kWpdAgentV3MaxRows && count_of(remade, "holdNotice") == 1U && remade.rows.back().kind == "holdNotice" &&
+                  std::ranges::equal(std::span(remade.rows).first(kWpdAgentV3MaxRows - 1U), std::span(before).first(kWpdAgentV3MaxRows - 1U), {},
+                      &WpdAgentV3Row::text, &WpdAgentV3Row::text),
+            "with kept rows only the notice still comes, in place of the newest of them, and the others are not touched");
+        // The same version as AppendHoldNotice leaves it: the two functions make the same choice for the same rows.
+        WpdAgentV3Result appended;
+        appended.rows = before;
+        wpd_agent_still_capture_detail::AppendHoldNotice(appended);
+        Check(std::ranges::equal(appended.rows, remade.rows, {}, &WpdAgentV3Row::kind, &WpdAgentV3Row::kind),
+            "the carry and the notice of the capture leave the same kinds of rows for the same rows");
+    }
+    // Rows of a hold that is already there are not changed by a second carry (a version that has the notice takes no other row for it).
+    {
+        auto remade = remade_with(7, 3);
+        remade.rows.push_back({"holdNotice", "元の版の行（holdNotice）"});
+        const auto before = remade.rows;
+        session::CarryCaptureRows(shown_with({"uncalibratedLayout", "holdNotice"}), remade);
+        Check(count_of(remade, "holdNotice") == 1U && count_of(remade, "uncalibratedLayout") == 1U && remade.rows.size() == kWpdAgentV3MaxRows &&
+                  remade.rows.back().kind == "uncalibratedLayout" && std::ranges::equal(std::span(remade.rows).first(before.size()), before, {},
+                      &WpdAgentV3Row::text, &WpdAgentV3Row::text),
+            "a notice the version already has is kept and the warning of the placement is added after it");
     }
 }
 

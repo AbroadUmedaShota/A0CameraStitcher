@@ -71,6 +71,7 @@
             </DataTemplate>
             <converters:FractionToMarginConverter x:Key="FractionToMarginConverter" />
             <converters:StringEqualsVisibilityConverter x:Key="StringEqualsVisibilityConverter" />
+            <converters:TurnedGridDivisionsConverter x:Key="TurnedGridDivisionsConverter" />
 
             <!-- マス目（#459）: ライブの映像の上に重ねる格子の共通の作り。使う側が DataContext に LiveGridViewModel を渡す。
                  太さは画面の上の画素数（映像を Viewbox で拡大・縮小しても、指定どおりの太さで見える）。クリックは取らない。 -->
@@ -1678,7 +1679,23 @@
                                                                                                                DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                                                                                FitsPicture="True"
                                                                                                                PictureSource="{Binding DataContext.Image, RelativeSource={RelativeSource AncestorType=Grid}}"
-                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）">
+                                                                                        <!-- 回した映像（90°・270°）では格子ごと回るので、縦と横の分割数を入れ替え、画面の上の縦線・横線の本数を設定のとおりにする。 -->
+                                                                                        <controls:GridLinesOverlay.Columns>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="columns">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Columns>
+                                                                                        <controls:GridLinesOverlay.Rows>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="rows">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Rows>
+                                                                                    </controls:GridLinesOverlay>
                                                                                 </Grid>
                                                                             </Grid>
                                                                             <!-- AF枠の移動を持つカメラ用プログラムの時だけ、映像をJPEGの画素の大きさの格子に置く（つないだ映像と同じ形）。格子の中の座標がJPEGの画素なので、
@@ -1699,7 +1716,23 @@
                                                                                     <controls:GridLinesOverlay IsHitTestVisible="False"
                                                                                                                Style="{StaticResource LiveGridOverlayStyle}"
                                                                                                                DataContext="{Binding DataContext.LiveGrid, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）" />
+                                                                                                               AutomationProperties.Name="マス目（まっすぐ置けているかの目安）">
+                                                                                        <!-- 回した映像（90°・270°）では格子ごと回るので、縦と横の分割数を入れ替える（上の AF 枠なしの映像のマス目と同じ）。 -->
+                                                                                        <controls:GridLinesOverlay.Columns>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="columns">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Columns>
+                                                                                        <controls:GridLinesOverlay.Rows>
+                                                                                            <MultiBinding Converter="{StaticResource TurnedGridDivisionsConverter}" ConverterParameter="rows">
+                                                                                                <Binding Path="ColumnDivisions" />
+                                                                                                <Binding Path="RowDivisions" />
+                                                                                                <Binding Path="DataContext.PictureAngle" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                                                                                            </MultiBinding>
+                                                                                        </controls:GridLinesOverlay.Rows>
+                                                                                    </controls:GridLinesOverlay>
                                                                                     <Canvas IsHitTestVisible="False">
                                                                                         <Rectangle Stroke="{Binding AfReportedStroke}" StrokeThickness="2" IsHitTestVisible="False"
                                                                                                   AutomationProperties.Name="{Binding AfReportedName}" AutomationProperties.HelpText="{Binding AfReportedHelpText}"
@@ -1771,6 +1804,10 @@
                                                         <TextBlock Margin="0,4,0,0" Text="{Binding RigLayoutRecordNote}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
                                                                    AutomationProperties.AutomationId="WpdRigLayoutRecordNote"
                                                                    Visibility="{Binding IsRigLayoutRecordNoteVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <!-- 入れ替え・回転が通らなかった理由（別の知らせが出ている間）: 知らせは消さず、カメラ用プログラムの理由をそのままここに出す。無い時は出ない。 -->
+                                                        <TextBlock Margin="0,4,0,0" Text="{Binding PlacementAsideReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
+                                                                   AutomationProperties.AutomationId="WpdPlacementAsideReason"
+                                                                   Visibility="{Binding IsPlacementAsideReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                         <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
                                                                       ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                     </StackPanel>

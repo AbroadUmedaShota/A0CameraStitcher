@@ -281,6 +281,44 @@ struct LiveCompositeChoice {
     a0::m2::experimental::SideTurns turns{};
 };
 
+// One pass of a host over a pair of live frames (#304): the frames put in the order of the arrangement, reduced and turned
+// (ReduceLivePairInSlots), the choice of how C is drawn for their stored size and the placement (LiveCompositeChoice::Refresh), and the size and
+// the overlap that a pair capture is given with the picture. The development window calls this one function from its merge loop (it keeps the
+// locks, the timing and what it publishes), and the tests that hold the window to the camera agent call it too, so that the choice and the
+// geometry of a capture are made in one place of C++.
+//  - With a fixed composite condition (a mode that is not uncalibrated) the capture is given the stored size of the reduced frames
+//    (view_width x view_height), the size that the camera agent's capture takes from the plan it froze: a frame turned a quarter has its sides
+//    exchanged, so its own size is not that one (#464 M-12). With the two stored sizes different (0 x 0) it is given the size of the left frame, so
+//    that a capture is not stopped for it.
+//  - Without one (the uncalibrated C) the frames are drawn as they are turned, and the capture is given the size of the left frame.
+struct LivePairPass {
+    LiveReducedPair reduced;
+    // True when the choice was made in this pass (the first pass, or a size or counts that differ from the choice in force).
+    bool chosen_now{false};
+    PreviewCMode mode{PreviewCMode::uncalibrated};
+    unsigned capture_width{},capture_height{};
+    // The overlap that the capture is given, from the one that the host holds (0 when it holds none). The overlap is part of the geometry that a
+    // pair capture is validated with (it must be below the width). Without a condition a held overlap is kept; with one it is not used to draw, so
+    // one left from an earlier session on frames of another width is not kept when it no longer fits either size, and none held is 30% of the width.
+    [[nodiscard]] unsigned OverlapFor(unsigned held) const{
+        if(mode==PreviewCMode::uncalibrated)return held?held:capture_width*30/100;
+        return (!held || held>=capture_width || held>=reduced.a.width)?capture_width*30/100:held;
+    }
+};
+template<class Frame>
+LivePairPass TakeLivePairPass(LiveCompositeChoice& selection,const FixedPreviewSource& source,const LiveCompositeArrangement& arrangement,
+    const Frame& camera_a,const Frame& camera_b,const LiveViewMaps* maps=nullptr){
+    LivePairPass pass;
+    pass.reduced=ReduceLivePairInSlots(camera_a,camera_b,arrangement);
+    pass.chosen_now=selection.Refresh(source,arrangement.turns,pass.reduced.view_width,pass.reduced.view_height,maps,&arrangement.placement);
+    if(selection.choice)pass.mode=selection.choice->mode;
+    pass.capture_width=pass.reduced.a.width;pass.capture_height=pass.reduced.a.height;
+    if(pass.mode!=PreviewCMode::uncalibrated && pass.reduced.view_width && pass.reduced.view_height){
+        pass.capture_width=pass.reduced.view_width;pass.capture_height=pass.reduced.view_height;
+    }
+    return pass;
+}
+
 // The choice that a picture is drawn with when a live registration has baked the plan for the position in force: the plan that it holds, in
 // a choice of the same mode. Empty when the base choice is the one in force (no runtime, a mode other than the registered fixed
 // composite, a plan that is not a registered one, or no plan baked yet). `Runtime` is a pointer to anything with CurrentPlan() that
@@ -322,6 +360,14 @@ inline std::string LiveCompositeDrawFailedText(){
     return LiveCompositeUtf8Of(L"固定の合成条件でCを描けませんでした。A/Bのフレームの大きさを確認してください");
 }
 
+// Draft wording; to be confirmed by the owner. The sentence for a pair whose two live view frames differ in size: the plan is then made for
+// 0 x 0 and refuses with size_differs. The approved sentence of that refusal (FixedPreviewUnavailableText) points at the condition, which does
+// not fit this case, so it is kept for the refusals that come from the condition and this one is used for the frames. It does not say what
+// happens at the capture.
+inline std::string LiveCompositeSizesDifferDraftText(){
+    return LiveCompositeUtf8Of(L"左右のカメラのライブビューの画像の大きさが違うため、Cを描きません");
+}
+
 enum class LiveCompositeOutcome {
     drawn,        // pixels, the brightness ratios and the seam column are set
     unavailable,  // a condition exists but C is not drawn with it: skip says why, text is the sentence
@@ -347,7 +393,9 @@ inline LiveCompositeFrame DrawLiveComposite(const FixedPreviewChoice& choice,con
         if(!choice.plan.skip){frame.outcome=LiveCompositeOutcome::failed;frame.text=LiveCompositeDrawFailedText();return frame;}
         frame.outcome=LiveCompositeOutcome::unavailable;
         frame.skip=choice.plan.skip;
-        frame.text=LiveCompositeUtf8Of(FixedPreviewUnavailableText(*choice.plan.skip));
+        const bool frames_differ=*choice.plan.skip==a0::m2::experimental::FixedCompositeSkip::size_differs &&
+            choice.plan.view_width==0 && choice.plan.view_height==0;
+        frame.text=frames_differ?LiveCompositeSizesDifferDraftText():LiveCompositeUtf8Of(FixedPreviewUnavailableText(*choice.plan.skip));
         return frame;
     }
     try{

@@ -6372,6 +6372,62 @@ void UndrawablePlacementStillSavesTheOriginals() {
         "a placement that cannot be drawn: the calibration is offered");
 }
 
+// The condition is read and the joined picture C is decided not to be drawn at the size of the frames (the development window's case "no picture
+// by condition"): the view that the session freezes then has no drawn plan and no grant, only the size and overlap the window gives the capture.
+// The setup made from it carries the condition and that geometry and no position, and the capture goes ahead as any pair capture does: one shutter
+// to each body, A then B, both originals saved, no hold left, and the composite made at the geometry level that needs no confirmed position.
+// A view of a read condition with neither a drawn plan nor this geometry is still refused (the safety of a frozen view is not loosened).
+void CaptureGoesAheadWhenTheConditionDrawsNoPicture() {
+    const auto& defaults = DefaultBodySettings();
+    const auto fixture = fs::path(__FILE__).parent_path() / "fixtures" / "rig-profile-v2" / "calibrated-draft.json";
+    const auto base = synthetic::ReadText(fixture);
+    Check(!base.empty(), "the synthetic rig profile fixture is available");
+    const auto mount = m2::MountOrientation::normal;
+    OneCameraRig rig;
+    rig.Approve(defaults);
+    const auto settings = synthetic::MakeSettings(rig.sandbox.Path() / "settings", synthetic::ProfileText(base, false), mount,
+        synthetic::TallRaster());
+    const auto condition = ReadAgentCondition(settings.folder);
+    Check(condition.Read(), "the condition is read");
+
+    // A read condition with no drawn plan, no grant and no geometry is refused, as before.
+    bool refused = false;
+    try {
+        (void)wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    Check(refused, "a read condition with no frozen view and no geometry of an undrawn picture has no setup");
+
+    // The geometry that the window gives the same capture: the stored size of the reduced frames and the overlap it gives with none held.
+    const AgentUndrawableGeometry geometry{400, 267, 400 * 30 / 100};
+    const auto setup = wpd_agent_product_still_detail::CaptureSetupFromFrozenView(condition, nullptr, std::nullopt, geometry);
+    Check(setup.selection.loaded.has_value() && !setup.position && !setup.hand_base && !setup.placement_uncovered,
+        "the setup carries the condition and no position");
+    Check(setup.geometry.width == 400 && setup.geometry.height == 267 && setup.geometry.overlap == 120 && setup.geometry.vertical == 0 &&
+            setup.geometry.revision == 0 && setup.geometry.orientation == mount,
+        "the setup takes the size and overlap of the undrawn picture, with no shift and no revision");
+    Check(setup.composite_placement && setup.composite_placement->placement == condition.rig.placement,
+        "the setup carries the placement of the condition as every setup does");
+
+    rig.setup = setup;
+    rig.ResetCounts();
+    const auto done = rig.RunPair();
+    Check(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && TraceCount(rig.trace, "A:90c0") == 1 && TraceCount(rig.trace, "B:90c0") == 1 &&
+            TraceIndex(rig.trace, "A:90c0") < TraceIndex(rig.trace, "B:90c0"),
+        "no picture by condition: one shutter to each body, A then B");
+    Check(done.result.camera_side == WpdAgentV3CameraSide::Complete && done.may_restart && rig.HoldsEmpty() && !rig.opened[0] && !rig.opened[1],
+        "no picture by condition: the capture is complete, every session is closed and no hold is left");
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
+        Check(fs::exists(original) && synthetic::ReadBytes(original) == rig.body[i].jpeg,
+            "no picture by condition: each original is saved under its alias");
+    }
+    Check(done.result.kind == WpdAgentV3ResultKind::Composite && done.result.images.size() == 3 &&
+            std::ranges::find(done.result.choices, WpdAgentV3Choice::Output) != done.result.choices.end(),
+        "no picture by condition: the capture made a composite and offers it for output");
+}
+
 // #464 M-15: a result that offers its originals (no composite) and was taken with a body turned at a placement that is not today's says once
 // that the originals are saved as the bodies took them. Today's placements (A on the left with no turn or both turned a half), B on the left
 // with no turn and a setup without a placement say nothing more: their rows are the rows of a capture with no placement, byte for byte. The row
@@ -6560,6 +6616,7 @@ int main() {
         QuarterTurnCaptureSaysItIsNotCalibrated();
         TodaysPlacementsKeepTheReportV13();
         UndrawablePlacementStillSavesTheOriginals();
+        CaptureGoesAheadWhenTheConditionDrawsNoPicture();
         TurnedOriginalsSayTheyStandAsShot();
         RemakeBasisIsRefusedForAnotherQuarterTurn();
     } catch (const std::exception& error) {

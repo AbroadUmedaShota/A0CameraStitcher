@@ -13,6 +13,7 @@ internal static partial class WpdCaptureStageContracts
     public static async Task RunRigLayoutStageAsync()
     {
         await RigStageReadsTheLayoutAndSendsOneSwapAsync();
+        await RigStageSendsOneTurnPressAsync();
         await RigStageSetsAsideABrokenReadAndGoesOnAsync();
         await RigStageStillDistrustsABrokenEnvelopeAsync();
         await RigStageHoldsTheSideAfUntilTheLayoutIsReadAsync();
@@ -42,6 +43,11 @@ internal static partial class WpdCaptureStageContracts
 
         // True: the read of the layout does not get its answer (the transport fails), as a pipe that breaks in the middle of a pass does.
         public bool ThrowOnRigLayout { get; set; }
+
+        // True: the Agent offers the turn (the layout of the agreement's turned sample, with the turn allowed) and holds the quarter turns of
+        // each camera; a TurnCamera or TurnBoth press changes them, as the Agent changes its own.
+        public bool OffersTurns { get; set; }
+        public Dictionary<string, int> Turns { get; } = new() { ["CAM-A"] = 0, ["CAM-B"] = 0 };
 
         public IReadOnlyList<(string Operation, JsonObject Payload)> Requests
         {
@@ -84,19 +90,30 @@ internal static partial class WpdCaptureStageContracts
                     // The frame of the agreement, for the camera that was asked for.
                     return Rewritten("frame", requestId, root => root["payload"]!["cameraAlias"] = payload["cameraAlias"]!.GetValue<string>());
                 case "rigLayout":
-                    return Rewritten("rig-layout", RigLayoutRequestIdOverride ?? requestId, root =>
+                    return Rewritten(OffersTurns ? "rig-layout-turned" : "rig-layout", RigLayoutRequestIdOverride ?? requestId, root =>
                     {
                         var layout = root["payload"]!.AsObject();
                         var rightAlias = LeftAlias == "CAM-B" ? "CAM-A" : "CAM-B";
                         layout["rigLayoutSerial"] = Serial;
-                        layout["left"] = new JsonObject { ["camera"] = LeftAlias, ["quarterTurns"] = 0, ["heading"] = $"左: {LeftAlias}" };
-                        layout["right"] = new JsonObject { ["camera"] = rightAlias, ["quarterTurns"] = 0, ["heading"] = $"右: {rightAlias}" };
+                        layout["left"] = new JsonObject { ["camera"] = LeftAlias, ["quarterTurns"] = Turns[LeftAlias], ["heading"] = $"左: {LeftAlias}" };
+                        layout["right"] = new JsonObject { ["camera"] = rightAlias, ["quarterTurns"] = Turns[rightAlias], ["heading"] = $"右: {rightAlias}" };
                         Breakage?.Invoke(layout);
                     });
                 case "press":
                     if (payload["press"]!.GetValue<string>() == "SwapSides")
                     {
                         LeftAlias = LeftAlias == "CAM-B" ? "CAM-A" : "CAM-B";
+                        Serial++;
+                    }
+                    else if (payload["press"]!.GetValue<string>() is "TurnCamera" or "TurnBoth")
+                    {
+                        var step = payload["direction"]!.GetValue<string>() == "clockwise" ? 1 : 3;
+                        foreach (var alias in Turns.Keys.ToArray())
+                        {
+                            if (payload["press"]!.GetValue<string>() == "TurnBoth" || payload["cameraAlias"]!.GetValue<string>() == alias)
+                                Turns[alias] = (Turns[alias] + step) % 4;
+                        }
+
                         Serial++;
                     }
 
@@ -201,6 +218,63 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(1, agent.CountOf("press"));
 
         Console.WriteLine("  wpd-rig-layout-stage the layout is read through the client of the product and one swap press reaches the Agent once");
+    }
+
+    // #304: the two turn presses made through the same product client and wrapper as the swap above (screen -> WpdAgentTalkV3.CreateClient ->
+    // WpdCameraAgentClientV3 over the transport). One press of a pane's button reaches the Agent once with the camera and the direction of that
+    // button and the serial that was on the screen; one press of the button for both cameras reaches it once with no camera; each counts as a
+    // press for the lifecycle, the layout is read again in the same hold, and the picture is drawn at the angle the Agent holds now.
+    private static async Task RigStageSendsOneTurnPressAsync()
+    {
+        var agent = new RigStageAgent { OffersTurns = true };
+        using var rig = await RigStageAsync(agent);
+        var stage = rig.Stage;
+
+        await RigStagePollAsync(rig);
+        Check.True(stage.IsRigLayoutTurnOffered, "The turn that the Agent offers is shown.");
+        Check.Equal(0.0, AfPane(stage, "CAM-B").PictureAngle);
+        Check.Equal(0.0, AfPane(stage, "CAM-A").PictureAngle);
+        Check.True(stage.TurnCameraClockwiseCommand.CanExecute("CAM-B") && stage.TurnBothCounterclockwiseCommand.CanExecute(null),
+            "The turn buttons can be pressed while the Agent allows the turn.");
+        Check.False(rig.Run.PressAttempted, "Reading the layout is not a press.");
+        Check.Equal(0, agent.CountOf("press"));
+
+        stage.TurnCameraClockwiseCommand.Execute("CAM-B");
+        await OneSettleAsync();
+        var presses = agent.Requests.Where(request => request.Operation == "press").ToList();
+        Check.Equal(1, presses.Count);
+        Check.Equal("TurnCamera", presses[0].Payload["press"]!.GetValue<string>());
+        Check.Equal("CAM-B", presses[0].Payload["cameraAlias"]!.GetValue<string>());
+        Check.Equal("clockwise", presses[0].Payload["direction"]!.GetValue<string>());
+        Check.Equal(3, presses[0].Payload["rigLayoutSerial"]!.GetValue<int>());
+        Check.True(rig.Run.PressAttempted && !rig.Run.TryBeginEnding(),
+            "The turn is a press: an Agent that may have taken it is not ended by force.");
+        Check.Equal(2, agent.CountOf("rigLayout"));
+        Check.Equal(90.0, AfPane(stage, "CAM-B").PictureAngle);
+        Check.Equal(0.0, AfPane(stage, "CAM-A").PictureAngle);
+        Check.False(rig.Client.IsDistrusted, "A turn that was accepted does not distrust the Agent.");
+        Check.Equal(string.Empty, stage.Notice);
+
+        // Both cameras together: one press, no camera named, against the serial the turn above left.
+        stage.TurnBothCounterclockwiseCommand.Execute(null);
+        await OneSettleAsync();
+        presses = agent.Requests.Where(request => request.Operation == "press").ToList();
+        Check.Equal(2, presses.Count);
+        Check.Equal("TurnBoth", presses[1].Payload["press"]!.GetValue<string>());
+        Check.Equal("counterclockwise", presses[1].Payload["direction"]!.GetValue<string>());
+        Check.Equal(4, presses[1].Payload["rigLayoutSerial"]!.GetValue<int>());
+        Check.False(presses[1].Payload.ContainsKey("cameraAlias"), "The press of both cameras names no camera.");
+        Check.Equal(3, agent.CountOf("rigLayout"));
+        Check.Equal(0.0, AfPane(stage, "CAM-B").PictureAngle);
+        Check.Equal(270.0, AfPane(stage, "CAM-A").PictureAngle);
+        Check.False(rig.Client.IsDistrusted, "A turn of both cameras that was accepted does not distrust the Agent.");
+        Check.Equal(string.Empty, stage.Notice);
+
+        // Nothing is sent again by itself.
+        await RigStagePollAsync(rig);
+        Check.Equal(2, agent.CountOf("press"));
+
+        Console.WriteLine("  wpd-rig-layout-stage one turn press of a camera and one of both cameras each reach the Agent once through the client of the product");
     }
 
     // An answer of rigLayout whose content breaks one rule of the agreement is a read that is dropped: the layout that was shown stays, the Agent

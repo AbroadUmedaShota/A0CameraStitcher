@@ -527,11 +527,14 @@ void MergeLoop(std::stop_token stop){
             try{
                 // Proposal, manual shifts and render all share the oriented frame. small_a is the frame of the camera at the left (CAM-A's for
                 // today's placement), small_b the one at the right (#464 H-2: the order of the arrangement, as the Agent's session gives its lane).
-                auto reduced=ReduceLivePairInSlots(a,b,arrangement);auto& small_a=reduced.a;auto& small_b=reduced.b;
-                // #401: how C is drawn depends on the condition file and the frame size, not on the frame content. The placement goes with the
-                // frames, as the Agent's lane gives it (#464 H-2). The size is the stored size of the reduced frames, which the plan is made for and
-                // the Agent's lane gives: a frame turned a quarter has its sides exchanged, so its own size is not that one (#464 M-12).
-                if(selection.Refresh(fixed_source,arrangement.turns,reduced.view_width,reduced.view_height,nullptr,&arrangement.placement)){
+                // The pair, the choice and the geometry of a capture are made by one function (live_composite_frame.hpp, TakeLivePairPass) that the
+                // tests hold to the Agent's. #401: how C is drawn depends on the condition file and the frame size, not on the frame content. The
+                // placement goes with the frames, as the Agent's lane gives it (#464 H-2). The size is the stored size of the reduced frames, which
+                // the plan is made for and the Agent's lane gives: a frame turned a quarter has its sides exchanged, so its own size is not that one
+                // (#464 M-12); the capture is given the same size when C is drawn with a condition (#304).
+                auto pass=TakeLivePairPass(selection,fixed_source,arrangement,a,b);
+                auto& reduced=pass.reduced;auto& small_a=reduced.a;auto& small_b=reduced.b;
+                if(pass.chosen_now){
                     LogPreviewChoice(*choice);
                     // #417: the plan chosen for this size is the fixed mapping; the worker bakes B's table from it.
                     if(runtime){if(choice->mode==PreviewCMode::fixed_composite && choice->plan.live)runtime->PublishBase(choice->plan);else runtime->ClearBase();}
@@ -541,12 +544,10 @@ void MergeLoop(std::stop_token stop){
                 const FixedPreviewChoice* shown=baked_choice?&*baked_choice:&*choice;
                 bool align=false;
                 {std::lock_guard lock(merged.mutex);
-                    merged.source_width=small_a.width;merged.source_height=small_a.height;
-                    // The overlap is part of the geometry that a pair capture is validated with (it must be below the width). With a fixed
-                    // condition it is not used to draw, so one left from an earlier session on frames of another width (a quarter turn
-                    // exchanges width and height) is not kept when it no longer fits: the capture would be refused for it.
-                    if(!merged.overlap_pixels || (choice->mode!=PreviewCMode::uncalibrated && merged.overlap_pixels>=static_cast<unsigned>(small_a.width)))
-                        merged.overlap_pixels=small_a.width*30/100;
+                    // The size and the overlap that a pair capture is validated with are the pass's (LivePairPass::OverlapFor says which overlap that
+                    // was held is not kept: the capture would be refused for it).
+                    merged.source_width=pass.capture_width;merged.source_height=pass.capture_height;
+                    merged.overlap_pixels=pass.OverlapFor(merged.overlap_pixels);
                     overlap=merged.overlap_pixels;
                     merged.decided=true;merged.mode=choice->mode;merged.fixed_plan=shown->plan;
                     // With a fixed condition no alignment request moves C (#401): nothing is estimated or applied.

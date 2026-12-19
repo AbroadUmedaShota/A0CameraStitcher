@@ -9,11 +9,13 @@
 // What the desk writes goes through the sinks of its boundaries (the job's record, the confirmation with the mark, the profile copy and the
 // revision); what it reads of the settings comes from its boundaries (the mark, the condition in force). Every sentence it shows is a function
 // of recalibration_text.hpp; the desk makes none. The job, the confirmation and the composite run one at a time on the desk's one worker.
+#include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/phase0/experimental/capture_stage_text.hpp"
 #include "a0/phase0/experimental/recalibration_confirm_core.hpp"
 #include "a0/phase0/experimental/recalibration_flow.hpp"
 #include "a0/phase0/experimental/recalibration_job_core.hpp"
 #include "a0/phase0/experimental/recalibration_mark.hpp"
+#include "a0/phase0/experimental/recalibration_mark_reader.hpp"
 #include "a0/phase0/experimental/wpd_agent_recalibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_calibration.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_capture_job.hpp"
@@ -50,9 +52,8 @@ struct WpdAgentRecalibrationFacts {
     // The position that the live view is drawn with was set by hand (placement.source is manual). Only the rows of the way in read it: a
     // position by hand is dropped when a calibration is used, and the rows say so.
     bool position_set_by_hand{};
-    // The placement of the two bodies in force (rig_placement.hpp); empty when the session does not say it. Only the rows of the way in read
-    // it: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is refused by the job after the two
-    // pairs, and the rows warn of it before the shots. Nothing is refused for it here.
+    // The placement of the two bodies in force (rig_placement.hpp); empty when the session does not say it. No row reads it now: a placement
+    // whose bodies are turned one by an odd and one by an even count is calibrated like any other, so the way in warns of none.
     std::optional<a0::m2::experimental::RigPlacement> placement;
 };
 
@@ -243,6 +244,32 @@ namespace wpd_agent_recalibration_desk_detail {
 [[nodiscard]] inline bool StoppedBeforeWriting(std::string_view reason) noexcept {
     return reason == "not-usable" || reason == "not-acknowledged" || reason == "condition-changed" ||
         reason == a0::m2::experimental::kPlacementChangedCode;
+}
+
+// Whether the chain of revisions holds no revision of the new record format (a v4 record) yet. An empty chain says false: with no revision
+// there is nothing to compare, and the calibration always comes from one.
+[[nodiscard]] inline bool ChainHasNoNewFormatRevision(const std::vector<RecalibrationRevisionLink>& chain) noexcept {
+    return !chain.empty() && std::none_of(chain.begin(), chain.end(), [](const RecalibrationRevisionLink& link) { return link.new_format; });
+}
+
+// Whether the revision that a confirmation would write is the first one of the new record format (#464 H-4): its own text is a v4 record and
+// no revision of the chain in the settings folder is one yet. Both are said by the same reader, ParseFixedCompositeConditionV3, whose
+// `placement` is set exactly when the record is a v4 (the writer, FormatFixedCompositeConditionV3, writes v4 exactly for a condition
+// with a placement): the text here, the chain through the one reader of the chain (RecalibrationFolderMarkSource). The text is the one the
+// confirmation writes (RunRecalibrationConfirmCore checks it against the writer).
+// Read only. Anything that cannot be read or told, the folder included, says false: the row is a warning, and a missing warning stops nothing.
+[[nodiscard]] inline bool WritesFirstNewFormatRevision(std::string_view revision_text, const std::filesystem::path& settings_folder,
+    const a0::m2::experimental::FixedCompositeSha256& hash) noexcept {
+    namespace m2e = a0::m2::experimental;
+    try {
+        if (!m2e::ParseFixedCompositeConditionV3(revision_text).placement) return false;
+        // A folder that is not given, or not absolute, would be read from the current folder.
+        if (settings_folder.empty() || !settings_folder.is_absolute() || !hash) return false;
+        RecalibrationFolderMarkSource source(settings_folder, std::filesystem::path{}, hash);
+        return ChainHasNoNewFormatRevision(source.ReadRevisionChain());
+    } catch (...) {
+        return false;
+    }
 }
 
 // A row of the calibration: a sentence the pipe's rules refuse is left out, and the list keeps its limit.
@@ -781,6 +808,8 @@ private:
         bool after_writing{};   // the composite follows a revision that was written (the sentence of its row says which one)
         // The sentence that says which revision a composite was made with, when that is not the one the flow went by (made on the worker).
         std::optional<std::string> revision_row;
+        // The revision of the job's candidate is a v4 record and the chain has none yet (#464 H-4), judged on the worker.
+        bool first_new_format{};
     };
 
     void Log(std::string_view line) const {
@@ -847,6 +876,7 @@ private:
     void ForgetOutcome() {
         outcome_.reset();
         outcome_images_.clear();
+        first_new_format_ = false;
     }
 
     // L1: the job starts only when the SHA-256 of the two pairs that the capture verified are all there.
@@ -923,6 +953,9 @@ private:
             } catch (...) {
                 work.outcome = detail::FailedOutcome(pair_id);
             }
+            // Read on the worker (it reads the chain of revisions): whether the revision to be written is the first of the new format.
+            if (work.outcome->candidate)
+                work.first_new_format = detail::WritesFirstNewFormatRevision(work.outcome->candidate->text, request.settings_folder, request.hash);
             if (const auto sample = detail::SampleImageOf(observing.SampleFolder(), work.outcome->pair_id))
                 work.images.push_back(*sample);
             if (observing.Crops()) work.images.push_back(*observing.Crops());
@@ -954,6 +987,7 @@ private:
         }
         outcome_ = std::move(outcome);
         outcome_images_ = std::move(work.images);
+        first_new_format_ = work.first_new_format;
         Log("recalibration_job_finished=1 verdict=" + std::string(RecalibrationVerdictCode(verdict)));
         return Take(RecalibrationFlowApply(state_, RecalibrationFlowEvent::JobFinished(verdict, kind), facts.flow), facts, nullptr);
     }
@@ -1055,9 +1089,7 @@ private:
 
     // The rows of the way in (`entryRows` of the answer to `calibration`, wpd_camera_agent_v3_calibration.hpp):
     // with a condition, when to calibrate, what not to touch and what the level will say, and the row of the hand position only while the
-    // position was set by hand; without a condition, when to calibrate and the warning, and nothing that needs a condition. With a condition
-    // and a placement whose turns differ in shape (RecalibrationSidesDifferInShape), a warning row last, in the words of the refusal that the
-    // job would give after the two pairs (#304); the way in stays open.
+    // position was set by hand; without a condition, when to calibrate and the warning, and nothing that needs a condition.
     std::vector<WpdAgentV3Row> EntryRows(const WpdAgentRecalibrationFacts& facts) const {
         using wpd_agent_recalibration_desk_detail::AddRow;
         std::vector<WpdAgentV3Row> rows;
@@ -1069,8 +1101,6 @@ private:
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryHandsOffText());
         AddRow(rows, RecalibrationRowKind::text, RecalibrationEntryLevelText());
         if (facts.position_set_by_hand) AddRow(rows, RecalibrationRowKind::hand_reset, RecalibrationHandResetText());
-        if (facts.placement && RecalibrationSidesDifferInShape(*facts.placement))
-            AddRow(rows, RecalibrationRowKind::warning, RecalibrationPlacementTurnsDifferWarningText());
         return rows;
     }
 
@@ -1128,6 +1158,8 @@ private:
             } else {
                 if (state_.verdict == RecalibrationVerdict::usable_unverified) AddRow(rows, K::warning, RecalibrationUncheckedChoiceWarningText());
                 AddRow(rows, K::warning, RecalibrationNoUndoText());
+                // After the rows that were there: it only adds one, and stops and asks for nothing.
+                if (first_new_format_ && outcome_ && outcome_->candidate) AddRow(rows, K::warning, RecalibrationFirstNewFormatRevisionWarningText());
             }
             break;
         }
@@ -1189,6 +1221,7 @@ private:
     std::optional<WpdAgentCalibrationShot> drawing_shot_;
     std::string shot_requested_utc_, mat_measured_utc_, drawing_measured_utc_, mat_registration_;
     std::optional<RecalibrationJobOutcome> outcome_;
+    bool first_new_format_{false};   // the revision of outcome_'s candidate is the first of the new record format (#464 H-4)
     std::vector<WpdAgentV3CalibrationImage> outcome_images_;
     WpdAgentCapturePurpose compose_purpose_{WpdAgentCapturePurpose::calibration_decided};
     RecalibrationMarkState compose_mark_{RecalibrationMarkState::unknown};

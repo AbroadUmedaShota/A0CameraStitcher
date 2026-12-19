@@ -296,16 +296,30 @@ public:
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
+        // Set instead of drawn, grant and runtime when the condition is read and C is decided not to be drawn at the size of the frames: the
+        // size and overlap that the capture is given (the development window's case "no picture by condition"). No position was frozen, so
+        // the view has no runtime and the capture ends nothing on the position machine.
+        std::optional<AgentUndrawableGeometry> no_picture;
     };
     enum class StillCloseProgress { waiting, closed, failed };
 
     // Stage 3's future host calls these under its host lock. The displayed
     // plan and frame times are read from one composite publication.
+    // With the condition read, a pair capture is taken when C is drawn (the plan in force is drawn with the position) and also when C is
+    // decided not to be drawn at the size of the frames (UndrawableGeometry): the capture then composes at the geometry level that needs no
+    // position, as in the development window. Not yet drawn, a position waiting to be baked and stale frames still wait.
     [[nodiscard]] bool CanFreezeStillView(){
         if(!StillTargets())return false;
         if(!condition_ || !condition_->Read())return true;
         const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
-        return picture && runtime_ && runtime_->DrawnWithPlacement(picture->plan);
+        if(!picture)return CompositeUndrawableByCondition();
+        return runtime_ && runtime_->DrawnWithPlacement(picture->plan);
+    }
+
+    // The condition is read and the lane has decided that C is not drawn at the size of the frames in the pass it last made (never true
+    // before a pass, while C waits or is drawn, or when the frames are stale).
+    [[nodiscard]] bool CompositeUndrawableByCondition() const {
+        return condition_ && condition_->Read() && lane_ && lane_->UndrawableGeometry().has_value();
     }
 
     // Whether FreezeStillViewOneCamera can give its view now: the bodies that Live shows (both, or the one that the search found, #460) have a
@@ -322,7 +336,16 @@ public:
         if(condition_)view.condition=*condition_;
         if(!view.condition.Read())return seen_serial==0?std::optional{std::move(view)}:std::nullopt;
         const auto picture=lane_?lane_->CapturePicture(Clock::now()):std::nullopt;
-        if(!picture || !runtime_ || picture->serial!=seen_serial)return std::nullopt;
+        if(!picture){
+            // C is decided not to be drawn at the size of the frames: the view carries the condition and the geometry only. As in the
+            // development window nothing of the position machine is begun (no grant, no runtime), the hand presses that wait are left as
+            // they are and no press is counted as dropped. The v3 session has judged the serial that the person saw before this is called.
+            const auto geometry=lane_?lane_->UndrawableGeometry():std::nullopt;
+            if(!geometry)return std::nullopt;
+            view.no_picture=geometry;
+            return view;
+        }
+        if(!runtime_ || picture->serial!=seen_serial)return std::nullopt;
         const auto hand_waited=runtime_->Status().placement.hand_wanted.has_value();
         auto begin=runtime_->BeginCapture(picture->plan,seen_serial);
         if(!begin.grant)return std::nullopt;

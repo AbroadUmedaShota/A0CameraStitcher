@@ -36,6 +36,10 @@ struct WpdAgentRigPressFacts {
     // and not computed, while Live is stopped and its sessions are closed, so it cannot run until a person starts Live) is not counted: the
     // next session asks for it again.
     bool estimate_busy{false};
+    // Only the sentence of a refusal reads this (#304), never the decision: `estimate_busy` holds while Live View is stopped and its sessions
+    // are closed, and nothing that ends by itself is left (no check of a hand step runs, no lane of C has still to end): what holds the
+    // alignment is a hand step that waits to be drawn, and nothing draws it until Live View starts again.
+    bool alignment_waits_for_live{false};
     // The start or the stop of Live View is under way.
     bool live_changing{false};
     // A close of the cameras after a capture, the preparation of the recording destination or the settings screen was not confirmed (Live is
@@ -66,8 +70,11 @@ enum class WpdAgentRigPressDecision { Accept, CaptureRunning, SettingsWriteHold,
 // be true. Then a close that was not confirmed (#304): it too ends only with the camera agent, so the sentence of a scene that ends would not
 // be true either, whatever else is going on. Then the scenes of the approved sentence 4 (a capture or its preparation, a remake, a
 // calibration, the settings screen); then the result on the screen, which waits for a person; then the start or the stop of Live, the
-// estimate or the check of a hand step, and a focus press, which end by themselves. `none` when the press is allowed.
-enum class WpdAgentRigPressScene { none, capture_calibration_settings, result, live, alignment, focus, build_without_parts, close_unconfirmed };
+// estimate or the check of a hand step, and a focus press, which end by themselves. The alignment that only a start of Live View ends
+// (`alignment_until_live`, #304) comes in the place of `alignment` when the facts say so. `none` when the press is allowed.
+enum class WpdAgentRigPressScene {
+    none, capture_calibration_settings, result, live, alignment, alignment_until_live, focus, build_without_parts, close_unconfirmed
+};
 
 [[nodiscard]] constexpr WpdAgentRigPressScene RigLayoutPressScene(const WpdAgentRigPressFacts& facts) noexcept {
     if (facts.parts_missing) return WpdAgentRigPressScene::build_without_parts;
@@ -76,7 +83,8 @@ enum class WpdAgentRigPressScene { none, capture_calibration_settings, result, l
         return WpdAgentRigPressScene::capture_calibration_settings;
     if (facts.result_open) return WpdAgentRigPressScene::result;
     if (facts.live_changing) return WpdAgentRigPressScene::live;
-    if (facts.estimate_busy) return WpdAgentRigPressScene::alignment;
+    if (facts.estimate_busy)
+        return facts.alignment_waits_for_live ? WpdAgentRigPressScene::alignment_until_live : WpdAgentRigPressScene::alignment;
     if (facts.focus_busy) return WpdAgentRigPressScene::focus;
     return WpdAgentRigPressScene::none;
 }

@@ -38,6 +38,7 @@
 
 #include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
+#include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 
 namespace {
 // ---------------------------------------------------------------------------------------------------------------------
@@ -136,6 +137,75 @@ void FreezesTheDrawnPairBeforeStill(const fs::path& folder) {
     CHECK(!agent.session.CanFreezeStillViewOneCamera());   // Live is closed: no one-camera view either
     agent.session.EndStillClose();
     if (view->runtime) view->runtime->EndCapture();
+}
+
+// The condition is read and C is decided not to be drawn at the size of the frames (the two cameras' frames are of different sizes, so the plan is
+// refused): the pair can still be frozen, as in the development window. The view carries the condition and the size and overlap that the window's
+// own function (TakeLivePairPass) gives the same pair; it has no drawn plan, no grant and no runtime, so the capture begins nothing on the position
+// machine and ends nothing on it. When the frames are of one size again C is drawn and the freeze is the one of a drawn picture.
+void FreezesThePairWhenTheConditionDrawsNoPicture(const fs::path& folder) {
+    ClearLog();
+    constexpr UINT kOtherWidth = kFrameWidth / 2, kOtherHeight = kFrameHeight / 2;
+    {
+        std::lock_guard lock(world.mutex);
+        world.b = TexturedPixels(2);
+        world.b.width = kOtherWidth;
+        world.b.height = kOtherHeight;
+        world.b.bytes.resize(static_cast<std::size_t>(kOtherWidth) * kOtherHeight * 4);
+    }
+    Agent agent(Boundaries(folder));
+    CHECK(Press(agent, WpdAgentV2Press::StartLive) == "PressAccepted");
+    CHECK(PumpUntil(agent, [&] { return agent.session.CompositeUndrawableByCondition(); }, 20000));
+    CHECK(!CompositeFrame(agent).has_value());
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 20000));
+    // The geometry that the window's merge loop gives a pair capture of the same frames and condition.
+    const auto source = LoadFixedPreviewSource(AgentConditionFile(folder), kHash);
+    CHECK(source.loaded_v3.has_value());
+    m2::MountOrientation mount = m2::MountOrientation::normal;
+    if (const auto read = LoadMountOrientationSettings(folder / kMountOrientationSettingsName)) mount = *read;
+    const auto drawing = WindowDrawingOf(source, ReadWindowRig(folder, kHash, {}), mount);
+    LiveFramePixels frame_a{kFrameWidth, kFrameHeight, {}}, frame_b{kOtherWidth, kOtherHeight, {}};
+    {
+        std::lock_guard lock(world.mutex);
+        frame_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+        frame_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+    }
+    LiveCompositeChoice selection;
+    const auto pass = TakeLivePairPass(selection, source, drawing.arrangement, frame_a, frame_b, nullptr);
+    CHECK(pass.mode == PreviewCMode::unavailable);
+    const auto serial = State(agent).placement.serial;
+    auto view = agent.session.FreezeStillView(serial);
+    CHECK(view.has_value());
+    if (view) {
+        CHECK(view->condition.Read() && view->present[0] && view->present[1] && view->ids[0] != view->ids[1]);
+        CHECK(!view->drawn && !view->grant && !view->runtime && view->unentered_presses == 0);
+        CHECK(view->no_picture.has_value());
+        if (view->no_picture) {
+            CHECK(view->no_picture->capture_width == pass.capture_width && view->no_picture->capture_height == pass.capture_height &&
+                view->no_picture->overlap == pass.OverlapFor(0));
+        }
+    }
+    // Nothing of the position machine was begun: the same freeze is given again, and the position is where it was.
+    const auto again = agent.session.FreezeStillView(serial);
+    CHECK(again.has_value() && again->no_picture.has_value() && !again->grant);
+    CHECK(State(agent).placement.serial == serial);
+    // The frames are of one size again: C is drawn, and the freeze is the one of a drawn picture (a grant, the drawn plan, the runtime).
+    {
+        std::lock_guard lock(world.mutex);
+        world.b = TexturedPixels(2);
+    }
+    std::optional<WpdAgentV2CompositeFramePayload> picture;
+    CHECK(PumpUntil(agent, [&] {
+        picture = CompositeFrame(agent);
+        return picture && !agent.session.CompositeUndrawableByCondition() && picture->placement_serial == State(agent).placement.serial;
+    }, 20000));
+    CHECK(PumpUntil(agent, [&] { return agent.session.CanFreezeStillView(); }, 20000));
+    if (picture) {
+        auto drawn = agent.session.FreezeStillView(picture->placement_serial);
+        CHECK(drawn && drawn->grant && drawn->drawn && drawn->runtime && !drawn->no_picture);
+        if (drawn && drawn->runtime) drawn->runtime->EndCapture();
+    }
+    StopAndWait(agent);
 }
 
 void DrawsWithP(const fs::path& folder, const fs::path& rotated_folder) {
@@ -1875,6 +1945,31 @@ void PositionWordsFromTheProfile(const fs::path& folder) {
     CHECK(!top_bottom.has_value());
     CHECK(WpdAgentV2PositionWord("CAM-A", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Camera) == "1 台目のカメラ");
     CHECK(WpdAgentV2PositionWord("CAM-B", kAliases, top_bottom ? &*top_bottom : nullptr, WpdAgentV2PositionWordKind::Video) == "2 台目の映像");
+    // #304 LOW: AgentCondition::profile_without_sides (layout_uncovered under a profile with no sides) is set only for a condition whose profile was
+    // read, and a condition is read only with a profile that puts the cameras side by side: the binding refuses every other order
+    // (BindParsed in fixed_composite_condition_v3.cpp), as the tool's writer does. So today the flag is never true and the words for the
+    // placement of such a rig (ConditionOrder in the stage 2 session) cannot be reached. This check holds that fact: it fails when a profile
+    // with the cameras one above the other is accepted, and the words and the flag must then be written and tested for it.
+    {
+        std::string vertical_profile = ReadAll(profile_path);
+        const std::string left_right = "CAM-A-left-CAM-B-right";
+        const auto at = vertical_profile.find(left_right);
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos && read.source.loaded_v3) {
+            vertical_profile.replace(at, left_right.size(), "CAM-A-top-CAM-B-bottom");
+            auto vertical = read.source.loaded_v3->condition;
+            vertical.source.profile_file_sha256 = kHash(std::vector<unsigned char>(vertical_profile.begin(), vertical_profile.end()));
+            vertical.source.profile_fingerprint_sha256 = a0::m2::RigProfileV2::Parse(vertical_profile).FingerprintSha256();
+            bool refused = false;
+            try {
+                (void)a0::m2::experimental::BindFixedCompositeProfileV3(vertical, vertical_profile, kHash);
+            } catch (const std::exception&) {
+                refused = true;
+            }
+            CHECK(refused);
+            CHECK(!read.profile_without_sides && read.camera_order.has_value());
+        }
+    }
     // A condition that is not read has no order.
     const auto empty = NewFolder("no-order");
     CHECK(!ReadAgentCondition(empty, kHash).camera_order.has_value());
@@ -2444,6 +2539,8 @@ int main(int argc, char* argv[]) {
         PositionWordsOfAnUncoveredPlacement(normal);
         step("freezes the drawn pair before still");
         FreezesTheDrawnPairBeforeStill(normal);
+        step("freezes the pair when the condition draws no picture");
+        FreezesThePairWhenTheConditionDrawsNoPicture(normal);
         step("log lines");
         LogLines();
         step("placement goes on");

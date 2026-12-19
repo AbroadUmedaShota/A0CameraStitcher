@@ -1142,8 +1142,13 @@ void QuarterTurnPlacements(){
         CHECK(FixedCompositeConditionSchemaOf(text)=="a0.fixed-composite-condition.v3" && text.find("mountQuarterTurns")==std::string::npos &&
             text.find(orientation==MountOrientation::normal?"\"mountOrientation\":\"normal\"":"\"mountOrientation\":\"rotated-180\"")!=std::string::npos);
     }
-    for(std::size_t i=0;i<kTwelvePlacements.size();++i){
-        const auto& p=kTwelvePlacements[i];
+    // The twelve, and two whose bodies are turned one by an odd and one by an even count (the wide search cuts windows of one size for them, so
+    // they are calibrated and written like any other).
+    std::vector<RigPlacement> placements(kTwelvePlacements.begin(),kTwelvePlacements.end());
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::A,0,rig_turn_cases_detail::B,1));
+    placements.push_back(rig_turn_cases_detail::Placed(rig_turn_cases_detail::B,1,rig_turn_cases_detail::A,0));
+    for(std::size_t i=0;i<placements.size();++i){
+        const auto& p=placements[i];
         const auto c=Make(PlacedRequest(p));
         const auto text=FormatFixedCompositeConditionV3(c);
         const auto back=ParseFixedCompositeConditionV3(text);

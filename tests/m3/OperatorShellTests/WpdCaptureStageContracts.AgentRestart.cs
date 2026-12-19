@@ -27,6 +27,7 @@ internal static partial class WpdCaptureStageContracts
         await AgentRestartNothingIsOfferedWhileTheWindowClosesAsync();
         await AgentRestartTheLoopThatEndsDoesNotLeaveTheScreenWaitingAsync();
         await AgentRestartAsksTheCalibrationAndTheSettingsAgainAsync();
+        await AgentRestartForgetsTheOldAgentsPlacementReasonAsync();
     }
 
     private sealed class RestartProcess(int id) : IWpdAgentProcess
@@ -77,7 +78,7 @@ internal static partial class WpdCaptureStageContracts
 
     // An Agent of the lifecycle: it answers the hello (or does not), then every state read with the state the rig holds. It has the put-away,
     // so that what is sent to it is counted.
-    private sealed class RestartClient : AdjustFake, IWpdResultDismissClient, IWpdCameraAgentClientV3
+    private class RestartClient : AdjustFake, IWpdResultDismissClient, IWpdCameraAgentClientV3
     {
         public DismissRecorder Dismiss { get; } = new();
         public bool NoAnswer { get; init; }
@@ -94,6 +95,24 @@ internal static partial class WpdCaptureStageContracts
             AcceptHello();
             return Task.FromResult(WpdV3Reply<WpdV3HelloResult>.Accepted(AcceptedHello!));
         }
+    }
+
+    // An Agent of the lifecycle that has the placement of the cameras: it answers the read of the layout and takes no press (the test presses nothing).
+    private sealed class RestartLayoutClient : RestartClient, IWpdRigLayoutClient
+    {
+        public WpdV3RigLayout? Layout { get; init; }
+
+        public Task<WpdV3Reply<WpdV3RigLayout>> ReadRigLayoutAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Layout is { } answer ? WpdV3Reply<WpdV3RigLayout>.Accepted(answer) : WpdV3Reply<WpdV3RigLayout>.Refused(AfUnsupported()));
+
+        public Task<WpdV3Reply<WpdV3PressResult>> SwapSidesAsync(WpdV3SwapSidesPress press, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("This test presses nothing on the Agent.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnCameraAsync(WpdV3TurnCameraPress press, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("This test presses nothing on the Agent.");
+
+        public Task<WpdV3Reply<WpdV3PressResult>> TurnBothAsync(WpdV3TurnBothPress press, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("This test presses nothing on the Agent.");
     }
 
     private sealed class RestartRig : IDisposable
@@ -132,11 +151,14 @@ internal static partial class WpdCaptureStageContracts
         // The next Agent does not answer the hello.
         public bool NoAnswerNext { get; set; }
 
+        // Makes the client of the next Agent instead of the plain one (an Agent that has the placement of the cameras).
+        public Func<RestartClient>? MakeClient { get; set; }
+
         public RestartProcess Process => Launcher.Processes[^1];
 
         private RestartClient NewClient()
         {
-            var client = new RestartClient { NoAnswer = NoAnswerNext };
+            var client = MakeClient?.Invoke() ?? new RestartClient { NoAnswer = NoAnswerNext };
             client.StateReplyOverride = () => Task.FromResult(WpdV3Reply<WpdV3StateResult>.Accepted(CurrentState));
             Clients.Add(client);
             return client;
@@ -433,6 +455,41 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(2, rig.Launcher.Processes.Count);
 
         Console.WriteLine("  wpd-agent-restart the loop that reads the state shows the end and does not leave the screen waiting");
+    }
+
+    // #304: the Agent's reason for the placement that was told in the notice is a fact of the Agent that said it. When the person starts
+    // another Agent, the notice that was that reason does not stay on the screen as if the new Agent had said it, and the new Agent's own
+    // reason is told in its place when a drop is not taken.
+    private static async Task AgentRestartForgetsTheOldAgentsPlacementReasonAsync()
+    {
+        using var rig = new RestartRig(pollLoop: false);
+        rig.MakeClient = () => new RestartLayoutClient
+        {
+            Layout = RigLayoutOf(1 + rig.Clients.Count, "CAM-A", "CAM-B", swapAllowed: false, swapReason: $"reason-agent-{rig.Clients.Count}"),
+        };
+        await rig.Stage.InitializeAsync(CancellationToken.None);
+        var stage = rig.Stage;
+        var drop = new WpdBandDrop("CAM-A", "CAM-B");
+
+        await stage.PollOnceAsync();
+        Check.True(stage.IsRigLayoutAvailable, "The layout of the first Agent is shown.");
+        stage.DropBand(drop);
+        Check.Equal("reason-agent-0", stage.Notice);
+
+        await rig.EndTheAgentAsync();
+        Check.True(stage.ShowRestartAgent, "The button is offered after the end.");
+        await rig.PressRestartAsync();
+        Check.Equal(2, rig.Clients.Count);
+        Check.Equal(string.Empty, stage.Notice);
+        Check.Equal(string.Empty, stage.PlacementAsideReason);
+
+        await stage.PollOnceAsync();
+        Check.True(stage.IsRigLayoutAvailable, "The layout of the new Agent is shown.");
+        stage.DropBand(drop);
+        Check.Equal("reason-agent-1", stage.Notice);
+        Check.Equal(0, rig.Clients[1].Calls.Count);
+
+        Console.WriteLine("  wpd-agent-restart the reason of the old Agent for the placement does not stay on the screen for the new Agent");
     }
 
     // Whether the Agent has the calibration and the settings screen is a fact of that Agent. The Agent that ended answered both reads as

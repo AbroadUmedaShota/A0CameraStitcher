@@ -4,6 +4,7 @@
 #include "a0/m2/experimental/fixed_composite_condition_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_creation_v3.hpp"
 #include "a0/m2/experimental/fixed_composite_selection.hpp"
+#include "a0/m2/experimental/quarter_turn.hpp"
 #include "a0/m2/experimental/recalibration_mat.hpp"
 #include <array>
 #include <chrono>
@@ -134,9 +135,30 @@ struct Inputs {
     std::function<void(Stage)> progress;
 };
 
+// Two windows of one size in two upright pictures of different sizes, for the overlap estimator, which matches pictures of one size.
+// The origins are in the upright pictures (after each side's turn); `prior_x` and `prior_y` are the prior between the windows: a window
+// point = a point of the other window + prior, in the estimator's sense.
+struct CommonShapeWindows {
+    unsigned width{},height{};   // the size of both windows
+    unsigned a_x{},a_y{};        // the origin of the window in the left (reference) picture
+    unsigned b_x{},b_y{};        // the origin of the window in the right (target) picture
+    int prior_x{},prior_y{};
+};
+// The lead of the right window inside the left one when the geometry leaves a choice. It is larger than the estimator's search radius
+// (at most 200 pixels, a design constant of overlap_similarity.cpp that this header cannot check), so that the true shift between the
+// windows does not fall to zero or below, where the estimator finds no overlap.
+inline constexpr int kCommonShapeLeadPixels=512;
+// The windows that hold the overlap of two upright pictures of the sizes `a` (left) and `b` (right) whose prior is (prior_x, prior_y), or
+// nullopt when no window can hold the overlap with the prior inside it (prior_x <= 0 or >= the window width, |prior_y| >= the window
+// height). Both windows are min(width) x min(height); the horizontal lead is kCommonShapeLeadPixels and the vertical shift 0 where the
+// geometry allows them, and the nearest value where it does not. Pictures of one size give the identity: the origins 0 and the prior
+// unchanged.
+[[nodiscard]] std::optional<CommonShapeWindows> CommonShapeWindowsOf(QuarterTurnSize a,QuarterTurnSize b,int prior_x,int prior_y);
+
 // R1. `determined` false: no start. `reason` is the overlap estimator's reason code (no-tiles, insufficient-tiles, outside-image,
-// tied-starts) or `no-correspondence` / `fit-failed` / `prior-rejected`, or `sides-differ-in-shape` when one side is turned by an odd
-// count of quarter turns and the other by an even one (the two pictures then differ in shape and no overlap is searched).
+// tied-starts) or `no-correspondence` / `fit-failed` / `prior-rejected`. Two pictures of different shapes (one side turned by an odd
+// count of quarter turns and the other by an even one) are searched over windows of one size (CommonShapeWindowsOf); when no window can
+// hold the overlap the reason is `prior-rejected`.
 struct WideStart {
     bool determined{};
     std::string reason;

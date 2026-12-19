@@ -31,8 +31,9 @@
 //    between the two by the change of the live C's mapping; each report is v14 with that placement, and its confirmed position names CAM-B, the
 //    camera at the left, as the reference.
 //  - Conditions calibrated with the cameras turned by quarter turns (a record v4 with the condition's own placement, not provisional): both cameras a
-//    quarter with CAM-A at the left and with CAM-B at the left, and a quarter at the left with three at the right (the two sides differ by a half
-//    turn) with CAM-A at the left and with CAM-B at the left. Each goes through the same chain and the same checks as the scene with CAM-B at the left:
+//    quarter, both cameras three quarters, a quarter at the left with three at the right and three at the left with a quarter at the right (the two
+//    sides differ by a half turn), each with CAM-A at the left and with CAM-B at the left, and one placement in which only one camera is turned by a
+//    half turn (CAM-A at the left not turned, CAM-B at the right a half turn). Each goes through the same chain and the same checks as the scene with CAM-B at the left:
 //    the condition's own position and a hand position after three steps; the JPEG's mapping changes between the two by the change of the live C's
 //    mapping, member by member; each report is v14 with that placement and those counts, and the live log's position lines name the camera at the
 //    left as the reference and the one at the right as the target.
@@ -1416,12 +1417,19 @@ void HandPositionWithQuarterTurns(StillRig& rig, const QuarterTurnScene& scene) 
     RemoveAll(folder);
 }
 
-// The placements of kTwelvePlacements (rig_turn_cases.hpp) that this section goes through, with what each is expected to say:
+// The placements of kTwelvePlacements (rig_turn_cases.hpp) that this section goes through, with what each is expected to say (the counts in the
+// words are clockwise quarter turns; the value of "rigLayout" is written out below for each, not made from the placement):
 //   [2]  CAM-A at the left a quarter, CAM-B at the right a quarter;   [3]  CAM-B at the left a quarter, CAM-A at the right a quarter;
-//   [8]  CAM-A at the left a quarter, CAM-B at the right three;       [10] CAM-B at the left a quarter, CAM-A at the right three.
-// [8] and [10] are the placements of the twelve whose two sides differ by a half turn (a condition can be calibrated in them: the rig above turns
-// each camera about its principal point and both see the raster whole); [9] and [11] are the same two with the counts exchanged.
-const std::array<QuarterTurnScene, 4> kQuarterTurnScenes{{
+//   [6]  CAM-A at the left three, CAM-B at the right three;           [7]  CAM-B at the left three, CAM-A at the right three;
+//   [8]  CAM-A at the left a quarter, CAM-B at the right three;       [10] CAM-B at the left a quarter, CAM-A at the right three;
+//   [9]  CAM-A at the left three, CAM-B at the right a quarter;       [11] CAM-B at the left three, CAM-A at the right a quarter.
+// [8] to [11] are the placements of the twelve whose two sides differ by a half turn (a condition can be calibrated in them: the rig above turns
+// each camera about its principal point and both see the raster whole); [9] and [11] are [8] and [10] with the counts exchanged.
+// After them, one placement that is not one of the twelve: only the camera at the right is turned, by a half turn (CAM-A at the left not turned,
+// CAM-B at the right two), made with rig_turn_cases_detail::Placed (one of the 32 of AllPlacements() that the twelve do not name). Its two counts
+// differ, so a mount orientation cannot say it (the condition is a record v4, which MakeQuarterTurnSettings also checks), and the rig above is
+// turned about each camera's principal point as for the placements before it.
+const std::array<QuarterTurnScene, 9> kQuarterTurnScenes{{
     {"both cameras a quarter, CAM-A at the left", "capture-quarter-a-left", kTwelvePlacements[2], "CAM-A", "CAM-B",
         R"({"left":{"camera":"CAM-A","quarterTurns":1},"right":{"camera":"CAM-B","quarterTurns":1}})"},
     {"both cameras a quarter, CAM-B at the left", "capture-quarter-b-left", kTwelvePlacements[3], "CAM-B", "CAM-A",
@@ -1430,6 +1438,17 @@ const std::array<QuarterTurnScene, 4> kQuarterTurnScenes{{
         R"({"left":{"camera":"CAM-A","quarterTurns":1},"right":{"camera":"CAM-B","quarterTurns":3}})"},
     {"a quarter at the left and three at the right, CAM-B at the left", "capture-quarter-three-b-left", kTwelvePlacements[10], "CAM-B", "CAM-A",
         R"({"left":{"camera":"CAM-B","quarterTurns":1},"right":{"camera":"CAM-A","quarterTurns":3}})"},
+    {"both cameras three quarters, CAM-A at the left", "capture-three-quarters-a-left", kTwelvePlacements[6], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":3},"right":{"camera":"CAM-B","quarterTurns":3}})"},
+    {"both cameras three quarters, CAM-B at the left", "capture-three-quarters-b-left", kTwelvePlacements[7], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":3},"right":{"camera":"CAM-A","quarterTurns":3}})"},
+    {"three at the left and a quarter at the right, CAM-A at the left", "capture-three-then-quarter-a-left", kTwelvePlacements[9], "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":3},"right":{"camera":"CAM-B","quarterTurns":1}})"},
+    {"three at the left and a quarter at the right, CAM-B at the left", "capture-three-then-quarter-b-left", kTwelvePlacements[11], "CAM-B", "CAM-A",
+        R"({"left":{"camera":"CAM-B","quarterTurns":3},"right":{"camera":"CAM-A","quarterTurns":1}})"},
+    {"only the camera at the right turned by a half turn, CAM-A at the left", "capture-half-turn-right-only",
+        rig_turn_cases_detail::Placed(rig_turn_cases_detail::A, 0, rig_turn_cases_detail::B, 2), "CAM-A", "CAM-B",
+        R"({"left":{"camera":"CAM-A","quarterTurns":0},"right":{"camera":"CAM-B","quarterTurns":2}})"},
 }};
 
 // Positions estimated from the Live View (#437), through the same capture as a hand position: the estimate at the start of the first Live session

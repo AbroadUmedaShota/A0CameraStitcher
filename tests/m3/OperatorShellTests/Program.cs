@@ -239,7 +239,7 @@ if (args is ["--wpd-agent-restart"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunAgentRestartAsync);
-        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button (no window); hardwareOperations=0");
+        Console.WriteLine("PASS the screen shows the end of the Agent and starts it again only by the button, and the reason of the old Agent for the placement does not stay for the new one (no window); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)
@@ -365,7 +365,7 @@ if (args is ["--wpd-rig-turn"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigTurnAsync);
-        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was; the reason of a press not sent never covers another notice, the mark of a refused turn is per press, and a set-aside layout read leaves one line in the diagnostics (windows, never resized); hardwareOperations=0");
+        Console.WriteLine("PASS each camera's own picture is drawn at the quarter turns the Agent answers with its AF frames, grid and callout, a click on it reaches the pixel of the JPEG as the camera sent it, one press of a turn button sends one turn of that camera against the layout on the screen, and an Agent without the turn keeps the screen as it was; the reason of a press not sent never covers another notice, the mark of a refused turn is per press, and a set-aside layout read leaves one line in the diagnostics; the grid shows the counts that were set at every quarter turn, the callout follows the picture's angle, and while a result is on the screen no button, band drop, command, key or invoke reaches the swap or the turn, and the reason of a press not taken is shown beside another notice (windows, never resized); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)
@@ -443,7 +443,7 @@ if (args is ["--wpd-rig-layout-stage"])
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigLayoutStageAsync);
-        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read and one swap press reaches the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken, and stay held when the read after a press fails and are let go by the next good read (no window); hardwareOperations=0");
+        Console.WriteLine("PASS the screen on the connection that the product makes: the layout is read, one swap press and one press of each turn (a camera, both cameras) reach the Agent once, a read whose content is broken is dropped without distrusting the Agent, an answer that is not for the request still distrusts it, and the AF buttons of one camera wait for the layout after a swap that was taken, and stay held when the read after a press fails and are let go by the next good read (no window); hardwareOperations=0");
         return 0;
     }
     catch (Exception error)

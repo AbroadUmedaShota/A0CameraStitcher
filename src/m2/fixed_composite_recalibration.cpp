@@ -382,26 +382,27 @@ bool FitRigidShift(const PoseModel& model,const std::vector<DocumentPair>& pairs
     return true;
 }
 
+// A copy of the width x height rectangle of `image` whose top left pixel is (x, y). The rectangle lies inside the image.
+render::BgrImage CropImage(const render::BgrImage& image,unsigned x,unsigned y,unsigned width,unsigned height){
+    if(static_cast<unsigned long long>(x)+width>image.width || static_cast<unsigned long long>(y)+height>image.height)Reject("a window lies outside its picture");
+    render::BgrImage out;
+    out.width=width;out.height=height;
+    const std::size_t row_bytes=static_cast<std::size_t>(width)*3;
+    out.bgr.resize(static_cast<std::size_t>(height)*row_bytes);
+    for(unsigned row=0;row<height;++row){
+        const auto* from=image.bgr.data()+(static_cast<std::size_t>(y+row)*image.width+x)*3;
+        std::copy_n(from,row_bytes,out.bgr.data()+static_cast<std::size_t>(row)*row_bytes);
+    }
+    return out;
+}
+
 WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& parent){
     WideStart out;
     const auto& a=*in.camera_a;const auto& b=*in.camera_b;
     // The overlap estimator takes upright frames (the reference left, the target right). Each side's picture is stored in the
-    // body's own order; it is turned upright here by that side's count (U_k, quarter_turn.hpp) and the matched points are carried back
-    // to the stored order below. A count of 0 copies nothing.
+    // body's own order; it is turned upright below by that side's count (U_k, quarter_turn.hpp) and the matched points are carried back
+    // to the stored order. A count of 0 copies nothing.
     const SideTurns turns=SideTurnsOfCondition(in.active);
-    std::optional<render::BgrImage> turned_a,turned_b;
-    if(turns.left.Count()!=0)turned_a=TurnImage(a,turns.left);
-    if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
-    const render::BgrImage& oriented_a=turned_a?*turned_a:a;
-    const render::BgrImage& oriented_b=turned_b?*turned_b:b;
-    // One side turned by an odd count and the other by an even one (#464 H-3): the two upright pictures are not of one shape, and the overlap
-    // estimator matches only pictures of one shape. Said by its own reason rather than by the estimator's exception (which was read as
-    // prior-rejected), for the callers that do not stop such a placement before (the job does, with placement-unusable). Two sides turned
-    // alike give two pictures of the shape they had, so nothing here changes for them.
-    if(turns.left.Odd()!=turns.right.Odd() && (oriented_a.width!=oriented_b.width || oriented_a.height!=oriented_b.height)){
-        out.reason="sides-differ-in-shape";
-        return out;
-    }
 
     // The prior: where the calibrated mappings put the middle of the overlap, as a translation of B to A.
     int prior_x=0,prior_y=0;
@@ -430,8 +431,30 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         }
         prior_x=static_cast<int>(std::lround(d.x));prior_y=static_cast<int>(std::lround(d.y));
     }
+    std::optional<render::BgrImage> turned_a,turned_b;
+    if(turns.left.Count()!=0)turned_a=TurnImage(a,turns.left);
+    if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
+    const render::BgrImage* upright_a=turned_a?&*turned_a:&a;
+    const render::BgrImage* upright_b=turned_b?&*turned_b:&b;
+    // One side turned by an odd count and the other by an even one (#464 H-3) give two upright pictures of different shapes, and the overlap
+    // estimator matches only pictures of one shape. It is then given two windows of one size cut from the pictures, with the prior between
+    // the windows, and the matched points are carried back by the windows' origins below. Two pictures of one shape (the sides turned alike,
+    // or a square picture) go to the estimator as they are, with the prior as it is.
+    std::optional<CommonShapeWindows> windows;
+    std::optional<render::BgrImage> window_a,window_b;
+    int estimate_prior_x=prior_x,estimate_prior_y=prior_y;
+    if(upright_a->width!=upright_b->width || upright_a->height!=upright_b->height){
+        windows=CommonShapeWindowsOf({upright_a->width,upright_a->height},{upright_b->width,upright_b->height},prior_x,prior_y);
+        if(!windows){out.reason="prior-rejected";return out;}
+        window_a=CropImage(*upright_a,windows->a_x,windows->a_y,windows->width,windows->height);
+        window_b=CropImage(*upright_b,windows->b_x,windows->b_y,windows->width,windows->height);
+        // The turned pictures are not used again, and upright_a and upright_b may point into them: they are pointed at the windows first.
+        upright_a=&*window_a;upright_b=&*window_b;
+        turned_a.reset();turned_b.reset();
+        estimate_prior_x=windows->prior_x;estimate_prior_y=windows->prior_y;
+    }
     OverlapSimilarityEstimate estimate;
-    try{estimate=EstimateOverlapSimilarity(oriented_a,oriented_b,prior_x,prior_y);}
+    try{estimate=EstimateOverlapSimilarity(*upright_a,*upright_b,estimate_prior_x,estimate_prior_y);}
     catch(const std::invalid_argument&){out.reason="prior-rejected";return out;}
     out.tiles_agreed=estimate.agreed;
     if(estimate.status!=OverlapEstimateStatus::estimated_not_judged){out.reason=std::string(SimilarityUndeterminedReasonCode(estimate.reason));return out;}
@@ -441,6 +464,11 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         if(!tile.agreed)continue;
         // Pixel-corner coordinates of the upright frame to the stored order's sample index.
         Point ia{tile.a_x-0.5,tile.a_y-0.5},ib{tile.b_x-0.5,tile.b_y-0.5};
+        // A tile of a window is a point of the upright picture once the window's origin is added; the turn back takes the stored size.
+        if(windows){
+            ia.x+=static_cast<double>(windows->a_x);ia.y+=static_cast<double>(windows->a_y);
+            ib.x+=static_cast<double>(windows->b_x);ib.y+=static_cast<double>(windows->b_y);
+        }
         ia=UnturnPoint(ia,a.width,a.height,turns.left);ib=UnturnPoint(ib,b.width,b.height,turns.right);
         Point da{},db{};
         if(TryDocumentPointOfRawPixel(parent.camera_a,ia,da) && TryDocumentPointOfRawPixel(parent.camera_b,ib,db))pairs.push_back({da,db});
@@ -459,6 +487,26 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
     out.determined=true;
     return out;
 }
+}
+
+std::optional<CommonShapeWindows> CommonShapeWindowsOf(QuarterTurnSize a,QuarterTurnSize b,int prior_x,int prior_y){
+    // The prior says: a point of the left picture = the same point of the right picture + prior. Cut a window of the common size from each
+    // picture, the right window at (b_x, b_y) and the left at (a_x, a_y): the prior between the windows is prior + b_origin - a_origin, so the
+    // origins that give a wanted window prior q are a_origin = prior - q (q <= prior) or b_origin = q - prior (q > prior), and q ranges over
+    // [prior - (wa - wc), prior + (wb - wc)]. Computed in long long: the differences are negative on one side.
+    const long long wa=a.width,ha=a.height,wb=b.width,hb=b.height;
+    const long long wc=std::min(wa,wb),hc=std::min(ha,hb);
+    const long long px=prior_x,py=prior_y;
+    const auto clamp=[](long long value,long long low,long long high){return value<low?low:value>high?high:value;};
+    const long long qx=clamp(kCommonShapeLeadPixels,px-(wa-wc),px+(wb-wc));
+    const long long qy=clamp(0,py-(ha-hc),py+(hb-hc));
+    if(qx<=0 || qx>=wc || qy<=-hc || qy>=hc)return std::nullopt;
+    CommonShapeWindows out;
+    out.width=static_cast<unsigned>(wc);out.height=static_cast<unsigned>(hc);
+    out.prior_x=static_cast<int>(qx);out.prior_y=static_cast<int>(qy);
+    if(qx<=px)out.a_x=static_cast<unsigned>(px-qx);else out.b_x=static_cast<unsigned>(qx-px);
+    if(qy<=py)out.a_y=static_cast<unsigned>(py-qy);else out.b_y=static_cast<unsigned>(qy-py);
+    return out;
 }
 
 WideStart EstimateWideStart(const Inputs& in){

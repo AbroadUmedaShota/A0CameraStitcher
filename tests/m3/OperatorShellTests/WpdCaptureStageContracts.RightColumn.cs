@@ -254,11 +254,14 @@ internal static partial class WpdCaptureStageContracts
                 level.Descendants().Any(element => element.Name.LocalName == "PhotoTiltFigureView"),
             "The level indicator and the tilt figure stay beside the live picture.");
         var under = level.ElementsAfterSelf().First(element => RightColumnAttribute(element, "Grid.Row") == "2");
-        // The two sentences of the placement (#463) are the Agent's too, and stand before its rows.
+        // The two sentences of the placement (#463) are the Agent's too, and stand before its rows. A third line (#304) holds the Agent's reason for
+        // a swap or a turn that was not taken while another notice is shown; it is the Agent's sentence as it came, so it stands with the others.
+        // (This check read three parts before that line was added; the line is the only change to what it expects.)
         var underParts = under.Elements().ToArray();
-        Check.True(underParts.Length == 3 && RightColumnAttribute(underParts[0], "Text") == "{Binding RigLayoutLine}" &&
+        Check.True(underParts.Length == 4 && RightColumnAttribute(underParts[0], "Text") == "{Binding RigLayoutLine}" &&
                 RightColumnAttribute(underParts[1], "Text") == "{Binding RigLayoutRecordNote}" &&
-                RightColumnAttribute(underParts[2], "ItemsSource") == "{Binding CompositeRows}" &&
+                RightColumnAttribute(underParts[2], "Text") == "{Binding PlacementAsideReason}" &&
+                RightColumnAttribute(underParts[3], "ItemsSource") == "{Binding CompositeRows}" &&
                 under.Descendants().All(element => element.Name.LocalName != "Button"),
             "Under the live picture there are only the Agent's sentences of the placement and its rows of the composite.");
 
