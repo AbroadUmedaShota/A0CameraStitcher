@@ -17,9 +17,16 @@ using A0CameraStitcher.M3.OperatorShell.ViewModels;
 //   2. A click on the picture of a camera shown turned by a quarter turn reaches the pixel of the JPEG as the camera sent it.
 //
 // THIS GROUP MOVES THE REAL MOUSE (--wpd-rig-mouse). It needs an interactive desktop, a window that can come to the front, and a hand that
-// stays off the mouse while it runs (about ten seconds). The cursor is put back where it was at the end. When the desktop cannot take the
-// test (no cursor control, a window that cannot be activated, a target that another window covers), the group reports SKIP and its reason
-// through RigMouseSkipReason; it does not pass for what it did not do.
+// stays off the mouse while it runs (about ten seconds). The cursor is put back where it was at the end.
+//
+// A result is one of three, and the program's exit code tells them apart (0 = passed, 1 = failed, 2 = skipped):
+//   FAIL  The window is wrong: the line of the layout is not on the screen after the layout was given, or a place to press is outside the
+//         window's own outer frame.
+//   SKIP  The desktop cannot take the test, and nothing was pressed that it should not have been: another program of this application is
+//         running, the cursor cannot be moved, a place inside the window's frame is covered by another window, or, right before a press, the
+//         cursor is not where it was put or is not over this window. The group reports its reason through RigMouseSkipReason; it does not
+//         pass for what it did not do.
+// The left button is never left down: when a skip comes after a press, the button is let go first.
 //
 // The screen may be portrait (for example 1080 x 1920) or landscape. The window is made to fit the work area of the screen it is on, the canvas
 // of the window scales by its aspect ratio, and every target below is read from the window's own visual tree (PointToScreen) and not from a
@@ -45,6 +52,19 @@ internal static partial class WpdCaptureStageContracts
             public int X;
             public int Y;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct Frame
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowRect(IntPtr window, out Frame frame);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -73,9 +93,26 @@ internal static partial class WpdCaptureStageContracts
     private static readonly Stopwatch RigMouseClock = Stopwatch.StartNew();
     private static long RigMouseLastDownMs = -1_000_000;
 
+    // True from the moment the left button is sent down until the moment it is sent up.
+    private static bool RigMouseButtonDown;
+
+    // The cursor was put at a place within this many pixels, and the place the cursor reads is taken as the same place.
+    private const int RigMouseCursorTolerance = 3;
+
+    // Thrown where the desktop cannot take the test (not where the product is wrong); the group turns it into a SKIP and its reason.
+    private sealed class RigMouseSkipException(string reason) : Exception(reason);
+
     public static async Task RunRigMouseAsync()
     {
         RigMouseSkipReason = null;
+        RigMouseButtonDown = false;
+        if (RigMouseOtherApplicationProcess() is { } running)
+        {
+            RigMouseSkipReason = running;
+            Console.WriteLine($"  wpd-rig-mouse SKIP {running}");
+            return;
+        }
+
         var client = new RigAfFake
         {
             OffersTurns = true,
@@ -118,18 +155,25 @@ internal static partial class WpdCaptureStageContracts
             window.UpdateLayout();
             window.IsHitTestVisible = true;
 
-            if (!await RigMouseReadyAsync(window))
-            {
-                Console.WriteLine($"  wpd-rig-mouse SKIP {RigMouseSkipReason}");
-                return;
-            }
-
+            await RigMouseReadyAsync(window);
             await RigMouseRefusedDragSendsNothingAsync(window, stage, client);
             await RigMouseDragSendsOneSwapAsync(window, stage, client);
             await RigMouseClickOnTurnedPictureReachesTheJpegPixelAsync(window, stage, client);
         }
+        catch (RigMouseSkipException skip)
+        {
+            RigMouseSkipReason = skip.Message;
+            Console.WriteLine($"  wpd-rig-mouse SKIP {skip.Message}");
+        }
         finally
         {
+            // The button is never left down, whatever ended the group.
+            if (RigMouseButtonDown)
+            {
+                RigMouseNative.mouse_event(RigMouseNative.LeftUp, 0, 0, 0, UIntPtr.Zero);
+                RigMouseButtonDown = false;
+            }
+
             if (haveOriginal)
                 RigMouseNative.SetCursorPos(original.X, original.Y);
             window.Close();
@@ -139,55 +183,37 @@ internal static partial class WpdCaptureStageContracts
         }
     }
 
-    // The window is on a screen that takes the cursor and is the active window, or the group is skipped with its reason.
-    private static async Task<bool> RigMouseReadyAsync(MainWindow window)
+    // The window is on a screen that takes the cursor and is the active window, or the group is skipped with its reason. The layout has been
+    // given to the window by now, so a line of it that is not on the screen is a fault of the window (FAIL), not of the desktop.
+    private static async Task RigMouseReadyAsync(MainWindow window)
     {
         window.Activate();
         await RigMouseWaitAsync(200);
         var line = VisualDescendants<TextBlock>(window)
             .FirstOrDefault(text => AutomationProperties.GetAutomationId(text) == "WpdRigLayoutLine" && text.IsVisible);
-        if (line is null)
-        {
-            RigMouseSkipReason = "the line of the layout, the place of the first click, is not on the screen";
-            return false;
-        }
+        Check.True(line is not null, "The line of the layout (WpdRigLayoutLine), the place of the first click, is on the screen once the layout has been given.");
 
-        var target = RigMouseCenterOf(line);
-        if (!RigMouseCanReach(window, target, out var why))
-        {
-            RigMouseSkipReason = why;
-            return false;
-        }
+        var target = RigMouseCenterOf(line!);
+        RigMouseRequireReach(window, target, "the line of the layout");
 
         if (!RigMouseNative.SetCursorPos((int)Math.Round(target.X), (int)Math.Round(target.Y)))
-        {
-            RigMouseSkipReason = "the cursor cannot be moved by this process";
-            return false;
-        }
+            throw new RigMouseSkipException("the cursor cannot be moved by this process");
 
         await RigMouseWaitAsync(100);
         var seen = Mouse.GetPosition(window);
         var expected = window.PointFromScreen(target);
         if (Math.Abs(seen.X - expected.X) > 2 || Math.Abs(seen.Y - expected.Y) > 2)
-        {
-            RigMouseSkipReason = $"the place the window reads for the cursor ({seen}) is not the place it was put at ({expected}); the screen scaling is not read the same";
-            return false;
-        }
+            throw new RigMouseSkipException($"the place the window reads for the cursor ({seen}) is not the place it was put at ({expected}); the screen scaling is not read the same");
 
         // A click on a part that is neither a picture nor a band activates the window and starts nothing.
         if (!window.IsActive)
         {
-            await RigMouseClickAsync(target);
+            await RigMouseClickAsync(window, target);
             await RigMouseWaitAsync(200);
         }
 
         if (!window.IsActive)
-        {
-            RigMouseSkipReason = "the window cannot be made the active window, so its first click would be taken as the one that activates it";
-            return false;
-        }
-
-        return true;
+            throw new RigMouseSkipException("the window cannot be made the active window, so its first click would be taken as the one that activates it");
     }
 
     // ---- 1. a drag of a heading band ----
@@ -255,18 +281,13 @@ internal static partial class WpdCaptureStageContracts
         var deviceUnitsPerPixel = (turned.PointToScreen(new Point(10, 0)) - turned.PointToScreen(new Point(0, 0))).Length / 10;
         Check.True(deviceUnitsPerPixel > 0, "The picture has a size on the screen.");
         var tolerance = (int)Math.Ceiling(1.5 / deviceUnitsPerPixel) + 1;
-        if (!RigMouseCanReach(window, screen, out var why))
-        {
-            RigMouseSkipReason = why;
-            Console.WriteLine($"  wpd-rig-mouse SKIP the click on the turned picture: {why}");
-            return;
-        }
+        RigMouseRequireReach(window, screen, "the shown pixel (100, 50) of the picture turned once");
 
         var hit = window.InputHitTest(window.PointFromScreen(screen)) as DependencyObject;
         Check.True(RigMouseIsInside(hit, turned), "The place of the click is the turned picture and nothing laid over it.");
 
         var swapsBefore = client.SwapPresses.Count;
-        await RigMouseClickAsync(screen);
+        await RigMouseClickAsync(window, screen);
         await RigMouseUntilAsync(() => client.AfPresses.Count > 0, "the AF press of the click");
         await OneSettleAsync();
         await RigMouseWaitAsync(300);
@@ -292,30 +313,84 @@ internal static partial class WpdCaptureStageContracts
     private static Point RigMouseCenterOf(FrameworkElement element) =>
         element.PointToScreen(new Point(element.ActualWidth / 2, element.ActualHeight / 2));
 
-    // The place is on the virtual screen and the top window there is this one.
-    private static bool RigMouseCanReach(Window window, Point screen, out string why)
+    // The place to press is inside the window's own outer frame (a place outside it is a fault of the window: FAIL), on the virtual screen
+    // and under this window and no other (what the desktop gives is a SKIP, with its reason).
+    private static void RigMouseRequireReach(Window window, Point screen, string what)
     {
+        var handle = new WindowInteropHelper(window).Handle;
+        var outer = default(RigMouseNative.Frame);
+        Check.True(handle != IntPtr.Zero && RigMouseNative.GetWindowRect(handle, out outer), "The outer frame of the window can be read.");
+        var x = (int)Math.Round(screen.X);
+        var y = (int)Math.Round(screen.Y);
+        Check.True(x >= outer.Left && x < outer.Right && y >= outer.Top && y < outer.Bottom,
+            $"The place to press for {what} ({x}, {y}) is inside the window's own frame ({outer.Left}, {outer.Top}) to ({outer.Right}, {outer.Bottom}).");
+
         var left = RigMouseNative.GetSystemMetrics(RigMouseNative.VirtualScreenLeft);
         var top = RigMouseNative.GetSystemMetrics(RigMouseNative.VirtualScreenTop);
         var width = RigMouseNative.GetSystemMetrics(RigMouseNative.VirtualScreenWidth);
         var height = RigMouseNative.GetSystemMetrics(RigMouseNative.VirtualScreenHeight);
-        var x = (int)Math.Round(screen.X);
-        var y = (int)Math.Round(screen.Y);
         if (x < left || y < top || x >= left + width || y >= top + height)
-        {
-            why = $"the place ({x}, {y}) is outside the screen";
-            return false;
-        }
+            throw new RigMouseSkipException($"the place ({x}, {y}) of {what} is outside the screen, so the cursor cannot be put there");
 
+        if (!RigMouseIsTopWindowAt(window, x, y))
+            throw new RigMouseSkipException($"another window is over the place ({x}, {y}) of {what}, which is inside the window's own frame");
+    }
+
+    private static bool RigMouseIsTopWindowAt(Window window, int x, int y)
+    {
         var owner = RigMouseNative.GetAncestor(RigMouseNative.WindowFromPoint(new RigMouseNative.Position { X = x, Y = y }), RigMouseNative.RootAncestor);
-        if (owner != new WindowInteropHelper(window).Handle)
+        return owner != IntPtr.Zero && owner == new WindowInteropHelper(window).Handle;
+    }
+
+    // The cursor is read as it is now: it is where it was put (a hand that touches the mouse moves it) and the top window under it is this one.
+    private static void RigMouseRequireCursorOnWindow(Window window, Point expected, string when)
+    {
+        if (!RigMouseNative.GetCursorPos(out var cursor))
+            throw new RigMouseSkipException($"the place of the cursor cannot be read {when}");
+
+        var ex = (int)Math.Round(expected.X);
+        var ey = (int)Math.Round(expected.Y);
+        if (Math.Abs(cursor.X - ex) > RigMouseCursorTolerance || Math.Abs(cursor.Y - ey) > RigMouseCursorTolerance)
+            throw new RigMouseSkipException($"the cursor is at ({cursor.X}, {cursor.Y}) and not at ({ex}, {ey}) where it was put {when}; something else moved it");
+
+        if (!RigMouseIsTopWindowAt(window, cursor.X, cursor.Y))
+            throw new RigMouseSkipException($"the top window under the cursor ({cursor.X}, {cursor.Y}) is not the window under test {when}");
+    }
+
+    // Another program of this application (the operator app, the camera agent, the development preview) must not be running while the real
+    // mouse is used: a press that went to it would be a press on a program that may hold a camera. This program itself is left out.
+    private static string? RigMouseOtherApplicationProcess()
+    {
+        Process[] all;
+        try
         {
-            why = $"another window is over the place ({x}, {y})";
-            return false;
+            all = Process.GetProcesses();
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return "the running programs cannot be listed, so the real mouse is not used";
         }
 
-        why = string.Empty;
-        return true;
+        var own = Environment.ProcessId;
+        string? found = null;
+        foreach (var process in all)
+        {
+            try
+            {
+                if (process.Id != own && process.ProcessName.StartsWith("A0CameraStitcher", StringComparison.OrdinalIgnoreCase))
+                    found ??= "another program of this application is running, so the real mouse is not used (close it and run the group again)";
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // The program ended while it was read: it is not running.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return found;
     }
 
     private static bool RigMouseIsInside(DependencyObject? element, DependencyObject container)
@@ -351,18 +426,22 @@ internal static partial class WpdCaptureStageContracts
     private static async Task RigMouseMoveAsync(Point screen)
     {
         if (!RigMouseNative.SetCursorPos((int)Math.Round(screen.X), (int)Math.Round(screen.Y)))
-            throw new InvalidOperationException($"The cursor could not be moved to {screen}.");
+            throw new RigMouseSkipException($"the cursor cannot be moved to {screen}");
         await RigMouseWaitAsync(80);
     }
 
-    // The press waits until the last press is no longer one that a second press would make a double click with.
-    private static async Task RigMousePressAsync()
+    // The press waits until the last press is no longer one that a second press would make a double click with. Right before the button is
+    // sent down (and not before the wait), the cursor is read once more: it must be at `at` and the top window under it must be the window
+    // under test, or nothing is pressed and the group is skipped.
+    private static async Task RigMousePressAsync(Window window, Point at)
     {
         var needed = (long)RigMouseNative.GetDoubleClickTime() + 150;
         var passed = RigMouseClock.ElapsedMilliseconds - RigMouseLastDownMs;
         if (passed < needed)
             await Task.Delay((int)(needed - passed));
+        RigMouseRequireCursorOnWindow(window, at, "right before the press");
         RigMouseLastDownMs = RigMouseClock.ElapsedMilliseconds;
+        RigMouseButtonDown = true;
         RigMouseNative.mouse_event(RigMouseNative.LeftDown, 0, 0, 0, UIntPtr.Zero);
         await RigMouseWaitAsync(80);
     }
@@ -370,49 +449,50 @@ internal static partial class WpdCaptureStageContracts
     private static async Task RigMouseReleaseAsync()
     {
         RigMouseNative.mouse_event(RigMouseNative.LeftUp, 0, 0, 0, UIntPtr.Zero);
+        RigMouseButtonDown = false;
         await RigMouseWaitAsync(120);
     }
 
-    private static async Task RigMouseClickAsync(Point screen)
+    private static async Task RigMouseClickAsync(Window window, Point screen)
     {
         await RigMouseMoveAsync(screen);
-        var down = false;
         try
         {
-            await RigMousePressAsync();
-            down = true;
+            await RigMousePressAsync(window, screen);
         }
         finally
         {
-            if (down)
+            if (RigMouseButtonDown)
                 await RigMouseReleaseAsync();
         }
     }
 
     // The left button is pressed on the middle of one band, the cursor is moved through the middle of the way to the middle of the other band,
-    // and the button is let go there. The button is let go whatever happens in between.
+    // and the button is let go there. The button is let go whatever happens in between, a skip because the cursor left the window included:
+    // after each move of the drag the cursor is read, and one that is not where it was put or is no longer over the window ends the drag.
     private static async Task RigMouseDragAsync(MainWindow window, Border from, Border to)
     {
         var start = RigMouseCenterOf(from);
         var end = RigMouseCenterOf(to);
-        if (!RigMouseCanReach(window, start, out var whyStart) || !RigMouseCanReach(window, end, out var whyEnd))
-            throw new InvalidOperationException($"A band cannot be reached by the cursor: {(whyStart.Length > 0 ? whyStart : whyEnd)}.");
+        RigMouseRequireReach(window, start, "the grabbed band");
+        RigMouseRequireReach(window, end, "the other band");
         Check.True(RigMouseIsInside(window.InputHitTest(window.PointFromScreen(start)) as DependencyObject, from), "The start of the drag is the grabbed band.");
         Check.True(RigMouseIsInside(window.InputHitTest(window.PointFromScreen(end)) as DependencyObject, to), "The end of the drag is the other band.");
 
         await RigMouseMoveAsync(start);
-        var down = false;
         try
         {
-            await RigMousePressAsync();
-            down = true;
-            await RigMouseMoveAsync(new Point((start.X + end.X) / 2, (start.Y + end.Y) / 2));
+            await RigMousePressAsync(window, start);
+            var middle = new Point((start.X + end.X) / 2, (start.Y + end.Y) / 2);
+            await RigMouseMoveAsync(middle);
+            RigMouseRequireCursorOnWindow(window, middle, "in the middle of the drag");
             await RigMouseMoveAsync(end);
+            RigMouseRequireCursorOnWindow(window, end, "at the end of the drag");
             await RigMouseWaitAsync(60);
         }
         finally
         {
-            if (down)
+            if (RigMouseButtonDown)
                 await RigMouseReleaseAsync();
         }
     }

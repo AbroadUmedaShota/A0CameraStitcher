@@ -377,13 +377,14 @@ if (args is ["--wpd-rig-turn"])
 if (args is ["--wpd-rig-mouse"])
 {
     // This group moves the real mouse (an interactive desktop, a hand off the mouse, about ten seconds). It reports SKIP, not PASS, for what it could not do.
+    // Exit code: 0 = passed, 1 = failed, 2 = skipped (not run, or not fully run); a skip is never counted as a pass.
     try
     {
         RunOnStaRenderThread(WpdCaptureStageContracts.RunRigMouseAsync);
         if (WpdCaptureStageContracts.RigMouseSkipReason is { } skipped)
         {
             Console.WriteLine($"SKIP the placement through the real mouse was not (fully) run: {skipped}; hardwareOperations=0");
-            return 0;
+            return 2;
         }
 
         Console.WriteLine("PASS a heading band dragged onto the other with the real mouse sends one swap and a refused drag sends nothing and shows the reason, and a click on the picture turned once reaches the pixel of the JPEG as it was sent (window on the screen, the cursor put back); hardwareOperations=0");
