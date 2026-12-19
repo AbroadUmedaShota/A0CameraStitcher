@@ -35,7 +35,8 @@ internal static partial class WpdCaptureStageContracts
         // The id that the answers to rigLayout carry instead of the request's own: an answer that is not for the request.
         public string? RigLayoutRequestIdOverride { get; set; }
 
-        // True: the state answers that the AF of each camera may be pressed (the AutoFocus of each row of focus is allowed).
+        // True: the state is the agreement's own state of two cameras running live, in which the AF of each camera may be pressed. (The
+        // agreement refuses a state that allows AF while a camera is not live, so the stopped state cannot be rewritten to allow it.)
         public bool FocusAllowed { get; set; }
 
         public IReadOnlyList<(string Operation, JsonObject Payload)> Requests
@@ -72,16 +73,10 @@ internal static partial class WpdCaptureStageContracts
                 case "hello":
                     return Rewritten("hello", requestId, _ => { });
                 case "state":
-                    return Rewritten("state-initial", requestId, root =>
-                    {
-                        if (!FocusAllowed)
-                            return;
-                        foreach (var row in root["payload"]!["focus"]!.AsArray())
-                        {
-                            row!["autoFocus"]!["allowed"] = true;
-                            row["autoFocus"]!["reason"] = string.Empty;
-                        }
-                    });
+                    return Rewritten(FocusAllowed ? "state-live-ready" : "state-initial", requestId, _ => { });
+                case "frame":
+                    // The frame of the agreement, for the camera that was asked for.
+                    return Rewritten("frame", requestId, root => root["payload"]!["cameraAlias"] = payload["cameraAlias"]!.GetValue<string>());
                 case "rigLayout":
                     return Rewritten("rig-layout", RigLayoutRequestIdOverride ?? requestId, root =>
                     {
@@ -295,7 +290,8 @@ internal static partial class WpdCaptureStageContracts
         Check.True(stage.AfLeftName.Contains("CAM-B", StringComparison.Ordinal), "The left button names the camera at the left.");
 
         // The swap is taken; every read after it breaks one rule, so the order from before the press stays on the screen.
-        agent.Breakage = layout => layout["right"] = new JsonObject { ["camera"] = "CAM-B", ["quarterTurns"] = 0, ["heading"] = "右: CAM-B" };
+        // (A camera that hello does not name: the same broken content as the scene of the dropped read above.)
+        agent.Breakage = layout => layout["left"] = new JsonObject { ["camera"] = "CAM-C", ["quarterTurns"] = 0, ["heading"] = "左: CAM-C" };
         stage.SwapSidesCommand.Execute(null);
         await OneSettleAsync();
         Check.Equal(1, agent.CountOf("press"));
