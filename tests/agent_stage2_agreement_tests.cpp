@@ -10,6 +10,8 @@
 //  - what a capture is given: the P that was drawn, bit for bit, with the serial of the picture; not a P that was not drawn; frozen until it ends;
 //  - a condition that puts CAM-B at the left: the window's path (WindowDrawingOf) and the Agent's give the same arrangement, picture, P after a
 //    step and P given to the capture; a mount file that says another orientation than the condition does not stop the window (#464 M-12);
+//  - a condition that turns both cameras a quarter (CAM-A at the left, and CAM-B at the left): the same, and the window, whose mount file says
+//    normal and cannot say a quarter turn, writes its one line that the file differs and does not stop;
 //  - the level rows, the band's rows and the step sizes, byte for byte, from the functions or the sentences of the design;
 //  - a new session: another condition puts P back to the condition's with the serial one higher and drops the hand's amounts; the same condition keeps
 //    P and its serial; a press made on a picture from before the change is refused with the preview's sentence and moves nothing;
@@ -24,6 +26,7 @@
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
 #include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 #include "live_hand_lane_reference.hpp"
+#include "rig_turn_cases.hpp"
 
 #include <map>
 #include <set>
@@ -286,7 +289,8 @@ void CompositePixelsAgree(const fs::path& normal, const fs::path& rotated) {
 // (WindowDrawingOf: the placement and the counts of the condition that the Agent's reader drew, #464 M-12) and the size of the left frame. For both
 // mount orientations and both S, its arrangement is the Agent's (the placement of the Agent's rig, the Agent's counts), the mount orientation it gives
 // the runtime and the capture is the Agent's, nothing differs from the mount file, and its picture is the Agent's picture of the same frames, byte for
-// byte. A condition that puts CAM-B at the left is held in WindowAndAgentAgreeWithCamBAtTheLeft below.
+// byte. A condition that puts CAM-B at the left is held in WindowAndAgentAgreeWithCamBAtTheLeft below, and conditions that turn both cameras a
+// quarter in WindowAndAgentAgreeWithQuarterTurns.
 void WindowArrangementAgreesWithTheAgent(const fs::path& normal, const fs::path& rotated) {
     const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
     for (const bool turned : {false, true}) {
@@ -395,7 +399,8 @@ fs::path MakeCamBLeftSettings(const std::string& name) {
 //  - what a capture is given is the drawn P, the same in both (the grant), and the orientation the window gives the capture's geometry is the
 //    condition's own, the one the composite of the photographs accepts (CheckRegisteredFrames).
 // The composite of the photographs from that P (the JPEG) is not made here: this program may not link the still review (the allow-list of
-// a0_m2_still_review); agent_stage3_capture_agreement_tests holds that a P given to the capture moves the JPEG by the same amount.
+// a0_m2_still_review). That a P given to the capture moves the JPEG by the same amount with CAM-B at the left is held by the scene with CAM-B
+// at the left in agent_stage3_capture_agreement_tests.
 void WindowAndAgentAgreeWithCamBAtTheLeft() {
     ClearLog();
     const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
@@ -475,6 +480,168 @@ void WindowAndAgentAgreeWithCamBAtTheLeft() {
     // composite of the photographs refuses any other (CheckRegisteredFrames), and the Agent's capture takes the same one.
     Expect(window.drawing.mount == condition.source.loaded_v3->condition.orientation && window.drawing.mount == condition.mount,
         "CAM-B at the left: the capture's orientation is the condition's");
+    StopAndWait(agent);
+    RemoveAll(root);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #463, #464 M-12: a condition that turns both cameras a quarter, through the window's path and the Agent's.
+// ---------------------------------------------------------------------------------------------------------------------
+// The rig of CamBLeftProfile (and of agent_stage3_capture_tests.cpp, QuarterTurnRigProfile) by side in today's placement: the camera at the left
+// at X = 620 mm, the one at the right at X = 680 mm, both at Y = 240 mm, 10 pixels per mm. Every value is a value of this test.
+const std::array<render::Matrix3, 2> kQuarterTurnRigBySide{render::Matrix3{10, 0, -2520.5, 0, 10, 55.5, 0, 0, 1},
+    render::Matrix3{10, 0, -3120.5, 0, 10, 55.5, 0, 0, 1}};
+
+// The matrix of `body` in `placement`: the matrix of its side, turned about the principal point of the fixture's lens (no distortion) by the
+// body's count, so that a camera turned a quarter still sees the whole raster.
+render::Matrix3 QuarterTurnMatrixOf(const m2::RigPlacement& placement, m2::RigBody body) {
+    const m2::RigSide side = m2::SideOf(placement, body);
+    const render::CameraProjection upright(render::CameraIntrinsics{10000, 10000, 3679.5, 2455.5}, render::LensDistortion{0, 0, 0, 0, 0},
+        kQuarterTurnRigBySide[m2::SlotOf(side)]);
+    return m2::TurnCameraAboutPrincipalPoint(upright, m2::TurnsAt(placement, side)).document_to_image;
+}
+
+// The shared profile with the matrices of that rig in `placement` (profile 2.1.0 with the camera order of the placement when CAM-B is at the
+// left).
+std::string QuarterTurnProfile(const std::string& base, const m2::RigPlacement& placement) {
+    std::string text = base;
+    for (const auto body : {m2::RigBody::cam_a, m2::RigBody::cam_b}) {
+        const auto m = QuarterTurnMatrixOf(placement, body);
+        text = pair_synthetic::detail::WithMatrix(text, static_cast<int>(m2::RegisteredIndexOf(body)), {m[0], m[1], m[2], m[3], m[4], m[5]});
+    }
+    if (m2::BodyAt(placement, m2::RigSide::left) == m2::RigBody::cam_b) {
+        text = ReplacedOnce(text, "\"schemaVersion\": \"2.0.0\"", "\"schemaVersion\": \"2.1.0\"");
+        text = ReplacedOnce(text, "\"cameraOrder\": \"CAM-A-left-CAM-B-right\"", "\"cameraOrder\": \"CAM-B-left-CAM-A-right\"");
+    }
+    return text;
+}
+
+// The mount orientation file of the window, saying normal.
+constexpr const char* kNormalMount = "{\"schema\":\"a0.wpd-mount-orientation.v1\",\"mountOrientation\":\"normal\"}";
+
+// A settings folder whose condition (a record v4 with the placement) was calibrated in `placement`, a placement that one mount orientation
+// cannot say: the condition's own placement, read by the Agent and the window from the condition, with no record of the placement and nothing
+// made in memory. The mount orientation file of the folder says normal, as a window that was never told of the turn has it. Written with the
+// condition writer, as the calibration writes its revisions; the Agent reads conditions and writes none.
+fs::path MakeQuarterTurnSettings(const std::string& name, const m2::RigPlacement& placement) {
+    Expect(!m2::IsMountOrientationPlacement(placement), name + ": the placement is one that a mount orientation cannot say");
+    const auto root = NewFolder(name);
+    const auto profile = QuarterTurnProfile(ReadAll(profile_path), placement);
+    auto condition = pair_synthetic::SampleCondition(root, profile, m2::UniformMountOrientation(placement).value_or(m2::MountOrientation::normal),
+        pair_synthetic::TallRaster());
+    condition.placement = placement;
+    m2::ValidateFixedCompositeConditionV3(condition);
+    const auto revisions = root / std::string(m2::kFixedCompositeRevisionFolderName);
+    fs::create_directories(revisions);
+    m2::WriteFixedCompositeConditionV3(revisions, condition);
+    WriteAll(root / kMountOrientationSettingsName, kNormalMount);
+    return root;
+}
+
+// The development window's path and the operator app's camera agent's path, for a condition that turns both cameras a quarter (#463; 90 and 270
+// degree conditions are drawn by the window since #464 M-12): the window reads the folder as its main does (the condition by the preview's
+// reader, the placement by ReadWindowRig, its mount file: normal) and draws through WindowDrawingOf, ReduceLivePairInSlots and
+// LiveCompositeChoice::Refresh, with a runtime given the drawing's mount orientation, counts and placement (PrepareLiveRuntime). The Agent is the
+// real stage 2 session. Both are given the S of the test. What is held is what WindowAndAgentAgreeWithCamBAtTheLeft holds:
+//  - the arrangement is the Agent's (the condition's placement and its counts, a quarter on each side);
+//  - the window's merge loop draws the Agent's picture of the same frames, byte for byte, and the plan of P is the same;
+//  - after a hand step P is the same, bit for bit, in both, the picture is the drawing of P with the frames turned, and it moved;
+//  - what a capture is given is the drawn P, the same in both (the grant), and the orientation the window gives the capture's geometry is the
+//    condition's own (normal, as the condition writes it for counts that one orientation cannot say);
+// and, as the mount file says normal and no mount orientation can say a quarter, the window sets mount_differs, its one line
+// (WindowMountDiffersLine) is `differs_line`, and it draws and admits the capture all the same.
+// The JPEG is not made here either (the allow-list of a0_m2_still_review). That a P given to the capture moves the JPEG by the same amount with
+// the cameras turned a quarter is not held by this program.
+void WindowAndAgentAgreeWithQuarterTurns(const m2::RigPlacement& placement, const std::string& label, const std::string& differs_line) {
+    ClearLog();
+    const auto said = [&label](const std::string& what) { return label + ": " + what; };
+    const LiveViewMaps synthetic = synthetic_live_view_maps::SyntheticD810Maps(kFrameWidth, kFrameHeight);
+    const auto root = MakeQuarterTurnSettings("quarter-turn", placement);
+    const auto condition = ReadAgentCondition(root, kHash);
+    Expect(condition.Read() && condition.rig.placement == placement && !condition.rig.provisional && condition.turns == m2::SideTurnsOf(placement) &&
+        condition.mount == m2::MountOrientation::normal, said("the Agent reads the condition with the cameras turned as its own placement"));
+    if (!condition.Read()) {
+        RemoveAll(root);
+        return;
+    }
+    // The window's mount file says normal, and normal is not the counts of the condition.
+    const auto file = LoadMountOrientationSettings(root / kMountOrientationSettingsName);
+    Expect(file.has_value() && *file == m2::MountOrientation::normal, said("the window's mount orientation file says normal"));
+    Expect(!(condition.turns == m2::SideTurnsOfMount(m2::MountOrientation::normal)), said("the counts of the condition are not the mount file's"));
+    Agent agent(Boundaries(root, synthetic));
+    WindowSide window;
+    window.BeginSession(root, &synthetic);
+    const auto lane = LiveCompositeArrangementOf(condition.source, condition.turns);
+    Expect(window.drawing.from_condition, said("the window draws with the condition"));
+    Expect(window.drawing.arrangement.placement == placement && window.drawing.arrangement.placement == lane.placement &&
+        window.drawing.arrangement.turns == lane.turns && window.drawing.arrangement.turns == m2::SideTurnsOf(placement) &&
+        window.drawing.mount == condition.mount, said("the window's arrangement is the Agent's"));
+    // The mount file differs: the window says so in its one line, with the placement and the counts drawn, and nothing is refused for it.
+    Expect(window.drawing.mount_differs, said("the window sees that its mount file differs from the condition"));
+    const auto line = WindowMountDiffersLine(window.drawing, m2::MountOrientation::normal);
+    Expect(line == differs_line, said("the window's line: " + line));
+    CHECK(StartAndDraw(agent).has_value());
+    const auto first = agent.session.LastPicture();
+    Expect(first.has_value() && !window.first_picture.bytes.empty() && first->pixels.bytes == window.first_picture.bytes &&
+        first->pixels.width == window.first_picture.width && first->pixels.height == window.first_picture.height,
+        said("the window's merge loop draws the Agent's picture, byte for byte"));
+    SameP(said("at the start"), OfAgent(agent), OfWindow(window));
+    std::string start_sha;
+    SamePicture(said("at the start"), agent, window, &start_sha);
+    // The frames are turned by the counts of the placement: the picture is not the one of the frames upright in registered order.
+    if (first && first->plan) {
+        LiveFramePixels camera_a{kFrameWidth, kFrameHeight, {}}, camera_b{kFrameWidth, kFrameHeight, {}};
+        {
+            std::lock_guard lock(world.mutex);
+            camera_a.bytes.assign(world.a.bytes.begin(), world.a.bytes.end());
+            camera_b.bytes.assign(world.b.bytes.begin(), world.b.bytes.end());
+        }
+        const auto upright = ReduceLivePair(camera_a, camera_b, m2::SideTurns{});
+        FixedPreviewChoice choice;
+        choice.mode = PreviewCMode::fixed_composite;
+        choice.plan = *first->plan;
+        const auto not_turned = DrawLiveComposite(choice, upright.a, upright.b);
+        Expect(not_turned.outcome != LiveCompositeOutcome::drawn || not_turned.pixels.bytes != first->pixels.bytes,
+            said("the picture is drawn with the frames turned"));
+    }
+    // A hand step: the same P in both, and the picture of P.
+    Expect(Step(agent, WpdAgentV2Direction::Right, 1) == "PressAccepted", said("the step is accepted"));
+    window.Press(LiveHandButton::right, false);
+    Expect(SettledAt(agent, 2) && window.Settle(), said("both settle after the step"));
+    SameP(said("after a step"), OfAgent(agent), OfWindow(window));
+    SameNotice(said("after a step"), OfAgent(agent), OfWindow(window));
+    std::string step_sha;
+    SamePicture(said("after a step"), agent, window, &step_sha);
+    Expect(!step_sha.empty() && step_sha != start_sha, said("the picture moved with the step"));
+    // What a capture is given: the P that was drawn, the same in both; the window admits the capture although its mount file differs.
+    const auto runtime = agent.session.PositionRuntime();
+    const auto drawn = agent.session.LastPicture();
+    Expect(runtime != nullptr && drawn.has_value() && drawn->plan != nullptr && window.screen.runtime && window.screen.drawn,
+        said("a runtime and a drawn plan on both sides"));
+    if (runtime && drawn && drawn->plan && window.screen.runtime && window.screen.drawn) {
+        const auto agent_begin = runtime->BeginCapture(drawn->plan);
+        const auto window_begin = window.screen.runtime->BeginCapture(window.screen.drawn);
+        Expect(agent_begin.admission == LiveCaptureAdmission::accepted && agent_begin.grant && window_begin.admission == LiveCaptureAdmission::accepted &&
+            window_begin.grant, said("the capture is admitted on both sides"));
+        if (agent_begin.grant && window_begin.grant) {
+            Expect(SameMappingBits(agent_begin.grant->mapping, window_begin.grant->mapping) &&
+                LivePlacementFields(agent_begin.grant->mapping) == LivePlacementFields(window_begin.grant->mapping),
+                said("the capture is given the same P, bit for bit"));
+            Expect(agent_begin.grant->serial == 2 && window_begin.grant->serial == agent_begin.grant->serial &&
+                agent_begin.grant->source == LivePlacementSource::manual && window_begin.grant->source == agent_begin.grant->source,
+                said("the serial and the source of the P given"));
+            Expect(SameMappingBits(agent_begin.grant->mapping, drawn->plan->live->baked), said("the P given is the P drawn"));
+            const auto base = runtime->BasePlan();
+            Expect(base && base->live && !SameMappingBits(agent_begin.grant->mapping, base->live->baked),
+                said("the P given is the moved P, not the condition's"));
+        }
+        runtime->EndCapture();
+        window.screen.runtime->EndCapture();
+    }
+    // The orientation that the window gives the capture's geometry is the condition's own (normal here, which the mount file also says, so this
+    // does not tell the two apart; the counts above do).
+    Expect(window.drawing.mount == condition.source.loaded_v3->condition.orientation && window.drawing.mount == condition.mount,
+        said("the capture's orientation is the condition's"));
     StopAndWait(agent);
     RemoveAll(root);
 }
@@ -1343,6 +1510,13 @@ int main(int argc, char* argv[]) {
         WindowArrangementAgreesWithTheAgent(normal, rotated);
         step("CAM-B at the left: the window's path and the Agent's");
         WindowAndAgentAgreeWithCamBAtTheLeft();
+        step("both cameras turned a quarter: the window's path and the Agent's");
+        WindowAndAgentAgreeWithQuarterTurns(kTwelvePlacements[2], "CAM-A at the left, both turned a quarter",
+            "C mount_orientation_differs mount_orientation=normal rig_left=CAM-A rig_left_turns=1 rig_right=CAM-B rig_right_turns=1 "
+            "drawn_with=condition quality_accepted=0");
+        WindowAndAgentAgreeWithQuarterTurns(kTwelvePlacements[3], "CAM-B at the left, both turned a quarter",
+            "C mount_orientation_differs mount_orientation=normal rig_left=CAM-B rig_left_turns=1 rig_right=CAM-A rig_right_turns=1 "
+            "drawn_with=condition quality_accepted=0");
         step("position against the window");
         PositionAgreesWithWindow(normal);
         step("what a capture is given");
