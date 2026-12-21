@@ -2748,6 +2748,7 @@ struct OneCameraEnd {
     std::vector<WpdAgentV3Row> rows;
     bool may_restart{true};
     QuietHoldKept quiet_hold{QuietHoldKept::none};   // #466: the target's mark was kept because of what the Agent remembers of that body
+    WpdAgentNoOriginal no_original{WpdAgentNoOriginal::none};   // #466: a hold remains and no fact names why
 };
 
 std::function<WpdAgentStillCaptureCompletion(const std::string&)> OneCameraCompletionOf(OneCameraEnd end) {
@@ -2764,6 +2765,7 @@ std::function<WpdAgentStillCaptureCompletion(const std::string&)> OneCameraCompl
         }
         completion.one_camera = WpdAgentOneCameraShot{end.target, end.end};
         completion.one_camera->quiet_hold = end.quiet_hold;
+        completion.one_camera->no_original = end.no_original;
         completion.may_restart = end.may_restart;
         return completion;
     };
@@ -3062,6 +3064,17 @@ void TestOneCameraCapture() {
             {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Failed, .image = false,
                 .rows = pair_no_photograph, .may_restart = false, .quiet_hold = QuietHoldKept::repeated_silent_failure},
             WpdAgentV3ResultKind::None, 0, described(Reason::NoPhotographRepeated), WpdAgentV3CameraSide::Failed},
+        // #466: a hold remains and no fact names why: the sentences say what reached the Agent and the steps of the hold, with the button of that
+        // camera, and the capture's own notice about unread notices (it would be untrue here) is not kept.
+        {"no original and no named fact: the notice about unread notices is replaced", "CAM-A",
+            {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Failed, .image = false,
+                .rows = Joined(pair_no_photograph, hold_rows), .may_restart = false, .no_original = WpdAgentNoOriginal::silent},
+            WpdAgentV3ResultKind::None, 0, described(Reason::NoOriginalUnexplained), WpdAgentV3CameraSide::Failed},
+        {"no original and an out-of-focus answer: the same, and the sentence says it", "CAM-B",
+            {.target = 1, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Failed, .image = false,
+                .rows = Joined(pair_no_photograph, Joined(hold_rows, hand_rows)), .may_restart = false,
+                .no_original = WpdAgentNoOriginal::focus_answered},
+            WpdAgentV3ResultKind::None, 0, Joined(described(Reason::NoOriginalFocusAnswered), hand_rows), WpdAgentV3CameraSide::Failed},
         {"no shutter was sent: the capture's own rows stay", "CAM-B",
             {.target = 1, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::NotSent, .image = false, .rows = stopped_rows,
                 .may_restart = false},

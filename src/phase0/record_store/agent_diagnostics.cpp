@@ -3,7 +3,10 @@
 // Nothing in this file takes a path from a caller: the folder is made from the checked capture records root, the names are made here,
 // and a line is written only when IsKeptDiagnosticLine accepts it. The file is made and written through the store's own exclusive stream
 // (detail::OpenExclusiveFile: created new, never through a link, written through to the disk), so a line that has been written is on
-// the disk even when the process ends at once. Nothing in this file removes, replaces, moves, truncates or overwrites a file: when the
+// the disk even when the process ends at once. Another process may open the file for reading only, while it is written, so that the
+// lines can be followed while the agent runs (it cannot open it for writing, delete it or move it). Every line goes to the file in one
+// write call as soon as it is accepted, with no buffer of this file's own, so a reader sees it at once. Nothing in this file removes,
+// replaces, moves, truncates or overwrites a file: when the
 // folder already holds the most files that it may hold, no new file is made and the lines are dropped and counted. Every function that
 // the camera agent calls is noexcept.
 
@@ -337,7 +340,7 @@ struct DiagnosticFile::State {
                 std::string(kFileSuffix));
             detail::CheckPathLength(file);
             try {
-                stream = detail::OpenExclusiveFile(file);
+                stream = detail::OpenExclusiveFile(file, detail::StreamSharing::read_only);
             } catch (const std::system_error& failure) {
                 if (failure.code().value() != ERROR_FILE_EXISTS && failure.code().value() != ERROR_ALREADY_EXISTS) throw;
             }

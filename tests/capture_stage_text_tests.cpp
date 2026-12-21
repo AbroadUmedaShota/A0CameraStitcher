@@ -1026,6 +1026,57 @@ void CheckOneCameraText() {
 // #458: the sentences of a refused check before a capture. One map from the kind to the sentence, shared by the development window
 // (still_pair_text.hpp, whose own test is still_pair_contracts) and the camera agent's result rows. The expected sentences are written out
 // here: they are the ones the development window has always said, and a change of one of them changes both screens.
+// #466 (drafts): a body whose shutter was acknowledged, whose photograph did not arrive, and for which no fact of the capture names why a mark
+// remains. The sentences are pinned as they are written; they say "did not arrive", never that no photograph exists, and they give the steps
+// of the hold once, in one direction, ending with the press that the adapters of a calibration shot and of one camera change.
+void CheckNoOriginalText() {
+    constexpr std::string_view press = "もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください";
+    using Reason = text::OneCameraResult;
+    for (const std::string_view camera : {std::string_view{"左のカメラ"}, std::string_view{"右のカメラ"}, std::string_view{"左側のカメラ"},
+             std::string_view{"1 台目のカメラ"}}) {
+        const std::string word(camera);
+        const auto silent = text::DescribeNoOriginalBodyDraft(false, camera);
+        const auto focus = text::DescribeNoOriginalBodyDraft(true, camera);
+        Require(silent == word + "：シャッターは受け付けましたが、写真が届きませんでした。", "the sentence of a body that answered nothing changed");
+        Require(focus == word + "：ピントが合っていないとカメラが答え、写真が届きませんでした。", "the sentence of a body that answered out of focus changed");
+        const auto af = text::AfButtonDraft(camera);
+        const auto steps = text::DescribeNoOriginalStepsDraft(camera, af);
+        Require(steps == "カメラの中に写真が残っているかもしれないので、このまま撮影はできません。" + word +
+                "の電源を切って入れ直し、準備の画面で止めを解いてから、" + af + "でピントを合わせて、もう一度［撮影］を押してください",
+            "the steps of a hold that no fact names changed");
+        Require(steps.ends_with(text::kPressCaptureDraft), "the steps lost the press that the adapters change");
+        for (const auto* sentence : {&silent, &focus, &steps}) {
+            Require(sentence->find("原因は分かっていません") == std::string::npos && sentence->find("最後まで読めません") == std::string::npos &&
+                    sentence->find("写真がありません") == std::string::npos && sentence->find("写真が無い") == std::string::npos &&
+                    sentence->size() <= kWpdAgentMaxTextBytes && IsWpdAgentV3DisplayText(*sentence),
+                "a sentence of a hold that no fact names says a cause it does not know, says no photograph exists, or is not a displayed sentence");
+        }
+        // The press is changed for a calibration shot and for one camera.
+        for (const auto& [adapt, replacement] : {std::pair{0, text::kPressCaptureInCalibrationDraft}, std::pair{1, text::kPressCaptureOneCameraDraft}}) {
+            std::vector<text::Row> rows{{"reason", steps}};
+            if (adapt == 0) text::AdaptRowsToCalibrationShotDraft(rows);
+            else text::AdaptRowsToOneCameraShotDraft(rows);
+            Require(rows[0].text.ends_with(replacement) && rows[0].text.find("［撮影］") == std::string::npos, "an adapter did not change the press of the steps");
+        }
+        // A capture of one camera: the sentence of that camera, then the steps with the button of that camera.
+        for (const auto reason : {Reason::NoOriginalUnexplained, Reason::NoOriginalFocusAnswered}) {
+            const auto rows = text::DescribeOneCameraResult(reason, camera);
+            Require(rows.has_value() && rows->size() == 2U, "a one-camera result of a hold that no fact names has two rows");
+            CheckDisplayRow((*rows)[0], "result", reason == Reason::NoOriginalFocusAnswered ? focus : silent);
+            CheckDisplayRow((*rows)[1], "reason", "カメラの中に写真が残っているかもしれないので、このまま撮影はできません。" + word +
+                "の電源を切って入れ直し、準備の画面で止めを解いてから、" + af + "でピントを合わせて、" + std::string(press));
+            for (const auto& row : *rows) Require(row.text.find("［撮影］") == std::string::npos, "a one-camera row names the capture button");
+        }
+    }
+    // The button of a pair is the one that focuses both bodies.
+    Require(text::kBothAfButtonDraft == "［両方AF］", "the button that focuses both bodies changed");
+    // A word that names an alias, is empty or breaks the text rules gives no sentence of a capture of one camera.
+    for (const std::string_view bad : {std::string_view{}, std::string_view{"CAM-A のカメラ"}, std::string_view{"9:30のカメラ"}}) {
+        for (const auto reason : {Reason::NoOriginalUnexplained, Reason::NoOriginalFocusAnswered})
+            Require(!text::DescribeOneCameraResult(reason, bad).has_value(), "a one-camera result accepted an invalid camera word");
+    }
+}
+
 void CheckPreflightRefusalText() {
     namespace pre = a0::phase0::experimental::still_preflight_text;
     using a0::phase0::experimental::StillPreflightKind;
@@ -1227,6 +1278,7 @@ int main(int argc, char** argv) {
         CheckCombinedRecoveryText();
         CheckAdditionalText();
         CheckOneCameraText();
+        CheckNoOriginalText();
         CheckLiveHeldRow();
         CheckLiveStoppedRow();
         CheckLiveStateRows();

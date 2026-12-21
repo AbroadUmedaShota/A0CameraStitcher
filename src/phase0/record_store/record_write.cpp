@@ -159,15 +159,18 @@ private:
 
 } // namespace
 
-std::unique_ptr<ExclusiveStream> OpenExclusiveFile(const fs::path& path) {
+std::unique_ptr<ExclusiveStream> OpenExclusiveFile(const fs::path& path, StreamSharing sharing) {
     std::error_code parent_error;
     if (!fs::is_directory(path.parent_path(), parent_error) || parent_error) {
         throw RecordStoreError("capture record parent folder was not prepared");
     }
+    // Nothing is shared by default. read_only lets another process read the file while it is written and lets it do nothing else: the
+    // modes that allow another writer, or a delete or a move, are never given here.
+    const DWORD share_mode = sharing == StreamSharing::read_only ? FILE_SHARE_READ : 0;
     const HANDLE handle = CreateFileW(
         path.c_str(),
         GENERIC_WRITE,
-        0,
+        share_mode,
         nullptr,
         CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,

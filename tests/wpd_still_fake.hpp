@@ -21,6 +21,8 @@ public:
     Fake():WpdStillCaptureChannel([&]{return admission?admission():admitted;},[&]{return owned;}){}
     bool admitted=true,owned=true,pending=false,ambiguous=false,bad_quality=false,reject_object_end=false,reject_shutter=false,metadata_before=false,metadata_after=false;
     bool out_of_focus_after_shutter=false,out_of_focus_before_shutter=false;
+    // #466: any other MTP response (not 0xa002) that the readiness query (0x90c8) answers once the shutter was sent; 0 means none.
+    DWORD ready_response_after_shutter{};
     DWORD preflight_event{},postflight_event{},preflight_companion{};
     int preflight_event_on_read{};bool repeat_preflight_event{},bad_quality_after_refresh{},late_pending{};
     // #407: Live View on (0xd1a2 != 0) and an image size other than FX JPEG L
@@ -60,7 +62,9 @@ protected:
             if(has_parameter){std::snprintf(text,sizeof text,"(%08x)",static_cast<unsigned>(parameter));entry+=text;}trace->push_back(entry);}
         if(id==WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE.pid){
             if(code==0x90c0){++shutters;if(on_shutter)on_shutter();}else Require(code==0x90c8);auto result=Reply(true);if(code==0x90c0 && reject_shutter)result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa004);
-            if(code==0x90c8 && ((shutters && out_of_focus_after_shutter) || (!shutters && out_of_focus_before_shutter)))result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa002);return {S_OK,result};
+            if(code==0x90c8 && ((shutters && out_of_focus_after_shutter) || (!shutters && out_of_focus_before_shutter)))result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,0xa002);
+            if(code==0x90c8 && shutters && ready_response_after_shutter)result->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,ready_response_after_shutter);
+            return {S_OK,result};
         }
         if(id==WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid){
             current_operation=code;offset=0;

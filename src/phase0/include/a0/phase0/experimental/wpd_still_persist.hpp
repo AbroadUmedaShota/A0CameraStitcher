@@ -82,6 +82,9 @@ public:
         return PersistVerifiedWpdStill(record_,alias_,payload,deadline_,on_state);
     }
 
+    // What this body's run observed (#466): read after Finish, the last thing that wrote it. The camera agent logs it from here.
+    const WpdStillCaptureObservation& Observation() const { return observation_; }
+
     // Run before the owner's Close and copy the resulting facts to the pair.
     // Only the record entrance's verified publication clears an incomplete import.
     void Finish(VerifiedStillOriginal& original){
@@ -91,6 +94,8 @@ public:
         original.holds.authorized_import_incomplete=
             original.holds.authorized_import_incomplete && !original.published;
         original.late_object_event=observation_.failure.late_object_event;
+        original.out_of_focus_after_shutter=observation_.collect_step==WpdStillCollectStep::ReadyAfterShutter &&
+            observation_.ready_refusal.kind==WpdStillReadyRefusalKind::MtpRejected && observation_.ready_refusal.mtp_response==0xa002;
     }
 
 private:

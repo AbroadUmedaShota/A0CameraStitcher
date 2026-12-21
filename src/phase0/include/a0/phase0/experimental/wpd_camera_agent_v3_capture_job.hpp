@@ -208,6 +208,10 @@ enum class WpdAgentCapturePurpose { pair, calibration_mat, calibration_drawing, 
 // image came, and the reasons say which); or uncertain (a shutter was sent and the outcome could not be told, so the camera may hold an image
 // that the folder does not).
 enum class WpdAgentOneCameraEnd { saved, not_captured, uncertain };
+// #466: why the sentence of a one-camera capture that sent a shutter and has no original is the one of the hold decision's reason
+// `no_original_unexplained` (a mark remains, the notices were read to their end and no fact of the capture names why): `silent` the body gave
+// no answer that explains it, `focus_answered` it answered "out of focus" right after the shutter. `none` for every other end.
+enum class WpdAgentNoOriginal { none, silent, focus_answered };
 struct WpdAgentOneCameraShot {
     int target{-1};                                        // 0 = CAM-A, 1 = CAM-B; -1: none
     WpdAgentOneCameraEnd end{WpdAgentOneCameraEnd::not_captured};
@@ -217,6 +221,8 @@ struct WpdAgentOneCameraShot {
     // #466: set when the shutter was acknowledged, no original is in the folder and the mark of the target was kept because of what the Agent
     // remembers of that body (a silent failure that repeated). The result then says so and gives the steps of the hold. none otherwise.
     QuietHoldKept quiet_hold{QuietHoldKept::none};
+    // #466: see WpdAgentNoOriginal. Set only when the shutter was acknowledged, no original is in the folder and a hold remains.
+    WpdAgentNoOriginal no_original{WpdAgentNoOriginal::none};
 };
 
 // How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.

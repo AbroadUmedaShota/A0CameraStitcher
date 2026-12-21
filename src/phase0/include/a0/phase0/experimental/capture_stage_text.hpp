@@ -508,6 +508,24 @@ inline constexpr std::string_view kQuietHoldNotSentDraft =
     return camera + "から写真が届かない撮影が続きました。写真が出来ているか確かめられないので、" + steps;
 }
 
+// #466 (drafts): a body whose shutter was acknowledged, whose photograph did not arrive, and for which no fact of the capture names why (the
+// hold decision's reason `no_original_unexplained`). The sentences say what reached the Agent ("did not arrive"), never that no photograph
+// exists: the body may hold one, so the steps of the hold follow, in one direction. They replace the sentence of an unknown cause and the
+// notice of a hold that speaks of notices that could not be read, which does not hold here (the notices were read to their end).
+// `focus_answered`: the body answered "out of focus" to the readiness query right after the shutter. `camera_word` is the word of the screen
+// for the camera ("左のカメラ").
+inline constexpr std::string_view kBothAfButtonDraft = "［両方AF］";
+[[nodiscard]] inline std::string DescribeNoOriginalBodyDraft(bool focus_answered, std::string_view camera_word) {
+    return std::string(camera_word) + "：" +
+        (focus_answered ? "ピントが合っていないとカメラが答え、写真が届きませんでした。" : "シャッターは受け付けましたが、写真が届きませんでした。");
+}
+// The steps, once, for the cameras named by `cameras` ("左のカメラ", or "左のカメラと右のカメラ" for both); `af_button` is the button that
+// focuses them (AfButtonDraft of one camera, kBothAfButtonDraft for both). Ends with kPressCaptureDraft so that the adapters change it.
+[[nodiscard]] inline std::string DescribeNoOriginalStepsDraft(std::string_view cameras, std::string_view af_button) {
+    return "カメラの中に写真が残っているかもしれないので、このまま撮影はできません。" + std::string(cameras) +
+        "の電源を切って入れ直し、準備の画面で止めを解いてから、" + std::string(af_button) + "でピントを合わせて、" + std::string(kPressCaptureDraft);
+}
+
 [[nodiscard]] inline std::vector<Row> DescribeResult(ResultReason reason) {
     switch (reason) {
     case ResultReason::NoPhotograph:
@@ -549,7 +567,10 @@ inline constexpr std::string_view kQuietHoldNotSentDraft =
 // pair capture and a one-camera capture share are not here; the capture says them with DescribeResult: Deadline,
 // SettingsMismatch, RegistrationOrWriteHold, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
 // the two photographs or the composite are missing or made, so each reads the same for one camera.
-enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain, NoPhotographOutOfFocus, NoPhotographNoNotice, NoPhotographRepeated };
+enum class OneCameraResult {
+    Saved, NoPhotograph, CaptureUncertain, NoPhotographOutOfFocus, NoPhotographNoNotice, NoPhotographRepeated,
+    NoOriginalUnexplained, NoOriginalFocusAnswered   // #466: DescribeNoOriginalBodyDraft and DescribeNoOriginalStepsDraft
+};
 
 // The row of the kind "noComposite" says that the result has no composite, in the form of the "unconfirmed" row (a label, one full-width
 // space, the sentence). A result of one camera has it exactly when it holds the saved photograph.
@@ -655,6 +676,11 @@ inline constexpr std::string_view kCameraMissingRowText =
         break;
     case OneCameraResult::NoPhotographRepeated:
         rows = std::vector<Row>{{"result", DescribeQuietHoldBodyDraft(QuietHoldReason::RepeatedSilentFailure, camera_word)}};
+        break;
+    case OneCameraResult::NoOriginalUnexplained:
+    case OneCameraResult::NoOriginalFocusAnswered:
+        rows = std::vector<Row>{{"result", DescribeNoOriginalBodyDraft(reason == OneCameraResult::NoOriginalFocusAnswered, camera_word)},
+            {"reason", DescribeNoOriginalStepsDraft(camera_word, AfButtonDraft(camera_word))}};
         break;
     }
     if (rows.empty()) return std::nullopt;

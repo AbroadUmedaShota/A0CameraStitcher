@@ -3060,14 +3060,23 @@ private:
         // sent a shutter keeps the sentence of an unknown cause.
         const auto no_photograph = named ? completion.one_camera->no_photograph : CaptureNoPhotograph::none;
         const bool repeated_silent = named && completion.one_camera->quiet_hold == QuietHoldKept::repeated_silent_failure;
+        // #466: a hold remains, nothing names why and the photograph did not arrive: it says what reached the Agent and the steps of the hold.
+        const auto no_original = named ? completion.one_camera->no_original : WpdAgentNoOriginal::none;
         const auto reason = end == WpdAgentOneCameraEnd::saved ? stage_text::OneCameraResult::Saved
             : unconfirmed ? stage_text::OneCameraResult::CaptureUncertain
             : repeated_silent ? stage_text::OneCameraResult::NoPhotographRepeated
             : no_photograph == CaptureNoPhotograph::out_of_focus ? stage_text::OneCameraResult::NoPhotographOutOfFocus
             : no_photograph == CaptureNoPhotograph::no_photograph_notice ? stage_text::OneCameraResult::NoPhotographNoNotice
+            : no_original == WpdAgentNoOriginal::focus_answered ? stage_text::OneCameraResult::NoOriginalFocusAnswered
+            : no_original == WpdAgentNoOriginal::silent ? stage_text::OneCameraResult::NoOriginalUnexplained
             : stage_text::OneCameraResult::NoPhotograph;
         std::vector<WpdAgentV3Row> rows;
         const auto described = shutter_sent ? stage_text::DescribeOneCameraResult(reason, camera_word) : std::nullopt;
+        // #466: the sentences of that reason replace the notice of a hold that speaks of notices that could not be read (they were read to
+        // their end). Only when they were made: without them (no word for the camera) the notice stays.
+        if (described && (reason == stage_text::OneCameraResult::NoOriginalFocusAnswered ||
+                reason == stage_text::OneCameraResult::NoOriginalUnexplained))
+            std::erase_if(kept, [](const WpdAgentV3Row& row) { return row.kind == "holdNotice"; });
         if (described) {
             for (const auto& row : *described) rows.push_back({std::string(row.kind), row.text});
             if (result.record.past_deadline) {

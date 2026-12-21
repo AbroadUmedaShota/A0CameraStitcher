@@ -6711,6 +6711,183 @@ void LetGoASilentFailureOf(OneCameraRig& rig, std::size_t silent_body) {
     Check(result == HeldPairCaptureResult::completed && rig.HoldsEmpty(), "the first silent failure of a body is let go");
 }
 
+// #466: a body whose shutter was acknowledged and whose photograph did not arrive, with no fact that names why a mark remains (the notices
+// were read to their end: a completion notice after an out-of-focus answer, or a refusal of the readiness query that is not out of focus
+// and then silence). The hold reason in the log is `no_original_unexplained` (it was `records`), the result says what reached the Agent
+// for that body and the steps of the hold, and neither the sentence of an unknown cause nor the notice about unread notices is added.
+// The two lines of detail say where Collect stopped and what the camera said, in the shape that the diagnostic file keeps.
+void NoOriginalWithNoNamedFactSaysWhatReachedTheAgent() {
+    namespace text = capture_stage_text;
+    const auto& defaults = DefaultBodySettings();
+    const auto word = still_preflight_text::kBodyWords[1];
+    const auto expected_rows = [&](bool focus_answered) {
+        return RowList{{"result", text::DescribeNoOriginalBodyDraft(focus_answered, word)},
+            {"reason", text::DescribeNoOriginalStepsDraft(word, text::kBothAfButtonDraft)}};
+    };
+    const auto lines_have_the_shape = [](const std::vector<std::string>& lines) {
+        std::size_t detail = 0;
+        for (const auto& line : lines) {
+            if (line.find("stage=original_detail") == std::string::npos && line.find("stage=original_notices") == std::string::npos) continue;
+            ++detail;
+            Check(records::IsKeptDiagnosticLine(line), "a line of detail has the shape that the diagnostic file keeps");
+        }
+        return detail;
+    };
+    const auto no_generic_sentence = [](const WpdAgentV3Result& result) {
+        return !HasAllRows(RowsOfResult(result), RowsOfReason(capture_stage_text::ResultReason::HoldNotice)) &&
+            !HasAllRows(RowsOfResult(result), RowsOfReason(capture_stage_text::ResultReason::NoPhotograph)) &&
+            std::ranges::none_of(result.rows, [](const WpdAgentV3Row& row) { return row.kind == "holdNotice"; });
+    };
+    {
+        // B answers "out of focus" right after the shutter and a completion notice follows: the mark stays and nothing names why.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[1].out_of_focus_after_shutter = true;
+        rig.body[1].use_script = true;
+        rig.body[1].post_script = {{{0xc102, 0}}};
+        const auto done = rig.RunPair();
+        Check(rig.body[0].shutters == 1 && rig.body[1].shutters == 1 && done.result.camera_side == WpdAgentV3CameraSide::Failed &&
+            !rig.HoldsEmpty() && !done.may_restart && done.result.images.size() == 1U, "the first body was saved, the second left a hold");
+        Check(RowsOfResult(done.result) == expected_rows(true), "the result says that the second body answered out of focus and gives the steps");
+        Check(no_generic_sentence(done.result), "neither the sentence of an unknown cause nor the notice about unread notices is said");
+        Check(LineCount(rig.lines, "stage=hold outcome=kept reason=no_original_unexplained") == 1U && LineCount(rig.lines, "reason=records") == 0U,
+            "the reason of the hold is in the log with its new word");
+        Check(LineCount(rig.lines, "capture_pair stage=original_detail camera=CAM-B step=ready_after_shutter ready=rejected mtp=0xa002 "
+                "observation=seen completion_wait=not_reached") == 1U &&
+            LineCount(rig.lines, "capture_pair stage=original_notices camera=CAM-B after_c102=1") == 1U &&
+            LineCount(rig.lines, "camera=CAM-A step=") == 0U && lines_have_the_shape(rig.lines) == 2U,
+            "the detail of the body that saved nothing is in the log, and only that body's");
+    }
+    {
+        // B refuses the readiness query with a response that is not out of focus, then nothing comes within the observation: the same hold, and the
+        // sentence does not say that the body answered out of focus. (The observation after the failure takes its whole bound.)
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[1].ready_response_after_shutter = 0xa003;
+        rig.body[1].use_script = true;
+        const auto done = rig.RunPair();
+        Check(done.result.camera_side == WpdAgentV3CameraSide::Failed && !rig.HoldsEmpty() && !done.may_restart, "a refused query leaves the hold");
+        Check(RowsOfResult(done.result) == expected_rows(false), "the result says that the photograph did not arrive and gives the steps");
+        Check(no_generic_sentence(done.result), "neither the sentence of an unknown cause nor the notice about unread notices is said");
+        Check(LineCount(rig.lines, "stage=hold outcome=kept reason=no_original_unexplained") == 1U &&
+            LineCount(rig.lines, "capture_pair stage=original_detail camera=CAM-B step=ready_after_shutter ready=rejected mtp=0xa003 "
+                "observation=timeout completion_wait=not_reached") == 1U &&
+            LineCount(rig.lines, "capture_pair stage=original_notices camera=CAM-B") == 1U && lines_have_the_shape(rig.lines) == 2U,
+            "the response of the refused query is in the log");
+    }
+    for (const int target : {0, 1}) {
+        // A capture of one body says it to the session: the sentence is made there, and the capture's own notice stays in its rows.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[target].out_of_focus_after_shutter = true;
+        rig.body[target].use_script = true;
+        rig.body[target].post_script = {{{0xc102, 0}}};
+        const auto done = rig.RunOne(target);
+        Check(rig.body[target].shutters == 1 && rig.body[1 - target].shutters == 0 && !rig.HoldsEmpty() && !done.may_restart &&
+            done.one_camera && done.one_camera->target == target && done.one_camera->end == WpdAgentOneCameraEnd::not_captured &&
+            done.one_camera->no_original == WpdAgentNoOriginal::focus_answered && done.one_camera->quiet_hold == QuietHoldKept::none &&
+            done.one_camera->no_photograph == CaptureNoPhotograph::none, "a one-camera capture says that the target answered out of focus");
+        Check(LineCount(rig.lines, "stage=hold outcome=kept reason=no_original_unexplained") == 1U &&
+            LineCount(rig.lines, std::string("capture_pair stage=original_detail camera=") + (target == 0 ? "CAM-A" : "CAM-B") +
+                " step=ready_after_shutter ready=rejected mtp=0xa002") == 1U && lines_have_the_shape(rig.lines) == 2U,
+            "the log says the reason and the detail of the target");
+    }
+}
+
+// The rows and the lines of the above with no camera.
+void NoOriginalRowsAndLinesAreFixed() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    namespace text = capture_stage_text;
+    const auto& words = still_preflight_text::kBodyWords;
+    const std::string both_buttons(text::kBothAfButtonDraft);
+    {
+        VerifiedStillPair pair;
+        WpdAgentV3Result none;
+        Check(!capture_detail::AddNoOriginalUnexplainedRows(none, pair) && none.rows.empty(), "no body was exposed: nothing is said");
+        pair.shutter_dispatched = {true, true};
+        pair.originals[0].out_of_focus_after_shutter = true;
+        WpdAgentV3Result both;
+        Check(capture_detail::AddNoOriginalUnexplainedRows(both, pair), "two bodies were exposed and neither saved");
+        const RowList expected_both{{"result", text::DescribeNoOriginalBodyDraft(true, words[0])},
+            {std::string(still_preflight_text::kRowKinds[1]), text::DescribeNoOriginalBodyDraft(false, words[1])},
+            {"reason", text::DescribeNoOriginalStepsDraft(std::string(words[0]) + "と" + std::string(words[1]), text::kBothAfButtonDraft)}};
+        Check(RowsOfResult(both) == expected_both, "the two bodies have a row each, and the steps name both once");
+        for (const auto& row : both.rows)
+            Check(row.text.size() <= kWpdAgentMaxTextBytes && IsWpdAgentV3DisplayText(row.text), "a row is a displayed sentence inside 512 bytes");
+        // A body whose original was saved has no row; the steps name the other.
+        pair.originals[0].published = true;
+        WpdAgentV3Result second;
+        Check(capture_detail::AddNoOriginalUnexplainedRows(second, pair), "the second body alone");
+        const RowList expected_second{{"result", text::DescribeNoOriginalBodyDraft(false, words[1])},
+            {"reason", text::DescribeNoOriginalStepsDraft(words[1], text::kBothAfButtonDraft)}};
+        Check(RowsOfResult(second) == expected_second, "only the body that saved nothing is named");
+        // The steps change their press for a calibration shot, and no row of them names an alias.
+        text::AdaptRowsToCalibrationShotDraft(second.rows);
+        Check(second.rows.back().text.ends_with(text::kPressCaptureInCalibrationDraft) &&
+            second.rows.back().text.find("［撮影］") == std::string::npos, "the press of a calibration shot is the one that the adapter gives");
+        pair.originals[1].published = true;
+        WpdAgentV3Result nothing_left;
+        Check(!capture_detail::AddNoOriginalUnexplainedRows(nothing_left, pair) && nothing_left.rows.empty(), "both saved: nothing is said");
+    }
+    {
+        // The reason of the hold when no fact names one.
+        std::vector<std::string> lines;
+        WpdAgentStillCaptureBoundaries io;
+        io.log = [&](std::string_view line) { lines.emplace_back(line); };
+        VerifiedStillPair pair;
+        for (auto& body : pair.holds) body.notification_read_complete = true;
+        Check(capture_detail::HoldKeptReason(pair, {}) == capture_detail::kHoldReasonNoOriginalUnexplained &&
+            capture_detail::kHoldReasonNoOriginalUnexplained == "no_original_unexplained", "no fact: the reason is the new word");
+        capture_detail::LogHoldDecision(io, pair, true);
+        Check(lines == std::vector<std::string>{"capture_pair stage=hold outcome=kept reason=no_original_unexplained"} &&
+            records::IsKeptDiagnosticLine(lines[0]), "the log line of that reason has the shape that the diagnostic file keeps");
+        pair.holds[0].notification_read_complete = false;
+        Check(capture_detail::HoldKeptReason(pair, {}) == "notification_unread", "an unread notice is still named first");
+    }
+    {
+        // The two lines for a body, with every part filled, and for the parts that are empty.
+        WpdStillCaptureObservation observation;
+        observation.collect_step = WpdStillCollectStep::ImageWait;
+        observation.ready_refusal = {WpdStillReadyRefusalKind::MtpRejected, 0xa002};
+        observation.collect_rejected_code = 0x4004;
+        observation.failure.result = WpdStillFailureObservationResult::ReadFailed;
+        observation.failure.rejected_code = 0xc10c;
+        observation.completion_wait = WpdStillCompletionWaitResult::AlreadySeen;
+        const std::vector<WpdStillEvent> read{{0x4004, 0}, {0xc102, 0}, {0xc101, 5}, {0xc102, 0}};
+        observation.collect_codes.Add(read);
+        const std::vector<WpdStillEvent> after{{0xc102, 0}};
+        observation.failure.codes.Add(after);
+        const auto detail = capture_detail::DescribeOriginalDetailLine("CAM-B", observation);
+        const auto notices = capture_detail::DescribeOriginalNoticesLine("CAM-B", observation);
+        Check(detail == "capture_pair stage=original_detail camera=CAM-B step=image_wait ready=rejected mtp=0xa002 observation=read_failed "
+                "completion_wait=already_seen", "the line of detail changed");
+        Check(notices == "capture_pair stage=original_notices camera=CAM-B refused_4004=1 after_refused_c10c=1 read_4004=1 read_c101=1 "
+                "read_c102=2 after_c102=1", "the line of notices changed");
+        Check(records::IsKeptDiagnosticLine(detail) && records::IsKeptDiagnosticLine(notices), "both lines have the shape that the file keeps");
+        observation = {};
+        observation.collect_step = WpdStillCollectStep::NotStarted;
+        observation.ready_refusal = {WpdStillReadyRefusalKind::Transport, 0};
+        const auto empty_detail = capture_detail::DescribeOriginalDetailLine("CAM-A", observation);
+        Check(empty_detail == "capture_pair stage=original_detail camera=CAM-A step=not_started ready=transport mtp=none observation=not_run "
+                "completion_wait=not_reached" && capture_detail::DescribeOriginalNoticesLine("CAM-A", observation) ==
+                "capture_pair stage=original_notices camera=CAM-A" && records::IsKeptDiagnosticLine(empty_detail),
+            "the lines of an observation that saw nothing");
+        // More codes than the line has room for: the line is cut, says so, and keeps the shape, whatever the codes and the counts.
+        std::vector<WpdStillEvent> many;
+        for (std::uint16_t code = 0x4001; code < 0x4001 + 40; ++code) many.push_back({code, 0});
+        for (std::uint16_t code = 0xc101; code < 0xc101 + 40; ++code) many.push_back({code, 0});
+        WpdStillCaptureObservation crowded;
+        crowded.collect_rejected_code = 0xc10c;
+        crowded.failure.rejected_code = 0xc10c;
+        for (int i = 0; i < 1500; ++i) crowded.collect_codes.Add(many);
+        crowded.failure.codes.Add(many);
+        const auto cut = capture_detail::DescribeOriginalNoticesLine("CAM-B", crowded);
+        Check(cut.size() <= records::kDiagnosticLineMaxChars && cut.ends_with(" more=1") && records::IsKeptDiagnosticLine(cut) &&
+            cut.find("refused_c10c=1") != std::string::npos && cut.find("after_refused_c10c=1") != std::string::npos &&
+            cut.find("=999") != std::string::npos, "a crowded line is cut to its room, keeps the refused codes and caps a count");
+    }
+}
+
 // #466 (M3): a result with the row of one body's kept mark still says the refusal of the other body, and no body has two rows.
 void KeptMarkOfOneBodyKeepsTheRefusalOfTheOther() {
     namespace text = capture_stage_text;
@@ -6900,6 +7077,8 @@ int main() {
         UnclassifiedPreflightNoticeKeepsTheHoldAndALeftoverCompletionDoesNot();
         LateCompletionNoticeAfterASilentFailureKeepsTheHoldAndSaysWhat();
         QuietHoldRowsAndDiagnosticWordsAreFixed();
+        NoOriginalRowsAndLinesAreFixed();
+        NoOriginalWithNoNamedFactSaysWhatReachedTheAgent();
         KeptMarkOfOneBodyKeepsTheRefusalOfTheOther();
         OneCameraRowsFollowThePlacement();
     } catch (const std::exception& error) {

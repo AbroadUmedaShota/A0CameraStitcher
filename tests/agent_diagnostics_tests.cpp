@@ -4,8 +4,8 @@
 // made inside a temporary folder and no file outside that folder is touched. The real known folder is never opened. A directory junction
 // is made without special rights; when one cannot be made the test fails (it is never skipped).
 //
-// The file is held open without sharing while a DiagnosticFile or a DiagnosticLogSink lives (the store's exclusive stream), so a test reads
-// a file only after the object that wrote it has gone.
+// The file is held open while a DiagnosticFile or a DiagnosticLogSink lives (the store's exclusive stream), and another handle may open it
+// for reading only: a test can read a file while the object that writes it lives, and no other handle can open it for writing or deleting.
 //
 // The product never removes a file of the folder: a test that needs room makes it itself (a file that the test placed, in a folder of the
 // test's own), and every other test checks that nothing of what it placed or what the folder held has gone or changed.
@@ -925,6 +925,117 @@ void TestForKnownFolder() {
     seam::SetDriveType(3);
 }
 
+// A reader as another process would be: it opens the file with the access and the sharing that it asks for, and gets the error that the
+// system gives when the file's own sharing refuses it.
+class ScopedHandle final {
+public:
+    ScopedHandle(const fs::path& path, DWORD access, DWORD share) {
+        handle_ = CreateFileW(path.c_str(), access, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        error_ = handle_ == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    }
+    ~ScopedHandle() {
+        if (handle_ != INVALID_HANDLE_VALUE) (void)CloseHandle(handle_);
+    }
+    ScopedHandle(const ScopedHandle&) = delete;
+    ScopedHandle& operator=(const ScopedHandle&) = delete;
+    [[nodiscard]] bool Opened() const noexcept { return handle_ != INVALID_HANDLE_VALUE; }
+    [[nodiscard]] DWORD Error() const noexcept { return error_; }
+    // What the file holds from the position of this handle to its end, and the position moves there.
+    [[nodiscard]] std::string ReadToEnd() const {
+        std::string text;
+        char buffer[4096];
+        DWORD got = 0;
+        while (ReadFile(handle_, buffer, sizeof(buffer), &got, nullptr) && got > 0) text.append(buffer, got);
+        return text;
+    }
+
+private:
+    HANDLE handle_{INVALID_HANDLE_VALUE};
+    DWORD error_{ERROR_SUCCESS};
+};
+
+constexpr DWORD kEveryShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+// While the file is written, another handle opens it for reading only and sees each line as soon as it is accepted; no other handle can
+// open it for writing, appending or deleting, and the file cannot be deleted or moved from under the writer.
+void TestOtherHandlesReadTheFileWhileItIsWritten() {
+    const Fixture fixture;
+    fixture.MakeRoot();
+    DiagnosticFile file(fixture.Root());
+    Check(file.Append("capture_pair stage=request outcome=accepted", At()), "a line is written");
+    const auto files = OwnFiles(fixture.Diagnostics());
+    Check(files.size() == 1, "one file while the writer is open");
+    if (files.size() != 1) return;
+    const fs::path path = files.front();
+
+    // A reader that asks for reading only, and shares writing as an ordinary reader does, is let in.
+    const ScopedHandle reader(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    Check(reader.Opened(), "a reader opens the file for reading while it is written (error " + std::to_string(reader.Error()) + ")");
+    if (!reader.Opened()) return;
+    const std::string first = reader.ReadToEnd();
+    Check(first.find(" diagnostic_log opened=1\n") != std::string::npos, "the header can be read while the file is written");
+    Check(first.find("2026-12-21T05:12:33.123Z capture_pair stage=request outcome=accepted\n") != std::string::npos, "the first line can be read at once");
+
+    // A line appended later is there for the reader that is already open, with no flush asked for.
+    Check(file.Append("capture_pair stage=finish outcome=failed reason=write_failed", At(1)), "a second line is written");
+    const std::string second = reader.ReadToEnd();
+    Check(second == "2026-12-21T05:12:34.123Z capture_pair stage=finish outcome=failed reason=write_failed\n", "the second line can be read at once: " + second);
+
+    // A reader that opens later (as a person's tool would) reads all of it.
+    {
+        const ScopedHandle late(path, GENERIC_READ, kEveryShare);
+        Check(late.Opened(), "a second reader opens the file for reading");
+        if (late.Opened()) {
+            const std::string all = late.ReadToEnd();
+            Check(all.find("capture_pair stage=request outcome=accepted\n") != std::string::npos &&
+                all.find("capture_pair stage=finish outcome=failed reason=write_failed\n") != std::string::npos, "a later reader reads every line");
+        }
+    }
+    Check(ReadAll(path).find("capture_pair stage=finish outcome=failed reason=write_failed\n") != std::string::npos, "a stream reader reads it too");
+
+    // Nothing else is let in.
+    const std::uintmax_t size_before = fs::file_size(path);
+    const ScopedHandle writer(path, GENERIC_WRITE, kEveryShare);
+    Check(!writer.Opened() && writer.Error() == ERROR_SHARING_VIOLATION, "no other handle opens the file for writing");
+    const ScopedHandle appender(path, FILE_APPEND_DATA, kEveryShare);
+    Check(!appender.Opened() && appender.Error() == ERROR_SHARING_VIOLATION, "no other handle opens the file for appending");
+    const ScopedHandle deleter(path, DELETE, kEveryShare);
+    Check(!deleter.Opened() && deleter.Error() == ERROR_SHARING_VIOLATION, "no other handle opens the file for deleting");
+    const ScopedHandle read_write(path, GENERIC_READ | GENERIC_WRITE, kEveryShare);
+    Check(!read_write.Opened() && read_write.Error() == ERROR_SHARING_VIOLATION, "no other handle opens the file for reading and writing");
+    Check(!DeleteFileW(path.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION && Exists(path), "the file cannot be deleted while it is written");
+    const fs::path moved = path.parent_path() / "moved.log";
+    Check(!MoveFileW(path.c_str(), moved.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION && Exists(path) && !Exists(moved),
+        "the file cannot be moved while it is written");
+    Check(fs::file_size(path) == size_before, "the refused opens changed nothing");
+
+    // The writer goes on after all of that.
+    Check(file.Append("capture_pair stage=hold outcome=kept", At(2)), "a third line is written after the refused opens");
+    Check(reader.ReadToEnd() == "2026-12-21T05:12:35.123Z capture_pair stage=hold outcome=kept\n", "and the open reader reads it");
+}
+
+// The same through the sink that the camera agent uses: once Flush says that the queue has been given to the file, the lines can be read
+// by another handle while the sink still runs.
+void TestSinkFileCanBeReadWhileTheSinkRuns() {
+    const Fixture fixture;
+    fixture.MakeRoot();
+    DiagnosticLogSink sink(fixture.Root());
+    sink.Submit("capture_pair test=readable seq=1");
+    Check(sink.Flush(std::chrono::seconds(30)), "the first line is given to the file");
+    const auto files = OwnFiles(fixture.Diagnostics());
+    Check(files.size() == 1, "one file while the sink runs");
+    if (files.size() != 1) return;
+    const ScopedHandle reader(files.front(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    Check(reader.Opened(), "the file is opened for reading while the sink runs (error " + std::to_string(reader.Error()) + ")");
+    if (!reader.Opened()) return;
+    Check(reader.ReadToEnd().find(" capture_pair test=readable seq=1\n") != std::string::npos, "the first line is read while the sink runs");
+    sink.Submit("capture_pair test=readable seq=2");
+    Check(sink.Flush(std::chrono::seconds(30)), "the second line is given to the file");
+    Check(reader.ReadToEnd().find(" capture_pair test=readable seq=2\n") != std::string::npos, "the second line is read without closing the sink");
+    const ScopedHandle writer(files.front(), GENERIC_WRITE, kEveryShare);
+    Check(!writer.Opened() && writer.Error() == ERROR_SHARING_VIOLATION, "the file of the sink cannot be opened for writing");
+}
+
 } // namespace
 
 int main() {
@@ -947,6 +1058,8 @@ int main() {
         TestSinkWritesFromThreads();
         TestSinkWithoutAPlaceNeverBlocksOrThrows();
         TestForKnownFolder();
+        TestOtherHandlesReadTheFileWhileItIsWritten();
+        TestSinkFileCanBeReadWhileTheSinkRuns();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';
         return 1;

@@ -167,7 +167,17 @@ void PublishWithoutReplace(
     const std::filesystem::path& from,
     const std::filesystem::path& to);
 
-[[nodiscard]] std::unique_ptr<ExclusiveStream> OpenExclusiveFile(const std::filesystem::path& path);
+// Who else may open a file that OpenExclusiveFile made, for as long as the stream is open.
+//   none:      nobody (every record of a capture).
+//   read_only: another process may open it for reading, and for nothing else: it cannot open it for writing or appending, delete it or
+//              move it. Only the diagnostic file asks for this.
+enum class StreamSharing { none, read_only };
+
+// A new file written in pieces: fails when anything exists under the name and never follows a link. Every Write goes to the file at once
+// (the handle is opened write-through and the stream holds no buffer of its own), so a reader that the sharing lets in sees all of it.
+[[nodiscard]] std::unique_ptr<ExclusiveStream> OpenExclusiveFile(
+    const std::filesystem::path& path,
+    StreamSharing sharing = StreamSharing::none);
 
 [[nodiscard]] PersistOutcome PersistOriginalExactlyOne(
     const std::filesystem::path& run_root,

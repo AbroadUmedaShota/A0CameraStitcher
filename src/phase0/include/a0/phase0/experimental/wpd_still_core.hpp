@@ -53,6 +53,8 @@ class WpdStillEventCounts final {
 public:
     void Add(std::span<const WpdStillEvent> events){for(const auto& event:events)++counts_[event.code];}
     bool Empty()const{return counts_.empty();}
+    // The counts by code, in ascending code order.
+    const std::map<std::uint16_t,unsigned>& Counts()const{return counts_;}
     // "0x4006:1,0xc102:1" in ascending code order, or "none".
     std::string Describe()const{
         if(counts_.empty())return "none";
@@ -207,12 +209,58 @@ inline std::string DescribeWpdStillFailureObservation(const WpdStillFailureObser
         " rejected_code="+(observation.rejected_code?WpdStillEventCodeText(observation.rejected_code):std::string("none"))+
         " codes="+observation.codes.Describe();
 }
+// #466: what a readiness query that was refused said: the camera's MTP response (MtpRejected only), or that the exchange itself failed. The
+// text of an exception and every identifier stay out of it. `None`: the query was not refused (or ended for the deadline or a stop).
+enum class WpdStillReadyRefusalKind {None,MtpRejected,Transport};
+struct WpdStillReadyRefusal {WpdStillReadyRefusalKind kind{};std::uint32_t mtp_response{};};
+inline const char* WpdStillReadyRefusalKindText(WpdStillReadyRefusalKind kind){
+    switch(kind){
+    case WpdStillReadyRefusalKind::MtpRejected:return "rejected";
+    case WpdStillReadyRefusalKind::Transport:return "transport";
+    default:return "none";
+    }
+}
+// #466: where Collect stopped. `Done` is the only value of a Collect that returned; any other value is the step that was running when it threw
+// (`NotStarted`: it threw before it handed the transport anything). Observation only: nothing reads it to decide.
+enum class WpdStillCollectStep {NotStarted,ReadyAfterShutter,ImageWait,Authorize,ReadyBeforeRead,ObjectInfo,ObjectRead,AfterRead,CompletionWait,GateEvents,Done};
+inline const char* WpdStillCollectStepText(WpdStillCollectStep step){
+    switch(step){
+    case WpdStillCollectStep::ReadyAfterShutter:return "ready_after_shutter";
+    case WpdStillCollectStep::ImageWait:return "image_wait";
+    case WpdStillCollectStep::Authorize:return "authorize";
+    case WpdStillCollectStep::ReadyBeforeRead:return "ready_before_read";
+    case WpdStillCollectStep::ObjectInfo:return "object_info";
+    case WpdStillCollectStep::ObjectRead:return "object_read";
+    case WpdStillCollectStep::AfterRead:return "after_read";
+    case WpdStillCollectStep::CompletionWait:return "completion_wait";
+    case WpdStillCollectStep::GateEvents:return "gate_events";
+    case WpdStillCollectStep::Done:return "done";
+    default:return "not_started";
+    }
+}
 struct WpdStillCaptureObservation {
     bool shutter_attempted{},complete_event{};std::uint16_t complete_event_code{};
     WpdStillCompletionWaitResult completion_wait{};long long completion_wait_ms{};
     WpdStillFailureObservation failure;
     CaptureHoldSignals holds{.notification_read_complete=true};
+    // #466: Collect's own trail. The scalars are copied with the other scalars of the run; `collect_codes` (a map) is copied last, apart from
+    // everything that a decision reads, so that running out of memory there loses only this member.
+    WpdStillCollectStep collect_step{};
+    // The camera's last refusal of a readiness query of Collect that ended it (the answer after the shutter or before the read).
+    WpdStillReadyRefusal ready_refusal;
+    // Code of the notice that the ledger refused during Collect, 0 when none.
+    std::uint16_t collect_rejected_code{};
+    WpdStillEventCounts collect_codes;
 };
+// One line for the development window's log (#466): fixed words, codes and counts only. The agent writes its own, narrower form
+// (wpd_camera_agent_v3_capture.hpp), whose shape the diagnostic file's check holds.
+inline std::string DescribeWpdStillCollect(const WpdStillCaptureObservation& observation){
+    return std::string("step=")+WpdStillCollectStepText(observation.collect_step)+
+        " ready="+WpdStillReadyRefusalKindText(observation.ready_refusal.kind)+
+        " mtp="+(observation.ready_refusal.kind==WpdStillReadyRefusalKind::MtpRejected?WpdStillEventCodeText(static_cast<std::uint16_t>(observation.ready_refusal.mtp_response)):std::string("none"))+
+        " rejected_code="+(observation.collect_rejected_code?WpdStillEventCodeText(observation.collect_rejected_code):std::string("none"))+
+        " codes="+observation.collect_codes.Describe();
+}
 // The line that field counting relies on (#381): keep the three keys and their
 // format exactly. Wait details go to DescribeWpdStillCompletionWait instead.
 inline std::string DescribeWpdStillCaptureObservation(const WpdStillCaptureObservation& observation){
@@ -240,15 +288,19 @@ inline void RecordGateHoldEvents(const Channel& channel,CaptureHoldSignals& fact
         facts.additional_unattributed_object=facts.additional_unattributed_object || channel.AdditionalObjectReported();
     }
 }
+// `refusal` (#466), when given, is set only when the query is refused (out of focus, the busy answer that outlasted its 10 s, any other answer
+// or failure): the camera's MTP response for a rejection, or a failed exchange. It changes nothing that is thrown or sent.
 template<class Channel>
-inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_continue){
+inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_continue,WpdStillReadyRefusal* refusal=nullptr){
     if(!may_continue)throw std::invalid_argument("missing still admission");
         auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         for(;;){if(!may_continue())throw std::runtime_error("still transaction deadline/stop");const auto r=channel.Ready();if(r.Ok())return;
-            if(r.error==WpdLiveViewResultError::MtpRejected && r.mtp_response==0xa002)throw WpdStillOutOfFocus();
-            const bool busy=r.error==WpdLiveViewResultError::MtpRejected && r.mtp_response==0x2019;
-            if(busy && std::chrono::steady_clock::now()>=until)throw WpdStillStateRefused(WpdStillStateRefusal::NotReady,"still camera not ready");
-            if(!busy)throw std::runtime_error("still camera not ready");
+            const bool rejected=r.error==WpdLiveViewResultError::MtpRejected;
+            const auto note=[&]{if(refusal)*refusal={rejected?WpdStillReadyRefusalKind::MtpRejected:WpdStillReadyRefusalKind::Transport,rejected?static_cast<std::uint32_t>(r.mtp_response):0u};};
+            if(rejected && r.mtp_response==0xa002){note();throw WpdStillOutOfFocus();}
+            const bool busy=rejected && r.mtp_response==0x2019;
+            if(busy && std::chrono::steady_clock::now()>=until){note();throw WpdStillStateRefused(WpdStillStateRefusal::NotReady,"still camera not ready");}
+            if(!busy){note();throw std::runtime_error("still camera not ready");}
             std::this_thread::sleep_for(std::chrono::milliseconds(50));}
 }
 // `record` (#430), when given, is filled as the reads happen: every notice code of every batch is
@@ -414,12 +466,15 @@ public:
         if(!preflighted_ || !channel_.CaptureAttempted())throw std::logic_error("collect before shutter");
         if(!channel_.CaptureConfirmed())throw std::runtime_error("unconfirmed shutter cannot publish an original");
         Publisher publisher{*this};
+        // #466: `collect_step_` is set before each step begins, so a throw leaves the step that was running in the observation.
+        collect_step_=WpdStillCollectStep::ReadyAfterShutter;
         // A shutter acknowledgement alone does not prove exposure completion.
         // Observe its final readiness/focus result before waiting for an image.
         // #466: the body's own answer right after the shutter (out of focus) and the end of the bounded wait for the image notice are kept
         // as facts of this run, so that a capture that made no photograph can say why. Nothing else changes: both still throw as before.
         try{Ready();}
         catch(const WpdStillOutOfFocus&){focus_refused_=true;throw;}
+        collect_step_=WpdStillCollectStep::ImageWait;
         const auto event_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         while(!ledger_.Handle()){
             Active();ObserveEvents(ReadEvents());
@@ -428,19 +483,28 @@ public:
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         }
-        channel_.AuthorizeObject(ledger_);object_authorized_=true;Ready();
+        collect_step_=WpdStillCollectStep::Authorize;
+        channel_.AuthorizeObject(ledger_);object_authorized_=true;
+        collect_step_=WpdStillCollectStep::ReadyBeforeRead;
+        Ready();
+        collect_step_=WpdStillCollectStep::ObjectInfo;
         const auto info=ParseWpdStillObjectInfo(channel_.Read(WpdStillOperation::ObjectInfo,4096));
+        collect_step_=WpdStillCollectStep::ObjectRead;
         auto bytes=channel_.Read(WpdStillOperation::Object,info.bytes,partial_sink_);
+        collect_step_=WpdStillCollectStep::AfterRead;
         if(bytes.size()!=info.bytes)throw std::runtime_error("still image byte count mismatch");
         for(int i=0;i<2;++i){
             Active();ObserveEvents(ReadEvents());
             if(i==0)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         Active();if(!channel_.CaptureConfirmed())throw std::runtime_error("unconfirmed shutter cannot publish an original");
+        collect_step_=WpdStillCollectStep::CompletionWait;
         AwaitCompletion();
+        collect_step_=WpdStillCollectStep::GateEvents;
         RecordGateHoldEvents(channel_,signals_);
         if(signals_.card_image)throw WpdStillEventRejected("unexpected card image event",0x4002,true);
         if(signals_.additional_unattributed_object)throw WpdStillEventRejected("ambiguous SDRAM object",0xc101,true);
+        collect_step_=WpdStillCollectStep::Done;
         return {std::move(bytes),info,ledger_.Completed()};
     }
     // #430: called by the owner just before it closes the session. When this body's shutter was
@@ -472,6 +536,7 @@ private:
             observation_->complete_event=ledger_.Completed();
             observation_->complete_event_code=ledger_.CompletionCode();
             observation_->completion_wait=wait_result_;observation_->completion_wait_ms=wait_ms_;
+            observation_->collect_step=collect_step_;observation_->ready_refusal=ready_refusal_;observation_->collect_rejected_code=collect_rejected_code_;
             observation_->failure=failure_;
             observation_->holds=signals_;
             RecordGateHoldEvents(channel_,observation_->holds);
@@ -508,14 +573,20 @@ private:
                 else if(quiet && photo_wait_timed_out_)observation_->holds.no_photograph=CaptureNoPhotograph::no_photograph_notice;
             }
         }catch(...){}
+        // #466: the map of Collect's notice codes is copied last and on its own: nothing above reads it, so running out of memory here loses
+        // only this member and never a fact that a decision reads.
+        try{observation_->collect_codes=collect_codes_;}catch(...){}
     }
     void Active()const{if(!may_continue_())throw std::runtime_error("still transaction deadline/stop");}
-    void Ready(){WaitWpdStillReady(channel_,may_continue_);}
+    void Ready(){WaitWpdStillReady(channel_,may_continue_,&ready_refusal_);}
     std::vector<WpdStillEvent> ReadEvents(){
         try{return ParseWpdStillEvents(channel_.Read(WpdStillOperation::Events,8192));}
         catch(...){notification_failed_=true;throw;}
     }
     void ObserveEvents(std::span<const WpdStillEvent> events,bool after_failure=false){
+        // #466: Collect's own reads are counted before the ledger judges them, as the preflight and the observation after a failure count
+        // theirs. Observation only: running out of memory here is not a failure of the read.
+        if(!after_failure){try{collect_codes_.Add(events);}catch(...){}}
         for(const auto& event:events){
             if(event.code==0x4002)signals_.card_image=true;
             if(event.code!=0xc101)continue;
@@ -524,6 +595,10 @@ private:
             saw_object_=true;
         }
         try{ledger_.Observe(events,true);}
+        catch(const WpdStillEventRejected& rejected){
+            if(!after_failure)collect_rejected_code_=rejected.Code();
+            notification_failed_=true;throw;
+        }
         catch(...){notification_failed_=true;throw;}
     }
     // Polls this session's own event queue until its completion arrives, the
@@ -591,5 +666,8 @@ private:
     bool preflighted_{};
     WpdStillCompletionWaitResult wait_result_{};long long wait_ms_{};
     WpdStillFailureObservation failure_;
+    // #466: Collect's trail (see WpdStillCaptureObservation). Nothing here is read by a decision.
+    WpdStillCollectStep collect_step_{};WpdStillReadyRefusal ready_refusal_;std::uint16_t collect_rejected_code_{};
+    WpdStillEventCounts collect_codes_;
 };
 } // namespace a0::phase0::experimental

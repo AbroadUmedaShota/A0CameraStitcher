@@ -2,6 +2,7 @@
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -638,6 +639,147 @@ void ARunThatSentNothingHasNothingUnread() {
     }
 }
 
+// ---- #466: the trail that Collect leaves: the step that was running, the refusal of a readiness query, the notices it read ----
+struct CollectTrail {
+    WpdStillCaptureObservation observation;
+    bool threw{};
+};
+
+template<class Wrap>
+CollectTrail RunCollect(Fake& body, Wrap wrap) {
+    const std::vector<unsigned char> media{1};
+    WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return wrap(body, request); }, admitted, admitted, media);
+    CollectTrail trail;
+    WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &trail.observation, short_wait);
+    run.Preflight();
+    run.Shutter();
+    try { (void)run.Collect(); }
+    catch (const std::exception&) { trail.threw = true; }
+    return trail;
+}
+
+DWORD OperationOf(IPortableDeviceValues* request) {
+    DWORD code{};
+    request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, &code);
+    return code;
+}
+
+void CollectLeavesItsTrail() {
+    const auto plain = [](Fake& body, auto* request) { return body.Emulate(request); };
+    {
+        // A Collect that returned says `done`, with the notices it read counted by code, and no refusal.
+        Fake body;
+        const auto trail = RunCollect(body, plain);
+        const auto& seen = trail.observation;
+        Check(!trail.threw && seen.collect_step == WpdStillCollectStep::Done && seen.ready_refusal.kind == WpdStillReadyRefusalKind::None &&
+            seen.collect_rejected_code == 0 && seen.collect_codes.Describe() == "0xc101:1,0xc102:1" &&
+            DescribeWpdStillCollect(seen) == "step=done ready=none mtp=none rejected_code=none codes=0xc101:1,0xc102:1",
+            "a Collect that returned did not say done with the notices it read");
+    }
+    {
+        // Out of focus right after the shutter: the step, the response and no notice read.
+        Fake body;
+        body.out_of_focus_after_shutter = true;
+        const auto trail = RunCollect(body, plain);
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ReadyAfterShutter &&
+            seen.ready_refusal.kind == WpdStillReadyRefusalKind::MtpRejected && seen.ready_refusal.mtp_response == 0xa002 &&
+            seen.collect_codes.Empty() && seen.collect_rejected_code == 0 &&
+            DescribeWpdStillCollect(seen) == "step=ready_after_shutter ready=rejected mtp=0xa002 rejected_code=none codes=none",
+            "an out-of-focus answer after the shutter did not leave its step and response");
+    }
+    {
+        // Any other rejection of the readiness query after the shutter keeps its own response and is not out of focus.
+        Fake body;
+        const auto trail = RunCollect(body, [](Fake& fake, auto* request) {
+            auto exchange = fake.Emulate(request);
+            if (OperationOf(request) == 0x90c8 && fake.shutters > 0)
+                exchange.results->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE, 0xa003);
+            return exchange;
+        });
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ReadyAfterShutter &&
+            seen.ready_refusal.kind == WpdStillReadyRefusalKind::MtpRejected && seen.ready_refusal.mtp_response == 0xa003 &&
+            seen.holds.no_photograph == CaptureNoPhotograph::none, "another rejection did not keep its own response");
+    }
+    {
+        // A failed exchange is told from a rejection: no response code is kept.
+        Fake body;
+        const auto trail = RunCollect(body, [](Fake& fake, auto* request) {
+            if (OperationOf(request) == 0x90c8 && fake.shutters > 0) return WpdLiveViewExchange{E_FAIL, {}};
+            return fake.Emulate(request);
+        });
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ReadyAfterShutter &&
+            seen.ready_refusal.kind == WpdStillReadyRefusalKind::Transport && seen.ready_refusal.mtp_response == 0 &&
+            DescribeWpdStillCollect(seen).find("ready=transport mtp=none") != std::string::npos, "a failed exchange was not told from a rejection");
+    }
+    {
+        // A notice that the ledger refuses while Collect waits for the image: the batch is counted whole, the refused code is kept, the step is
+        // the wait. The completion in front of it is accepted by the ledger and still counted.
+        Fake body;
+        body.use_script = true;
+        body.post_script = {{{0xc102, 0}, {0x4004, 0}}};
+        const auto trail = RunCollect(body, plain);
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ImageWait && seen.ready_refusal.kind == WpdStillReadyRefusalKind::None &&
+            seen.collect_rejected_code == 0x4004 && seen.collect_codes.Describe() == "0x4004:1,0xc102:1" &&
+            DescribeWpdStillCollect(seen) == "step=image_wait ready=none mtp=none rejected_code=0x4004 codes=0x4004:1,0xc102:1",
+            "a refused notice during the wait for the image did not leave its code and the batch");
+    }
+    {
+        // Two image notices in one batch: refused as ambiguous, both counted.
+        Fake body;
+        body.ambiguous = true;
+        const auto trail = RunCollect(body, plain);
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ImageWait && seen.collect_rejected_code == 0xc101 &&
+            seen.collect_codes.Describe() == "0xc101:2", "an ambiguous image notice did not leave its code and count");
+    }
+    {
+        // The end of the image transfer is refused: the read of the image was running.
+        Fake body;
+        body.reject_object_end = true;
+        const auto trail = RunCollect(body, plain);
+        const auto& seen = trail.observation;
+        Check(trail.threw && seen.collect_step == WpdStillCollectStep::ObjectRead && seen.ready_refusal.kind == WpdStillReadyRefusalKind::None &&
+            seen.collect_rejected_code == 0, "a refused end of the image transfer did not leave the step of the read");
+    }
+    {
+        // A run that was stopped while waiting for the image notice leaves the wait as its step and no refusal.
+        Fake body;
+        body.use_script = true;
+        std::atomic<bool> stop{false};
+        body.on_shutter = [&] { stop = true; };
+        const std::vector<unsigned char> media{1};
+        const auto may_continue = [&] { return !stop.load(); };
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, may_continue, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        Check(observation.collect_step == WpdStillCollectStep::ReadyAfterShutter && observation.ready_refusal.kind == WpdStillReadyRefusalKind::None,
+            "a stop before the first query of Collect left a refusal");
+    }
+    {
+        // What is observed changes no decision: the same capture with and without the trail is stated the same (the quiet out-of-focus scene).
+        Fake body;
+        body.out_of_focus_after_shutter = true;
+        body.use_script = true;
+        const std::vector<unsigned char> media{1};
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        run.ObserveCompletionBeforeClose();
+        Check(observation.holds.no_photograph == CaptureNoPhotograph::out_of_focus && observation.holds.notification_read_complete &&
+            observation.collect_step == WpdStillCollectStep::ReadyAfterShutter, "the trail changed a fact of the capture");
+    }
+}
+
 int main() {
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized)) return EXIT_FAILURE;
@@ -651,6 +793,7 @@ int main() {
         StateRefusalsReadTheirNotices();
         NoPhotographIsStatedOnlyWhenTheStoryIsQuiet();
         ARunThatSentNothingHasNothingUnread();
+        CollectLeavesItsTrail();
     } catch (const std::exception& error) {
         std::cerr << "Still capture core: " << error.what() << '\n';
         status = EXIT_FAILURE;

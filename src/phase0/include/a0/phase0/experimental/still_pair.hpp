@@ -24,6 +24,9 @@ struct VerifiedStillOriginal {
     bool late_object_event{};
     bool published{};
     CaptureHoldSignals holds{.notification_read_complete=true};
+    // #466: the body answered "out of focus" (0xA002) to the readiness query right after its shutter was acknowledged. Set only by the
+    // camera agent's acquisition (WpdProductStillAcquisition::Finish); it only words the result, it decides no hold.
+    bool out_of_focus_after_shutter{};
 };
 // Why a body's read-only preflight stopped (#430). The first seven kinds are the camera's own
 // state (a notice it still held, a capture setting, readiness, focus): the camera answered and

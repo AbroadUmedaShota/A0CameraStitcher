@@ -333,7 +333,9 @@ using StateCallback = std::function<void(std::string_view state, std::string_vie
 //   - Place: <capture records root>\diagnostics\diag-<milliseconds>-<sequence>.log. The folder is made under a root that is there
 //     already (the root itself is never made here, so the first-run check of the holds is not touched) and only when no reparse point
 //     is in the chain from the volume down. Nothing else is ever written in it, and nothing in it is ever removed, replaced, moved or
-//     overwritten: a file is made new and is only appended to by the process that made it.
+//     overwritten: a file is made new and is only appended to by the process that made it. Another process may open a file for reading
+//     only while it is written (a line is in the file as soon as it is accepted, with no buffer of the store's own); it cannot open it
+//     for writing or appending, delete it or move it.
 //   - Content: one line per record, "<UTC time> <line>". A line is kept only when IsKeptDiagnosticLine says it has the shape of a fixed
 //     line of the agent and a head that the list of kept heads names (see there). Anything else is refused at this entrance and only
 //     counted.
