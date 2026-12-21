@@ -124,6 +124,11 @@ inline constexpr std::string_view kEntryPlacementUncoveredDraft =
 // length is the approximate length of the screen's own words ("約 59.4 mm"); nothing is stopped by it, the person looks at the sample.
 inline constexpr std::string_view kDrawingStartLeftTrimHeadDraft = "回したカメラに合わせて、合成の範囲の左の端が";
 inline constexpr std::string_view kDrawingStartLeftTrimTailDraft = " 内側になりました。図面の左の端が欠けていないか、見本で確かめてください";
+// Draft wording; to be confirmed by the owner. Said after sentence 2 when the joined picture cannot be made for the placement in force and the
+// calibration in force was made for another placement (the condition's code `layout-uncovered` always has that calibration behind it: it is
+// said only after the condition was read): putting the placement back brings the joined picture back. The buttons of the placement are in the
+// bubble that kRigLayoutPanelButtonDraft opens; the name in the brackets is that button's label. It names no camera.
+inline constexpr std::string_view kRestoreCalibratedPlacementDraft = "校正した時の並び・向きに戻すと、つないだ映像が出ます。［並び・向き］から戻せます";
 
 // Whether a result taken at `placement` says kResultOriginalsAsShotDraft: a body is turned, and the placement is not today's (CAM-A on the
 // left, both 0 or both two quarter turns, the placements that the report v13 already says). Today's placements give no row.
@@ -147,6 +152,13 @@ inline constexpr std::string_view kDrawingStartLeftTrimTailDraft = " 内側に�
 // Sentence 5 itself is not changed; the draft follows it after a full stop.
 [[nodiscard]] inline std::string RecordUnreadableNoteAfterPress() {
     return std::string(kRecordUnreadableNote) + "。" + std::string(kRecordNotKeptDraft);
+}
+
+// Sentence 2 followed by kRestoreCalibratedPlacementDraft: the line under the pictures when the joined picture cannot be made for the
+// placement in force and the calibration in force is for another placement. Sentence 2 itself is not changed; the draft follows it after a full
+// stop (a text of the pipe holds no line break). One text of about 280 bytes, under the 512 bytes of a text of the pipe.
+[[nodiscard]] inline std::string CannotDrawLineWithRestore() {
+    return std::string(kCannotDrawLine) + "。" + std::string(kRestoreCalibratedPlacementDraft);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

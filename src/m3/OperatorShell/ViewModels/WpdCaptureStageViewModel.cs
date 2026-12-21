@@ -970,6 +970,25 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     public bool IsRigLayoutRecordNoteVisible => RigLayoutRecordNote.Length > 0;
 
     /// <summary>
+    /// True while the Agent's answer says the placement is not the one of the calibration in force. Only the answer's flag decides it: the
+    /// sentence is not read. False without an answer (an Agent that gives no layout, or none read yet), so then no mark is shown.
+    /// </summary>
+    public bool IsRigLayoutNotCalibrated => IsRigLayoutAvailable && !_rigLayout!.Calibrated;
+
+    /// <summary>The Agent's sentence about the layout, as the help text of the [並び・向き] button while its mark is shown. Empty otherwise.</summary>
+    public string RigLayoutMarkHelpText => IsRigLayoutNotCalibrated ? RigLayoutLine : string.Empty;
+
+    /// <summary>
+    /// True while the joined view has no picture on the screen and the Agent has a sentence about the layout: the sentence is then also said in
+    /// the place of the picture. With a picture on the screen (a draft placement that can be drawn) nothing is added above it, and the sentence
+    /// stays only under the picture. Nothing here is a condition of capture, output or AF.
+    /// </summary>
+    public bool IsJoinedPlacementLineVisible => IsJoinedView && _liveImage is null && IsRigLayoutLineVisible;
+
+    /// <summary>The Agent's sentence about the layout, as it came, for the place of the joined picture. Empty while it is not shown there.</summary>
+    public string JoinedPlacementLineText => IsJoinedPlacementLineVisible ? RigLayoutLine : string.Empty;
+
+    /// <summary>
     /// True while the bubble under [並び・向き] is open. A state of the screen only: setting it sends nothing to the Agent. It cannot be
     /// opened while the screen does not offer the layout, and it closes when the layout is gone, when a result or the settings replace
     /// the preparation, and when the connection is let go.

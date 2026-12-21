@@ -543,6 +543,9 @@ void ChangeBackFromAPlacementThatCannotBeDrawn(const fs::path& folder) {
     (void)agent->session.ChangeRigLayout(kBLeft);
     const auto uncovered = agent->session.ConditionInForce();
     CHECK(uncovered && uncovered->code == AgentConditionCode::layout_uncovered);
+    // A placement that cannot be drawn is said only after the condition of the settings folder was read (its SHA-256 is kept), so a calibration
+    // for another placement stands behind it: that is what lets the line of rigLayout say that putting the placement back brings the picture back.
+    CHECK(uncovered && uncovered->sha256.size() == 64U && !uncovered->rig.refusal.empty());
     CHECK(agent->session.RigView().uncovered && !agent->session.LanesRunning());
     (void)agent->session.ChangeRigLayout(kToday);
     const auto back = agent->session.ConditionInForce();
@@ -596,6 +599,8 @@ void TwelvePlacementsByChange(const fs::path& folder) {
             Expect((condition->Read() && condition->rig.provisional && !view.uncovered) ||
                        (condition->code == AgentConditionCode::layout_uncovered && view.uncovered),
                 said + ": the provisional condition is drawn, or none can be drawn and the placement says so");
+            // A placement that cannot be drawn always has the condition of the settings folder behind it (read, so its SHA-256 is kept).
+            if (view.uncovered) Expect(condition->sha256.size() == 64U, said + ": a placement that cannot be drawn has a calibration behind it");
         }
     }
     Expect(LogHas("rig_left=CAM-B rig_left_turns=1 rig_right=CAM-A rig_right_turns=3"), "the log of placement [10] says each side's own count");

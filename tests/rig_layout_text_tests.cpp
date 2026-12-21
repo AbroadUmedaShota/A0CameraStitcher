@@ -8,6 +8,7 @@
 #include "a0/phase0/experimental/recalibration_text.hpp"
 #include "a0/phase0/experimental/rig_layout_text.hpp"
 #include "a0/phase0/experimental/still_preflight_text.hpp"
+#include "a0/phase0/experimental/wpd_camera_agent_v3_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,6 +71,7 @@ void TestApprovedSentences() {
 // The sentences that go through the pipe never name a camera (the pipe's rule for a displayed sentence); the alias form is for the screen.
 void TestPipeSentencesNameNoCamera() {
     const std::string note_after_press = words::RecordUnreadableNoteAfterPress();
+    const std::string cannot_draw_with_restore = words::CannotDrawLineWithRestore();
     for (const std::string_view sentence : {words::kNotCalibratedLine, words::kCannotDrawLine, words::kResultNotCalibratedRow,
              words::kChangeRefusedReason, words::kRecordUnreadableNote, words::kRecordWriteFailedDraft, words::kPlacementChangedDraft,
              words::kRemakeRefusedDraft, words::kPlacementUnusableDraft, words::kChangeRefusedAlignmentDraft, words::kChangeRefusedLiveDraft,
@@ -77,7 +79,7 @@ void TestPipeSentencesNameNoCamera() {
              words::kChangeRefusedNoPartsDraft, words::kResultOriginalsAsShotDraft,
              words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft,
              words::kEntryPlacementUncoveredDraft, words::kDrawingStartLeftTrimHeadDraft, words::kDrawingStartLeftTrimTailDraft,
-             std::string_view(note_after_press)}) {
+             words::kRestoreCalibratedPlacementDraft, std::string_view(note_after_press), std::string_view(cannot_draw_with_restore)}) {
         Check(sentence.find("CAM") == std::string_view::npos, "a sentence of the pipe names no camera alias");
         Check(!sentence.empty() && sentence.size() <= 512U, "and is a text of the pipe's size");
     }
@@ -100,7 +102,8 @@ void TestDraftsAreDrafts() {
         words::kTurnBothLeftButtonDraft, words::kResultPlacementUncoveredDraft, words::kResultPlacementUncoveredNextDraft,
         words::kResultOriginalsAsShotDraft, words::kChangeRefusedNoPartsDraft,
         words::kChangeRefusedCloseUnconfirmedDraft, words::kChangeRefusedAlignmentUntilLiveDraft, words::kFirstNewFormatRevisionDraft,
-        words::kEntryPlacementUncoveredDraft, words::kDrawingStartLeftTrimHeadDraft, words::kDrawingStartLeftTrimTailDraft};
+        words::kEntryPlacementUncoveredDraft, words::kDrawingStartLeftTrimHeadDraft, words::kDrawingStartLeftTrimTailDraft,
+        words::kRestoreCalibratedPlacementDraft};
     for (const std::string_view draft : drafts) {
         Check(approved.count(draft) == 0U, "a draft is not an approved sentence");
         Check(!draft.empty(), "a draft is a sentence");
@@ -115,6 +118,28 @@ void TestDraftsAreDrafts() {
     Check(words::kDrawingStartLeftTrimHeadDraft == "回したカメラに合わせて、合成の範囲の左の端が" &&
               words::kDrawingStartLeftTrimTailDraft == " 内側になりました。図面の左の端が欠けていないか、見本で確かめてください",
         "draft: the left edge of the range moved in, before and after the number");
+    // #463: the way back that is said after sentence 2 when a calibration for another placement stands behind a placement that cannot be drawn.
+    Check(words::kRestoreCalibratedPlacementDraft == "校正した時の並び・向きに戻すと、つないだ映像が出ます。［並び・向き］から戻せます",
+        "draft: putting the placement back to the calibrated one brings the joined picture back");
+    {
+        const std::string restore_line = words::CannotDrawLineWithRestore();
+        // Sentence 2 is the start of the line, character for character; a full stop and the draft follow it, and nothing else.
+        Check(restore_line.rfind(words::kCannotDrawLine, 0) == 0U, "the line with the way back starts with sentence 2, unchanged");
+        Check(restore_line == std::string(words::kCannotDrawLine) + "。" + std::string(words::kRestoreCalibratedPlacementDraft),
+            "the line with the way back is sentence 2, a full stop and the draft");
+        Check(words::kCannotDrawLine == "この並び・向きでは、つないだ映像を作れません。カメラごとの表示で確かめ、「設置・校正」で校正してください",
+            "and sentence 2 is the approved text");
+        // The name in the brackets is the label of the button that opens the bubble of the placement (the same constant).
+        Check(restore_line.find("［" + std::string(words::kRigLayoutPanelButtonDraft) + "］") != std::string::npos,
+            "the line names the button of the placement by the label of the button");
+        // The pipe's rules for a displayed text: no control character (so no line break), no camera alias, at most 512 bytes.
+        Check(restore_line.find('\n') == std::string::npos && restore_line.find('\r') == std::string::npos, "the line holds no line break");
+        Check(a0::phase0::experimental::IsWpdAgentV3DisplayText(restore_line), "the line is a displayed text of the pipe");
+        Check(restore_line.size() <= 512U, "and it is no longer than a text of the pipe");
+        // The drafts that go before and after it are not the same text as an approved sentence.
+        Check(restore_line != std::string(words::kCannotDrawLine) && restore_line != std::string(words::kNotCalibratedLine),
+            "the line with the way back is neither of the two approved lines");
+    }
     Check(words::kAliasOpen == "（" && words::kAliasClose == "）", "draft: the alias in brackets after the word of a side");
     // #464 M-7: the reasons of a refused change by scene.
     Check(words::kChangeRefusedAlignmentDraft == "位置合わせの途中です。終わると、入れ替えと回転ができます", "draft: refused during an alignment");

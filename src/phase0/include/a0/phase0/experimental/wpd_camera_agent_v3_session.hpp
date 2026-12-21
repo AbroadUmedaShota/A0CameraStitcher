@@ -2243,8 +2243,20 @@ public:
             fill(layout.left, m2::RigSide::left);
             fill(layout.right, m2::RigSide::right);
             layout.calibrated = view.calibrated;
-            if (!view.calibrated)
-                layout.line = std::string(view.uncovered ? rig_layout_text::kCannotDrawLine : rig_layout_text::kNotCalibratedLine);
+            if (!view.calibrated) {
+                if (!view.uncovered) {
+                    layout.line = std::string(rig_layout_text::kNotCalibratedLine);
+                } else if (static_cast<bool>(boundaries_.recalibration.rig_layout.provisional)) {
+                    // No composite can be made for the placement in force. The stage 2 session says `uncovered` only after it read the
+                    // condition of the settings folder and found the placement in force to be another one than the condition's own, so a
+                    // calibration for another placement stands behind it; putting the placement back to that one makes it `calibrated` (the
+                    // condition is read as it is, no condition is made). The line says how: sentence 2, then the way back. A build that
+                    // has no parts of the calibration refuses every press of the placement, so it does not say that the buttons bring it back.
+                    layout.line = rig_layout_text::CannotDrawLineWithRestore();
+                } else {
+                    layout.line = std::string(rig_layout_text::kCannotDrawLine);
+                }
+            }
             // While the record could not be read nothing is written (ChangeRigLayout of stage 2), so a press taken in this run leaves the note of a
             // write that failed: sentence 5 is then followed by the draft that the placement now is not kept (#464 M-2).
             if (view.record_unreadable)

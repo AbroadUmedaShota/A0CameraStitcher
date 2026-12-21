@@ -14,6 +14,8 @@ internal enum WpdRigSide
 /// and the order, and decides nothing about them. This is the only place that reads the fields of the answer.
 /// The turn (stage 2): the quarter turns of each side as the Agent answered them, and whether the Agent offers the turn at all
 /// (<see cref="TurnOffered"/>; an Agent that answers <c>turn</c> as null offers none, and its counts are not used to turn anything).
+/// <see cref="Calibrated"/> is the Agent's own flag of whether the placement is the one of the calibration in force; the screen only shows a
+/// mark for it and never reads the sentence to decide anything.
 /// </summary>
 internal sealed record WpdRigLayoutView(
     int RigLayoutSerial,
@@ -29,7 +31,8 @@ internal sealed record WpdRigLayoutView(
     int RightQuarterTurns = 0,
     bool TurnOffered = false,
     bool TurnAllowed = false,
-    string TurnReason = "")
+    string TurnReason = "",
+    bool Calibrated = true)
 {
     public static WpdRigLayoutView From(WpdV3RigLayout answer) => new(
         answer.RigLayoutSerial,
@@ -45,7 +48,8 @@ internal sealed record WpdRigLayoutView(
         answer.Right.QuarterTurns,
         answer.Turn is not null,
         answer.Turn?.Allowed ?? false,
-        answer.Turn?.Reason ?? string.Empty);
+        answer.Turn?.Reason ?? string.Empty,
+        answer.Calibrated);
 
     /// <summary>The quarter turns the Agent answered for a camera's side; 0 for an alias that is neither of the two cameras of the layout.</summary>
     public int QuarterTurnsOf(string? alias) => SideOf(alias) switch

@@ -183,6 +183,12 @@ struct FakeLive {
     // session tells FakeStage2Rig to forget it (ForgetRigCondition, counted), as the product's stage 2 keeps the condition it read.
     bool rig_calibrated{true};
     bool rig_files_calibrated{true};
+    // The placement that the condition of the settings folder was calibrated for (#463). When set, FakeStage2Rig says the view as the
+    // product's stage 2 session does: calibrated at that placement; at any other one not calibrated and either uncovered (no condition can be
+    // made for it) or, with rig_other_placement_drawable, drawn with a provisional condition (not uncovered). Unset: the view is
+    // rig_calibrated and never uncovered, as before.
+    std::optional<a0::m2::experimental::RigPlacement> rig_condition_placement;
+    bool rig_other_placement_drawable{false};
     unsigned rig_forgets{};
     // The view of the position machine that FakeStage2RigWithView says (#465 Q3). Empty: no runtime.
     std::optional<LivePlacementView> rig_placement_view;
@@ -328,7 +334,13 @@ struct FakeRigChange {
 class FakeStage2Rig : public FakeStage2 {
 public:
     using FakeStage2::FakeStage2;
-    FakeRigView RigView() { return {live_.rig_placement, live_.rig_calibrated, false, live_.rig_record_unreadable, live_.rig_serial}; }
+    FakeRigView RigView() {
+        if (live_.rig_condition_placement) {
+            const bool own = live_.rig_placement == *live_.rig_condition_placement;
+            return {live_.rig_placement, own, !own && !live_.rig_other_placement_drawable, live_.rig_record_unreadable, live_.rig_serial};
+        }
+        return {live_.rig_placement, live_.rig_calibrated, false, live_.rig_record_unreadable, live_.rig_serial};
+    }
     bool HandBusy() const { return live_.rig_hand_busy || live_.rig_hand_waits; }
     std::variant<WpdAgentV2StatePayload, WpdAgentV2Rejection> State() {
         ++live_.stage2_state_reads;
@@ -5686,6 +5698,112 @@ void TestRigLayoutIsRefusedInABuildWithoutTheParts() {
     }
 }
 
+// The press that undoes `step`: the exchange again, or the turn the other way.
+RigStep UndoOf(const RigStep& step) {
+    RigStep undo = step;
+    if (step.press != Press::SwapSides) {
+        undo.direction = step.direction == WpdAgentV3TurnDirection::Clockwise ? WpdAgentV3TurnDirection::Counterclockwise
+                                                                              : WpdAgentV3TurnDirection::Clockwise;
+    }
+    return undo;
+}
+
+// #463: the line under the pictures when the joined picture cannot be made for the placement in force. A calibration for another placement stands
+// behind it (the stage 2 session says `uncovered` only after it read the condition and found the placement to be another one), so the line is
+// sentence 2 and, after a full stop, the way back (rigLayout.line is one text: the pipe holds no line break). Putting the placement back with
+// the presses that undo the ones taken makes the placement calibrated and the line empty again, for every placement the presses reach. A
+// placement that is drawn with a provisional condition keeps sentence 1 and says no way back; a build without the parts of the calibration
+// (every press refused) says sentence 2 alone. Today's placement says nothing. No press sends anything to a body.
+void TestRigLayoutSaysHowToGoBackWhenTheJoinedPictureCannotBeMade() {
+    namespace m2 = a0::m2::experimental;
+    const std::string approved(rig_layout_text::kCannotDrawLine);
+    const std::string with_way_back = rig_layout_text::CannotDrawLineWithRestore();
+    const auto press = [](RigStageRig& rig, const RigStep& step) {
+        return SendRigStep(*rig.dispatcher, step, static_cast<std::uint32_t>(rig.live.rig_serial), ++rig.sequence);
+    };
+    // What the answer says at `placement`, with the condition calibrated for today's placement and nothing drawn for another one.
+    const auto expect_line = [&](RigStageRig& rig, const std::string& said) {
+        const auto layout = ReadRigLayout(*rig.dispatcher);
+        const bool own = rig.live.rig_placement == m2::RigPlacement{};
+        Check(layout.calibrated == own, said + "the answer says calibrated at today's placement and at no other one");
+        if (own) {
+            Check(layout.line.empty(), said + "today's placement says no line");
+        } else {
+            Check(layout.line == with_way_back && layout.line.rfind(approved, 0) == 0U,
+                said + "another placement says sentence 2, unchanged, and the way back after it");
+        }
+        return layout;
+    };
+
+    {   // What the owner's PC showed: both bodies turned once with one press, which leaves the placement of the calibration.
+        RigStageRig rig;
+        rig.live.rig_condition_placement = m2::RigPlacement{};
+        const auto start = ReadRigLayout(*rig.dispatcher);
+        Check(start.calibrated && start.line.empty(), "both turned once: today's placement is calibrated and says no line");
+        const RigStep turn_both{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Clockwise};
+        Check(press(rig, turn_both).success, "both turned once: the press is taken");
+        const auto turned = expect_line(rig, "both turned once: ");
+        Check(turned.left.quarter_turns == 1U && turned.right.quarter_turns == 1U && turned.left.camera == "CAM-A" && turned.right.camera == "CAM-B",
+            "both turned once: the answer says each body turned once, on its own side");
+        Check(!turned.line.empty() && !turned.calibrated, "both turned once: the placement is not calibrated, the line is a sentence");
+        // The way back is the press the line points to: both turned the other way.
+        Check(press(rig, UndoOf(turn_both)).success, "both turned once: the press that undoes it is taken");
+        const auto back = expect_line(rig, "both turned back: ");
+        Check(back.calibrated && back.line.empty() && back.left.quarter_turns == 0U && back.right.quarter_turns == 0U,
+            "both turned back: calibrated again and the line is empty");
+        Check(rig.live.stage2_presses == 0U && rig.live.start_count == 0U && rig.live.stop_count == 0U && rig.pair_freezes == 0U,
+            "both turned and back: nothing was sent to a body");
+    }
+    {   // Every placement of the twelve: each is reached by presses, says the way back, and the presses undone say calibrated and no line.
+        for (std::size_t index = 0; index < kTwelvePlacements.size(); ++index) {
+            const auto& target = kTwelvePlacements[index];
+            if (target == m2::RigPlacement{}) continue;
+            const std::string said = "placement [" + std::to_string(index) + "]: ";
+            RigStageRig rig;
+            rig.live.rig_condition_placement = m2::RigPlacement{};
+            const auto path = PressesTo(target);
+            for (const auto& step : path) {
+                Check(press(rig, step).success, said + "a press of the way there is taken");
+                expect_line(rig, said + "on the way there: ");
+            }
+            Check(rig.live.rig_placement == target, said + "the presses reach the placement");
+            const auto there = ReadRigLayout(*rig.dispatcher);
+            Check(!there.calibrated && there.line == with_way_back, said + "the placement is not calibrated and the line says the way back");
+            for (auto step = path.rbegin(); step != path.rend(); ++step) {
+                Check(press(rig, UndoOf(*step)).success, said + "a press that undoes the way there is taken");
+                expect_line(rig, said + "on the way back: ");
+            }
+            const auto back = ReadRigLayout(*rig.dispatcher);
+            Check(rig.live.rig_placement == m2::RigPlacement{} && back.calibrated && back.line.empty(),
+                said + "the presses undone make the placement calibrated again, with no line");
+            Check(rig.live.stage2_presses == 0U && rig.pair_freezes == 0U && rig.one_camera_freezes == 0U,
+                said + "no press sent anything to a body");
+        }
+    }
+    {   // A placement that is drawn with a provisional condition is not uncovered: sentence 1 as before, and no way back is said.
+        RigStageRig rig;
+        rig.live.rig_condition_placement = m2::RigPlacement{};
+        rig.live.rig_other_placement_drawable = true;
+        const RigStep turn_both{Press::TurnBoth, {}, WpdAgentV3TurnDirection::Clockwise};
+        Check(press(rig, turn_both).success, "a placement that is drawn: the press is taken");
+        const auto turned = ReadRigLayout(*rig.dispatcher);
+        Check(!turned.calibrated && turned.line == rig_layout_text::kNotCalibratedLine,
+            "a placement that is drawn: the line is sentence 1, with no way back");
+        Check(press(rig, UndoOf(turn_both)).success, "a placement that is drawn: the press that undoes it is taken");
+        const auto back = ReadRigLayout(*rig.dispatcher);
+        Check(back.calibrated && back.line.empty(), "a placement that is drawn: back at today's placement it is calibrated with no line");
+    }
+    {   // A build without the parts of the calibration refuses every press: it does not say that the buttons bring the picture back.
+        RigStageRig rig({}, {}, false);
+        rig.live.rig_condition_placement = m2::RigPlacement{};
+        rig.live.rig_placement = m2::TurnBoth(m2::RigPlacement{}, m2::TurnDirection::clockwise);
+        const auto layout = ReadRigLayout(*rig.dispatcher);
+        Check(!layout.calibrated && layout.line == approved,
+            "without the parts: the line is sentence 2 alone, with no way back that no press could take");
+        Check(layout.swap_sides.reason == rig_layout_text::kChangeRefusedNoPartsDraft, "without the parts: every press is offered as refused");
+    }
+}
+
 // #304 (M-15 follow-up): the result of one body taken at a placement that is not today's, with that body turned, says that the original is
 // saved as the body took it (kResultOriginalsAsShotDraft, a row of the kind "result"), through the session's own result of one camera. Today's
 // placements and an upright body say nothing, and the rows of today's placements are the rows of a stage 2 that has no placement, byte for
@@ -5896,6 +6014,7 @@ int main(int argc, char** argv) {
         TestRigLayoutFollowsACalibrationWithoutAStartOfLive();
         TestRigLayoutKeepsTheConditionOfAnAbandonedCalibration();
         TestRigLayoutIsRefusedInABuildWithoutTheParts();
+        TestRigLayoutSaysHowToGoBackWhenTheJoinedPictureCannotBeMade();
         TestOneCameraResultSaysTheOriginalStandsAsShot();
         TestRigLayoutIsNotRefusedForAnEstimateOnlyKept();
         return 0;

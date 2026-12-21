@@ -388,6 +388,20 @@ if (args is ["--wpd-rig-turn"])
         return 1;
     }
 }
+if (args is ["--wpd-rig-placement-mark"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunRigPlacementMarkAsync);
+        Console.WriteLine("PASS while the Agent answers a placement that is not the calibrated one (calibrated false), a dot is on the button [並び・向き] (its help text is the Agent's line as it came) and, only while the joined view has no picture, the Agent's line is also in the place of the picture, under the Agent's own row there and wrapped inside the cell for a newline or a space between two sentences; a joined picture, a calibrated placement and an Agent without the layout show neither and the one line below the picture is as it was; nothing is read from a sentence, nothing is sent and no button is taken away (windows, never resized); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the sign of a placement that is not the calibrated one: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-rig-mouse"])
 {
     // This group moves the real mouse (an interactive desktop, a hand off the mouse, about ten seconds). It reports SKIP, not PASS, for what it could not do.

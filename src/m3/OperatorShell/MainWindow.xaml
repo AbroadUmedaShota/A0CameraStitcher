@@ -1447,11 +1447,21 @@
                                                         <ListBox Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
                                                                  DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
                                                                  AutomationProperties.Name="表示の切り替え" />
-                                                        <ToggleButton x:Name="WpdCaptureStage_RigLayoutPanelToggle" Style="{StaticResource LiveGridToggleStyle}" Margin="8,0,0,0"
-                                                                      Content="並び・向き" IsChecked="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}"
-                                                                      ToolTip="左右の入れ替えと、映像の回転を開く"
-                                                                      AutomationProperties.AutomationId="WpdRigLayoutPanelToggle"
-                                                                      Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <!-- 並びの印: カメラ用プログラムの答えが「校正した並びではない」と言う間だけ、［並び・向き］の角に小さい点を出す（点があるか無いかで分かる形。色だけには頼らない）。
+                                                             答えが無い時・校正した並びの時は出ない。点の意味の文は新しく作らず、カメラ用プログラムの並びの文をボタンのヘルプテキストにそのまま出す。表示だけで、何も送らない。 -->
+                                                        <Grid Margin="8,0,0,0"
+                                                              Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <ToggleButton x:Name="WpdCaptureStage_RigLayoutPanelToggle" Style="{StaticResource LiveGridToggleStyle}"
+                                                                          Content="並び・向き" IsChecked="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}"
+                                                                          ToolTip="左右の入れ替えと、映像の回転を開く"
+                                                                          AutomationProperties.AutomationId="WpdRigLayoutPanelToggle"
+                                                                          AutomationProperties.HelpText="{Binding RigLayoutMarkHelpText}"
+                                                                          Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            <Ellipse x:Name="WpdCaptureStage_RigLayoutNotCalibratedMark" Width="8" Height="8"
+                                                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" IsHitTestVisible="False"
+                                                                     Fill="{StaticResource CautionBrush}" Stroke="{StaticResource CautionBorderBrush}" StrokeThickness="1"
+                                                                     Visibility="{Binding IsRigLayoutNotCalibrated, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        </Grid>
                                                         <Popup x:Name="WpdCaptureStage_RigLayoutPopup" PlacementTarget="{Binding ElementName=WpdCaptureStage_RigLayoutPanelToggle}"
                                                                Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
                                                                IsOpen="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}">
@@ -1643,13 +1653,25 @@
                                                     <!-- 撮影の間は、つないだ映像が無い。その場所に、カメラ用プログラムの進みの行（撮影の欄にある行と同じ文）を出す。
                                                          撮影が無く映像も無い時は、ライブを始めている間・止まっている間の行を出す（秒を含む文は読み上げ直さない: AnnounceKey）。
                                                          Viewbox の中には入れない（拡大されず、映像のセルの大きさも変えない）。文が無い時は何も出ない。 -->
-                                                    <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Grid.Row="1" Text="{Binding LivePlaceholderText}"
-                                                               TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
-                                                               IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
-                                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
-                                                               controls:LiveRegion.AnnounceKey="{Binding LivePlaceholderAnnounceKey}"
-                                                               Visibility="{Binding HasLivePlaceholder,Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                    <!-- 映像の場所の文は縦に並べる: 上は今までの行（撮影の進み・ライブの待ちの行）、その下に、つないだ映像が出ていない間だけ、カメラ用プログラムの並びの文を
+                                                         そのまま出す（映像の下の 1 行と同じ文。映像が出ている時は足さない）。文が 2 文で長くなっても折り返し、幅の上限を超えない。 -->
+                                                    <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                        <TextBlock x:Name="WpdCaptureStage_LivePlaceholder" Text="{Binding LivePlaceholderText}"
+                                                                   TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"
+                                                                   IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                   controls:LiveRegion.AnnounceKey="{Binding LivePlaceholderAnnounceKey}"
+                                                                   Visibility="{Binding HasLivePlaceholder,Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                        <TextBlock x:Name="WpdCaptureStage_JoinedPlacementLine" Margin="0,8,0,0" Text="{Binding JoinedPlacementLineText}"
+                                                                   TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="560"
+                                                                   IsHitTestVisible="False" FontSize="{StaticResource FontSizeReading}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   AutomationProperties.AutomationId="WpdJoinedPlacementLine"
+                                                                   AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                                   controls:LiveRegion.AnnounceKey="{Binding JoinedPlacementLineText}"
+                                                                   Visibility="{Binding IsJoinedPlacementLineVisible, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                    </StackPanel>
                                                     <ItemsControl Grid.Row="1" ItemsSource="{Binding Panes}"
                                                                   Visibility="{Binding IsPerCameraView, Converter={StaticResource BoolToVisibilityConverter}}">
                                                         <ItemsControl.ItemsPanel>
