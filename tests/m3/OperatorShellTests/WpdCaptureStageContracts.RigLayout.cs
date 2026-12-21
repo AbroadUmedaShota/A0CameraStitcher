@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using A0CameraStitcher.M3.Foundation.Hardware;
@@ -888,8 +889,13 @@ internal static partial class WpdCaptureStageContracts
             Check.Equal("CAM-B,CAM-A", string.Join(",", bands.Select(band => ((WpdLivePaneViewModel)band.DataContext).Alias)));
             Check.Equal("heading-left-CAM-B", ((WpdLivePaneViewModel)bands[0].DataContext).HeadingText);
 
-            var swap = VisualDescendants<Button>(window).Single(button => AutomationProperties.GetAutomationId(button) == "WpdSwapSides");
-            Check.True(swap.IsVisible, "The swap button is shown while the Agent answers a layout.");
+            // The swap button is in the bubble of the placement, which [並び・向き] opens; it is not on the screen outside the bubble.
+            var toggle = LiveGridNamed<ToggleButton>(window, "WpdCaptureStage_RigLayoutPanelToggle");
+            Check.True(toggle.IsVisible, "The button of the placement is shown while the Agent answers a layout.");
+            Check.False(VisualDescendants<Button>(window).Any(button => AutomationProperties.GetAutomationId(button) == "WpdSwapSides"),
+                "The swap button is not on the screen outside the bubble.");
+            var swap = RigBubbleButtons(window, "WpdSwapSides").Single();
+            Check.True(RigVisibleIn(swap, RigBubble(window)), "The swap button is shown in the bubble while the Agent answers a layout.");
             Check.True(ReferenceEquals(swap.Command, stage.SwapSidesCommand), "The button is bound to the one command.");
 
             // An Agent that answers none: no band and no button.
@@ -898,7 +904,8 @@ internal static partial class WpdCaptureStageContracts
             window.UpdateLayout();
             Check.False(VisualDescendants<Border>(window).Any(border =>
                 AutomationProperties.GetAutomationId(border) == "WpdPaneBand" && border.IsVisible), "No band is shown without a layout.");
-            Check.False(swap.IsVisible, "No swap button is shown without a layout.");
+            Check.False(toggle.IsVisible, "No button of the placement is shown without a layout.");
+            Check.False(RigVisibleIn(swap, RigBubble(window)), "No swap button is shown without a layout.");
         }
         finally
         {
@@ -934,6 +941,7 @@ internal static partial class WpdCaptureStageContracts
         await RigTurnBothIsNotOfferedWithoutTheTurnAsync();
         RigTurnSources();
         await RigTurnWindowAsync();
+        await RigPanelAllAsync();
         await RigTurnGridAndCalloutAsync();
         await RigResultAllAsync();
     }
@@ -1586,8 +1594,11 @@ internal static partial class WpdCaptureStageContracts
         return false;
     }
 
+    // The buttons with the automation id that are on the screen: those of the bubble of the placement that it shows, and any in the window
+    // itself (none is expected there; one back in a camera's row is counted).
     private static Button[] RigTurnButtons(Window window, string automationId) =>
-        VisualDescendants<Button>(window).Where(button => AutomationProperties.GetAutomationId(button) == automationId && button.IsVisible).ToArray();
+        VisualDescendants<Button>(window).Where(button => AutomationProperties.GetAutomationId(button) == automationId && button.IsVisible)
+            .Concat(RigBubbleButtons(window, automationId).Where(button => RigVisibleIn(button, RigBubble(window)))).ToArray();
 
     // The position in a camera's picture grid of the middle of the shown pixel (u, v), the picture being shown turnedWidth pixels wide: the
     // place on the screen taken back into the grid's own coordinates, as the window's click handler reads it (GetPosition on the grid).
@@ -1599,7 +1610,8 @@ internal static partial class WpdCaptureStageContracts
         return viewbox.TranslatePoint(new Point(shown.X + (u + 0.5) * scale, shown.Y + (v + 0.5) * scale), picture);
     }
 
-    // The window: the two buttons of each pane outside the heading band, named by their own words and tied to the heading, the camera's picture
+    // The window: the two buttons of each camera in the bubble of the placement (not in the pane, so that a press never starts a drag of the
+    // heading band), named by their own words and tied to the heading, the camera's picture
     // turned with its frames and grid, a click on it reaching the pixel of the JPEG, the callout turned with it, the plain picture and its
     // grid turned together, the reason of a turn not allowed on the buttons, and no button and no turn for an Agent without the turn.
     // No button is pressed and nothing is sent but one AF click of each camera, as a person's click would.
@@ -1622,7 +1634,10 @@ internal static partial class WpdCaptureStageContracts
         }, keepMouseAway: true);
         var window = rig.Window;
 
-        // The buttons.
+        // The buttons: in the bubble of the placement, none of them in a pane.
+        Check.False(VisualDescendants<Button>(window).Any(button =>
+                AutomationProperties.GetAutomationId(button) is "WpdTurnClockwise" or "WpdTurnCounterclockwise"),
+            "No turn button is in a camera's pane.");
         var clockwise = RigTurnButtons(window, "WpdTurnClockwise");
         var counterclockwise = RigTurnButtons(window, "WpdTurnCounterclockwise");
         Check.Equal(2, clockwise.Length);
@@ -1633,17 +1648,17 @@ internal static partial class WpdCaptureStageContracts
         {
             var pane = (WpdLivePaneViewModel)button.DataContext;
             Check.True(Equals(button.Content, words) && AutomationProperties.GetName(button) == words, $"The button reads '{words}' and is named so.");
-            Check.True(ReferenceEquals(button.Command, command) && Equals(button.CommandParameter, pane.Alias),
-                "The button sends the turn of its own pane's camera.");
+            Check.True(ReferenceEquals(button.Command, command), "The button is bound to the turn of a camera.");
+            Check.True(Equals(button.CommandParameter, pane.Alias), "The button sends the turn of its own pane's camera.");
             Check.True(AutomationProperties.GetLabeledBy(button) is TextBlock heading && heading.Text == pane.HeadingText,
                 "The button is tied to the heading of its pane.");
             Check.False(RigIsInsideBand(button), "The button is outside the heading band, so a press on it starts no drag.");
             Check.True(button.IsEnabled, "The button can be pressed while the Agent allows the turn.");
         }
 
-        // The buttons of both cameras together (#464 M-14): next to the swap button, outside the panes and the bands, named by their own words
-        // and bound to their own commands.
-        var swapButton = VisualDescendants<Button>(window).Single(button => AutomationProperties.GetAutomationId(button) == "WpdSwapSides");
+        // The buttons of both cameras together (#464 M-14): in the same bubble as the swap button, outside the panes and the bands, named by
+        // their own words and bound to their own commands.
+        var swapButton = RigBubbleButtons(window, "WpdSwapSides").Single();
         var bothButtons = new[]
         {
             (Id: "WpdTurnBothClockwise", Words: "2 台とも右に 90° 回す", Command: stage.TurnBothClockwiseCommand),
@@ -1656,12 +1671,12 @@ internal static partial class WpdCaptureStageContracts
             var button = found[0];
             Check.True(Equals(button.Content, words), $"The button reads '{words}'.");
             Check.True(ReferenceEquals(button.Command, command), "The button is bound to the command of the turn of both cameras.");
-            Check.True(ReferenceEquals(VisualTreeHelper.GetParent(button), VisualTreeHelper.GetParent(swapButton)), "The button is beside the swap button.");
+            Check.True(RigVisibleIn(button, RigBubble(window)) && RigVisibleIn(swapButton, RigBubble(window)), "The button is in the same bubble as the swap button.");
             Check.False(RigIsInsideBand(button), "The button is outside the heading bands.");
             Check.True(button.IsEnabled, "The button can be pressed while the Agent allows the turn.");
         }
 
-        // The row they are in is above both views, so the view of the joined picture shows them as well.
+        // The bubble belongs to the row above both views, so the view of the joined picture shows them as well.
         stage.SelectedViewMode = WpdCompositeViewMode.Joined;
         Check.Equal(1, RigTurnButtons(window, "WpdTurnBothClockwise").Length);
         Check.Equal(1, RigTurnButtons(window, "WpdTurnBothCounterclockwise").Length);

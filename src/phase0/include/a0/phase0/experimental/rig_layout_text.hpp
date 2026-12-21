@@ -82,6 +82,10 @@ inline constexpr std::string_view kRecordNotKeptDraft = "入れ替えと回転�
 // placed beside the button of sentence 6 that exchanges the sides (#464 M-14).
 inline constexpr std::string_view kTurnBothRightButtonDraft = "2 台とも右に 90° 回す";
 inline constexpr std::string_view kTurnBothLeftButtonDraft = "2 台とも左に 90° 回す";
+// Draft wording; to be confirmed by the owner. The label and the tooltip of the button that opens the bubble holding the swap button, the
+// two buttons that turn both bodies and the two buttons of each body (#463): they are not on the screen all the time, only in that bubble.
+inline constexpr std::string_view kRigLayoutPanelButtonDraft = "並び・向き";
+inline constexpr std::string_view kRigLayoutPanelToolTipDraft = "左右の入れ替えと、映像の回転を開く";
 // Draft wording; to be confirmed by the owner. The two rows of the result of a capture taken at a placement for which no condition can be
 // made (the condition's code `layout-uncovered`, #464 M-9): the originals are saved, no composite is made. They take the place of the rows
 // that say that the condition could not be read, which send the person to the development screen.

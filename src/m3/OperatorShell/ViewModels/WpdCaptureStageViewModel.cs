@@ -215,6 +215,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private WpdRigLayoutView? _rigLayout;
     private bool? _supportsRigLayout;
 
+    // Whether the bubble of the placement ([並び・向き]: the swap and the turns) is open. It is a state of the screen only: opening and
+    // closing it sends nothing to the Agent. It is open only while the screen offers the layout (see CloseRigLayoutPanelUnlessOffered).
+    private bool _rigLayoutPanelOpen;
+
     // True from the time a press of the placement goes out until a read gives the layout again (#464 U1). The answer to such a press only
     // repeats the press and carries no layout, so while the reads after it are set aside (RigLayoutNotUsed) the screen still shows the order
     // from before the press. The AF button of one camera finds its camera by that order, so both of them are held while this is true; a
@@ -945,8 +949,45 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     public bool IsRigLayoutRecordNoteVisible => RigLayoutRecordNote.Length > 0;
 
+    /// <summary>
+    /// True while the bubble under [並び・向き] is open. A state of the screen only: setting it sends nothing to the Agent. It cannot be
+    /// opened while the screen does not offer the layout, and it closes when the layout is gone, when a result or the settings replace
+    /// the preparation, and when the connection is let go.
+    /// </summary>
+    public bool IsRigLayoutPanelOpen
+    {
+        get => _rigLayoutPanelOpen;
+        set
+        {
+            var open = value && IsRigLayoutAvailable;
+            if (!SetProperty(ref _rigLayoutPanelOpen, open) && open != value)
+            {
+                // A request to open that is not taken: the screen is told again, so that its toggle and bubble go back to closed.
+                OnPropertyChanged(nameof(IsRigLayoutPanelOpen));
+            }
+        }
+    }
+
+    // The bubble is closed whenever the screen no longer offers the layout (the Agent answers none, a result or the settings are on the
+    // screen, the state is gone). The screen is told when it closes.
+    private void CloseRigLayoutPanelUnlessOffered()
+    {
+        if (_rigLayoutPanelOpen && !IsRigLayoutAvailable)
+            CloseRigLayoutPanel();
+    }
+
+    private void CloseRigLayoutPanel()
+    {
+        if (!_rigLayoutPanelOpen)
+            return;
+        _rigLayoutPanelOpen = false;
+        OnPropertyChanged(nameof(IsRigLayoutPanelOpen));
+    }
+
     /// <summary>The reason the Agent gives while the swap is not allowed. Empty while it is allowed.</summary>
     public string SwapSidesReason => IsRigLayoutAvailable && !_rigLayout!.SwapAllowed ? _rigLayout.SwapReason : string.Empty;
+
+    public bool IsSwapSidesReasonVisible => SwapSidesReason.Length > 0;
 
     /// <summary>The press of the swap button: the same as the drop of one heading band onto the other.</summary>
     public ICommand SwapSidesCommand => _swapSides;
@@ -1138,6 +1179,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     /// <summary>The reason the Agent gives while a turn is not allowed. Empty while it is allowed, and when no turn is offered.</summary>
     public string TurnCameraReason => IsRigLayoutTurnOffered && !_rigLayout!.TurnAllowed ? _rigLayout.TurnReason : string.Empty;
 
+    public bool IsTurnCameraReasonVisible => TurnCameraReason.Length > 0;
+
     /// <summary>The press of [右に 90° 回す] of a pane. It takes the alias of the pane's camera.</summary>
     public ICommand TurnCameraClockwiseCommand => _turnCameraClockwise;
 
@@ -1296,6 +1339,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // gives the panes none, and their pictures are drawn as they always were.
     private void ApplyRigLayoutToPanes()
     {
+        CloseRigLayoutPanelUnlessOffered();
         var layout = IsRigLayoutAvailable ? _rigLayout : null;
         foreach (var pane in _panes)
         {
@@ -2473,6 +2517,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _afAnswer = null;
         _oneCameraAnswer = null;
         _rigLayout = null;
+        CloseRigLayoutPanel();
         _sideAfHeldForLayout = false;
         _recordingDestinationPreparation = null;
         _recordingDestinationPreparationRequested = false;
@@ -3093,6 +3138,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             ApplyOneCameraToPanes();
             // The layout goes with the state it was read beside: no swap is offered that cannot be pressed.
             _rigLayout = null;
+            CloseRigLayoutPanel();
             _recordingDestinationPreparation = null;
             _settingsPanel.Reset();
             // The adjustment's answer goes with the state it was read beside, and is read again when a state is back.

@@ -395,7 +395,11 @@ set(button_rows
     "kTurnRightButton|WpdTurnClockwise"
     "kTurnLeftButton|WpdTurnCounterclockwise"
     "kTurnBothRightButtonDraft|WpdTurnBothClockwise"
-    "kTurnBothLeftButtonDraft|WpdTurnBothCounterclockwise")
+    "kTurnBothLeftButtonDraft|WpdTurnBothCounterclockwise"
+    "kRigLayoutPanelButtonDraft|WpdRigLayoutPanelToggle")
+# The tooltips of the buttons that open the bubble of the placement: constant of rig_layout_text.hpp|automation id of the button.
+set(tooltip_rows
+    "kRigLayoutPanelToolTipDraft|WpdRigLayoutPanelToggle")
 
 # The words of a constant: the literal given to the name (a longer name that begins with it is another constant). Empty when there is none.
 function(a0_constant_words text constant out)
@@ -410,6 +414,16 @@ endfunction()
 # between them). Empty when there is none.
 function(a0_button_words markup automation_id out)
     if("${markup}" MATCHES "Content=\"([^\"]*)\"[^<>]*AutomationProperties[.]AutomationId=\"${automation_id}\"")
+        set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    else()
+        set(${out} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The tooltip of a button: the ToolTip of the one element that carries the automation id, written before it in the same tag (no tag mark
+# between them). Empty when there is none.
+function(a0_button_tooltip markup automation_id out)
+    if("${markup}" MATCHES "ToolTip=\"([^\"]*)\"[^<>]*AutomationProperties[.]AutomationId=\"${automation_id}\"")
         set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
     else()
         set(${out} "" PARENT_SCOPE)
@@ -447,6 +461,21 @@ foreach(row IN LISTS button_rows)
     a0_button_words_differ("${window_markup}" "${placement_text_code}" "${constant}" "${automation_id}" difference)
     if(NOT "${difference}" STREQUAL "")
         list(APPEND violations "the words of a button of the placement differ: ${difference}")
+    endif()
+endforeach()
+
+foreach(row IN LISTS tooltip_rows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 constant)
+    list(GET fields 1 automation_id)
+    a0_constant_words("${placement_text_code}" "${constant}" words)
+    a0_button_tooltip("${window_markup}" "${automation_id}" shown)
+    if("${words}" STREQUAL "")
+        list(APPEND violations "the tooltip of a button of the placement differs: rig_layout_text.hpp gives no words to ${constant}")
+    elseif("${shown}" STREQUAL "")
+        list(APPEND violations "the tooltip of a button of the placement differs: MainWindow.xaml has no button ${automation_id} with a tooltip")
+    elseif(NOT "${shown}" STREQUAL "${words}")
+        list(APPEND violations "the tooltip of a button of the placement differs: the button ${automation_id} of MainWindow.xaml reads '${shown}' and ${constant} of rig_layout_text.hpp reads '${words}'")
     endif()
 endforeach()
 
@@ -600,6 +629,20 @@ endif()
 a0_button_words_differ("${blind_markup}" "${blind_text}" "kTurnButton" "WpdSwap" blind_no_constant)
 if("${blind_no_constant}" STREQUAL "")
     list(APPEND violations "blindness: a constant that the text does not give is not seen")
+endif()
+# 7b. The tooltip of a button.
+set(blind_tip_markup "<ToggleButton Content=\"x\" ToolTip=\"tip-words\" AutomationProperties.AutomationId=\"WpdTip\" />")
+a0_button_tooltip("${blind_tip_markup}" "WpdTip" blind_tip)
+if(NOT "${blind_tip}" STREQUAL "tip-words")
+    list(APPEND violations "blindness: the tooltip of a button is not read")
+endif()
+a0_button_tooltip("<Button ToolTip=\"tip-words\" /><Button AutomationProperties.AutomationId=\"WpdTip\" />" "WpdTip" blind_tip_other_tag)
+if(NOT "${blind_tip_other_tag}" STREQUAL "")
+    list(APPEND violations "blindness: the tooltip of another tag is taken for the button")
+endif()
+a0_button_tooltip("<Button ToolTip=\"tip-words\" AutomationProperties.AutomationId=\"WpdTipBoth\" />" "WpdTip" blind_tip_other_id)
+if(NOT "${blind_tip_other_id}" STREQUAL "")
+    list(APPEND violations "blindness: a button with a longer automation id is taken for the button when its tooltip is read")
 endif()
 
 if(violations)

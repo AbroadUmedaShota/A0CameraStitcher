@@ -1440,29 +1440,78 @@
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="176" />
                                                     </Grid.ColumnDefinitions>
-                                                    <!-- 左右の入れ替え（#463）: カメラ用プログラムが左右の並びを答えた時だけ出す。押すと入れ替えを1回送る（各カメラの見出しの帯を、もう一方の帯へドラッグして放すのと同じ）。
-                                                         押せるかどうかと押せない理由はカメラ用プログラムの答えで、理由はツールチップと読み上げに出す。 -->
+                                                    <!-- 並び・向き（#463）: カメラ用プログラムが左右の並びを答えた時だけ出す。左右の入れ替えと映像の回転のボタンは、ふだんは出さず、この［並び・向き］の下の吹き出しにまとめる。
+                                                         吹き出しを開く・閉じるのは表示だけで、カメラ用プログラムには何も送らない。中のボタンは、今までと同じ押下を1回ずつ送る。押しても吹き出しは閉じない（続けて回せる）。外を押すと閉じる。
+                                                         押せるかどうかと押せない理由はカメラ用プログラムの答えで、理由は吹き出しの中の文と、ボタンのツールチップ・読み上げに出す。 -->
                                                     <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,0,0,8">
                                                         <ListBox Style="{StaticResource MonoSegmentListStyle}" ItemsSource="{Binding ViewModeOptions}"
                                                                  DisplayMemberPath="Text" SelectedValuePath="Mode" SelectedValue="{Binding SelectedViewMode, Mode=TwoWay}"
                                                                  AutomationProperties.Name="表示の切り替え" />
-                                                        <Button x:Name="WpdCaptureStage_SwapSides" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
-                                                                Content="左右を入れ替える" Command="{Binding SwapSidesCommand}" AutomationProperties.AutomationId="WpdSwapSides"
-                                                                ToolTip="{Binding SwapSidesReason}" ToolTipService.ShowOnDisabled="True"
-                                                                AutomationProperties.HelpText="{Binding SwapSidesReason}"
-                                                                Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                        <!-- 2 台まとめて回す（#463）: カメラ用プログラムが回転を答えた時だけ出す。押すと 2 台の回転を 1 回で送る（カメラごとの［右に 90° 回す］［左に 90° 回す］を 2 台分押すのと同じ向き）。
-                                                             押せるかどうかと押せない理由は、カメラごとの回転と同じカメラ用プログラムの答え（turn.allowed・turn.reason）。理由はツールチップと読み上げに出す。 -->
-                                                        <Button x:Name="WpdCaptureStage_TurnBothClockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
-                                                                Content="2 台とも右に 90° 回す" Command="{Binding TurnBothClockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothClockwise"
-                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
-                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}"
-                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                        <Button x:Name="WpdCaptureStage_TurnBothCounterclockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
-                                                                Content="2 台とも左に 90° 回す" Command="{Binding TurnBothCounterclockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothCounterclockwise"
-                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
-                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}"
-                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <ToggleButton x:Name="WpdCaptureStage_RigLayoutPanelToggle" Style="{StaticResource LiveGridToggleStyle}" Margin="8,0,0,0"
+                                                                      Content="並び・向き" IsChecked="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}"
+                                                                      ToolTip="左右の入れ替えと、映像の回転を開く"
+                                                                      AutomationProperties.AutomationId="WpdRigLayoutPanelToggle"
+                                                                      Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        <Popup x:Name="WpdCaptureStage_RigLayoutPopup" PlacementTarget="{Binding ElementName=WpdCaptureStage_RigLayoutPanelToggle}"
+                                                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                                               IsOpen="{Binding IsRigLayoutPanelOpen, Mode=TwoWay}">
+                                                            <Border MinWidth="280" MaxWidth="360" Padding="12" Margin="0,0,8,8"
+                                                                    Background="{StaticResource BarBrush}" BorderBrush="{StaticResource BorderStrongBrush}"
+                                                                    BorderThickness="1" Effect="{StaticResource DropdownShadow}">
+                                                                <StackPanel>
+                                                                    <!-- 左右の入れ替え: 押すと入れ替えを1回送る（各カメラの見出しの帯を、もう一方の帯へドラッグして放すのと同じ）。 -->
+                                                                    <Button x:Name="WpdCaptureStage_SwapSides" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                            Content="左右を入れ替える" Command="{Binding SwapSidesCommand}" AutomationProperties.AutomationId="WpdSwapSides"
+                                                                            ToolTip="{Binding SwapSidesReason}" ToolTipService.ShowOnDisabled="True"
+                                                                            AutomationProperties.HelpText="{Binding SwapSidesReason}"
+                                                                            Visibility="{Binding IsRigLayoutAvailable, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                    <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Text="{Binding SwapSidesReason}" Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding IsSwapSidesReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                    <!-- 2 台まとめて回す: カメラ用プログラムが回転を答えた時だけ出す。押すと 2 台の回転を 1 回で送る（カメラごとの回転を 2 台分押すのと同じ向き）。 -->
+                                                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                                                                Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <Button x:Name="WpdCaptureStage_TurnBothClockwise" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                Content="2 台とも右に 90° 回す" Command="{Binding TurnBothClockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothClockwise"
+                                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}" />
+                                                                        <Button x:Name="WpdCaptureStage_TurnBothCounterclockwise" Margin="8,0,0,0" Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                Content="2 台とも左に 90° 回す" Command="{Binding TurnBothCounterclockwiseCommand}" AutomationProperties.AutomationId="WpdTurnBothCounterclockwise"
+                                                                                ToolTip="{Binding TurnCameraReason}" ToolTipService.ShowOnDisabled="True"
+                                                                                AutomationProperties.HelpText="{Binding TurnCameraReason}" />
+                                                                    </StackPanel>
+                                                                    <!-- カメラごとの回転: 見出しの文はカメラ用プログラムの答えの文をそのまま出す。並びは左のカメラが先。押すとそのカメラの回転を1回送る（右は clockwise、左は counterclockwise）。
+                                                                         読み上げの名前はボタンの文のまま、どのカメラのボタンかは見出しで結ぶ。 -->
+                                                                    <ItemsControl ItemsSource="{Binding Panes}"
+                                                                                  Visibility="{Binding IsRigLayoutTurnOffered, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <StackPanel Margin="0,8,0,0">
+                                                                                    <TextBlock x:Name="WpdRigLayoutPanelCameraHeading" Text="{Binding HeadingText}" FontWeight="Bold" />
+                                                                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                                                                        <Button Content="右に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnClockwise"
+                                                                                                Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                                Command="{Binding DataContext.TurnCameraClockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                                AutomationProperties.LabeledBy="{Binding ElementName=WpdRigLayoutPanelCameraHeading}"
+                                                                                                ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                                AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                                        <Button Margin="8,0,0,0" Content="左に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnCounterclockwise"
+                                                                                                Padding="12,0" MinHeight="28" FontSize="{StaticResource FontSizeReading}"
+                                                                                                Command="{Binding DataContext.TurnCameraCounterclockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                                AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
+                                                                                                AutomationProperties.LabeledBy="{Binding ElementName=WpdRigLayoutPanelCameraHeading}"
+                                                                                                ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
+                                                                                                AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                                                    </StackPanel>
+                                                                                </StackPanel>
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding TurnCameraReason}" Style="{StaticResource MutedTextStyle}"
+                                                                               Visibility="{Binding IsTurnCameraReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </Popup>
                                                     </StackPanel>
                                                     <!-- マス目（#459）: 映像の上に格子を出して、図面がまっすぐ置けているかを見る。表示だけで、撮影・出力・判定には使わない。
                                                          ［マス目］は出す・消す（G キー・メニュー「表示」の「マス目」と同じ 1 つのスイッチ）、［設定］は小さい吹き出しを開く。 -->
@@ -1621,24 +1670,7 @@
                                                                                 LostMouseCapture="OnWpdPaneBandLostMouseCapture">
                                                                             <TextBlock x:Name="WpdPaneHeadingText" Text="{Binding HeadingText}" FontWeight="Bold" />
                                                                         </Border>
-                                                                        <!-- 映像の回転（#463）: カメラ用プログラムが回転を答えた時だけ出す。押すとこのカメラの回転を1回送る（右は clockwise、左は counterclockwise）。
-                                                                             見出しの帯の外に置くので、押してもドラッグ（入れ替え）は始まらない。押せない理由はカメラ用プログラムの文をそのまま、ツールチップと読み上げに出す。
-                                                                             読み上げの名前はボタンの文のまま、どのカメラのボタンかは見出しで結ぶ。 -->
-                                                                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4"
-                                                                                    Visibility="{Binding DataContext.IsRigLayoutTurnOffered, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource BoolToVisibilityConverter}}">
-                                                                            <Button Content="右に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnClockwise"
-                                                                                    Command="{Binding DataContext.TurnCameraClockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                    AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
-                                                                                    AutomationProperties.LabeledBy="{Binding ElementName=WpdPaneHeadingText}"
-                                                                                    ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
-                                                                                    AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
-                                                                            <Button Margin="4,0,0,0" Content="左に 90° 回す" CommandParameter="{Binding Alias}" AutomationProperties.AutomationId="WpdTurnCounterclockwise"
-                                                                                    Command="{Binding DataContext.TurnCameraCounterclockwiseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                                                    AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"
-                                                                                    AutomationProperties.LabeledBy="{Binding ElementName=WpdPaneHeadingText}"
-                                                                                    ToolTip="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" ToolTipService.ShowOnDisabled="True"
-                                                                                    AutomationProperties.HelpText="{Binding DataContext.TurnCameraReason, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
-                                                                        </StackPanel>
+                                                                        <!-- 映像の回転（#463）のボタンは、上の列の［並び・向き］の吹き出しにある。ここ（見出しの帯の下）には置かない。 -->
                                                                         <TextBlock DockPanel.Dock="Top" Text="{Binding BadgeText}" FontWeight="Bold" />
                                                                         <TextBlock DockPanel.Dock="Bottom" Text="{Binding DetailText}" TextWrapping="Wrap" />
                                                                         <!-- 片台の撮影: ボタンの文はカメラ用プログラムの答えの文をそのまま出す。答えに無いカメラ・持たないカメラ用プログラムでは出ない。

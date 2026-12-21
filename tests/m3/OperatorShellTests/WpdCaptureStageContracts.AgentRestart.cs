@@ -473,6 +473,8 @@ internal static partial class WpdCaptureStageContracts
 
         await stage.PollOnceAsync();
         Check.True(stage.IsRigLayoutAvailable, "The layout of the first Agent is shown.");
+        stage.IsRigLayoutPanelOpen = true;
+        Check.True(stage.IsRigLayoutPanelOpen, "The bubble of the placement is open for the first Agent.");
         stage.DropBand(drop);
         Check.Equal("reason-agent-0", stage.Notice);
 
@@ -482,6 +484,7 @@ internal static partial class WpdCaptureStageContracts
         Check.Equal(2, rig.Clients.Count);
         Check.Equal(string.Empty, stage.Notice);
         Check.Equal(string.Empty, stage.PlacementAsideReason);
+        Check.False(stage.IsRigLayoutPanelOpen, "The bubble of the placement is closed when the connection is let go.");
 
         await stage.PollOnceAsync();
         Check.True(stage.IsRigLayoutAvailable, "The layout of the new Agent is shown.");

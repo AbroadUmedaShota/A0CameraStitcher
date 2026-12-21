@@ -130,9 +130,11 @@ internal static partial class WpdCaptureStageContracts
         "WpdSwapSides", "WpdTurnBothClockwise", "WpdTurnBothCounterclockwise", "WpdTurnClockwise", "WpdTurnCounterclockwise", "WpdPaneBand",
     ];
 
-    // Every element of the window that is a way to the placement: the buttons and the heading bands, whether they are on the screen or not.
+    // Every element of the window that is a way to the placement: the buttons (in the bubble of the placement) and the heading bands,
+    // whether they are on the screen or not.
     private static FrameworkElement[] RigPlacementControls(Window window) =>
-        VisualDescendants<FrameworkElement>(window).Where(element => RigPlacementIds.Contains(AutomationProperties.GetAutomationId(element))).ToArray();
+        VisualDescendants<FrameworkElement>(window).Concat(VisualDescendants<FrameworkElement>(RigBubble(window)))
+            .Where(element => RigPlacementIds.Contains(AutomationProperties.GetAutomationId(element))).ToArray();
 
     private static MouseButtonEventArgs RigMouseButton(UIElement source, RoutedEvent routedEvent)
     {
@@ -161,7 +163,7 @@ internal static partial class WpdCaptureStageContracts
             window.UpdateLayout();
             var controls = RigPlacementControls(window);
             Check.Equal(9, controls.Length);
-            Check.True(controls.All(element => element.IsVisible), "All nine ways to the placement are on the screen while the screen prepares.");
+            Check.True(controls.All(element => RigPlacementShown(window, element)), "All nine ways to the placement are on the screen while the screen prepares.");
             Check.Equal(7, controls.OfType<Button>().Count());
             Check.Equal(2, controls.OfType<Border>().Count());
             Check.True(controls.OfType<Button>().All(button => button.Command!.CanExecute(button.CommandParameter)),
@@ -175,7 +177,7 @@ internal static partial class WpdCaptureStageContracts
                 stage.SelectedViewMode = view;
                 window.UpdateLayout();
                 controls = RigPlacementControls(window);
-                Check.True(controls.All(element => !element.IsVisible), $"No way to the placement is on the screen while the result is shown ({view}).");
+                Check.True(controls.All(element => !RigPlacementShown(window, element)), $"No way to the placement is on the screen while the result is shown ({view}).");
                 Check.True(controls.OfType<Button>().All(button => !button.Command!.CanExecute(button.CommandParameter)),
                     $"No button of the placement can be pressed while the result is shown ({view}).");
             }

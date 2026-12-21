@@ -9,6 +9,7 @@
 #include "a0/phase0/experimental/rig_layout_text.hpp"
 #include "a0/phase0/experimental/still_preflight_text.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -132,6 +133,14 @@ void TestDraftsAreDrafts() {
     Check(words::kTurnBothRightButtonDraft.find(words::kTurnRightButton) != std::string_view::npos &&
               words::kTurnBothLeftButtonDraft.find(words::kTurnLeftButton) != std::string_view::npos,
         "and they end with the words of the approved buttons of one body");
+    // #463: the button that opens the bubble of the placement, and its tooltip; the button text and the tooltip of the screen are to be the same text.
+    Check(words::kRigLayoutPanelButtonDraft == "並び・向き" && words::kRigLayoutPanelToolTipDraft == "左右の入れ替えと、映像の回転を開く",
+        "draft: the button that opens the bubble of the placement, and its tooltip");
+    for (const std::string_view panel : {words::kRigLayoutPanelButtonDraft, words::kRigLayoutPanelToolTipDraft}) {
+        Check(approved.count(panel) == 0U && !panel.empty() && panel.find("CAM") == std::string_view::npos,
+            "a word of the bubble's button is a draft, is not empty and names no camera alias");
+        Check(std::find(drafts.begin(), drafts.end(), panel) == drafts.end(), "and it differs from every other draft");
+    }
     // #464 M-9: the rows of a capture at a placement for which no condition can be made.
     Check(words::kResultPlacementUncoveredDraft == "原画像は保存しました。この並び・向きでは、つないだ画像を作れませんでした",
         "draft: the result of a capture at a placement without a condition");
