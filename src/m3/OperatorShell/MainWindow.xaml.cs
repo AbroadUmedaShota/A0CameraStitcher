@@ -309,6 +309,23 @@ public partial class MainWindow : Window
             // 起動時クエリのキャンセルは無視する（issue #142 症状3）。それ以外の失敗は
             // OperatorShellViewModel.InitializeAsync 側で fail-closed に捕捉済み。
         }
+        catch (Exception exception)
+        {
+            // #465: async void の中で想定外の例外が出ると、窓を出したままにせず、何も言わずにアプリごと落ちていた。
+            // 取れる例外はここで受けて、窓は出したまま 1 回だけ知らせる。続けられない例外と、短い間に続けて出る例外は
+            // 受けず、これまでどおり落とす。この例外には、カメラ用のプログラムの起動の失敗として出す口が無いので
+            // （WpdCaptureStageViewModel の中の持ち場）、アプリ全体の知らせと同じ文を使う。
+            if (!App.TryReportUnexpected(exception, "main-window-loaded"))
+            {
+                throw;
+            }
+
+            // 起動の後で始める見張りは、起動が途中で終わっても止めたままにしない（見張りは見るだけで、何も送らない）。
+            if (!_lifetime.IsCancellationRequested)
+            {
+                _dualBindingHostLifetimeMonitor?.Start();
+            }
+        }
     }
 
     private void OnOpenHistoricalReview(object sender, RoutedEventArgs eventArgs)
@@ -471,33 +488,93 @@ public partial class MainWindow : Window
                 });
         }
 
-        var outcome = await HardwareDualWindowCloseSequence.RunAsync(new HardwareDualWindowCloseSteps(
-            StopHostLifetimeMonitor: () =>
+        try
+        {
+            var outcome = await HardwareDualWindowCloseSequence.RunAsync(new HardwareDualWindowCloseSteps(
+                StopHostLifetimeMonitor: () =>
+                {
+                    monitorWasRunning = _dualBindingHostLifetimeMonitor?.IsEnabled == true;
+                    _dualBindingHostLifetimeMonitor?.Stop();
+                },
+                DisableWindow: () => IsEnabled = false,
+                CancelWindowLifetime: () => _lifetime.Cancel(),
+                Agent: agentSteps));
+            if (!outcome.Completed)
             {
-                monitorWasRunning = _dualBindingHostLifetimeMonitor?.IsEnabled == true;
-                _dualBindingHostLifetimeMonitor?.Stop();
-            },
-            DisableWindow: () => IsEnabled = false,
-            CancelWindowLifetime: () => _lifetime.Cancel(),
-            Agent: agentSteps));
-        if (!outcome.Completed)
+                return;
+            }
+
+            if (!await ShutdownWpdLiveStageAsync())
+            {
+                return;
+            }
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
         {
+            // #465: 想定外の例外がカメラ用プログラムの停止の確認より前に出た。窓を無効にしたまま「閉じている途中」で止まると、
+            // 押せない窓が残り、もう一度閉じる事もできない。停止は確認できていないので、閉じる流れは進めず、窓を使える状態に戻して
+            // 知らせる（確認できない時の今までの扱いと同じ。もう一度閉じる操作は新しい試みになる）。
+            _shutdownStarted = false;
+            IsEnabled = true;
+            if (monitorWasRunning)
+            {
+                _dualBindingHostLifetimeMonitor?.Start();
+            }
+
+            if (!App.TryReportUnexpected(exception, "main-window-closing"))
+            {
+                throw;
+            }
+
             return;
         }
 
-        if (!await ShutdownWpdLiveStageAsync())
+        // カメラ用プログラムの停止は確認できた。ここから先は片付けだけなので、1 つが失敗しても残りを続けて、閉じる流れを終わらせる。
+        await FinishCloseStepAsync(async () =>
         {
-            return;
-        }
-
-        if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
-        if (_statusServer is not null) await _statusServer.DisposeAsync();
-        _viewModel.WpdCaptureStage?.Close();
-        _liveViewFramePump.Dispose();
-        _lifetime.Dispose();
-        _sessionLease?.Dispose();
+            if (_reviewDisplayServer is not null) await _reviewDisplayServer.DisposeAsync();
+        });
+        await FinishCloseStepAsync(async () =>
+        {
+            if (_statusServer is not null) await _statusServer.DisposeAsync();
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _viewModel.WpdCaptureStage?.Close();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _liveViewFramePump.Dispose();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _lifetime.Dispose();
+            return Task.CompletedTask;
+        });
+        await FinishCloseStepAsync(() =>
+        {
+            _sessionLease?.Dispose();
+            return Task.CompletedTask;
+        });
         _shutdownComplete = true;
         Close();
+    }
+
+    // One clean-up step after the Agent is confirmed stopped. A failure is written to the diagnostic record and does not stop the steps
+    // after it: the window must end up closed, not disabled halfway (#465). The order of the steps is the caller's and is not changed.
+    private static async Task FinishCloseStepAsync(Func<Task> step)
+    {
+        try
+        {
+            await step().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
+        {
+            System.Diagnostics.Trace.TraceError(
+                $"close-step-failed kind={UnhandledExceptionPolicy.KindName(exception)}");
+        }
     }
 
     // The WPD route's Agent is asked to stop and waited for before the window closes. An Agent that is not confirmed
@@ -760,13 +837,37 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
+    // #465: the tick comes every half second. An exception that came out of it each time would reach the application's catch-all
+    // twice a second, which would then give up (it ends the application when exceptions keep coming). The monitor only looks and
+    // sends nothing, so the first failure is told once, the later ones go to the diagnostic record only, and the ticks go on.
+    private bool _monitorTickFailureReported;
+
     private async void OnDualBindingHostLifetimeMonitorTick(object? sender, EventArgs eventArgs)
     {
-        _viewModel.DualBinding.ObserveBindingHostLifetime();
-        // Issue #291: the same half-second tick keeps the time left to capture and the "N seconds
-        // ago" texts current, and closes the stage when the time to capture runs out. TickAsync
-        // does not throw.
-        await _viewModel.DualLiveStage.TickAsync().ConfigureAwait(true);
+        try
+        {
+            _viewModel.DualBinding.ObserveBindingHostLifetime();
+            // Issue #291: the same half-second tick keeps the time left to capture and the "N seconds
+            // ago" texts current, and closes the stage when the time to capture runs out. TickAsync
+            // does not throw.
+            await _viewModel.DualLiveStage.TickAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (!UnhandledExceptionPolicy.IsUnrecoverable(exception))
+        {
+            if (_monitorTickFailureReported)
+            {
+                System.Diagnostics.Trace.TraceError(
+                    $"host-lifetime-monitor-tick-failed kind={UnhandledExceptionPolicy.KindName(exception)}");
+            }
+            else
+            {
+                _monitorTickFailureReported = true;
+                if (!App.TryReportUnexpected(exception, "host-lifetime-monitor-tick"))
+                {
+                    throw;
+                }
+            }
+        }
     }
 
     // メニューバー（issue #34）の code-behind ハンドラ。「保存先を指定」「技術情報」

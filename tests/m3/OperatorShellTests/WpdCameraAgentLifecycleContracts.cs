@@ -22,6 +22,8 @@ internal static class WpdCameraAgentLifecycleContracts
         await AnAgentThatEndsDuringStartIsReportedAsync();
         await AServerThatIsNotTheLaunchedProcessIsNotTalkedToAsync();
         await ABrokenOrRefusedHelloEndsTheStartAsync();
+        await AnUnexpectedErrorInTheFirstHelloEndsTheStartAndAStartCanBeMadeAgainAsync();
+        await AnErrorWhileEndingTheChildOfAFailedStartNeverLeavesTheStartingPhaseAsync();
         await TheExecutableMustPassThePolicyAndNothingElseIsTriedAsync();
         await ALaunchFailureStartsNothingAsync();
         await AnAgentThatWasPressedIsNeverKilledAsync();
@@ -232,6 +234,123 @@ internal static class WpdCameraAgentLifecycleContracts
             rig.Messages.Add(result.Message);
             Check.Equal(1, rig.Transports[0].Operations.Count);
             Check.Equal(1, rig.Launcher.Launches[0].Process.TerminateCalls);
+            rig.AssertMessagesAreClean();
+        }
+    }
+
+    // Issue #465 B-3: an error that the first hello does not map to a failure of its own (not a wrong server, not a broken
+    // answer, not an I/O failure) used to leave the phase at Starting with the child alive and no way to start again.
+    private static async Task AnUnexpectedErrorInTheFirstHelloEndsTheStartAndAStartCanBeMadeAgainAsync()
+    {
+        foreach (Exception error in new Exception[]
+        {
+            new InvalidOperationException("fixture text with C:\\Users\\fixture-user\\fixture.json"),
+            new ObjectDisposedException("fixture"),
+            new JsonException("fixture"),
+            new UnauthorizedAccessException("fixture"),
+        })
+        {
+            using var rig = new Rig(configureTransport: transport => transport.HelloError = error);
+
+            // The start answers with a failure; it does not throw.
+            var first = await rig.Lifecycle.EnsureStartedAsync();
+            Check.False(first.Succeeded, "the start fails");
+            Check.Equal(WpdAgentStartFailure.NoAnswer, first.Failure);
+            rig.Messages.Add(first.Message);
+            Check.False(first.Message.Contains("fixture", StringComparison.Ordinal), "the text of the error is not shown");
+
+            // One hello, no retry and no wait: the error is not one of the kinds that ask again.
+            Check.Equal(1, rig.Transports[0].Operations.Count);
+            Check.Equal(0, rig.Delays.Count);
+
+            // The child that nothing was pressed on is ended once and its handle released; the phase is StartFailed.
+            var process = rig.Launcher.Launches[0].Process;
+            Check.Equal(1, process.TerminateCalls);
+            Check.True(process.Disposed, "the confirmed-gone child's handle is released");
+            var snapshot = rig.Lifecycle.Snapshot;
+            Check.Equal(WpdAgentLifecyclePhase.StartFailed, snapshot.Phase);
+            Check.Equal(first.Message, snapshot.Message);
+            Check.False(snapshot.PressAttempted, "nothing was pressed");
+
+            // Nothing starts by itself, and a new call makes a new child, which is Running.
+            Check.Equal(1, rig.Launcher.Launches.Count);
+            rig.ConfigureNextTransport = transport => transport.HelloError = null;
+            var again = await rig.Lifecycle.EnsureStartedAsync();
+            Check.True(again.Succeeded, "a new call starts a new Agent");
+            Check.Equal(2, rig.Launcher.Launches.Count);
+            Check.Equal(WpdAgentLifecyclePhase.Running, rig.Lifecycle.Snapshot.Phase);
+            Check.Equal(2L, rig.Lifecycle.Snapshot.Generation);
+            Check.Equal(0, rig.Launcher.Launches[1].Process.TerminateCalls);
+            rig.AssertMessagesAreClean();
+        }
+
+        // The caller giving up is not changed: the child is ended, the phase is StartFailed and the cancellation goes on.
+        using var source = new CancellationTokenSource();
+        using var cancelled = new Rig(configureTransport: transport =>
+        {
+            transport.OnHello = source.Cancel;
+            transport.HelloError = new OperationCanceledException(source.Token);
+        });
+        await Check.ThrowsAsync<OperationCanceledException>(() => cancelled.Lifecycle.EnsureStartedAsync(source.Token));
+        Check.Equal(1, cancelled.Launcher.Launches[0].Process.TerminateCalls);
+        Check.Equal(WpdAgentLifecyclePhase.StartFailed, cancelled.Lifecycle.Snapshot.Phase);
+        cancelled.AssertMessagesAreClean();
+    }
+
+    // The child of a failed start is ended through the one gate. When that step, or the release of its handle, fails
+    // too, the start still answers with a failure and the phase never stays at Starting.
+    private static async Task AnErrorWhileEndingTheChildOfAFailedStartNeverLeavesTheStartingPhaseAsync()
+    {
+        // The end of the child fails: it is not confirmed gone, so it is kept (Blocked) and nothing replaces it.
+        using (var rig = new Rig(configureTransport: transport => transport.HelloError = new InvalidOperationException("fixture")))
+        {
+            rig.Launcher.TerminateThrows = true;
+            var result = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.NoAnswer, result.Failure);
+            rig.Messages.Add(result.Message);
+            var snapshot = rig.Lifecycle.Snapshot;
+            Check.Equal(WpdAgentLifecyclePhase.Blocked, snapshot.Phase);
+            var process = rig.Launcher.Launches[0].Process;
+            Check.Equal(1, process.TerminateCalls);
+            Check.False(process.Disposed, "the handle is kept while the child is not confirmed gone");
+            var blocked = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.PreviousChildNotConfirmedStopped, blocked.Failure);
+            Check.Equal(1, rig.Launcher.Launches.Count);
+            rig.Messages.Add(blocked.Message);
+
+            // A later explicit shutdown ends it, like any child nothing was pressed on.
+            process.TerminateThrows = false;
+            var shutdown = await rig.Lifecycle.ShutdownAsync();
+            Check.True(shutdown.Completed, "the child is ended by the shutdown");
+            Check.Equal(WpdAgentLifecyclePhase.Closed, rig.Lifecycle.Snapshot.Phase);
+            rig.AssertMessagesAreClean();
+        }
+
+        // The release of the handle fails: the child is gone, so the start ends as StartFailed and can be made again.
+        using (var rig = new Rig(configureTransport: transport => transport.HelloIoFailures = int.MaxValue))
+        {
+            rig.Launcher.DisposeThrows = true;
+            var result = await rig.Lifecycle.EnsureStartedAsync();
+            Check.Equal(WpdAgentStartFailure.NoAnswer, result.Failure);
+            rig.Messages.Add(result.Message);
+            Check.Equal(WpdAgentLifecyclePhase.StartFailed, rig.Lifecycle.Snapshot.Phase);
+            Check.Equal(1, rig.Launcher.Launches[0].Process.TerminateCalls);
+            rig.ConfigureNextTransport = transport => transport.HelloIoFailures = 0;
+            rig.Launcher.DisposeThrows = false;
+            Check.True((await rig.Lifecycle.EnsureStartedAsync()).Succeeded, "a new call starts a new Agent");
+            rig.AssertMessagesAreClean();
+        }
+
+        // The old child's handle that cannot be released does not stop the new start either.
+        using (var rig = new Rig())
+        {
+            rig.Launcher.DisposeThrows = true;
+            await rig.Lifecycle.EnsureStartedAsync();
+            rig.Launcher.Launches[0].Process.Exit(7);
+            var replaced = await rig.Lifecycle.EnsureStartedAsync();
+            Check.True(replaced.Succeeded, "the replacement starts");
+            Check.Equal(2, rig.Launcher.Launches.Count);
+            Check.Equal(WpdAgentLifecyclePhase.Running, rig.Lifecycle.Snapshot.Phase);
             rig.AssertMessagesAreClean();
         }
     }
@@ -762,6 +881,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         public bool TerminateWorks { get; set; } = true;
 
+        /// <summary>The end of the child throws (a handle or a right that the real process could not use), as no real process is expected to.</summary>
+        public bool TerminateThrows { get; set; }
+
+        /// <summary>The release of the handle throws.</summary>
+        public bool DisposeThrows { get; set; }
+
         public int TerminateCalls { get; private set; }
 
         public bool Disposed { get; private set; }
@@ -775,6 +900,11 @@ internal static class WpdCameraAgentLifecycleContracts
         public bool TryTerminate(TimeSpan wait)
         {
             TerminateCalls++;
+            if (TerminateThrows)
+            {
+                throw new UnauthorizedAccessException("The fake process cannot be ended.");
+            }
+
             if (TerminateWorks)
             {
                 Exit(-1);
@@ -783,7 +913,15 @@ internal static class WpdCameraAgentLifecycleContracts
             return _exited;
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            if (DisposeThrows)
+            {
+                throw new InvalidOperationException("The fake handle cannot be released.");
+            }
+
+            Disposed = true;
+        }
     }
 
     private sealed record LaunchRecord(string ExecutablePath, IReadOnlyList<string> Arguments, FakeProcess Process);
@@ -798,6 +936,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         public bool TerminateWorks { get; set; } = true;
 
+        /// <summary>Given to every child started from now on.</summary>
+        public bool TerminateThrows { get; set; }
+
+        /// <summary>Given to every child started from now on.</summary>
+        public bool DisposeThrows { get; set; }
+
         public int? FixedProcessId { get; set; }
 
         public IWpdAgentProcess Start(string executablePath, IReadOnlyList<string> arguments)
@@ -807,7 +951,12 @@ internal static class WpdCameraAgentLifecycleContracts
                 throw new InvalidOperationException("The fake launcher refuses to start.");
             }
 
-            var process = new FakeProcess(FixedProcessId ?? _nextProcessId++) { TerminateWorks = TerminateWorks };
+            var process = new FakeProcess(FixedProcessId ?? _nextProcessId++)
+            {
+                TerminateWorks = TerminateWorks,
+                TerminateThrows = TerminateThrows,
+                DisposeThrows = DisposeThrows,
+            };
             Launches.Add(new LaunchRecord(executablePath, arguments.ToArray(), process));
             return process;
         }
@@ -829,6 +978,12 @@ internal static class WpdCameraAgentLifecycleContracts
         public string CameraState { get; private set; } = "stopped";
 
         public int HelloIoFailures { get; set; }
+
+        /// <summary>An error the first hello throws, whatever its kind. Null means the hello is answered.</summary>
+        public Exception? HelloError { get; set; }
+
+        /// <summary>Called when a hello arrives, before it is answered or its error is thrown.</summary>
+        public Action? OnHello { get; set; }
 
         public bool GarbageHello { get; set; }
 
@@ -857,6 +1012,12 @@ internal static class WpdCameraAgentLifecycleContracts
 
         private string Hello(string requestId)
         {
+            OnHello?.Invoke();
+            if (HelloError is { } error)
+            {
+                throw error;
+            }
+
             if (HelloIoFailures > 0)
             {
                 if (HelloIoFailures != int.MaxValue)

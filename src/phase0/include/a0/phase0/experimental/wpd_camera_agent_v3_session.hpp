@@ -2021,6 +2021,13 @@ private:
         if (boundaries_.settings_write.supported()) boundaries_.settings_write.clear_view();
     }
 
+    // Stage 2 still ends the session before (#457): its StartLive is refused until it has ended. A stage 2 that cannot say has no such wait.
+    // Reads only, as the restart after a capture reads it.
+    bool LiveStartWaitsForEnd() {
+        if constexpr (requires(Stage2Session& stage) { stage.LiveStartWaitsForSessionEnd(); }) return stage2_.LiveStartWaitsForSessionEnd();
+        else return false;
+    }
+
     // Live of both cameras by the control of stage 2 that the Live buttons use (the screen asks for it; the press carries no id here).
     bool SendLive(WpdAgentV2Press press) {
         if (press == WpdAgentV2Press::StartLive && LiveRestartBlocked()) return false;
@@ -2048,15 +2055,27 @@ private:
         // calibration's sentence, and the app shows the sentence of hello's refusal table for the code.
         if (const auto refusal = CalibrationRefusalFor(WpdAgentRecalibrationPressKind::holds_cameras)) return refusal->code;
         const auto now = WpdAgentStillClock::now();
-        const auto result = boundaries_.settings_write.press(request, SettingsConditions(), now);
+        auto conditions = SettingsConditions();
+        // #465 B-4: closing the panel gives Live back only when stage 2 would take the start. While it still ends the session before (its
+        // StartLive is refused and the Agent does not send it again by itself), the screen is told the cameras are not closed for this one press,
+        // so that it answers as it does for a Live that stays stopped (its sentence names the way to start Live by hand) and asks for no start.
+        // Only the close of the panel is given this: every other press, and the state, read "closed" as stage 1 says it.
+        const bool live_start_waits = request.settings_action == WpdAgentV3CameraSettingsAction::ClosePanel && conditions.live_stopped_and_closed &&
+            LiveStartWaitsForEnd();
+        if (live_start_waits) conditions.live_stopped_and_closed = false;
+        const auto result = boundaries_.settings_write.press(request, conditions, now);
         if (result.refusal) return result.refusal;
+        if (live_start_waits) LogWpdCapture(boundaries_.capture_log, {{"settings_close_live_start", "withheld"}, {"reason", "previous-session-ending"}});
         // #458: a write of the cameras' settings was taken. The settings read before it no longer say what the cameras hold, so they are
         // forgotten; the next capture reads them again and its result says whether they match the approval.
         if (request.settings_action == WpdAgentV3CameraSettingsAction::ConfirmWrite) settings_ = {};
         if (result.live == WpdAgentSettingsWriteLive::StopLive) {
             if (SendLive(WpdAgentV2Press::StopLive)) boundaries_.settings_write.live_stop_taken(now);
         } else if (result.live == WpdAgentSettingsWriteLive::StartLive) {
-            (void)SendLive(WpdAgentV2Press::StartLive);
+            // A start that is not taken is never sent again by the Agent: a person's next press of the Live start is judged anew. The screen
+            // asked for the start only after reading "closed" (above), so a refusal here is a change between the two reads; it is logged.
+            if (!SendLive(WpdAgentV2Press::StartLive))
+                LogWpdCapture(boundaries_.capture_log, {{"settings_close_live_start", "not_taken"}, {"reason", "refused"}});
         }
         return std::nullopt;
     }

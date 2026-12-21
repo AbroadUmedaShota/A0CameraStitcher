@@ -1837,6 +1837,9 @@ struct SettingsProbe {
     std::optional<Code> refusal;
     WpdAgentSettingsWriteLive live{WpdAgentSettingsWriteLive::None};
     bool busy{}, panel_open{}, holds_capture{}, close_failed{}, lifetime_permits{true}, closed_in_time{true};
+    // The screen asks for the Live start only when it was given "cameras closed" (as its close of the panel does, #465 B-4); without it the probe
+    // answers `live` whatever it was given.
+    bool live_only_when_closed{};
     std::string busy_text{"設定の書き込み・読み直しの途中です。終わるまで、ほかの操作はできません。"};
     // What the session did with the answers.
     unsigned clear_views{}, live_stops_taken{}, stops{}, waits{};
@@ -1853,7 +1856,7 @@ struct SettingsProbe {
             press_conditions.push_back(conditions);
             WpdAgentSettingsWritePress answer;
             answer.refusal = refusal;
-            if (!refusal) answer.live = live;
+            if (!refusal) answer.live = (live_only_when_closed && !conditions.live_stopped_and_closed) ? WpdAgentSettingsWriteLive::None : live;
             return answer;
         };
         boundary.live_stop_taken = [this](Clock::time_point) { ++live_stops_taken; };
@@ -2347,6 +2350,85 @@ void TestCameraSettingsLive() {
     Check(SendPress(dispatcher, Press::StartLive, 0, ++sequence).result_code == "AgentFailure" && live.start_count == starts,
         "the operator's Live start is refused as well");
     Check(!dispatcher.Shutdown() && dispatcher.SessionFaulted(), "the Agent reports that it did not close its cameras for sure");
+}
+
+// #465 B-4: the panel is closed while stage 2 still ends the session before (#457). Its StartLive would be refused and the Agent never sends it
+// again by itself, so the screen is told "not closed" for this one press and answers as for a Live that stays stopped (its sentence names the way
+// to start Live by hand); nothing is sent, one line is logged, and nothing is sent later either. The other presses and the state keep reading
+// "closed" as stage 1 says it. A start that stage 2 refuses all the same (a change between the reads) is logged and not sent again.
+void TestCameraSettingsCloseWhileStageTwoEnds() {
+    using Action = WpdAgentV3CameraSettingsAction;
+    const std::string withheld = "capture_pair settings_close_live_start=withheld reason=previous-session-ending";
+    const std::string not_taken = "capture_pair settings_close_live_start=not_taken reason=refused";
+    const Sandbox sandbox;
+    FakeLive live;
+    live.capture_transitions = true;
+    live.session_ending = true;
+    SettingsProbe probe;
+    probe.live = WpdAgentSettingsWriteLive::StartLive;
+    probe.live_only_when_closed = true;
+    std::vector<std::string> lines;
+    WpdAgentStage3Boundaries<FakeStage2Ending> boundaries{records::TrustedRecordRoot::ForKnownFolder(), [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    boundaries.settings_write = probe.Boundary();
+    boundaries.capture_log = [&](std::string_view line) { lines.emplace_back(line); };
+    SessionEnding session(boundaries, live);
+    DispatcherEnding dispatcher(session, 1, [] { return true; });
+    unsigned sequence = 0;
+    const auto count_of = [&](const std::string& wanted) {
+        return static_cast<unsigned>(std::ranges::count(lines, wanted));
+    };
+    const auto settings_lines = [&] {
+        return static_cast<unsigned>(std::ranges::count_if(lines, [](const std::string& line) {
+            return line.find("settings_close_live_start=") != std::string::npos;
+        }));
+    };
+    Check(live.camera == WpdAgentCameraState::Stopped && live.start_allowed && live.session_ending, "stage 1 has closed its session while stage 2 waits");
+
+    // The close while stage 2 waits: the screen is given "not closed" for this press only, asks for no start, and says one line.
+    const auto cleared = probe.clear_views;
+    Check(SendSettingsPress(dispatcher, Action::ClosePanel, ++sequence).success, "the close of the panel is taken while stage 2 waits");
+    CheckConditions(probe.press_conditions.back(), "RS-----", "the close of the panel while stage 2 waits");
+    Check(live.start_count == 0 && probe.clear_views == cleared, "no Live start is sent while stage 2 waits");
+    Check(count_of(withheld) == 1 && settings_lines() == 1, "the log says once that the start was withheld, with a fixed word and no identifier");
+
+    // The wait ends: nothing is sent later either, and the next press of the Live start is a person's.
+    live.session_ending = false;
+    dispatcher.Tick();
+    dispatcher.Tick();
+    dispatcher.Tick();
+    Check(live.start_count == 0 && settings_lines() == 1, "the Agent does not send the start again when the wait ends");
+    live.session_ending = true;
+
+    // Every other press, and the state, still read "closed" while stage 2 waits (TestSessionsClosedWhileStageTwoEnds). The screen asks for the
+    // Live start by the close of its panel only (wpd_agent_settings_write.cpp), so the probe asks for none by this press.
+    probe.live = WpdAgentSettingsWriteLive::None;
+    Check(SendSettingsPress(dispatcher, Action::OpenPanel, ++sequence).success, "another press of the screen is taken while stage 2 waits");
+    CheckConditions(probe.press_conditions.back(), "RS-C---", "a press other than the close of the panel while stage 2 waits");
+    Check(live.start_count == 0 && settings_lines() == 1, "a press other than the close of the panel sends no start and says no line");
+    probe.live = WpdAgentSettingsWriteLive::StartLive;
+    (void)SettingsOf(dispatcher);
+    CheckConditions(probe.state_conditions.back(), "RS-C---", "the state while stage 2 waits");
+
+    // Nothing waits: the close gives Live back as before, with the conditions as they were and no line.
+    live.session_ending = false;
+    const auto lines_before = lines.size();
+    Check(SendSettingsPress(dispatcher, Action::ClosePanel, ++sequence).success && live.start_count == 1 && probe.clear_views == cleared + 1,
+        "with nothing to wait for the close of the panel gives Live back");
+    CheckConditions(probe.press_conditions.back(), "RS-C---", "the close of the panel when nothing waits");
+    Check(lines.size() == lines_before && settings_lines() == 1, "a start that is taken says nothing of its own");
+
+    // A start that stage 2 refuses although the screen was told "closed" (it refuses between the two reads): logged once, not sent again.
+    live.camera = WpdAgentCameraState::Stopped;
+    live.start_allowed = true;
+    live.capture_transitions = false;
+    Check(SendSettingsPress(dispatcher, Action::ClosePanel, ++sequence).success && live.start_count == 1, "a start that stage 2 refuses is not taken");
+    Check(count_of(not_taken) == 1 && settings_lines() == 2, "the log says that the start was not taken");
+    dispatcher.Tick();
+    dispatcher.Tick();
+    Check(live.start_count == 1 && count_of(not_taken) == 1, "a refused start is never sent again by the Agent");
+    live.capture_transitions = true;
+    Check(dispatcher.Shutdown(), "the session closes");
 }
 
 // What the session waits for when it closes: the longest write, the watchdog's limit and the close budget of a camera. A screen that did not
@@ -5782,6 +5864,7 @@ int main(int argc, char** argv) {
         TestCameraSettingsBusy();
         TestCameraSettingsPanelStands();
         TestCameraSettingsLive();
+        TestCameraSettingsCloseWhileStageTwoEnds();
         TestCameraSettingsClose();
         TestCameraSettingsWire();
         TestOneCameraCapture();

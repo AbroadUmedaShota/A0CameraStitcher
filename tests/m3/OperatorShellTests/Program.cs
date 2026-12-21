@@ -262,6 +262,20 @@ if (args is ["--wpd-read-guard"])
         return 1;
     }
 }
+if (args is ["--wpd-settings-return"])
+{
+    try
+    {
+        RunOnStaRenderThread(WpdCaptureStageContracts.RunSettingsReturnAsync);
+        Console.WriteLine("PASS the setup screen goes back to the preparation screen when the panel was closed and Live View started again, and stays when it did not, and the AF buttons of one camera do not wait for ever for the layout (no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"FAIL the way back from the setup screen: {error}");
+        return 1;
+    }
+}
 if (args is ["--wpd-result-verify"])
 {
     try
@@ -730,6 +744,20 @@ if (args is ["--single-handoff-stop-order"])
     catch (Exception exception)
     {
         Console.Error.WriteLine($"FAIL late Live View frame is not dropped while stop ordering is serialized: {exception}");
+        return 1;
+    }
+}
+if (args is ["--unhandled-exception-policy"])
+{
+    try
+    {
+        UnhandledExceptionContracts.Run();
+        Console.WriteLine("PASS the catch-all for unexpected exceptions takes what can be survived, tells once, ends on what cannot be survived or keeps coming, and is registered in the app (pure policy and source checks, no window); hardwareOperations=0");
+        return 0;
+    }
+    catch (Exception exception)
+    {
+        Console.Error.WriteLine($"FAIL the catch-all for unexpected exceptions: {exception}");
         return 1;
     }
 }

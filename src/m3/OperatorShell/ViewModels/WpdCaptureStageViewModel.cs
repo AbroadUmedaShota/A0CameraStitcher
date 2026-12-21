@@ -226,6 +226,19 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     // Live View and the output are not held by it.
     private bool _sideAfHeldForLayout;
 
+    // The reads of the layout that gave no layout since that hold began (#465 B-5). The hold waits for a read that gives the layout; a read
+    // that is refused, or set aside again and again, would keep the buttons held until the connection is let go. After this many reads in
+    // a row without a layout the hold ends, and the screen goes on with the order it holds. Each press of the Agent is still judged by the
+    // Agent, so nothing the Agent decides is skipped; the buttons only stop waiting. The end by count is only for a hold that no swap is
+    // part of: a swap changes which camera is on which side, the pictures are drawn by the Agent in the new order, and the order the screen
+    // holds is then the wrong one for the AF buttons, so a hold with a swap in it goes on until a read gives the layout or the connection
+    // is let go (#464 U1, as before).
+    private int _layoutReadsMissedWhileSideAfHeld;
+    internal const int MaxLayoutReadsMissedWhileSideAfHeld = 5;
+
+    // True while the hold above has a taken swap in it (kept as long as the hold lasts, even when a turn is pressed after the swap).
+    private bool _sideAfHeldBySwap;
+
     // The beginning of the line of the diagnostics for a read of the layout that was set aside.
     private const string RigLayoutNotUsedIssue = "read rig layout answer not used: ";
 
@@ -336,6 +349,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private string _agentEndedText = string.Empty;
     private bool _screenAllowsActions;
     private bool _showSettings;
+
+    // Set once when the Agent took the press that closes the camera settings panel. The Agent starts Live View again after it, and that start
+    // shows in a later state, not in the answer to the press. While this is set, the screen shows the setup screen and the panel does not
+    // hold it, the first state in which a camera is no longer stopped takes the screen back to the preparation screen the way its own button
+    // does (#465 B-1). Only the Agent's camera states decide; nothing is sent. Let go by: the panel being opened again, the setup screen
+    // being left or replaced by a result, and the connection being let go.
+    private bool _settingsReturnWatch;
     private bool _busy;
     private bool _waitingForCapture;
     private bool _closed;
@@ -1047,10 +1067,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         await SendAsync(async (client, token) =>
             {
                 sent = true;
-                var wasHeld = HoldSideAfForPress();
+                var was = HoldSideAfForPress(swap: true);
                 var reply = await ((IWpdRigLayoutClient)client)
                     .SwapSidesAsync(new WpdV3SwapSidesPress { SeenRigLayoutSerial = seenSerial }, token).ConfigureAwait(true);
-                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, was, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -1148,20 +1168,28 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     // Called in the hold of a press of the placement, just before it goes out (#464 U1). The AF buttons of one camera are held from here: an
     // answer that does not come may still be a press the Agent took. Gives back whether they were held before, for a refusal to put back.
-    private bool HoldSideAfForPress()
+    private (bool Held, bool BySwap) HoldSideAfForPress(bool swap)
     {
-        var wasHeld = _sideAfHeldForLayout;
+        var was = (Held: _sideAfHeldForLayout, BySwap: _sideAfHeldBySwap);
         _sideAfHeldForLayout = true;
-        return wasHeld;
+        // A swap in the hold stays in it, also when a turn is pressed after the swap while the layout has not been read.
+        _sideAfHeldBySwap |= swap;
+        // A press that goes out starts the wait again: the layout that is read after it is the one that is waited for.
+        _layoutReadsMissedWhileSideAfHeld = 0;
+        return was;
     }
 
     // The layout is read again in the same hold as the press. A press the Agent refused changed nothing, so the AF buttons of one camera are
     // as they were before it; a press that was taken keeps them held until a read gives the layout (ReadRigLayoutAsync lets them go).
-    private Task ReadRigLayoutAfterPressAsync(IWpdCameraAgentClientV3 client, WpdV3Reply<WpdV3PressResult> reply, bool wasHeld,
-        CancellationToken token)
+    private Task ReadRigLayoutAfterPressAsync(IWpdCameraAgentClientV3 client, WpdV3Reply<WpdV3PressResult> reply,
+        (bool Held, bool BySwap) was, CancellationToken token)
     {
         if (reply.Refusal is not null)
-            _sideAfHeldForLayout = wasHeld;
+        {
+            _sideAfHeldForLayout = was.Held;
+            _sideAfHeldBySwap = was.BySwap;
+        }
+
         return ReadRigLayoutAsync(client, token);
     }
 
@@ -1220,14 +1248,14 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         await SendAsync(async (client, token) =>
             {
                 sent = true;
-                var wasHeld = HoldSideAfForPress();
+                var was = HoldSideAfForPress(swap: false);
                 var reply = await ((IWpdRigLayoutClient)client).TurnCameraAsync(new WpdV3TurnCameraPress
                     {
                         SeenRigLayoutSerial = seenSerial,
                         CameraAlias = alias,
                         Direction = direction,
                     }, token).ConfigureAwait(true);
-                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, was, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -1269,13 +1297,13 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         await SendAsync(async (client, token) =>
             {
                 sent = true;
-                var wasHeld = HoldSideAfForPress();
+                var was = HoldSideAfForPress(swap: false);
                 var reply = await ((IWpdRigLayoutClient)client).TurnBothAsync(new WpdV3TurnBothPress
                     {
                         SeenRigLayoutSerial = seenSerial,
                         Direction = direction,
                     }, token).ConfigureAwait(true);
-                await ReadRigLayoutAfterPressAsync(client, reply, wasHeld, token).ConfigureAwait(true);
+                await ReadRigLayoutAfterPressAsync(client, reply, was, token).ConfigureAwait(true);
                 refused = reply.Refusal is not null;
                 return reply;
             },
@@ -1324,6 +1352,15 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                 _supportsRigLayout = false;
             if (_supportsRigLayout != true || unsupported)
                 _rigLayout = null;
+            // A hold that waits for a layout after a turn does not wait for ever (#465 B-5): the reads that gave none are counted, and at the
+            // limit the buttons are let go; a turn leaves each camera on its side, so the order the screen holds still finds the camera. A
+            // hold with a swap in it is not counted: it goes on until a read gives the layout or the connection is let go (#464 U1).
+            if (_sideAfHeldForLayout && !_sideAfHeldBySwap && ++_layoutReadsMissedWhileSideAfHeld >= MaxLayoutReadsMissedWhileSideAfHeld)
+            {
+                _sideAfHeldForLayout = false;
+                _layoutReadsMissedWhileSideAfHeld = 0;
+            }
+
             ApplyRigLayoutToPanes();
             return;
         }
@@ -1332,6 +1369,8 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _rigLayout = WpdRigLayoutView.From(answer);
         // The layout after a press of the placement is read: the AF buttons of one camera find their camera by it again (#464 U1).
         _sideAfHeldForLayout = false;
+        _sideAfHeldBySwap = false;
+        _layoutReadsMissedWhileSideAfHeld = 0;
         ApplyRigLayoutToPanes();
     }
 
@@ -2513,12 +2552,15 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _waitingForCapture = false;
         _resultSpansFlow = false;
         _showSettings = false;
+        _settingsReturnWatch = false;
         ClearLiveImages();
         _afAnswer = null;
         _oneCameraAnswer = null;
         _rigLayout = null;
         CloseRigLayoutPanel();
         _sideAfHeldForLayout = false;
+        _sideAfHeldBySwap = false;
+        _layoutReadsMissedWhileSideAfHeld = 0;
         _recordingDestinationPreparation = null;
         _recordingDestinationPreparationRequested = false;
         _waitingForRecordingDestinationPreparation = false;
@@ -3217,9 +3259,34 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             else if (ReviewRetryDue)
                 await VerifyResultAsync(_result!).ConfigureAwait(true);
         }
+        ReturnFromSettingsWhenLiveStartedAgain();
         SetFocusLines();
         NotifyControls();
     }
+
+    // The panel was closed with the Agent's own button and the Agent has started Live View again (#465 B-1): the setup screen draws no
+    // picture and offers no Live View button, so it is left the way its own button leaves it. The decision is the Agent's camera states
+    // alone: a camera that is no longer stopped, while the setup screen is shown and the panel does not hold it. A camera that stays stopped
+    // leaves the screen where it is, and so does a setup screen that was opened without the panel (nothing was kept for it). Sends nothing.
+    private void ReturnFromSettingsWhenLiveStartedAgain()
+    {
+        if (!_settingsReturnWatch)
+            return;
+        // Left, or covered by a result, by some other way: what was kept is of no use any more.
+        if (!IsSettingsVisible)
+        {
+            _settingsReturnWatch = false;
+            return;
+        }
+
+        if (_state is null || _settingsPanel.HoldsScreen || !_state.Cameras.Any(camera => camera.State != WpdCameraState.Stopped))
+            return;
+        SetSettings(false);
+    }
+
+    // True when a state has been read and it lists at least one camera, every one of them stopped. No state yet, or no camera in it, is false.
+    private bool AllCamerasStoppedInLastState() =>
+        _state is { } state && state.Cameras.Any() && state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
 
     // The composite on the screen could not be checked and has been checked fewer than MaxReviewAttempts times: it is checked again at this
     // state read. Reading the files sends nothing to the Agent, and nothing here is a press. A press that is under way keeps the screen as it is.
@@ -3720,6 +3787,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _resultHoldRows = [];
         _notice = string.Empty;
         _showSettings = false;
+        _settingsReturnWatch = false;
     }
 
     // The result's calibration button: with an Agent that has the calibration it goes to the page that holds the entrance, and the
@@ -3969,6 +4037,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (!show && _settingsPanel.HoldsScreen)
             return;
         _showSettings = show;
+        _settingsReturnWatch = false;
         if (show && _recordingDestinationPreparation?.Status == WpdV3RecordingDestinationPreparationStatus.Idle)
             _recordingDestinationPreparation = null;
         NotifyControls();
@@ -3986,7 +4055,20 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             return Task.CompletedTask;
         WpdV3CameraSettingsPress? press = null;
         return SendAsync(
-            (client, token) => ((IWpdCameraSettingsClient)client).CameraSettingsAsync(press!, token),
+            async (client, token) =>
+            {
+                var sent = press!;
+                // A panel that is opened again is a new panel: what was kept for the close of the one before it goes.
+                if (sent.Action == WpdV3CameraSettingsAction.OpenPanel)
+                    _settingsReturnWatch = false;
+                var reply = await ((IWpdCameraSettingsClient)client).CameraSettingsAsync(sent, token).ConfigureAwait(true);
+                // The close that the Agent took is kept once; a refused close changed nothing and keeps nothing. It is kept only when the last
+                // state has every camera stopped: a camera that was already failed (or otherwise not stopped) when the panel closed is not a
+                // start, and the panel's own sentence about Live View staying stopped is then read where it is, not left at once.
+                if (sent.Action == WpdV3CameraSettingsAction.ClosePanel && reply.Succeeded && AllCamerasStoppedInLastState())
+                    _settingsReturnWatch = true;
+                return reply;
+            },
             canSend: () => SettingsPressAllowed && (press = make()) is not null,
             settings: true);
     }

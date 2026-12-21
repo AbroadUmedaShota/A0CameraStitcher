@@ -430,7 +430,7 @@ internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
                     _run = null;
                 }
 
-                previous.Process.Dispose();
+                DisposeHandle(previous.Process);
             }
 
             return await StartNewAsync(cancellationToken).ConfigureAwait(false);
@@ -450,8 +450,9 @@ internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
         {
             executablePath = CameraAgentExecutablePolicy.Resolve(_baseDirectory, _candidateExecutable);
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            // The policy turns what it knows into an ArgumentException; anything else it did not expect is a rejection too.
             return FailBeforeLaunch(WpdAgentStartFailure.ExecutableRejected);
         }
 
@@ -504,6 +505,14 @@ internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
             FailAfterLaunch(process, run, WpdAgentStartFailure.NoAnswer);
             throw;
         }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // An error that the first hello does not map to a failure of its own. It is not thrown on: the start
+            // ends like any other failed start (the child nothing was pressed on is ended, the phase is
+            // StartFailed, and a person can start the Agent again), so the phase never stays at Starting.
+            RecordStartException("first hello", exception);
+            return FailAfterLaunch(process, run, WpdAgentStartFailure.NoAnswer);
+        }
 
         SetPhase(WpdAgentLifecyclePhase.Running);
         return WpdAgentStartOutcome<TClient>.Started(run.Client);
@@ -517,18 +526,42 @@ internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
     }
 
     /// <summary>A start that did not complete after the child was launched. Nothing was pressed on the child.</summary>
+    /// <remarks>
+    /// Nothing in here may throw out of the start, because the phase would then stay at Starting. A step that fails is
+    /// recorded by its type and read as "not confirmed": the child is then kept (Blocked), as for a child whose end was
+    /// not confirmed.
+    /// </remarks>
     private WpdAgentStartOutcome<TClient> FailAfterLaunch(IWpdAgentProcess process, WpdAgentRun<TClient> run, WpdAgentStartFailure failure)
     {
-        var exitCode = process.HasExited ? process.ExitCode : null;
+        int? exitCode = null;
+        try
+        {
+            exitCode = process.HasExited ? process.ExitCode : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            RecordStartException("exit code read", exception);
+        }
+
         var message = WpdAgentLifecycleText.StartFailureMessage(failure, exitCode);
-        if (TerminateIfNothingWasPressed(run))
+        var confirmedGone = false;
+        try
+        {
+            confirmedGone = TerminateIfNothingWasPressed(run);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            RecordStartException("end of the child", exception);
+        }
+
+        if (confirmedGone)
         {
             lock (_sync)
             {
                 _run = null;
             }
 
-            process.Dispose();
+            DisposeHandle(process);
             SetPhase(WpdAgentLifecyclePhase.StartFailed, message);
         }
         else
@@ -542,6 +575,35 @@ internal sealed class WpdAgentProcessHost<TClient> : IAsyncDisposable
         }
 
         return WpdAgentStartOutcome<TClient>.Failed(failure, message);
+    }
+
+    /// <summary>Releases a handle. A handle that cannot be released is recorded by its type and does not stop what follows.</summary>
+    private void DisposeHandle(IWpdAgentProcess process)
+    {
+        try
+        {
+            process.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            RecordStartException("handle release", exception);
+        }
+    }
+
+    /// <summary>
+    /// Keeps the type name of an unexpected error of a start in the diagnostic log (memory only). Never the message of
+    /// the error: it may carry a path. A log that fails to take the line is left alone, so this never throws.
+    /// </summary>
+    private void RecordStartException(string where, Exception exception)
+    {
+        try
+        {
+            _diagnostics?.Append($"start-failed: unexpected error in {where}, type {exception.GetType().Name}");
+        }
+        catch (Exception logFailure) when (logFailure is not OutOfMemoryException)
+        {
+            // The record is a help for developers only. Failing to keep it must not change how the start ends.
+        }
     }
 
     /// <summary>
