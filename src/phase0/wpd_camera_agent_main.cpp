@@ -104,17 +104,45 @@ constexpr std::array<const wchar_t*, 4> kSdkModuleFileNames{
 // One line per event on standard error; the application that starts the Agent reads this stream and keeps it. The Agent's own lines
 // are fixed words and numbers. Lines that come from the Live worker, the session and the dispatcher pass through AgentLogLine first:
 // the text of an exception is never written (it is replaced by a failure code, or by the step and result of a failed call), and a
-// line that holds a non-ASCII character, a backslash or a slash is replaced by one fixed line. The Agent writes no log file itself.
+// line that holds a non-ASCII character, a backslash or a slash is replaced by one fixed line. The same lines are also given to the
+// diagnostic file (below), which keeps only the ones that have the shape of a fixed line and a head on its list of kept heads.
+//
+// The diagnostic file (a0::phase0::record_store::DiagnosticLogSink, agent_records.hpp "Diagnostic lines"). The operator application keeps the
+// standard error of this process in memory only, so the lines are gone when it closes and the later ones are dropped once its 200 lines are
+// full. The sink is made after the parent has been verified (a process that the operator application did not start writes nothing), from
+// the same known folder as the capture records, and is never destroyed: it ends with the process, and FlushDiagnosticFile waits (a short
+// time) for the lines that are queued. Submit never waits for the disk and never throws, and without a sink nothing changes.
+std::atomic<a0::phase0::record_store::DiagnosticLogSink*> g_diagnostic_sink{nullptr};
+
 void Log(std::string_view line) {
     // One write per line: the tick thread and the pipe thread both log.
     static std::mutex log_mutex;
+    const std::string shown = a0::phase0::experimental::AgentLogLine(line);
+    if (auto* const sink = g_diagnostic_sink.load(std::memory_order_acquire)) sink->Submit(shown);
     std::string text = "wpd_camera_agent ";
-    text.append(a0::phase0::experimental::AgentLogLine(line));
+    text.append(shown);
     text.push_back('\n');
     const std::lock_guard<std::mutex> lock(log_mutex);
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
 }
+
+void StartDiagnosticFile() noexcept {
+    g_diagnostic_sink.store(a0::phase0::record_store::DiagnosticLogSink::ForKnownFolder().release(), std::memory_order_release);
+}
+
+void FlushDiagnosticFile() noexcept {
+    if (auto* const sink = g_diagnostic_sink.load(std::memory_order_acquire)) (void)sink->Flush(std::chrono::milliseconds(500));
+}
+
+// Starts the diagnostic file when it is made, and waits for the queued lines when the scope ends (every way out of wmain after it).
+class DiagnosticFileScope final {
+  public:
+    DiagnosticFileScope() noexcept { StartDiagnosticFile(); }
+    ~DiagnosticFileScope() { FlushDiagnosticFile(); }
+    DiagnosticFileScope(const DiagnosticFileScope&) = delete;
+    DiagnosticFileScope& operator=(const DiagnosticFileScope&) = delete;
+};
 
 // Same rule as the pipe server's own name check. Applied here so that a bad
 // name ends the process before the parent, COM or the lease are touched.
@@ -318,6 +346,7 @@ WpdAgentStage2Boundaries ProductBoundaries() {
 [[noreturn]] void EndWithoutReleasingLease(int exit_code) noexcept {
     try {
         Log("lease=kept_until_exit");
+        FlushDiagnosticFile();
     } catch (...) {
     }
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
@@ -432,6 +461,8 @@ int wmain(int argc, wchar_t** argv) {
             return kExitSdkModulePresent;
         }
 
+        // From here on the process is the operator application's agent: its lines go to the diagnostic file too.
+        const DiagnosticFileScope diagnostic_file;
         const ComScope com;
         if (!com.Ready()) {
             Log("failed=com");

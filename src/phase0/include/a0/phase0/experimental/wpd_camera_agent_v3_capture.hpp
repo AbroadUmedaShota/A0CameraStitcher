@@ -76,6 +76,10 @@ struct WpdAgentStillCaptureRequest {
     // present is not opened, gets no hold mark and is sent nothing. The default says both are present; a pair capture and a calibration shot
     // never carry a body that is not.
     std::array<bool, 2> present{true, true};
+    // The placement of the two bodies that the frozen view was drawn with (#304, #466). Set for a one-camera capture only, whose setup is
+    // empty and so carries none: the words of its rows ("left camera", "right camera") follow the side where each body sits now. Empty: the
+    // words of today's placement (CAM-A on the left). Nothing that decides reads it.
+    std::optional<a0::m2::experimental::RigPlacement> rig_placement;
 };
 
 struct WpdAgentStillCaptureBoundaries {
@@ -282,13 +286,17 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         auto port = open(i, ProductCaptureSession::Preflight);
         auto& report = baseline_reports[i];
         bool recording_media_refused = false;
+        // #466: kept outside the try so that, whatever stopped the check, it can be asked whether a command that can change what the body
+        // reports was handed to its transport. The flag of the capture's control records the same for the whole capture.
+        std::optional<WpdProductStillChannel> channel;
         try {
             const auto active = [&] {
                 return admission() && port.owns_session() && (!port.may_continue || port.may_continue());
             };
-            WpdProductStillChannel channel(ProductCaptureSession::Preflight, port.exchange, active, port.owns_session);
-            (void)ReadWpdStillPreflight(channel, active, &report);
-            if (!other_body) baseline.bodies[i] = ReadSettings(channel, report);
+            channel.emplace(ProductCaptureSession::Preflight, port.exchange, active, port.owns_session,
+                std::span<const unsigned char>{}, &control.command_sent[static_cast<std::size_t>(i)]);
+            (void)ReadWpdStillPreflight(*channel, active, &report);
+            if (!other_body) baseline.bodies[i] = ReadSettings(*channel, report);
             result.ready = true;
         } catch (const std::exception& error) {
             const auto refusal = ClassifyWpdStillRefusal(error);
@@ -305,6 +313,12 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         result.closed = Close(port);
         if (!result.closed) session_close_unconfirmed = true;
         result.holds = report.holds;
+        // #466 (a): a check that stopped before it handed the transport any command that can change what the body reports (the read of its
+        // notices, the shutter, the read of an image) has nothing unread, whatever stopped it: a failed read of a property, a refused state
+        // read before the notices, a transport that failed at the first query. Its notices count as read. A check that did read them keeps the
+        // result of that read (the mark is not raised over a failed or refused notice).
+        if (!result.holds.notification_read_complete && !(channel && channel->ConsequentialCommandSent()))
+            result.holds.notification_read_complete = true;
         // The recording destination of the other body of a one-camera capture names the capture's reason only when that refusal stops it.
         if (recording_media_refused && !(other_body && StillOneCameraOtherMayStay(result))) failure = ResultReason::RecordingDestination;
         auto reason = std::string_view{StillPreflightKindText(result.kind)};
@@ -346,7 +360,8 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
                 (started || !control.stop_requested.load());
         };
         lane.channel = std::make_unique<WpdProductStillChannel>(ProductCaptureSession::Capture,
-            lane.port.exchange, active, lane.port.owns_session, baseline_reports[i].recording_media);
+            lane.port.exchange, active, lane.port.owns_session, baseline_reports[i].recording_media,
+            &control.command_sent[static_cast<std::size_t>(i)]);
         const auto alias = records::SafeName::Check(request.aliases[i]);
         if (!alias) return StillPairPrepared{false, {}};
         lane.acquisition = std::make_unique<WpdProductStillAcquisition>(*lane.channel, record, *alias, deadline, active);
@@ -404,6 +419,8 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
     };
     steps.collect = [&](int i) { return lanes[i].acquisition->Collect(); };
     steps.rescue = [](int) {};
+    // #466: asked by the engine only when the check of a body threw (the body could not be opened, a registration query threw).
+    steps.consequential_command_sent = [&](int i) { return control.command_sent[static_cast<std::size_t>(i)].load(); };
     steps.close = [&](int i, VerifiedStillOriginal& original) {
         auto& lane = lanes[i];
         try {
@@ -1100,6 +1117,8 @@ inline void EndCalibrationShot(const WpdAgentStillCaptureRequest& request, const
             shot.originals[i] = {request.aliases[i], original.path, original.sha256, original.bytes};
         }
     }
+    // #466 (draft): the next step in the rows (a failure, a deadline, a hold) is said with the buttons of the calibration screen.
+    capture_stage_text::AdaptRowsToCalibrationShotDraft(result.rows);
     completion.may_restart = false;
     completion.mat_tilt_sources.clear();
     completion.calibration = std::move(shot);
@@ -1134,8 +1153,8 @@ inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
 // that sent, or may have sent, a shutter keeps the rule of the completed capture alone (it keeps the start only when it completed).
 [[nodiscard]] inline bool StoppedAtChecksKeepsLive(const VerifiedStillPair& pair, HeldPairCaptureResult held, bool hold_up,
     const WpdAgentStillCaptureControl& control) {
-    return held == HeldPairCaptureResult::completed && !hold_up && !control.stop_requested.load() && !control.ending.load() &&
-        !control.close_unconfirmed.load() && !pair.session_close_unconfirmed && !pair.shutter_dispatched[0] && !pair.shutter_dispatched[1] &&
+    return (held == HeldPairCaptureResult::completed || held == HeldPairCaptureResult::unsent_marks_released) && !hold_up &&
+        !control.stop_requested.load() && !control.ending.load() && !control.close_unconfirmed.load() && !pair.session_close_unconfirmed && !pair.shutter_dispatched[0] && !pair.shutter_dispatched[1] &&
         !pair.holds[0].shutter_uncertain && !pair.holds[1].shutter_uncertain && !pair.complete && !pair.published;
 }
 
@@ -1145,13 +1164,16 @@ inline constexpr std::string_view kOneCameraRecordStem = "one-camera";
 // say what the other body answered), and only when no shutter was handed to the transport, so a capture that was exposed never gets one. The
 // sentences are the shared ones of the development window (still_preflight_text.hpp); a body whose refusal has no row of its own (a
 // settings refusal, the recording destination) gets none. A sentence that the pipe's rules refuse is left out by AddRow.
+// `covered[i]`: body i already has a row of its own in this result (the rows of a mark kept for what the Agent remembers, AddQuietHoldRows), so
+// it gets no second one; the other body's refusal is still said (#466).
 inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPair& pair, ResultReason reason,
-    const std::optional<m2::CompositePlacement>& composite = std::nullopt) {
+    const std::optional<m2::CompositePlacement>& composite = std::nullopt, const std::array<bool, 2>& covered = {}) {
     if (reason != ResultReason::StoppedBeforeCapture && reason != ResultReason::RecordingDestination) return;
     if (pair.complete || pair.published || pair.shutter_dispatched[0] || pair.shutter_dispatched[1] ||
         pair.holds[0].shutter_uncertain || pair.holds[1].shutter_uncertain) return;
     std::array<const VerifiedStillPreflight*, 2> refused{};
     for (std::size_t i = 0; i < refused.size(); ++i) {
+        if (covered[i]) continue;
         // The other body of a one-camera capture whose own state was set aside did not stop the capture and gets no row (#458).
         if (pair.preflight_tolerated[i]) continue;
         if (pair.preflight_checked[i] && !(pair.preflight[i].ready && pair.preflight[i].closed)) refused[i] = &pair.preflight[i];
@@ -1164,6 +1186,177 @@ inline void AddCheckRefusalRows(WpdAgentV3Result& result, const VerifiedStillPai
     names.words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::plain);
     for (std::size_t i = 0; i < names.kinds.size(); ++i) names.kinds[i] = std::string(rig_layout_text::RefusalRowKindOf(placement, i));
     for (auto& row : still_preflight_text::AgentRefusalRows(refused, names)) AddRow(result, row.kind, std::move(row.text));
+}
+
+// #466. Whether nothing that can change what the body `alias` reports was handed to its transport during this capture (the order of
+// `aliases` is the order of the control's flags). An alias that is not one of the two says no.
+[[nodiscard]] inline bool NothingSentTo(const WpdAgentStillCaptureControl& control, const std::vector<std::string>& aliases,
+    std::string_view alias) noexcept {
+    for (std::size_t i = 0; i < aliases.size() && i < control.command_sent.size(); ++i)
+        if (aliases[i] == alias) return !control.command_sent[i].load();
+    return false;
+}
+
+// #466: the capture core said, for every body that was exposed, that its shutter made no photograph (CaptureNoPhotograph), no original was
+// published, and nothing is left: the rows then give each body's reason and the checks to make (a draft: capture_stage_text.hpp
+// DescribeNoPhotographBodyDraft). A body that was exposed and has no stated reason, or no body exposed, gives nothing and the caller says the
+// sentence of an unknown cause. The words follow the place each body stands in now, as AddCheckRefusalRows does.
+inline bool AddNoPhotographRows(WpdAgentV3Result& result, const VerifiedStillPair& pair,
+    const std::optional<m2::CompositePlacement>& composite = std::nullopt) {
+    std::array<std::optional<text::NoPhotographReason>, 2> reasons;
+    bool any = false;
+    for (std::size_t i = 0; i < reasons.size(); ++i) {
+        // A body that was not exposed has no photograph to explain, and a body whose original was published has one.
+        if (!pair.shutter_dispatched[i] || pair.originals[i].published) continue;
+        switch (pair.holds[i].no_photograph) {
+        case CaptureNoPhotograph::out_of_focus: reasons[i] = text::NoPhotographReason::OutOfFocus; break;
+        case CaptureNoPhotograph::no_photograph_notice: reasons[i] = text::NoPhotographReason::NoPhotographNotice; break;
+        case CaptureNoPhotograph::none: return false;
+        }
+        any = true;
+    }
+    if (!any) return false;
+    const auto placement = composite ? composite->placement : m2::RigPlacement{};
+    const auto words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::plain);
+    AddRow(result, "result", std::string(text::kNoPhotographKnownDraft));
+    for (std::size_t i = 0; i < reasons.size(); ++i) {
+        if (!reasons[i]) continue;
+        AddRow(result, rig_layout_text::RefusalRowKindOf(placement, i), text::DescribeNoPhotographBodyDraft(*reasons[i], words[i]));
+    }
+    return true;
+}
+
+// #466 (H1): the rows for the bodies whose mark was kept because of what the Agent remembers of them (QuietHoldOutcomes: a silent failure that
+// repeated, or a late completion notice after one was let go). A headline, then one row for each such body with what happened to it and the
+// steps of the hold (a draft: capture_stage_text.hpp DescribeQuietHoldBodyDraft). Nothing is added, and false returned, when there is none.
+// The words follow the place each body stands in now, as AddCheckRefusalRows does.
+inline bool AddQuietHoldRows(WpdAgentV3Result& result, const QuietHoldOutcomes& quiet, const std::vector<std::string>& aliases,
+    bool shutter_sent, const std::optional<m2::CompositePlacement>& composite = std::nullopt, const VerifiedStillPair* pair = nullptr) {
+    if (quiet.empty() || aliases.size() != 2) return false;
+    const auto placement = composite ? composite->placement : m2::RigPlacement{};
+    const auto words = rig_layout_text::BodyCameraWords(placement, rig_layout_text::RigWordForm::plain);
+    AddRow(result, "result", std::string(text::DescribeQuietHoldHeadlineDraft(shutter_sent)));
+    for (std::size_t i = 0; i < aliases.size(); ++i) {
+        const auto found = quiet.find(aliases[i]);
+        if (found != quiet.end()) {
+            const auto reason = found->second == QuietHoldKept::late_notice ? text::QuietHoldReason::LateNotice
+                                                                              : text::QuietHoldReason::RepeatedSilentFailure;
+            AddRow(result, rig_layout_text::RefusalRowKindOf(placement, i), text::DescribeQuietHoldBodyDraft(reason, words[i]));
+        } else if (pair && pair->shutter_dispatched[i] && !pair->originals[i].published) {
+            // The other body of a pair was exposed and the core stated why it made no photograph: that is still said, for that body.
+            switch (pair->holds[i].no_photograph) {
+            case CaptureNoPhotograph::out_of_focus:
+                AddRow(result, rig_layout_text::RefusalRowKindOf(placement, i),
+                    text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::OutOfFocus, words[i]));
+                break;
+            case CaptureNoPhotograph::no_photograph_notice:
+                AddRow(result, rig_layout_text::RefusalRowKindOf(placement, i),
+                    text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::NoPhotographNotice, words[i]));
+                break;
+            case CaptureNoPhotograph::none: break;
+            }
+        }
+    }
+    return true;
+}
+
+// The bodies (in the order of `aliases`) that AddQuietHoldRows gave a row of their own: the ones whose mark was kept for what the Agent
+// remembers. AddCheckRefusalRows leaves them out so that no body has two rows, and still says the refusal of the other body.
+[[nodiscard]] inline std::array<bool, 2> QuietRowBodies(const QuietHoldOutcomes& quiet, const std::vector<std::string>& aliases) {
+    std::array<bool, 2> covered{};
+    for (std::size_t i = 0; i < covered.size() && i < aliases.size(); ++i) covered[i] = quiet.contains(aliases[i]);
+    return covered;
+}
+
+// The placement to name the cameras by in the rows of a one-camera capture, whose setup carries none (the frozen view's placement is kept in
+// `request.rig_placement`). Empty when the request has none: the words of today's placement.
+[[nodiscard]] inline std::optional<m2::CompositePlacement> OneCameraWordsPlacement(const WpdAgentStillCaptureRequest& request) {
+    if (!request.rig_placement) return std::nullopt;
+    m2::CompositePlacement composite;
+    composite.placement = *request.rig_placement;
+    return composite;
+}
+
+// Whether every hold that remains is a mark kept for that reason (QuietHoldOutcomes), so that the rows above already say what to do and the
+// general notice of a hold (which speaks of notices that could not be read) is left out. A hold of anything else keeps the notice.
+[[nodiscard]] inline bool OnlyQuietHoldsRemain(const CameraHolds& current, const QuietHoldOutcomes& quiet) noexcept {
+    if (!current.holds_readable || current.holds.empty() || quiet.empty()) return false;
+    return std::ranges::all_of(current.holds, [&](const CameraHold& hold) {
+        return hold.alias && hold.kind == CameraHoldKind::power_cycle && quiet.contains(*hold.alias);
+    });
+}
+
+// Whether a capture whose shutter was handed to the transport and made no photograph keeps the one start of Live View for its result, as a
+// capture that stopped at its checks does (StoppedAtChecksKeepsLive, #456). Only when every body that was exposed has the capture core's own
+// statement that it made no photograph, nothing was published, no hold remains, no stop was requested, every session closed and the
+// records were finalized (or the marks of the bodies that were sent nothing were released). It is a change of the rule of #449/#456, which
+// kept the start for a capture that sent a shutter only when it completed.
+[[nodiscard]] inline bool NoPhotographKeepsLive(const VerifiedStillPair& pair, HeldPairCaptureResult held, bool hold_up,
+    const WpdAgentStillCaptureControl& control) {
+    if (!(held == HeldPairCaptureResult::completed || held == HeldPairCaptureResult::unsent_marks_released) || hold_up ||
+        control.stop_requested.load() || control.ending.load() || control.close_unconfirmed.load() || pair.session_close_unconfirmed ||
+        pair.complete || pair.published || pair.holds[0].shutter_uncertain || pair.holds[1].shutter_uncertain)
+        return false;
+    bool any = false;
+    for (std::size_t i = 0; i < pair.holds.size(); ++i) {
+        if (!pair.shutter_dispatched[i]) continue;
+        if (pair.holds[i].no_photograph == CaptureNoPhotograph::none || pair.originals[i].published) return false;
+        any = true;
+    }
+    return any;
+}
+
+// The words of the capture log for the end of the holds of a capture (#466): fixed words only, no identifier, path or measured value.
+// `released`: every mark of the capture is gone and the reason is one of nothing_sent, out_of_focus, no_photograph_notice; `kept`: a mark
+// remains and the reason is the first of the facts below that holds (`late_notice_after_silent_failure` and `repeated_silent_failure` when the
+// Agent's memory of a body kept the mark: `quiet`). When the reason is `notification_unread` and the preflight ledger refused a code that is
+// not on the closed list of codes known to say no photograph, `notice_code` is that code ("0x" and four hexadecimal digits). A capture that
+// completed and cleared its marks as always says nothing. `core_threw` (L1): the core did not return, so the facts are not the capture's.
+inline void LogHoldDecision(const WpdAgentStillCaptureBoundaries& io, const VerifiedStillPair& pair, bool hold_up,
+    const QuietHoldOutcomes& quiet = {}, bool core_threw = false) noexcept {
+    try {
+        const bool shutter_sent = pair.shutter_dispatched[0] || pair.shutter_dispatched[1];
+        if (hold_up) {
+            if (core_threw) {
+                LogWpdCapture(io.log, {{"stage", "hold"}, {"outcome", "kept"}, {"reason", "core_exception"}});
+                return;
+            }
+            const auto any = [&](auto member) { return pair.holds[0].*member || pair.holds[1].*member; };
+            const auto quiet_is = [&](QuietHoldKept kept) {
+                return std::ranges::any_of(quiet, [&](const auto& entry) { return entry.second == kept; });
+            };
+            const bool unread = !pair.holds[0].notification_read_complete || !pair.holds[1].notification_read_complete;
+            const std::string_view reason = any(&CaptureHoldSignals::shutter_uncertain) ? "shutter_uncertain"
+                : any(&CaptureHoldSignals::authorized_import_incomplete) ? "import_incomplete"
+                : (any(&CaptureHoldSignals::object_after_failure) || any(&CaptureHoldSignals::additional_unattributed_object)) ? "object_after_failure"
+                : any(&CaptureHoldSignals::object_at_preflight) ? "object_at_preflight"
+                : any(&CaptureHoldSignals::card_image) ? "card_image"
+                : quiet_is(QuietHoldKept::late_notice) ? "late_notice_after_silent_failure"
+                : quiet_is(QuietHoldKept::repeated_silent_failure) ? "repeated_silent_failure"
+                : unread ? "notification_unread"
+                : "records";
+            const std::uint16_t code = pair.holds[0].unclassified_notice_code ? pair.holds[0].unclassified_notice_code
+                                                                              : pair.holds[1].unclassified_notice_code;
+            if (reason == "notification_unread" && code != 0) {
+                const std::string code_text = WpdStillEventCodeText(code);
+                LogWpdCapture(io.log, {{"stage", "hold"}, {"outcome", "kept"}, {"reason", reason}, {"notice_code", code_text}});
+            } else {
+                LogWpdCapture(io.log, {{"stage", "hold"}, {"outcome", "kept"}, {"reason", reason}});
+            }
+            return;
+        }
+        if (pair.complete) return;
+        if (!shutter_sent) {
+            LogWpdCapture(io.log, {{"stage", "hold"}, {"outcome", "released"}, {"reason", "nothing_sent"}});
+            return;
+        }
+        const bool focus = pair.holds[0].no_photograph == CaptureNoPhotograph::out_of_focus ||
+            pair.holds[1].no_photograph == CaptureNoPhotograph::out_of_focus;
+        const bool notice = pair.holds[0].no_photograph == CaptureNoPhotograph::no_photograph_notice ||
+            pair.holds[1].no_photograph == CaptureNoPhotograph::no_photograph_notice;
+        if (focus || notice)
+            LogWpdCapture(io.log, {{"stage", "hold"}, {"outcome", "released"}, {"reason", focus ? "out_of_focus" : "no_photograph_notice"}});
+    } catch (...) {}
 }
 
 } // namespace wpd_agent_still_capture_detail
@@ -1181,6 +1374,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         return completion;
     }
     LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "started"}});
+    for (auto& sent : control.command_sent) sent.store(false);
     auto failure = ResultReason::StoppedBeforeCapture;
     // Whether the approval record matched the settings that the preflight read (#458). Read by the transaction only, never written.
     bool approval_matched = false;
@@ -1193,6 +1387,12 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
         const std::vector<std::string> aliases(request.aliases.begin(), request.aliases.end());
         VerifiedStillPair pair;
         auto held = HeldPairCaptureResult::hold_finalization_failed;
+        // #466: kept outside the core, so that a capture whose core threw can still tell which bodies were sent nothing.
+        const NothingSentProbe nothing_sent = [&control, &aliases](std::string_view alias) { return NothingSentTo(control, aliases, alias); };
+        bool core_threw = false;
+        // #466 (H1): the bodies whose mark was kept because of what the Agent remembers of them (a silent failure that repeated, a late
+        // completion notice after one was let go).
+        QuietHoldOutcomes quiet_kept;
         try {
             held = RunHeldPairCapture(holds, location, aliases, request.registration_digest, [&] {
                 pair = CapturePair(request, run, root, io, control, completion.settings, failure, approval_matched);
@@ -1205,16 +1405,28 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
                     }
                 }
                 return std::vector<CaptureHoldSignals>(pair.holds.begin(), pair.holds.end());
-            });
+            }, {}, std::nullopt, nothing_sent, &quiet_kept);
         } catch (...) {
+            core_threw = true;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
         }
         bool hold_up = true;
+        bool only_quiet_holds = false;
+        bool quiet_rows_added = false;
         try {
             const auto current = ReadCameraHolds(holds, location, aliases, request.registration_digest);
+            // #466: a core that threw released the marks of the bodies that were sent nothing before the exception left; what the records
+            // hold now decides, not the exception.
+            if (core_threw && current.holds_readable && current.holds.empty()) held = HeldPairCaptureResult::unsent_marks_released;
             hold_up = !current.holds_readable || !current.holds.empty() ||
                 held == HeldPairCaptureResult::hold_finalization_failed;
+            only_quiet_holds = !core_threw && held == HeldPairCaptureResult::completed && OnlyQuietHoldsRemain(current, quiet_kept);
         } catch (...) {}
+        LogHoldDecision(io, pair, hold_up, quiet_kept, core_threw);
+        // A core that threw after a command that can change what a body reports was handed to its transport cannot say that no shutter was
+        // sent (the pair it would have reported is lost): the result says the shot could not be confirmed, as for an unknown shutter.
+        if (core_threw && !(NothingSentTo(control, aliases, aliases[0]) && NothingSentTo(control, aliases, aliases[1])))
+            failure = ResultReason::CaptureUncertain;
         auto& result = completion.result;
         result.rows.clear();
         const bool shutter_sent = pair.shutter_dispatched[0] || pair.shutter_dispatched[1];
@@ -1262,15 +1474,30 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             }
             const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
-            AppendRows(result, reason);
-            AddCheckRefusalRows(result, pair, reason, request.setup.composite_placement);
+            // #466: a capture whose bodies each stated why they made no photograph says it for each body, with what to do; otherwise the
+            // sentence of an unknown cause. A body whose mark the Agent kept because of what it remembers of it (H1) says that and the steps
+            // of the hold instead, for that body.
+            quiet_rows_added = (reason == ResultReason::NoPhotograph || reason == ResultReason::StoppedBeforeCapture) && !core_threw &&
+                AddQuietHoldRows(result, quiet_kept, aliases, shutter_sent, request.setup.composite_placement, &pair);
+            if (!quiet_rows_added) {
+                if (!(reason == ResultReason::NoPhotograph && !hold_up && AddNoPhotographRows(result, pair, request.setup.composite_placement)))
+                    AppendRows(result, reason);
+            }
+            // A body that refused its check and has no row of its own above keeps its refusal and what to do about it, also next to the
+            // rows of the other body's kept mark (#466).
+            AddCheckRefusalRows(result, pair, reason, request.setup.composite_placement,
+                quiet_rows_added ? QuietRowBodies(quiet_kept, aliases) : std::array<bool, 2>{});
         }
         // The shots of a calibration end in the flow of the calibration, which shows its own rows: only a pair capture says this here.
         if (request.purpose == WpdAgentCapturePurpose::pair) AddOriginalsAsShotRow(result, request.setup.composite_placement);
-        if (hold_up) AppendHoldNotice(result);
+        // The general notice of a hold speaks of notices that could not be read; when every remaining mark is one that the rows above
+        // already explained (and gave the steps for), it is left out.
+        if (hold_up && !(quiet_rows_added && only_quiet_holds)) AppendHoldNotice(result);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load()) ||
-            (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
+            // A core that threw may have left a session open (the transaction did not finish), so nothing is kept for it (#466).
+            (!core_threw && result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control)) ||
+            (!core_threw && result.camera_side == CameraSide::Failed && NoPhotographKeepsLive(pair, held, hold_up, control));
         // A calibration shot is not composed, photo-corrected or measured for the level here; the flow of the calibration takes its end.
         if (IsCalibrationCapture(request.purpose)) EndCalibrationShot(request, run, pair, hold_up, control, completion);
     } catch (...) {
@@ -1320,6 +1547,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     const bool other_present = request.present[target == 0 ? 1U : 0U];
     if (!other_present)
         LogWpdCapture(io.log, {{"stage", "one_camera"}, {"outcome", "other_absent"}, {"camera", CaptureCameraAlias(target == 0 ? 1 : 0)}});
+    for (auto& sent : control.command_sent) sent.store(false);
     auto failure = ResultReason::StoppedBeforeCapture;
     try {
         CaptureApartment apartment;
@@ -1339,6 +1567,11 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             if (request.present[i]) marked.push_back(aliases[i]);
         VerifiedStillPair pair;
         auto held = HeldPairCaptureResult::hold_finalization_failed;
+        // #466: kept outside the core, so that a capture whose core threw can still tell which bodies were sent nothing.
+        const NothingSentProbe nothing_sent = [&control, &aliases](std::string_view alias) { return NothingSentTo(control, aliases, alias); };
+        bool core_threw = false;
+        // #466 (H1): see the pair function.
+        QuietHoldOutcomes quiet_kept;
         try {
             held = RunHeldPairCapture(holds, location, aliases, request.registration_digest, [&] {
                 pair = CaptureOne(request, run, root, io, control, failure);
@@ -1354,8 +1587,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
                 for (std::size_t i = 0; i < aliases.size(); ++i)
                     if (request.present[i]) facts.push_back(pair.holds[i]);
                 return facts;
-            }, {}, marked);
+            }, {}, marked, nothing_sent, &quiet_kept);
         } catch (...) {
+            core_threw = true;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
         }
         const auto& original = pair.originals[target];
@@ -1374,11 +1608,24 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         completion.one_camera->end = unconfirmed ? WpdAgentOneCameraEnd::uncertain
             : saved ? WpdAgentOneCameraEnd::saved : WpdAgentOneCameraEnd::not_captured;
         bool hold_up = true;
+        bool only_quiet_holds = false;
+        bool quiet_rows_added = false;
         try {
             const auto current = ReadCameraHolds(holds, location, aliases, request.registration_digest);
+            // #466: see the pair function. What the records hold after a core that threw decides, not the exception.
+            if (core_threw && current.holds_readable && current.holds.empty()) held = HeldPairCaptureResult::unsent_marks_released;
             hold_up = !current.holds_readable || !current.holds.empty() ||
                 held == HeldPairCaptureResult::hold_finalization_failed;
+            // When a shutter was sent, the session makes the sentence of the target from `one_camera` alone, so the notice stays unless the
+            // target is the one body whose mark was kept for this reason.
+            only_quiet_holds = !core_threw && held == HeldPairCaptureResult::completed && OnlyQuietHoldsRemain(current, quiet_kept) &&
+                (!pair.shutter_dispatched[target] || (quiet_kept.size() == 1 && quiet_kept.contains(aliases[target])));
         } catch (...) {}
+        LogHoldDecision(io, pair, hold_up, quiet_kept, core_threw);
+        // A core that threw after a command that can change what a body reports was handed to its transport cannot say that no shutter was
+        // sent: the result says the shot could not be confirmed (#466).
+        if (core_threw && !(NothingSentTo(control, aliases, aliases[0]) && NothingSentTo(control, aliases, aliases[1])))
+            failure = ResultReason::CaptureUncertain;
         auto& result = completion.result;
         result.rows.clear();
         if (past_deadline) {
@@ -1392,6 +1639,14 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
         } else if (shutter_sent) {
             result.camera_side = CameraSide::Failed;
             failure = ResultReason::NoPhotograph;
+            // #466: the capture core's statement that the shutter made no photograph, kept for the session's result sentence. Only when
+            // nothing is left (no hold) and no original is in the folder.
+            if (!hold_up && !in_folder) completion.one_camera->no_photograph = pair.holds[target].no_photograph;
+            // #466 (H1): the target made a silent failure again, so its mark is kept and its result sentence says so, with the steps.
+            if (hold_up && !in_folder && !core_threw) {
+                const auto kept = quiet_kept.find(aliases[target]);
+                if (kept != quiet_kept.end()) completion.one_camera->quiet_hold = kept->second;
+            }
         }
         if (in_folder && !unconfirmed) {
             result.images.push_back({WpdAgentV3ImageRole::Original, aliases[target], original.sha256,
@@ -1407,13 +1662,22 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             }
             const auto reason = result.record.past_deadline ? ResultReason::Deadline : failure;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "incomplete"}, {"reason", CaptureFailureCode(reason)}});
-            AppendRows(result, reason);
-            AddCheckRefusalRows(result, pair, reason);
+            // #466 (H1): a body whose mark the Agent kept because of what it remembers of it says that and the steps of the hold.
+            // The words follow the placement of the frozen view (its setup carries none for one body), so that "left" and "right" name the
+            // body on that side now and not the body that is there in today's placement.
+            const auto words_placement = OneCameraWordsPlacement(request);
+            quiet_rows_added = (reason == ResultReason::NoPhotograph || reason == ResultReason::StoppedBeforeCapture) && !core_threw &&
+                AddQuietHoldRows(result, quiet_kept, aliases, pair.shutter_dispatched[target], words_placement);
+            if (!quiet_rows_added) AppendRows(result, reason);
+            AddCheckRefusalRows(result, pair, reason, words_placement,
+                quiet_rows_added ? QuietRowBodies(quiet_kept, aliases) : std::array<bool, 2>{});
         }
-        if (hold_up) AppendHoldNotice(result);
+        if (hold_up && !(quiet_rows_added && only_quiet_holds)) AppendHoldNotice(result);
         completion.may_restart = (result.camera_side == CameraSide::Complete && !hold_up && !control.stop_requested.load() &&
             !control.ending.load()) ||
-            (result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control));
+            // A core that threw may have left a session open (the transaction did not finish), so nothing is kept for it (#466).
+            (!core_threw && result.camera_side == CameraSide::NotSent && StoppedAtChecksKeepsLive(pair, held, hold_up, control)) ||
+            (!core_threw && result.camera_side == CameraSide::Failed && NoPhotographKeepsLive(pair, held, hold_up, control));
     } catch (...) {
         LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "session_or_storage"}});
         if (completion.result.rows.empty()) AppendRows(completion.result, ResultReason::SaveUnavailable);
@@ -1492,6 +1756,7 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     }
     AddOriginalsAsShotRow(result, setup.composite_placement);
     if (shot.hold_up) AppendHoldNotice(result);
+    capture_stage_text::AdaptRowsToCalibrationShotDraft(result.rows);
     return result;
 }
 

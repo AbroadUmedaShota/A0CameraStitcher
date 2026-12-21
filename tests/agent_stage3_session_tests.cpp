@@ -2747,6 +2747,7 @@ struct OneCameraEnd {
     bool image{true};
     std::vector<WpdAgentV3Row> rows;
     bool may_restart{true};
+    QuietHoldKept quiet_hold{QuietHoldKept::none};   // #466: the target's mark was kept because of what the Agent remembers of that body
 };
 
 std::function<WpdAgentStillCaptureCompletion(const std::string&)> OneCameraCompletionOf(OneCameraEnd end) {
@@ -2762,6 +2763,7 @@ std::function<WpdAgentStillCaptureCompletion(const std::string&)> OneCameraCompl
             completion.result.images = {{WpdAgentV3ImageRole::Original, end.target == 0 ? "CAM-A" : "CAM-B", std::string(64, 'e'), 50}};
         }
         completion.one_camera = WpdAgentOneCameraShot{end.target, end.end};
+        completion.one_camera->quiet_hold = end.quiet_hold;
         completion.may_restart = end.may_restart;
         return completion;
     };
@@ -2792,6 +2794,14 @@ void TestOneCameraCapture() {
     const auto described = [](Reason reason) { return RowsOf(*stage_text::DescribeOneCameraResult(reason, kCameraWord)); };
     const auto deadline_rows = RowsOf(stage_text::DescribeResult(stage_text::ResultReason::Deadline));
     const auto hold_rows = RowsOf(stage_text::DescribeResult(stage_text::ResultReason::HoldNotice));
+    // #466: the capture's own rows are the pair's sentences, which end with the press of ［撮影］. The result of one camera shows them with
+    // the press of the button of that camera (AdaptRowsToOneCameraShotDraft), since ［撮影］ cannot be pressed while one camera shows. The
+    // rows that are handed in stay as they are; what is expected is in this form.
+    const auto one_camera_form = [](std::vector<WpdAgentV3Row> rows) {
+        stage_text::AdaptRowsToOneCameraShotDraft(rows);
+        return rows;
+    };
+    const auto hold_rows_one = one_camera_form(hold_rows);
     const std::vector<WpdAgentV3Row> hand_rows{{"handNotice", "手の操作が 1 回、撮影に入りませんでした"}};
 
     // The operation, the press table and hello of a session that offers the capture and of one that does not: the flag adds an operation and
@@ -3007,7 +3017,7 @@ void TestOneCameraCapture() {
             !result.seam_column && !result.record.gate && !result.record.tolerance &&
             result.record.decision == WpdAgentV3RecordDecision::None && !result.record.over_line,
             "a result of one camera offers the retake alone and has no composite, gate, warning or output");
-        Check(SameRows(result.rows, Joined(described(Reason::Saved), hold_rows)) &&
+        Check(SameRows(result.rows, Joined(described(Reason::Saved), hold_rows_one)) &&
             std::ranges::any_of(result.rows, [](const WpdAgentV3Row& row) { return row.kind == stage_text::kNoCompositeRowKind; }),
             "the rows are the sentences of the saved capture with the row that says there is no composite, and the hold notice stays");
         Check(rig.session->CapturePurpose() == WpdAgentCapturePurpose::one_camera && !rig.session->SeamView().present,
@@ -3035,36 +3045,54 @@ void TestOneCameraCapture() {
         WpdAgentV3CameraSide side;
     };
     const auto stopped_rows = RowsOf(stage_text::DescribeResult(stage_text::ResultReason::StoppedBeforeCapture));
+    const auto stopped_rows_one = one_camera_form(stopped_rows);
+    // A check of a body that refused, as the capture says it for a pair (a row of the kind refusalLeft), and the notice of a hold behind it.
+    const std::vector<WpdAgentV3Row> refusal_row{{"refusalLeft",
+        "左のカメラ：本体と通信できませんでした。カメラの USB と電源を確かめてから、もう一度［撮影］を押してください"}};
+    const std::vector<WpdAgentV3Row> refusal_row_one{{"refusalLeft",
+        "左のカメラ：本体と通信できませんでした。カメラの USB と電源を確かめてから、もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください"}};
     const auto pair_no_photograph = RowsOf(stage_text::DescribeResult(stage_text::ResultReason::NoPhotograph));
     const std::vector<Case> cases{
         {"no photograph after the shutter", "CAM-A",
             {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Failed, .image = false, .rows = pair_no_photograph},
             WpdAgentV3ResultKind::None, 0, described(Reason::NoPhotograph), WpdAgentV3CameraSide::Failed},
+        // #466 (H1): the same silent failure again keeps the mark; the sentence of the camera says that and the steps of the hold, and the
+        // general notice of the hold is not added by the capture (its rows are the capture's own).
+        {"a silent failure that repeated: the mark is kept and the sentence gives the steps", "CAM-A",
+            {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Failed, .image = false,
+                .rows = pair_no_photograph, .may_restart = false, .quiet_hold = QuietHoldKept::repeated_silent_failure},
+            WpdAgentV3ResultKind::None, 0, described(Reason::NoPhotographRepeated), WpdAgentV3CameraSide::Failed},
         {"no shutter was sent: the capture's own rows stay", "CAM-B",
             {.target = 1, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::NotSent, .image = false, .rows = stopped_rows,
                 .may_restart = false},
-            WpdAgentV3ResultKind::None, 0, stopped_rows, WpdAgentV3CameraSide::NotSent},
+            WpdAgentV3ResultKind::None, 0, stopped_rows_one, WpdAgentV3CameraSide::NotSent},
+        // #466: the rows of a stop at the checks (the sentence of the stop, the row of a refused body, the notice of a hold) all name the
+        // button of the camera. The expected row of the refused body is written out, not made by the function under test.
+        {"no shutter was sent: a refused check and the notice of a hold name the button of one camera", "CAM-A",
+            {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::NotSent, .image = false,
+                .rows = Joined(Joined(stopped_rows, refusal_row), hold_rows), .may_restart = false},
+            WpdAgentV3ResultKind::None, 0, Joined(Joined(stopped_rows_one, refusal_row_one), hold_rows_one), WpdAgentV3CameraSide::NotSent},
         {"uncertain: no image, the hold notice and the hand row stay", "CAM-A",
             {.target = 0, .end = WpdAgentOneCameraEnd::uncertain, .side = WpdAgentV3CameraSide::Uncertain, .image = false,
                 .rows = Joined(pair_no_photograph, Joined(hold_rows, hand_rows)), .may_restart = false},
-            WpdAgentV3ResultKind::None, 0, Joined(described(Reason::CaptureUncertain), Joined(hold_rows, hand_rows)), WpdAgentV3CameraSide::Uncertain},
+            WpdAgentV3ResultKind::None, 0, Joined(described(Reason::CaptureUncertain), Joined(hold_rows_one, hand_rows)), WpdAgentV3CameraSide::Uncertain},
         // M3: the deadline passed after the shutter, an original is in the folder but the end does not count it as taken: no image, and the
         // result says it could not be confirmed (not that no photograph was made), with the deadline sentence and the hold notice.
         {"M3: the deadline passed and an original is in the folder", "CAM-A",
             {.target = 0, .end = WpdAgentOneCameraEnd::not_captured, .side = WpdAgentV3CameraSide::Deadline, .past_deadline = true, .image = true,
                 .rows = Joined(deadline_rows, hold_rows), .may_restart = false},
-            WpdAgentV3ResultKind::None, 0, Joined(Joined(described(Reason::CaptureUncertain), deadline_rows), hold_rows),
+            WpdAgentV3ResultKind::None, 0, Joined(Joined(described(Reason::CaptureUncertain), deadline_rows), hold_rows_one),
             WpdAgentV3CameraSide::Deadline},
         // M4: the deadline passed and the shutter's outcome is uncertain: the same, and the sentence of the uncertain capture is not lost.
         {"M4: the deadline passed and the outcome is uncertain", "CAM-B",
             {.target = 1, .end = WpdAgentOneCameraEnd::uncertain, .side = WpdAgentV3CameraSide::Deadline, .past_deadline = true, .image = false,
                 .rows = Joined(deadline_rows, hold_rows), .may_restart = false},
-            WpdAgentV3ResultKind::None, 0, Joined(Joined(described(Reason::CaptureUncertain), deadline_rows), hold_rows),
+            WpdAgentV3ResultKind::None, 0, Joined(Joined(described(Reason::CaptureUncertain), deadline_rows), hold_rows_one),
             WpdAgentV3CameraSide::Deadline},
         {"a body other than the one asked for was reported: nothing is claimed", "CAM-A",
             {.target = 1, .end = WpdAgentOneCameraEnd::saved, .side = WpdAgentV3CameraSide::NotSent, .image = true, .rows = stopped_rows,
                 .may_restart = false},
-            WpdAgentV3ResultKind::None, 0, stopped_rows, WpdAgentV3CameraSide::NotSent},
+            WpdAgentV3ResultKind::None, 0, stopped_rows_one, WpdAgentV3CameraSide::NotSent},
     };
     for (const auto& item : cases) {
         OneCameraRig rig;
@@ -3075,6 +3103,10 @@ void TestOneCameraCapture() {
             result.camera_side == item.side && result.record.past_deadline == item.end.past_deadline &&
             result.choices == std::vector<WpdAgentV3Choice>{WpdAgentV3Choice::Retake} && result.warnings.empty(), item.what);
         Check(SameRows(result.rows, item.rows), item.what);
+        // ［撮影］ cannot be pressed while one camera shows, so no row of a result of one camera tells a person to press it.
+        Check(std::ranges::none_of(result.rows, [](const WpdAgentV3Row& row) {
+            return row.text.find(stage_text::kPressCaptureDraft) != std::string::npos || row.text.find("［撮影］") != std::string::npos;
+        }), std::string(item.what) + ": a row of a result of one camera names the capture button");
         Check(std::ranges::none_of(result.rows, [](const WpdAgentV3Row& row) { return row.kind == stage_text::kNoCompositeRowKind; }) ||
             result.kind == WpdAgentV3ResultKind::OriginalsOnly, "only a saved result says there is no composite");
     }

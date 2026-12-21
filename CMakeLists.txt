@@ -62,6 +62,7 @@ target_link_libraries(a0_phase0_base PRIVATE bcrypt)
 
 add_library(a0_phase0_record_store STATIC
     src/phase0/record_store/agent_records.cpp
+    src/phase0/record_store/agent_diagnostics.cpp
     src/phase0/record_store/jpeg_check.cpp
     src/phase0/record_store/original_persist.cpp
     src/phase0/record_store/record_paths.cpp
@@ -1330,6 +1331,14 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_rig_layout_store_tests PRIVATE UNICODE _UNICODE NOMINMAX)
     add_test(NAME rig_layout_store_contracts COMMAND a0_rig_layout_store_tests)
 
+    # The diagnostic file of the camera agent (#466): the shape of a line, the lines in a file, the limits, a place that cannot be written. Test roots only.
+    add_executable(a0_agent_diagnostics_tests tests/agent_diagnostics_tests.cpp)
+    target_link_libraries(a0_agent_diagnostics_tests PRIVATE a0_phase0_record_store_test_root a0_phase0_record_store_settings a0_phase0_record_store_caller ole32 windowscodecs)
+    target_include_directories(a0_agent_diagnostics_tests PRIVATE src/phase0/record_store tests)
+    target_compile_definitions(a0_agent_diagnostics_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    add_test(NAME agent_diagnostics_contracts COMMAND a0_agent_diagnostics_tests)
+    set_tests_properties(agent_diagnostics_contracts PROPERTIES TIMEOUT 120)
+
     add_executable(a0_camera_hold_tests tests/camera_hold_tests.cpp)
     target_link_libraries(a0_camera_hold_tests PRIVATE a0_phase0_record_store_test_root advapi32)
     target_compile_definitions(a0_camera_hold_tests PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -1486,7 +1495,7 @@ if(BUILD_TESTING)
     target_compile_definitions(a0_evidence_output_dump PRIVATE UNICODE _UNICODE NOMINMAX)
 
     if(MSVC)
-        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_rig_layout_store_tests a0_camera_hold_tests
+        foreach(a0_record_store_test a0_phase0_record_store_test_root a0_phase0_record_store_tests a0_rig_layout_store_tests a0_agent_diagnostics_tests a0_camera_hold_tests
             a0_agent_stage3_session_tests a0_preview_capture_hold_tests a0_phase0_record_store_root_parity_tests a0_evidence_output_dump)
             target_compile_options(${a0_record_store_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
         endforeach()
@@ -2476,6 +2485,11 @@ if(BUILD_TESTING)
         add_test(NAME rig_layout_source_contracts
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/rig_layout_source_tests.cmake")
         set_tests_properties(rig_layout_source_contracts PROPERTIES TIMEOUT 60)
+        # The diagnostic file of the camera agent: one shape and head check at both entrances, no removal of any kind, a count of its own
+        # files before it makes a new one, nothing a capture line names reaches it. Reads the sources and runs nothing.
+        add_test(NAME agent_diagnostics_source_contracts
+            COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/agent_diagnostics_source_tests.cmake")
+        set_tests_properties(agent_diagnostics_source_contracts PROPERTIES TIMEOUT 60)
         # The window's side of the mark of the calibration in force (the shared reader, the shared words, no memory of a press) and of the decided pair
         # (composed through the window's one function). Reads the sources and runs nothing.
         add_test(NAME recalibration_window_mark_source_contracts

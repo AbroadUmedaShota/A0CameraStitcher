@@ -359,8 +359,8 @@ void TestRefusalRows() {
 
     const auto today = pre::AgentRefusalRows(refused);
     Check(today.size() == 2U && today[0].kind == "refusalLeft" && today[1].kind == "refusalRight", "today: the kinds of the two rows");
-    Check(today.size() == 2U && today[0].text == "左のカメラ：画質が JPEG Fine になっていません。" &&
-              today[1].text == "右のカメラ：画像サイズが L になっていません。",
+    Check(today.size() == 2U && today[0].text == "左のカメラ：画質が JPEG Fine になっていません。カメラ本体で画質を JPEG Fine にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません" &&
+              today[1].text == "右のカメラ：画像サイズが L になっていません。カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません",
         "today: the rows' sentences");
 
     // The overload with names, given today's names, gives the same rows byte for byte.
@@ -382,8 +382,8 @@ void TestRefusalRows() {
     const pre::BodyRowNames moved{words::BodyCameraWords(swapped, words::RigWordForm::plain),
         {std::string(words::RefusalRowKindOf(swapped, 0)), std::string(words::RefusalRowKindOf(swapped, 1))}};
     const auto rows = pre::AgentRefusalRows(refused, moved);
-    Check(rows.size() == 2U && rows[0].kind == "refusalRight" && rows[0].text == "右のカメラ：画質が JPEG Fine になっていません。" &&
-              rows[1].kind == "refusalLeft" && rows[1].text == "左のカメラ：画像サイズが L になっていません。",
+    Check(rows.size() == 2U && rows[0].kind == "refusalRight" && rows[0].text == "右のカメラ：画質が JPEG Fine になっていません。カメラ本体で画質を JPEG Fine にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません" &&
+              rows[1].kind == "refusalLeft" && rows[1].text == "左のカメラ：画像サイズが L になっていません。カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません",
         "swapped: the row of each body names the side where it sits now");
     Check(rows.size() == 2U && rows[0].text.find("CAM") == std::string::npos && rows[1].text.find("CAM") == std::string::npos, "and names no alias");
 

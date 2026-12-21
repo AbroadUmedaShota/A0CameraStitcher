@@ -411,10 +411,107 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
     return "保存した 2 枚の写真から作り直した合成です（版 " + std::to_string(revision) + "）";
 }
 
+// #466 drafts. Every sentence of a failed capture says what happened and what the person does next. The wording is a draft that the owner
+// has not approved; a sentence that replaces an approved one says so beside it. The buttons are named as the screen names them: ［撮影］,
+// ［左AF］ / ［右AF］ / ［両方AF］, ［設置・校正］.
+//
+// What a capture whose cause is not known says (NoPhotograph, replacing 「撮影できませんでした。もう一度撮影してください」): the checks in the
+// order in which they are most likely to be the cause, at most three.
+inline constexpr std::string_view kNoPhotographUnknownDraft =
+    "撮影できませんでした。原因は分かっていません。次の順に確かめてから、もう一度［撮影］を押してください。①カメラの電源と USB ②［両方AF］でピントを合わせる";
+
+// The side initial in a camera word ("左のカメラ" gives "左", "右のカメラ" gives "右"); empty when the word names no side.
+[[nodiscard]] inline std::string_view SideInitialOfCameraWord(std::string_view camera_word) {
+    constexpr std::string_view left = "左";
+    constexpr std::string_view right = "右";
+    if (camera_word.substr(0, left.size()) == left) return left;
+    if (camera_word.substr(0, right.size()) == right) return right;
+    return {};
+}
+
+// The button that focuses the camera of this word: ［左AF］ or ［右AF］; when the word names no side, both are named.
+[[nodiscard]] inline std::string AfButtonDraft(std::string_view camera_word) {
+    const auto side = SideInitialOfCameraWord(camera_word);
+    if (side.empty()) return "［左AF］または［右AF］";
+    return "［" + std::string(side) + "AF］";
+}
+
+// The sentences of a failed capture end with the press of ［撮影］, the button of the capture screen. Two other captures are started with
+// other buttons, so their rows say the same step without naming a button that is not there:
+//  - a calibration shot is taken with the buttons of the calibration screen;
+//  - a capture of one camera is started with the button of that camera (DescribeOneCameraButton), and ［撮影］ cannot be pressed while only
+//    one camera shows (kOneCameraPressReasonText). A displayed sentence never names an alias, so the sentence names the second half of
+//    the label of that button.
+// Each adapter replaces every place of kPressCaptureDraft in the rows it is given, so a sentence that holds the step twice says the same
+// thing twice, and a row that does not hold it is left as it is.
+inline constexpr std::string_view kPressCaptureDraft = "もう一度［撮影］を押してください";
+inline constexpr std::string_view kPressCaptureInCalibrationDraft = "校正の画面に戻って、もう一度撮影してください";
+inline constexpr std::string_view kPressCaptureOneCameraDraft = "もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください";
+template <class Rows>
+inline void ReplacePressInRowsDraft(Rows& rows, std::string_view replacement) {
+    for (auto& row : rows) {
+        for (auto at = row.text.find(kPressCaptureDraft); at != std::string::npos; at = row.text.find(kPressCaptureDraft, at)) {
+            row.text.replace(at, kPressCaptureDraft.size(), replacement);
+            at += replacement.size();
+        }
+    }
+}
+template <class Rows>
+inline void AdaptRowsToCalibrationShotDraft(Rows& rows) {
+    ReplacePressInRowsDraft(rows, kPressCaptureInCalibrationDraft);
+}
+template <class Rows>
+inline void AdaptRowsToOneCameraShotDraft(Rows& rows) {
+    ReplacePressInRowsDraft(rows, kPressCaptureOneCameraDraft);
+}
+
+// Why a body whose shutter was acknowledged made no photograph, as the capture core states it (CaptureNoPhotograph).
+enum class NoPhotographReason { OutOfFocus, NoPhotographNotice };
+
+// The headline of a pair capture whose bodies each have a reason of their own (DescribeNoPhotographBodyDraft follows, one row for each).
+// It says what reached the Agent ("a photograph did not arrive"), never that none was made: the body may still have made one (#466).
+inline constexpr std::string_view kNoPhotographKnownDraft = "シャッターは送りましたが、写真が届きませんでした";
+
+// One body: what the camera answered and the checks to make, in order, before the next press. `camera_word` is the word of the screen for the
+// camera ("左のカメラ"); a sentence of a result never names an alias.
+[[nodiscard]] inline std::string DescribeNoPhotographBodyDraft(NoPhotographReason reason, std::string_view camera_word) {
+    const std::string camera(camera_word);
+    if (reason == NoPhotographReason::OutOfFocus) {
+        return camera + "はピントが合わず、シャッターが切れませんでした。" + AfButtonDraft(camera_word) +
+            "でピントを合わせてから、もう一度［撮影］を押してください";
+    }
+    return camera + "から写真が届きませんでした。①" + AfButtonDraft(camera_word) + "でピントを合わせる ②" + camera +
+        "の電源と USB を確かめる の順に確かめてから、もう一度［撮影］を押してください";
+}
+
+// #466 (drafts): a body whose capture the facts confirmed as an outcome that needs no hold, but whose mark the Agent keeps because of what it
+// remembers of that body (camera_hold.hpp QuietKeep). The mark stays, so every sentence ends in the steps of the hold, for that body:
+// power the camera off and on, release the hold on the preparation screen, press ［撮影］ again. No sentence says that no photograph was made.
+enum class QuietHoldReason { RepeatedSilentFailure, LateNotice };
+
+// The headline of a result with such a body. `shutter_sent`: whether any shutter was handed to a camera in this capture.
+inline constexpr std::string_view kQuietHoldSentDraft =
+    "シャッターは送りましたが、写真の知らせが届かない撮影が続きました。写真が出来ているか確かめられないので、続けては撮影できません";
+inline constexpr std::string_view kQuietHoldNotSentDraft =
+    "撮影が始まる前に止まりました。シャッターは送っていません。前の撮影の写真があとからカメラに出来たかもしれないので、撮影を止めています";
+[[nodiscard]] inline std::string_view DescribeQuietHoldHeadlineDraft(bool shutter_sent) {
+    return shutter_sent ? kQuietHoldSentDraft : kQuietHoldNotSentDraft;
+}
+
+// One body: what happened and what to do, in order. `camera_word` is the word of the screen for the camera ("左のカメラ").
+[[nodiscard]] inline std::string DescribeQuietHoldBodyDraft(QuietHoldReason reason, std::string_view camera_word) {
+    const std::string camera(camera_word);
+    const std::string steps = camera + "の電源を切って入れ直し、準備の画面で止めを解いてから、もう一度［撮影］を押してください";
+    if (reason == QuietHoldReason::LateNotice) {
+        return camera + "に、前の撮影の写真の知らせがあとから届きました。写真がカメラに残っているかもしれないので、" + steps;
+    }
+    return camera + "から写真が届かない撮影が続きました。写真が出来ているか確かめられないので、" + steps;
+}
+
 [[nodiscard]] inline std::vector<Row> DescribeResult(ResultReason reason) {
     switch (reason) {
     case ResultReason::NoPhotograph:
-        return {{"result", "撮影できませんでした。もう一度撮影してください"}};
+        return {{"result", std::string(kNoPhotographUnknownDraft)}};
     case ResultReason::SaveUnavailable:
         return {{"result", "保存先に書けなかったため、つないだ画像を作れませんでした"}};
     case ResultReason::CoverageShort:
@@ -424,24 +521,24 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
         return {{"result", "原画像は保存しました。合成の条件が読めなかったので、つないだ画像は作れませんでした"},
             {"calibrate", "校正は、開発用の画面で行ってください"}};
     case ResultReason::StoppedBeforeCapture:
-        return {{"result", "撮影が始まる前に止まりました。シャッターは送っていません"}};
+        return {{"result", "撮影が始まる前に止まりました。シャッターは送っていません。もう一度［撮影］を押してください。続く時は、カメラの USB と電源を確かめてください"}};
     case ResultReason::SettingsMismatch:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
-            {"settings", "2 台の撮影の設定が違います。同じ設定にしてから、もう一度撮影してください"}};
+            {"settings", "2 台の撮影の設定が違います。［設置・校正］のカメラの設定で、左右を同じ設定にしてから、もう一度［撮影］を押してください"}};
     case ResultReason::RegistrationOrWriteHold:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
-            {"settings", "設定の書き込みの確かめが済んでいません。済むまで撮影できません"}};
+            {"settings", "設定の書き込みの確かめが済んでいません。［設置・校正］を開いて設定の確かめを済ませてから、もう一度［撮影］を押してください"}};
     case ResultReason::RecordingDestination:
         return {{"result", "撮影の設定を確かめるところで止めました。シャッターは送っていません"},
-            {"settings", "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。"}};
+            {"settings", "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。本体で直してから、もう一度［撮影］を押してください"}};
     case ResultReason::CaptureUncertain:
-        return {{"result", "撮影が終わったか確かめられませんでした"}};
+        return {{"result", "撮影が終わったか確かめられませんでした。カメラの電源を切って入れ直してから、もう一度［撮影］を押してください。止めの表示が出ている時は、その手順を先に行ってください"}};
     case ResultReason::Composite:
         return {{"result", "両方のカメラの写真を撮り、つないだ画像を作りました"}};
     case ResultReason::CorrectedComposite:
         return {{"result", "両方のカメラの写真を撮り、写真から位置を直して、つないだ画像を作りました"}};
     case ResultReason::HoldNotice:
-        return {{"holdNotice", "撮影の後、カメラの知らせを最後まで読めませんでした。次の撮影の前に、準備の画面で止めを解いてください"}};
+        return {{"holdNotice", "撮影の後、カメラの知らせを最後まで読めませんでした。このまま撮影はできません。カメラの電源を切って入れ直し、準備の画面で止めを解いてから、もう一度［撮影］を押してください"}};
     case ResultReason::Deadline:
         return {{"result", std::string(kDeadlineWarning.text)}};
     }
@@ -452,7 +549,7 @@ inline constexpr Refusal kDeadlineWarning{"capture-deadline",
 // pair capture and a one-camera capture share are not here; the capture says them with DescribeResult: Deadline,
 // SettingsMismatch, RegistrationOrWriteHold, RecordingDestination, StoppedBeforeCapture and HoldNotice. None of those sentences says that
 // the two photographs or the composite are missing or made, so each reads the same for one camera.
-enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain };
+enum class OneCameraResult { Saved, NoPhotograph, CaptureUncertain, NoPhotographOutOfFocus, NoPhotographNoNotice, NoPhotographRepeated };
 
 // The row of the kind "noComposite" says that the result has no composite, in the form of the "unconfirmed" row (a label, one full-width
 // space, the sentence). A result of one camera has it exactly when it holds the saved photograph.
@@ -527,6 +624,10 @@ inline constexpr std::string_view kCameraMissingRowText =
 // sentence of the pipe (IsWpdAgentV3DisplayText: no alias, path, time with one digit before the colon, date or run id, and at most
 // 512 bytes), so a word that is fine alone but makes a row the pipe would refuse gives nothing as well. The alias is in the structured
 // field of the result only.
+// #466: the rows end with the press of the button of that camera (kPressCaptureOneCameraDraft), never with ［撮影］, which cannot be pressed
+// while a capture of one camera is the thing to repeat. The sentences of a pair capture that this function shares are written with
+// kPressCaptureDraft and changed by AdaptRowsToOneCameraShotDraft before the rules above are applied, so the limit is held for the sentence
+// that is shown.
 [[nodiscard]] inline std::optional<std::vector<Row>> DescribeOneCameraResult(
     OneCameraResult reason, std::string_view camera_word) {
     if (!IsWpdAgentV2NonEmptyText(camera_word)) return std::nullopt;
@@ -539,13 +640,25 @@ inline constexpr std::string_view kCameraMissingRowText =
                 "合成なし　1 台だけ撮ったので、つないだ画像は作っていません"}};
         break;
     case OneCameraResult::NoPhotograph:
-        rows = std::vector<Row>{{"result", camera + "の撮影ができませんでした。もう一度撮影してください"}};
+        rows = std::vector<Row>{{"result", camera + "の撮影ができませんでした。原因は分かっていません。次の順に確かめてから、" +
+            std::string(kPressCaptureDraft) + "。①" + camera + "の電源と USB ②" + AfButtonDraft(camera_word) + "でピントを合わせる"}};
         break;
     case OneCameraResult::CaptureUncertain:
-        rows = std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした"}};
+        rows = std::vector<Row>{{"result", camera + "の撮影が終わったか確かめられませんでした。カメラの電源を切って入れ直してから、" +
+            std::string(kPressCaptureDraft) + "。止めの表示が出ている時は、その手順を先に行ってください"}};
+        break;
+    case OneCameraResult::NoPhotographOutOfFocus:
+        rows = std::vector<Row>{{"result", DescribeNoPhotographBodyDraft(NoPhotographReason::OutOfFocus, camera_word)}};
+        break;
+    case OneCameraResult::NoPhotographNoNotice:
+        rows = std::vector<Row>{{"result", DescribeNoPhotographBodyDraft(NoPhotographReason::NoPhotographNotice, camera_word)}};
+        break;
+    case OneCameraResult::NoPhotographRepeated:
+        rows = std::vector<Row>{{"result", DescribeQuietHoldBodyDraft(QuietHoldReason::RepeatedSilentFailure, camera_word)}};
         break;
     }
     if (rows.empty()) return std::nullopt;
+    AdaptRowsToOneCameraShotDraft(rows);
     for (const Row& row : rows) {
         if (!IsWpdAgentV3DisplayText(row.text)) return std::nullopt;
     }

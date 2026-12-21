@@ -116,6 +116,7 @@ set(A0_WPD_CAMERA_AGENT_ALLOWED_LIBRARY_SOURCES
     src/phase0/transport_error.cpp
     src/phase0/sha256_hex.cpp
     src/phase0/record_store/agent_records.cpp
+    src/phase0/record_store/agent_diagnostics.cpp
     src/phase0/record_store/jpeg_check.cpp
     src/phase0/record_store/original_persist.cpp
     src/phase0/record_store/record_paths.cpp

@@ -133,7 +133,7 @@ set(strict_step_call_regex "steps[.](preflight|prepare|shutter|collect|close|res
 set(strict_one_absent_regex "![ \t\n]*request[.]present[[]static_cast<std::size_t>[(]target[)][]][ \t\n]*[)][ \t\n]*[{][^;]*[;][ \t\n]*return[ \t\n]+completion[ \t\n]*[;]")
 set(strict_one_marked_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*marked[.]push_back[(]aliases[[]i[]][)]")
 set(strict_one_facts_regex "if[ \t\n]*[(][ \t\n]*request[.]present[[]i[]][ \t\n]*[)][ \t\n]*facts[.]push_back[(]pair[.]holds[[]i[]][)]")
-set(strict_one_runner_tail_regex "[}][ \t\n]*,[ \t\n]*[{][}][ \t\n]*,[ \t\n]*marked[ \t\n]*[)]")
+set(strict_one_runner_tail_regex "[}][ \t\n]*,[ \t\n]*[{][}][ \t\n]*,[ \t\n]*marked[ \t\n]*,[ \t\n]*nothing_sent[ \t\n]*,[ \t\n]*[&]quiet_kept[ \t\n]*[)]")
 
 # The words that the one-camera function must not hold: the compose, the seam view, the tilt, the review, the pair's runner and engine.
 set(strict_one_forbidden Compose AddComposite MakeSeamView MatTiltSourcesOf verified_review ApplyVerifiedReview ShouldComposeAtCapture
@@ -698,9 +698,12 @@ a0_expect("B13d: the engine reads present in a third place" strict_copy "OC-11")
 a0_strict_replaced("B14" "${strict_cap}" "if (request.present[i]) marked.push_back(aliases[i]);" "marked.push_back(aliases[i]);" strict_b14)
 a0_strict_one_camera_files("${strict_b14}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
 a0_expect("B14: every body is marked" strict_copy "OC-12: the one-camera function does not refuse")
-a0_strict_replaced("B14b" "${strict_cap}" "}, {}, marked);" "});" strict_b14b)
+a0_strict_replaced("B14b" "${strict_cap}" "}, {}, marked, nothing_sent, &quiet_kept);" "});" strict_b14b)
 a0_strict_one_camera_files("${strict_b14b}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
 a0_expect("B14b: the marked bodies are not handed to the hold runner" strict_copy "OC-12: the one-camera function does not refuse")
+a0_strict_replaced("B14b2" "${strict_cap}" "}, {}, marked, nothing_sent, &quiet_kept);" "}, {}, std::nullopt, nothing_sent, &quiet_kept);" strict_b14b2)
+a0_strict_one_camera_files("${strict_b14b2}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B14b2: the one-camera function hands no marked bodies to the hold runner" strict_copy "OC-12: the one-camera function does not refuse")
 a0_strict_replaced("B14c" "${strict_cap}" "if (request.present[i]) facts.push_back(pair.holds[i]);" "facts.push_back(pair.holds[i]);" strict_b14c)
 a0_strict_one_camera_files("${strict_b14c}" "${strict_pair}" "${strict_product_still}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
 a0_expect("B14c: the facts of every body are returned" strict_copy "OC-12: the one-camera function does not refuse")

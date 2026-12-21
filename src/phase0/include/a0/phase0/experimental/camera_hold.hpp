@@ -26,6 +26,15 @@ enum class CameraHoldCause { in_flight, import_incomplete, shutter_uncertain, ob
     object_at_preflight, card_image, record_unreadable };
 enum class CameraHoldRecovery { power_cycle, card_check, power_cycle_and_card_check };
 
+// #466: why the mark of a body whose capture the facts confirmed as an outcome that needs no hold is kept all the same, because of what this
+// Agent process remembers of that body (camera_hold_detail::QuietHistory). `repeated_silent_failure`: the body made a silent failure (the
+// shutter was acknowledged and no notice of a photograph ever came) again, after one that was not followed by an imported original.
+// `late_notice`: after a silent failure was let go, a preflight read of this body held the completion notice of a photograph that came
+// late. The decision is made in one place (camera_hold_detail::QuietKeep).
+enum class QuietHoldKept : std::uint8_t { none, repeated_silent_failure, late_notice };
+// The bodies whose mark was kept for that reason in one run, by alias. Filled by RunHeldPairCapture for the caller's result sentences.
+using QuietHoldOutcomes = std::map<std::string, QuietHoldKept>;
+
 struct CameraHold {
     std::optional<std::string> alias;
     CameraHoldKind kind;
@@ -148,6 +157,16 @@ struct NamedEntry {
         extension == L".power-cycle" ? CameraHoldKind::power_cycle : CameraHoldKind::card_check, pending_card};
 }
 
+// What this Agent process remembers of one body about silent failures (#466). Kept in memory only: a restart of the Agent forgets it, and so
+// does a change of the registration (the aliases may then name other bodies). `silent_streak`: how many silent failures in a row (each let
+// go or kept) since the last original of this body that was imported and verified or since the person released a power-cycle hold of it.
+// `watching`: a silent failure of this body was let go and nothing has since ended the watch; ended by an imported original of this body or
+// by the release of a power-cycle hold of it on the preparation screen (the person power-cycled the camera). Both end together.
+struct QuietHistory {
+    std::uint32_t silent_streak{};
+    bool watching{};
+};
+
 struct ObservedHold {
     CameraHold row;
     std::vector<records::HoldEntry> observed;
@@ -248,6 +267,7 @@ private:
     std::vector<camera_hold_detail::ObservedHold> last_rows_;
     std::map<std::int32_t, CameraHoldCause> capture_causes_;
     std::map<std::string, camera_hold_detail::NamedEntry> confirmed_power_marks_;
+    std::map<std::string, camera_hold_detail::QuietHistory> quiet_;
     std::string observed_map_;
     std::uint64_t archive_sequence_{static_cast<std::uint64_t>(random_()) << 31};
     friend struct camera_hold_detail::SessionAccess;
@@ -276,6 +296,29 @@ struct SessionAccess {
         session.confirmed_power_marks_.insert_or_assign(mark.alias, mark);
     }
 
+    [[nodiscard]] static QuietHistory QuietHistoryOf(const CameraHoldSession& session, const std::string& alias) {
+        const auto found = session.quiet_.find(alias);
+        return found == session.quiet_.end() ? QuietHistory{} : found->second;
+    }
+
+    // Called once for each body whose facts were judged. An imported and verified original ends the history; a silent failure adds to it
+    // and starts the watch; every other outcome leaves it as it was.
+    static void RememberQuietOutcome(CameraHoldSession& session, const std::string& alias, bool original_published, bool silent_failure) {
+        if (original_published) {
+            session.quiet_.erase(alias);
+        } else if (silent_failure) {
+            auto& history = session.quiet_[alias];
+            if (history.silent_streak < 1000) ++history.silent_streak;
+            history.watching = true;
+        }
+    }
+
+    // The release of a power-cycle hold of this body: the camera was power-cycled, so a photograph that came late is no longer a concern and
+    // the silent failures counted so far are forgotten with it (the person's power cycle is the strongest break this mechanism knows).
+    static void EndQuietWatch(CameraHoldSession& session, const std::string& alias) {
+        session.quiet_.erase(alias);
+    }
+
     [[nodiscard]] static Snapshot Refresh(CameraHoldSession& session, const records::HoldsLocation& location,
         const std::vector<std::string>& aliases, std::string_view map_sha256) {
         auto snapshot = ReadSnapshot(location, aliases, map_sha256);
@@ -283,6 +326,7 @@ struct SessionAccess {
             session.last_rows_.clear();
             session.capture_causes_.clear();
             session.confirmed_power_marks_.clear();
+            session.quiet_.clear();
             session.observed_map_ = map_sha256;
         }
         for (auto& row : snapshot.rows) {
@@ -313,7 +357,12 @@ struct SessionAccess {
     return result;
 }
 
-enum class HeldPairCaptureResult { completed, camera_hold, hold_record_unreadable, record_unwritable, hold_finalization_failed };
+// `unsent_marks_released` (#466) is returned only when the check after the core failed (its facts or the records did not agree) and the
+// marks of every marked body that was handed nothing (see NothingSentProbe) were archived as cleared, so no mark of this run is left.
+// A run whose core threw does not return: the exception leaves RunHeldPairCapture after the same release, and the caller reads the
+// records again.
+enum class HeldPairCaptureResult { completed, camera_hold, hold_record_unreadable, record_unwritable, hold_finalization_failed,
+    unsent_marks_released };
 
 // The core returns one set of facts for each registered body. The caller retains the rest of the capture result.
 using HeldPairCaptureCore = std::function<std::vector<CaptureHoldSignals>()>;
@@ -326,13 +375,20 @@ struct HoldClearedEvent {
 
 using HoldClearedCallback = std::function<void(const HoldClearedEvent&)>;
 
+// #466: whether nothing that can change what the body `alias` reports (the read of its notices, the shutter, the read of an image) was
+// handed to its transport during this run. The caller keeps the record outside the core, so that it is still readable after the core
+// threw. Empty: unknown, and a failed run leaves every mark as it was.
+using NothingSentProbe = std::function<bool(std::string_view alias)>;
+
 namespace camera_hold_detail {
 
-[[nodiscard]] inline CameraHoldCause RetainedCause(const CaptureHoldSignals& facts) {
+// `keep` (#466) is the decision of QuietKeep for this body. A completion notice of a photograph that came late is the same kind of finding
+// as an image notice read at the preflight, so its mark says so.
+[[nodiscard]] inline CameraHoldCause RetainedCause(const CaptureHoldSignals& facts, QuietHoldKept keep = QuietHoldKept::none) {
     if (facts.authorized_import_incomplete) return CameraHoldCause::import_incomplete;
     if (facts.shutter_uncertain) return CameraHoldCause::shutter_uncertain;
     if (facts.object_after_failure || facts.additional_unattributed_object) return CameraHoldCause::object_after_failure;
-    if (facts.object_at_preflight) return CameraHoldCause::object_at_preflight;
+    if (facts.object_at_preflight || keep == QuietHoldKept::late_notice) return CameraHoldCause::object_at_preflight;
     return CameraHoldCause::in_flight;
 }
 
@@ -345,14 +401,78 @@ inline void WriteRegistration(CameraHoldSession& session, const records::HoldsLo
     records::CreateHoldExclusive(location, records::HoldFileKind::registration, std::nullopt, RegistrationBytes(map_sha256));
 }
 
+// The capture core's statement (#466) that the acknowledged shutter made no photograph: the shutter was sent, no original was published,
+// and the core read the notices to the end and saw no image notice, no completion and no failed read (CaptureNoPhotograph). It is the
+// third confirmed outcome beside "no shutter was sent" and "the original was published and verified".
+[[nodiscard]] inline bool NoPhotographConfirmed(const CaptureHoldSignals& facts) {
+    return facts.no_photograph != CaptureNoPhotograph::none && !facts.shutter_not_sent && !facts.original_published_and_verified &&
+        !facts.object_at_preflight && !facts.card_image;
+}
+
 [[nodiscard]] inline bool OutcomeConfirmed(const CaptureHoldSignals& facts) {
-    return facts.notification_read_complete && (facts.shutter_not_sent != facts.original_published_and_verified) &&
+    return facts.notification_read_complete &&
+        ((facts.shutter_not_sent != facts.original_published_and_verified) || NoPhotographConfirmed(facts)) &&
         !facts.authorized_import_incomplete && !facts.shutter_uncertain && !facts.object_after_failure &&
         !facts.additional_unattributed_object;
 }
 
-[[nodiscard]] inline bool CanClear(const CaptureHoldSignals& facts, CameraHoldCause cause) {
-    return cause == CameraHoldCause::in_flight && !facts.card_image && OutcomeConfirmed(facts);
+// #466: a silent failure is a confirmed outcome (OutcomeConfirmed) whose only support is the capture core's statement that the shutter
+// was acknowledged and no notice of a photograph came (CaptureNoPhotograph::no_photograph_notice). An out-of-focus answer of the body is
+// not one: the body said so itself.
+[[nodiscard]] inline bool SilentFailureConfirmed(const CaptureHoldSignals& facts) {
+    return facts.no_photograph == CaptureNoPhotograph::no_photograph_notice && NoPhotographConfirmed(facts) && OutcomeConfirmed(facts);
+}
+
+// #466: the two reasons to keep the mark of a body whose silent failure would otherwise let it go. Together with CanClear this is the
+// whole decision; nothing else reads the history of a body.
+//   late_notice: the body is watched (a silent failure of it was let go) and a preflight read of this run held a completion notice. A
+//     photograph that came after the Agent had stopped waiting is now likely. (An image notice 0xC101 at a preflight needs no rule here:
+//     `object_at_preflight` already keeps the mark.)
+//   repeated_silent_failure: the body made a silent failure now and one before it, with no imported original of that body between.
+//     The first is let go so that a normal failure does not stop the person; a second says that the body's notices cannot be relied
+//     on to tell a photograph, and a photograph that made no notice could be taken for the next capture's original.
+[[nodiscard]] inline QuietHoldKept QuietKeep(const CaptureHoldSignals& facts, const QuietHistory& history) {
+    if (history.watching && facts.completion_notice_at_preflight) return QuietHoldKept::late_notice;
+    if (SilentFailureConfirmed(facts) && history.silent_streak >= 1) return QuietHoldKept::repeated_silent_failure;
+    return QuietHoldKept::none;
+}
+
+// #466: archives, as cleared, the mark of each marked body that was handed nothing. The marks are found again in the records and checked
+// against the serial that this run wrote, so a record that changed meanwhile, a registration that no longer matches or a record that
+// cannot be read is left alone. It never throws, never touches a mark of a body that may have been sent something, and returns whether
+// every mark of this run was archived.
+inline bool ReleaseUnsentMarks(CameraHoldSession& session, const records::HoldsLocation& location,
+    const std::vector<std::string>& registered_aliases, std::string_view map_sha256, const std::map<std::string, std::int32_t>& marks,
+    const NothingSentProbe& nothing_sent, const HoldClearedCallback& on_cleared) noexcept {
+    (void)session;
+    if (!nothing_sent || marks.empty()) return false;
+    try {
+        const auto snapshot = ReadSnapshot(location, registered_aliases, map_sha256);
+        if (!snapshot.readable || !snapshot.registration_matches) return false;
+        std::size_t released = 0;
+        for (const auto& entry : snapshot.entries) {
+            const auto mark = marks.find(entry.alias);
+            if (entry.kind != CameraHoldKind::power_cycle || mark == marks.end() || entry.recorded_serial != mark->second) continue;
+            if (!nothing_sent(entry.alias)) continue;
+            try {
+                entry.entry.MoveHold(location, records::HoldDestination::cleared, records::HoldArchiveName::record,
+                    Name(std::to_string(entry.recorded_serial)));
+            } catch (const records::RecordStoreError&) {
+                continue;
+            }
+            ++released;
+            if (on_cleared) {
+                try { on_cleared({entry.alias, entry.recorded_serial}); } catch (...) {}
+            }
+        }
+        return released == marks.size();
+    } catch (...) {
+        return false;
+    }
+}
+
+[[nodiscard]] inline bool CanClear(const CaptureHoldSignals& facts, CameraHoldCause cause, QuietHoldKept keep = QuietHoldKept::none) {
+    return cause == CameraHoldCause::in_flight && !facts.card_image && OutcomeConfirmed(facts) && keep == QuietHoldKept::none;
 }
 
 } // namespace camera_hold_detail
@@ -366,7 +486,8 @@ inline void WriteRegistration(CameraHoldSession& session, const records::HoldsLo
 [[nodiscard]] inline HeldPairCaptureResult RunHeldPairCapture(CameraHoldSession& session,
     const record_store::HoldsLocation& location, const std::vector<std::string>& registered_aliases,
     std::string_view map_sha256, const HeldPairCaptureCore& core, const HoldClearedCallback& on_cleared = {},
-    const std::optional<std::vector<std::string>>& marked_aliases = std::nullopt) {
+    const std::optional<std::vector<std::string>>& marked_aliases = std::nullopt, const NothingSentProbe& nothing_sent = {},
+    QuietHoldOutcomes* quiet_outcomes = nullptr) {
     using namespace camera_hold_detail;
     auto snapshot = SessionAccess::Refresh(session, location, registered_aliases, map_sha256);
     if (!snapshot.readable) return HeldPairCaptureResult::hold_record_unreadable;
@@ -395,30 +516,54 @@ inline void WriteRegistration(CameraHoldSession& session, const records::HoldsLo
         return HeldPairCaptureResult::record_unwritable;
     }
 
-    const auto facts = core();
+    // #466: a core that threw leaves the marks of the bodies that were handed nothing archived as cleared (the exception is not
+    // swallowed: it leaves after the release), and so does a check that fails below. A body that may have been sent something keeps its mark.
+    std::vector<CaptureHoldSignals> facts;
+    try {
+        facts = core();
+    } catch (...) {
+        (void)ReleaseUnsentMarks(session, location, registered_aliases, map_sha256, marks, nothing_sent, on_cleared);
+        throw;
+    }
+    const auto check_failed = [&] {
+        return ReleaseUnsentMarks(session, location, registered_aliases, map_sha256, marks, nothing_sent, on_cleared)
+            ? HeldPairCaptureResult::unsent_marks_released : HeldPairCaptureResult::hold_finalization_failed;
+    };
     snapshot = ReadSnapshot(location, registered_aliases, map_sha256);
     if (!snapshot.readable || !snapshot.registration_matches || facts.size() != marks.size() ||
         snapshot.rows.size() != marks.size() || snapshot.entries.size() != marks.size()) {
-        return HeldPairCaptureResult::hold_finalization_failed;
+        return check_failed();
     }
     std::map<std::string, const CaptureHoldSignals*> by_alias;
     for (const auto& body : facts) {
         if (!marks.contains(body.alias) || !by_alias.emplace(body.alias, &body).second) {
-            return HeldPairCaptureResult::hold_finalization_failed;
+            return check_failed();
         }
     }
     for (const auto& entry : snapshot.entries) {
         const auto mark = marks.find(entry.alias);
         if (entry.kind != CameraHoldKind::power_cycle || mark == marks.end() || entry.recorded_serial != mark->second) {
-            return HeldPairCaptureResult::hold_finalization_failed;
+            return check_failed();
         }
     }
 
     bool finalization_failed = false;
+    // #466: what the Agent remembers of each body decides, with the facts, whether its mark may go (QuietKeep). It is read before this
+    // run's outcome is added to the memory, and `quiet_outcomes` (when asked for) names the bodies that the memory alone kept.
+    std::map<std::string, QuietHoldKept> keep_of;
+    if (quiet_outcomes) quiet_outcomes->clear();
+    for (const auto& entry : snapshot.entries) {
+        const auto& body = *by_alias.at(entry.alias);
+        const auto keep = QuietKeep(body, SessionAccess::QuietHistoryOf(session, entry.alias));
+        keep_of.emplace(entry.alias, keep);
+        if (keep != QuietHoldKept::none && quiet_outcomes && CanClear(body, RetainedCause(body), QuietHoldKept::none))
+            quiet_outcomes->emplace(entry.alias, keep);
+        SessionAccess::RememberQuietOutcome(session, entry.alias, body.original_published_and_verified, SilentFailureConfirmed(body));
+    }
     // Record all observed card images before any clear callback could interrupt finalization.
     for (const auto& entry : snapshot.entries) {
         const auto& body = *by_alias.at(entry.alias);
-        SessionAccess::RememberCause(session, entry.recorded_serial, RetainedCause(body));
+        SessionAccess::RememberCause(session, entry.recorded_serial, RetainedCause(body, keep_of.at(entry.alias)));
         if (body.card_image) {
             try {
                 const auto serial = SessionAccess::NewSerial(session);
@@ -435,7 +580,8 @@ inline void WriteRegistration(CameraHoldSession& session, const records::HoldsLo
 
     for (const auto& entry : snapshot.entries) {
         const auto& body = *by_alias.at(entry.alias);
-        if (!CanClear(body, RetainedCause(body))) continue;
+        const auto keep = keep_of.at(entry.alias);
+        if (!CanClear(body, RetainedCause(body, keep), keep)) continue;
         try {
             entry.entry.MoveHold(location, records::HoldDestination::cleared, records::HoldArchiveName::record,
                 Name(std::to_string(entry.recorded_serial)));
@@ -522,9 +668,12 @@ inline void ArchiveReleasedRecord(CameraHoldSession& session, const records::Hol
         });
     const bool layout_still_missing = kind != CameraHoldKind::records_missing &&
         !after.rows.empty() && after.rows.front().row.kind == CameraHoldKind::records_missing;
-    return after.readable && !remains && !archived_entries_reappear && !layout_still_missing &&
-        (kind != CameraHoldKind::registration_changed || (after.registration_matches && after.entries.empty()))
-        ? ReleaseCameraHoldResult::released : ReleaseCameraHoldResult::hold_move_failed;
+    const bool released = after.readable && !remains && !archived_entries_reappear && !layout_still_missing &&
+        (kind != CameraHoldKind::registration_changed || (after.registration_matches && after.entries.empty()));
+    // #466: the person power-cycled the camera and released its power-cycle hold, so a photograph that might still come late is not a concern
+    // and the count of silent failures of that body starts again. A release of a card-check hold does not say that the camera was power-cycled.
+    if (released && kind == CameraHoldKind::power_cycle && found->row.alias) SessionAccess::EndQuietWatch(session, *found->row.alias);
+    return released ? ReleaseCameraHoldResult::released : ReleaseCameraHoldResult::hold_move_failed;
 }
 
 } // namespace a0::phase0::experimental

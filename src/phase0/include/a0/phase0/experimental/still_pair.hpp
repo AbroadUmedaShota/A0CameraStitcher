@@ -117,6 +117,10 @@ struct StillPairSteps {
     // result into the original. Called once for every body that was prepared.
     std::function<void(int,VerifiedStillOriginal&)> close;
     std::function<void(const std::string&)> log;
+    // Optional (#466). Whether anything that can change what body `i` reports (the read of its notices, the shutter, the read of an image)
+    // was handed to its transport since the transaction began. Asked only when a step threw: a body to which nothing was handed has nothing
+    // unread, so its notices count as read. Unset (the development preview): unknown, and a step that threw leaves them unread, as before.
+    std::function<bool(int)> consequential_command_sent;
 };
 // One transaction under one deadline:
 //   preflight+Close A, preflight+Close B          (no exposure; a refusal stops both. B is still
@@ -155,6 +159,12 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
             facts.additional_unattributed_object=capture.additional_unattributed_object;
             facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
             facts.card_image=preflight.card_image || capture.card_image;
+            // #466: what the preflight reads of this run saw beside an image or a card notice (the check, and the recheck of the capture).
+            facts.completion_notice_at_preflight=preflight.completion_notice_at_preflight || capture.completion_notice_at_preflight;
+            facts.unclassified_notice_code=preflight.unclassified_notice_code ? preflight.unclassified_notice_code : capture.unclassified_notice_code;
+            // #466: the capture core's own statement that the acknowledged shutter made no photograph, only for a body that was exposed
+            // and whose original was not published.
+            facts.no_photograph=result.shutter_dispatched[i] && !original.published ? capture.no_photograph : CaptureNoPhotograph::none;
         }
         return std::move(result);
     };
@@ -171,7 +181,7 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         try{status=steps.preflight(i,deadline);}
         catch(const std::exception& error){
             status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
-            status.holds.notification_read_complete=false;
+            status.holds.notification_read_complete=steps.consequential_command_sent && !steps.consequential_command_sent(i);
             if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;
@@ -326,6 +336,12 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
             facts.additional_unattributed_object=capture.additional_unattributed_object;
             facts.object_at_preflight=preflight.object_at_preflight || capture.object_at_preflight;
             facts.card_image=preflight.card_image || capture.card_image;
+            // #466: what the preflight reads of this run saw beside an image or a card notice (the check, and the recheck of the capture).
+            facts.completion_notice_at_preflight=preflight.completion_notice_at_preflight || capture.completion_notice_at_preflight;
+            facts.unclassified_notice_code=preflight.unclassified_notice_code ? preflight.unclassified_notice_code : capture.unclassified_notice_code;
+            // #466: the capture core's own statement that the acknowledged shutter made no photograph, only for a body that was exposed
+            // and whose original was not published.
+            facts.no_photograph=result.shutter_dispatched[i] && !original.published ? capture.no_photograph : CaptureNoPhotograph::none;
         }
         return std::move(result);
     };
@@ -348,7 +364,7 @@ inline VerifiedStillPair CaptureStillOneShutterOnce(const StillPairSteps& steps,
         try{status=steps.preflight(i,deadline);}
         catch(const std::exception& error){
             status=VerifiedStillPreflight{};status.error=error.what();status.kind=StillPreflightKind::Transport;
-            status.holds.notification_read_complete=false;
+            status.holds.notification_read_complete=steps.consequential_command_sent && !steps.consequential_command_sent(i);
             if(refusals.empty()){result.preflight[i]=status;result.error=error.what();return finished();}
         }
         result.preflight[i]=status;result.preflight_checked[i]=true;

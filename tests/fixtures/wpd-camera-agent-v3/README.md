@@ -166,7 +166,7 @@
   - `refuse-*-calibrating` と `refuse-capture-running-recal-leave`（14 本）: 校正の間の別の押下の断り。`state` と突き合わせる表で、Agent の試験（T5）が持つ
   - state と突き合わせる `invalid-cal-*` 7 種（`capture-allowed-code`・`capture-allowed-in-guide`・`capturing-mat-wrong-purpose`・`choice-press-mismatch`・`failed-shot-choices`・`holds-listed-unreadable`・`purpose-none-while-running`）: 答えだけでは決まらない。Agent の試験（T4・T5）が持つ。なお `invalid-cal-result-choices` は答えの中で決まるので、写した（設計メモの 8 種の内に数えてあったのは誤り）
 - 後から写した物: `refuse-recal-open-busy`（校正がもう開いている時の `open`）は、desk の符号の表が文書と同じ `seenSerialChanged` になった後に `calibration-refuse-seen-serial-changed-open` にした（`requestId` と `pressId` は v4 のまま）
-- 写しで直した物: `calibration-state-idle-mat-failed` の失敗した撮影の行は、v4 の見本では `notice`、v3 の文書（`calibration.rows` の `warning` 行）と Agent の desk では `warning`。見本と共有の文の表（`RecalibrationFixedRows`）を `warning` にした。見本には、Agent が 1 行目の次に足す理由の行（`capture_stage_text.hpp` の `DescribeResult(NoPhotograph)` の文「撮影できませんでした。もう一度撮影してください」、同じく `warning`）も足した。マットの撮影でシャッターを送った後に原画像が確かめられなかった場面の文。文は新しく作っていない
+- 写しで直した物: `calibration-state-idle-mat-failed` の失敗した撮影の行は、v4 の見本では `notice`、v3 の文書（`calibration.rows` の `warning` 行）と Agent の desk では `warning`。見本と共有の文の表（`RecalibrationFixedRows`）を `warning` にした。見本には、Agent が 1 行目の次に足す理由の行（`capture_stage_text.hpp` の `DescribeResult(NoPhotograph)` の文、同じく `warning`）も足した。マットの撮影でシャッターを送った後に原画像が確かめられなかった場面の文。文は新しく作っていない。#466 で文が「撮影できませんでした。原因は分かっていません。次の順に確かめてから、校正の画面に戻って、もう一度撮影してください。①カメラの電源と USB ②［両方AF］でピントを合わせる」に変わった（校正の撮影の文は、［撮影］の代わりに「校正の画面に戻って、もう一度撮影してください」と言う。`AdaptRowsToCalibrationShotDraft`。下書きの文で、所有者はまだ見ていない）
 - 新しく足した物（v4 に無い）: 読みの頼みに欄を足した断り、`action` が無い・文字列でない押下、書式の違う `pressId`、同じ `pressId` の使い回し、組み込んでいない Agent の `UnknownPress`
 
 ## AF 枠の移動（任意。#351、#426）

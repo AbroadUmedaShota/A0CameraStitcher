@@ -140,6 +140,108 @@ void SingleShotFactsKeepTheOtherCameraClean() {
         "the single-shot guard clears the untouched camera and the verified import");
 }
 
+// #466: the window does not clear the mark of a body that was exposed and made no original, whatever the capture core says about why.
+// The same facts are first given to the camera agent's own entry, to show that the facts alone would clear the mark there.
+CaptureHoldSignals ExposedNoOriginal(const char* alias, CaptureNoPhotograph reason) {
+    CaptureHoldSignals facts;
+    facts.alias = alias;
+    facts.notification_read_complete = true;
+    facts.no_photograph = reason;
+    return facts;
+}
+
+CaptureHoldSignals NoShutterSent(const char* alias) {
+    CaptureHoldSignals facts;
+    facts.alias = alias;
+    facts.shutter_not_sent = true;
+    facts.notification_read_complete = true;
+    return facts;
+}
+
+void WindowKeepsMarkOfExposedBodyWithoutOriginal() {
+    for (const auto reason : {CaptureNoPhotograph::no_photograph_notice, CaptureNoPhotograph::out_of_focus}) {
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        (void)records::EnsureRootFolders(root);
+        const auto location = records::HoldsLocation::From(root);
+        CameraHoldSession agent;
+        PrepareUsingAgent(agent, location);
+        const auto make_pair = [&] {
+            VerifiedStillPair pair;
+            pair.holds[0] = ExposedNoOriginal("CAM-A", reason);
+            pair.holds[1] = NoShutterSent("CAM-B");
+            return pair;
+        };
+        const auto project = [](const VerifiedStillPair& pair) { return PreviewHoldFacts(pair); };
+
+        // Pair entry: the first silent failure (a fresh window session each time) and the out-of-focus answer both keep A's mark.
+        CameraHoldSession window;
+        const auto captured = RunPreviewHeldCapture(window, location, kMap, make_pair, project);
+        Check(captured.capture && captured.holds.holds_readable && captured.holds.holds.size() == 1 &&
+            captured.holds.holds.front().alias == "CAM-A", "the window keeps the mark of the exposed body without an original");
+        Check(captured.holds.holds.front().kind == CameraHoldKind::power_cycle, "the kept mark is the power-cycle hold");
+
+        // The facts of the pair carry no statement of no photograph once the window has projected them.
+        const auto facts = PreviewHoldFacts(make_pair());
+        Check(facts.size() == 2 && facts[0].no_photograph == CaptureNoPhotograph::none &&
+            facts[1].no_photograph == CaptureNoPhotograph::none, "the window drops the statement of no photograph");
+    }
+}
+
+void WindowSingleShotKeepsMarkWithoutOriginal() {
+    for (const auto reason : {CaptureNoPhotograph::no_photograph_notice, CaptureNoPhotograph::out_of_focus}) {
+        const Sandbox sandbox;
+        const auto root = records::TrustedRecordRoot::ForKnownFolder();
+        (void)records::EnsureRootFolders(root);
+        const auto location = records::HoldsLocation::From(root);
+        CameraHoldSession agent;
+        PrepareUsingAgent(agent, location);
+        CameraHoldSession window;
+        const auto captured = RunPreviewHeldCapture(window, location, kMap, [&] {
+            VerifiedStillOriginal original;
+            original.published = false;
+            original.holds.notification_read_complete = true;
+            original.holds.no_photograph = reason;
+            return original;
+        }, [](const VerifiedStillOriginal& original) { return PreviewHoldFacts(original, 0); });
+        Check(captured.capture && captured.holds.holds.size() == 1 && captured.holds.holds.front().alias == "CAM-A",
+            "the single-shot window keeps the mark of the exposed body without an original");
+        const auto facts = PreviewHoldFacts(captured.capture.value(), 0);
+        Check(facts.size() == 2 && facts[0].no_photograph == CaptureNoPhotograph::none,
+            "the single-shot window drops the statement of no photograph");
+    }
+}
+
+void WindowStillClearsWhatItAlwaysCleared() {
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    (void)records::EnsureRootFolders(root);
+    const auto location = records::HoldsLocation::From(root);
+    CameraHoldSession agent;
+    PrepareUsingAgent(agent, location);
+    CameraHoldSession window;
+    const auto project = [](const VerifiedStillPair& pair) { return PreviewHoldFacts(pair); };
+    // A verified original with the notices read to the end, and a body that was sent no shutter: both marks go.
+    const auto completed = RunPreviewHeldCapture(window, location, kMap, [] {
+        VerifiedStillPair pair;
+        pair.holds[0] = {.alias = "CAM-A", .original_published_and_verified = true, .notification_read_complete = true};
+        pair.holds[1] = NoShutterSent("CAM-B");
+        return pair;
+    }, project);
+    Check(completed.capture && completed.holds.holds_readable && completed.holds.holds.empty(),
+        "the window still clears a verified original and a body that was sent no shutter");
+
+    // The same facts for the camera agent's own entry: it clears the silent failure that the window keeps. This is what makes the
+    // window tests above discriminate.
+    CameraHoldSession other_agent;
+    const auto agent_capture = RunHeldPairCapture(other_agent, location, kPreviewCaptureHoldAliases, kMap, [] {
+        return std::vector<CaptureHoldSignals>{ExposedNoOriginal("CAM-A", CaptureNoPhotograph::no_photograph_notice), NoShutterSent("CAM-B")};
+    });
+    Check(agent_capture == HeldPairCaptureResult::completed, "the camera agent entry takes the same facts");
+    const auto after_agent = ReadCameraHolds(other_agent, location, kPreviewCaptureHoldAliases, kMap);
+    Check(after_agent.holds_readable && after_agent.holds.empty(), "the camera agent entry clears a first silent failure");
+}
+
 void MapHashUsesExactValidatedBytes() {
     const auto text = "{\"CAM-A\":\"" + kMap + "\",\"CAM-B\":\"" + kChangedMap + "\"}";
     const std::vector<unsigned char> bytes(text.begin(), text.end());
@@ -170,6 +272,9 @@ int main(int argc, char** argv) {
         Check(argc == 2, "expected source folder");
         WindowAndAgentUseTheSameHolds();
         SingleShotFactsKeepTheOtherCameraClean();
+        WindowKeepsMarkOfExposedBodyWithoutOriginal();
+        WindowSingleShotKeepsMarkWithoutOriginal();
+        WindowStillClearsWhatItAlwaysCleared();
         MapHashUsesExactValidatedBytes();
         WindowCannotRelease(argv[1]);
         return 0;

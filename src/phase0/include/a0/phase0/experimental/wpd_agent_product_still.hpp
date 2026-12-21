@@ -341,6 +341,16 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
         WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,
             one_camera_target};
         request.present = view->present;
+        // The setup of a one-camera capture is empty and its view carries no condition, so the placement now (the one the session's own words
+        // for the camera use, #463) goes in its own field: the words of its rows name the cameras by the side they sit on, as the rows of a
+        // pair capture do. A stage 2 session that cannot say leaves it empty (today's placement). Nothing that decides reads it.
+        if constexpr (requires(Stage2Session& s) { s.RigView().placement; }) {
+            if (IsOneCameraCapture(purpose)) {
+                try {
+                    request.rig_placement = stage.RigView().placement;
+                } catch (...) {}
+            }
+        }
         using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
         auto verified_review = std::make_shared<std::optional<Review>>();
         WpdAgentStillCaptureJob job;

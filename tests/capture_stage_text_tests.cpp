@@ -64,7 +64,11 @@ std::string_view StringField(const JsonValue& value, std::string_view name) {
 }
 
 void CheckText(std::string_view actual, std::string_view expected, bool allow_alias = false) {
-    Require(actual == expected, "display text bytes differ from the expected text");
+    if (actual != expected) {
+        // Both are sentences of the screen (no path, no identifier), so the message may carry them.
+        throw std::runtime_error("display text bytes differ from the expected text: got [" + std::string(actual) + "] expected [" +
+            std::string(expected) + "]");
+    }
     if (actual.empty()) return;
     ++checked_texts;
     Require(IsValidWpdAgentText(actual), "display text violates the existing text rules");
@@ -626,10 +630,132 @@ void CheckAdditionalText() {
     }
     CheckText(text::DescribeResult(text::ResultReason::SaveUnavailable).at(0).text,
         "保存先に書けなかったため、つないだ画像を作れませんでした");
+    // #466 (drafts that replace approved sentences): each says what happened and what to do next.
     CheckText(text::DescribeResult(text::ResultReason::StoppedBeforeCapture).at(0).text,
-        "撮影が始まる前に止まりました。シャッターは送っていません");
+        "撮影が始まる前に止まりました。シャッターは送っていません。もう一度［撮影］を押してください。続く時は、カメラの USB と電源を確かめてください");
     CheckText(text::DescribeResult(text::ResultReason::RecordingDestination).at(1).text,
-        "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。");
+        "カメラ本体の記録先の設定を確かめてください。このアプリはカメラの設定を変えません。本体で直してから、もう一度［撮影］を押してください");
+    CheckText(text::DescribeResult(text::ResultReason::SettingsMismatch).at(1).text,
+        "2 台の撮影の設定が違います。［設置・校正］のカメラの設定で、左右を同じ設定にしてから、もう一度［撮影］を押してください");
+    CheckText(text::DescribeResult(text::ResultReason::RegistrationOrWriteHold).at(1).text,
+        "設定の書き込みの確かめが済んでいません。［設置・校正］を開いて設定の確かめを済ませてから、もう一度［撮影］を押してください");
+    CheckText(text::DescribeResult(text::ResultReason::NoPhotograph).at(0).text,
+        "撮影できませんでした。原因は分かっていません。次の順に確かめてから、もう一度［撮影］を押してください。①カメラの電源と USB ②［両方AF］でピントを合わせる");
+    CheckText(text::DescribeResult(text::ResultReason::CaptureUncertain).at(0).text,
+        "撮影が終わったか確かめられませんでした。カメラの電源を切って入れ直してから、もう一度［撮影］を押してください。止めの表示が出ている時は、その手順を先に行ってください");
+    CheckText(text::DescribeResult(text::ResultReason::HoldNotice).at(0).text,
+        "撮影の後、カメラの知らせを最後まで読めませんでした。このまま撮影はできません。カメラの電源を切って入れ直し、準備の画面で止めを解いてから、もう一度［撮影］を押してください");
+    // Every sentence of a failed capture names a next step: the press of the capture button, or the steps of a hold.
+    for (const auto reason : {text::ResultReason::NoPhotograph, text::ResultReason::StoppedBeforeCapture, text::ResultReason::CaptureUncertain,
+             text::ResultReason::HoldNotice, text::ResultReason::SettingsMismatch, text::ResultReason::RegistrationOrWriteHold,
+             text::ResultReason::RecordingDestination}) {
+        const auto rows = text::DescribeResult(reason);
+        Require(!rows.empty() && rows.back().text.find("［撮影］") != std::string::npos,
+            "the last row of a failed capture says what to press next");
+        for (const auto& row : rows) Require(IsWpdAgentV3DisplayText(row.text), "a row of a failed capture is not a displayed sentence of the pipe");
+    }
+    // #466 (drafts): the sentences of a silent failure and of a mark that is kept for it. They say what reached the Agent and what to do, in
+    // the order of the hold's steps, and never say that no photograph was made or that no shutter was cut.
+    for (const std::string_view camera : {std::string_view("左のカメラ"), std::string_view("右のカメラ")}) {
+        const std::vector<std::string> silent{
+            std::string(text::kNoPhotographKnownDraft), std::string(text::kQuietHoldSentDraft), std::string(text::kQuietHoldNotSentDraft),
+            text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::NoPhotographNotice, camera),
+            text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::RepeatedSilentFailure, camera),
+            text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::LateNotice, camera)};
+        for (const auto& sentence : silent) {
+            Require(IsWpdAgentV3DisplayText(sentence), "a sentence of a silent failure is not a displayed sentence of the pipe");
+            for (const std::string_view claim : {std::string_view("撮れていません"), std::string_view("撮影できませんでした"),
+                     std::string_view("シャッターは切れていません"), std::string_view("シャッターが切れませんでした")})
+                Require(sentence.find(claim) == std::string::npos, "a sentence of a silent failure says that no photograph was made");
+        }
+        for (const auto reason : {text::QuietHoldReason::RepeatedSilentFailure, text::QuietHoldReason::LateNotice}) {
+            const auto sentence = text::DescribeQuietHoldBodyDraft(reason, camera);
+            // The steps of the hold, for that camera, in order: power off and on, release on the preparation screen, press the capture button.
+            const auto off_on = sentence.find(std::string(camera) + "の電源を切って入れ直し");
+            const auto release = sentence.find("準備の画面で止めを解いてから");
+            const auto press = sentence.find("もう一度［撮影］を押してください");
+            Require(off_on != std::string::npos && release != std::string::npos && press != std::string::npos && off_on < release && release < press,
+                "the sentence of a kept mark gives the steps of the hold in order");
+        }
+        // Each body has its own sentence: the reasons differ.
+        Require(text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::RepeatedSilentFailure, camera) !=
+                text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::LateNotice, camera),
+            "the two reasons of a kept mark say the same sentence");
+    }
+    Require(text::DescribeQuietHoldHeadlineDraft(true) == text::kQuietHoldSentDraft && text::DescribeQuietHoldHeadlineDraft(false) == text::kQuietHoldNotSentDraft,
+        "the headline of a kept mark follows whether a shutter was sent");
+    // The sentences that name a camera, with the longest words that a screen gives a camera (a side and a place in the registered order),
+    // stay inside the 512 bytes of a displayed sentence once the press of one camera (48 bytes longer than the press of ［撮影］) is in them.
+    for (const std::string_view camera : {std::string_view("左のカメラ"), std::string_view("右のカメラ"), std::string_view("左側のカメラ"),
+             std::string_view("右側のカメラ"), std::string_view("1 台目のカメラ"), std::string_view("2 台目のカメラ")}) {
+        std::vector<text::Row> rows{
+            {"result", text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::OutOfFocus, camera)},
+            {"result", text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::NoPhotographNotice, camera)},
+            {"result", text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::RepeatedSilentFailure, camera)},
+            {"result", text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::LateNotice, camera)}};
+        text::AdaptRowsToOneCameraShotDraft(rows);
+        for (const auto& row : rows) {
+            Require(row.text.find("［撮影］") == std::string::npos && row.text.size() <= kWpdAgentMaxTextBytes && IsWpdAgentV3DisplayText(row.text),
+                "a sentence of a failed capture of one camera is too long or names the capture button");
+        }
+    }
+    // A calibration shot is taken with the buttons of the calibration screen: its rows do not name the button of the capture screen.
+    for (const auto reason : {text::ResultReason::NoPhotograph, text::ResultReason::StoppedBeforeCapture, text::ResultReason::CaptureUncertain,
+             text::ResultReason::HoldNotice}) {
+        auto rows = text::DescribeResult(reason);
+        text::AdaptRowsToCalibrationShotDraft(rows);
+        for (const auto& row : rows) {
+            Require(row.text.find("［撮影］を押してください") == std::string::npos &&
+                    row.text.find("校正の画面に戻って、もう一度撮影してください") != std::string::npos &&
+                    IsWpdAgentV3DisplayText(row.text),
+                "a row of a failed calibration shot names the capture screen's button or is not a displayed sentence");
+        }
+    }
+    {
+        auto rows = text::DescribeResult(text::ResultReason::StoppedBeforeCapture);
+        const auto before = rows.at(0).text;
+        text::AdaptRowsToCalibrationShotDraft(rows);
+        Require(rows.at(0).text == "撮影が始まる前に止まりました。シャッターは送っていません。校正の画面に戻って、もう一度撮影してください。続く時は、カメラの USB と電源を確かめてください" &&
+                before != rows.at(0).text,
+            "the calibration form of a sentence changes only the press");
+    }
+    // A capture of one camera is started with the button of that camera: ［撮影］ cannot be pressed while only one camera shows, so the
+    // rows that a pair capture and a capture of one camera share name that button instead (#466, a draft). The words are pinned here as
+    // they are written, not through the constant.
+    constexpr std::string_view one_camera_press = "もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください";
+    Require(text::kPressCaptureOneCameraDraft == one_camera_press, "the press of a capture of one camera changed");
+    Require(IsWpdAgentV3DisplayText(std::string(one_camera_press)) && !WpdAgentV2TextMentionsCameraAlias(one_camera_press) &&
+            one_camera_press.find("CAM-") == std::string_view::npos && one_camera_press.find("［撮影］") == std::string_view::npos,
+        "the press of a capture of one camera is not a displayed sentence of the pipe, names an alias or names the capture button");
+    for (const auto reason : {text::ResultReason::NoPhotograph, text::ResultReason::StoppedBeforeCapture, text::ResultReason::CaptureUncertain,
+             text::ResultReason::HoldNotice, text::ResultReason::SettingsMismatch, text::ResultReason::RegistrationOrWriteHold,
+             text::ResultReason::RecordingDestination}) {
+        auto rows = text::DescribeResult(reason);
+        text::AdaptRowsToOneCameraShotDraft(rows);
+        Require(!rows.empty() && rows.back().text.find(one_camera_press) != std::string::npos,
+            "the last row of a failed capture of one camera does not name the button of that camera");
+        for (const auto& row : rows) {
+            Require(row.text.find(text::kPressCaptureDraft) == std::string::npos && row.text.find("［撮影］") == std::string::npos &&
+                    IsWpdAgentV3DisplayText(row.text) && row.text.size() <= kWpdAgentMaxTextBytes && !WpdAgentV2TextMentionsCameraAlias(row.text) &&
+                    row.text.find('\\') == std::string::npos && row.text.find("//") == std::string::npos,
+                "a row of a failed capture of one camera names the capture button or is not a displayed sentence");
+        }
+    }
+    {
+        auto rows = text::DescribeResult(text::ResultReason::StoppedBeforeCapture);
+        text::AdaptRowsToOneCameraShotDraft(rows);
+        Require(rows.at(0).text == "撮影が始まる前に止まりました。シャッターは送っていません。もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください。続く時は、カメラの USB と電源を確かめてください",
+            "the one-camera form of a sentence changes only the press");
+        // A row that holds the step twice says the button twice, a row that does not hold it stays as it is, and the change is made once.
+        std::vector<text::Row> twice{{"result", std::string(text::kPressCaptureDraft) + "。それでも続く時は、" + std::string(text::kPressCaptureDraft)},
+            {"result", "押す物の無い行"}};
+        text::AdaptRowsToOneCameraShotDraft(twice);
+        Require(twice[0].text == std::string(one_camera_press) + "。それでも続く時は、" + std::string(one_camera_press) && twice[1].text == "押す物の無い行",
+            "the one-camera form did not change every place of the press or changed a row that has none");
+        const auto once = twice;
+        text::AdaptRowsToOneCameraShotDraft(twice);
+        Require(twice[0].text == once[0].text && twice[1].text == once[1].text, "the one-camera form changes a row again when it is applied twice");
+    }
 }
 
 // A sentence that the stage 3 Agent sends in a row of a result or of the progress: the rules of the text of the capture stage, and the
@@ -721,9 +847,16 @@ void CheckOneCameraText() {
     Require(word("CAM-A", false) == "1 台目のカメラ" && word("CAM-B", false) == "2 台目のカメラ", "place words of the cameras changed");
 
     using Reason = text::OneCameraResult;
+    // #466 (a draft): a capture of one camera is repeated with the button of that camera, never with ［撮影］, which cannot be pressed while
+    // only one camera shows (kOneCameraPressReasonText). The words are pinned as they are written.
+    constexpr std::string_view press = "もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください";
     for (const bool with_condition : {true, false}) {
         for (const std::string_view alias : {"CAM-A", "CAM-B"}) {
             const auto camera = word(alias, with_condition);
+            // A word that names a side gives that side's button; a word that names no side gives both.
+            const std::string af_button = !with_condition ? std::string("［左AF］または［右AF］")
+                : alias == "CAM-A" ? std::string("［左AF］") : std::string("［右AF］");
+            Require(text::AfButtonDraft(camera) == af_button, "the focus button named for a camera word changed");
             const auto saved = text::DescribeOneCameraResult(Reason::Saved, camera);
             Require(saved.has_value() && saved->size() == 2U, "a saved one-camera result has two rows");
             CheckDisplayRow((*saved)[0], "result", camera + "だけを撮影して、原画像を保存しました");
@@ -733,10 +866,54 @@ void CheckOneCameraText() {
                 "the no-composite row of a one-camera result says that the photograph cannot be output");
             const auto failed = text::DescribeOneCameraResult(Reason::NoPhotograph, camera);
             Require(failed.has_value() && failed->size() == 1U, "a failed one-camera result has one row");
-            CheckDisplayRow((*failed)[0], "result", camera + "の撮影ができませんでした。もう一度撮影してください");
+            // #466 (a draft that replaces an approved sentence): the cause is not known, so the checks come in the order they are likely to help.
+            CheckDisplayRow((*failed)[0], "result", camera + "の撮影ができませんでした。原因は分かっていません。次の順に確かめてから、" + std::string(press) +
+                "。①" + camera + "の電源と USB ②" + af_button + "でピントを合わせる");
+            // The two reasons the core can state (#466, drafts): each names what the camera answered and the checks in order.
+            const auto out_of_focus = text::DescribeOneCameraResult(Reason::NoPhotographOutOfFocus, camera);
+            Require(out_of_focus.has_value() && out_of_focus->size() == 1U, "an out-of-focus one-camera result has one row");
+            CheckDisplayRow((*out_of_focus)[0], "result", camera + "はピントが合わず、シャッターが切れませんでした。" + af_button +
+                "でピントを合わせてから、" + std::string(press));
+            const auto no_notice = text::DescribeOneCameraResult(Reason::NoPhotographNoNotice, camera);
+            Require(no_notice.has_value() && no_notice->size() == 1U, "a no-notice one-camera result has one row");
+            CheckDisplayRow((*no_notice)[0], "result", camera + "から写真が届きませんでした。①" + af_button + "でピントを合わせる ②" + camera +
+                "の電源と USB を確かめる の順に確かめてから、" + std::string(press));
+            // The body sentence of a pair capture ends with the press of ［撮影］ and, with that press changed, is the sentence of one camera.
+            {
+                std::vector<text::Row> pair_form{
+                    {"result", text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::OutOfFocus, camera)},
+                    {"result", text::DescribeNoPhotographBodyDraft(text::NoPhotographReason::NoPhotographNotice, camera)}};
+                for (const auto& row : pair_form) Require(row.text.ends_with(text::kPressCaptureDraft), "a body sentence of a pair capture lost its press");
+                text::AdaptRowsToOneCameraShotDraft(pair_form);
+                Require(pair_form[0].text == (*out_of_focus)[0].text && pair_form[1].text == (*no_notice)[0].text,
+                    "the body sentence of a pair capture, with the press of one camera, is the sentence of a one-camera capture");
+            }
+            // #466 (H1, a draft): a silent failure that repeated keeps the mark, so the sentence gives the steps of the hold for that camera.
+            const auto repeated = text::DescribeOneCameraResult(Reason::NoPhotographRepeated, camera);
+            Require(repeated.has_value() && repeated->size() == 1U, "a repeated silent failure of one camera has one row");
+            CheckDisplayRow((*repeated)[0], "result", camera + "から写真が届かない撮影が続きました。写真が出来ているか確かめられないので、" + camera +
+                "の電源を切って入れ直し、準備の画面で止めを解いてから、" + std::string(press));
+            {
+                std::vector<text::Row> pair_form{{"result", text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::RepeatedSilentFailure, camera)}};
+                Require(pair_form[0].text.ends_with(text::kPressCaptureDraft), "the kept-mark sentence of a pair capture lost its press");
+                text::AdaptRowsToOneCameraShotDraft(pair_form);
+                Require(pair_form[0].text == (*repeated)[0].text,
+                    "the kept-mark sentence of a pair capture, with the press of one camera, is the sentence of a one-camera capture");
+            }
             const auto uncertain = text::DescribeOneCameraResult(Reason::CaptureUncertain, camera);
             Require(uncertain.has_value() && uncertain->size() == 1U, "an uncertain one-camera result has one row");
-            CheckDisplayRow((*uncertain)[0], "result", camera + "の撮影が終わったか確かめられませんでした");
+            CheckDisplayRow((*uncertain)[0], "result", camera + "の撮影が終わったか確かめられませんでした。カメラの電源を切って入れ直してから、" + std::string(press) +
+                "。止めの表示が出ている時は、その手順を先に行ってください");
+            // No sentence of a capture of one camera tells a person to press ［撮影］, and every sentence of a failure names the button of that
+            // camera. The sentences stay inside the 512 bytes of a displayed sentence of the pipe.
+            for (const auto* rows : {&*failed, &*out_of_focus, &*no_notice, &*repeated, &*uncertain}) {
+                for (const auto& row : *rows) {
+                    Require(row.text.find("［撮影］") == std::string::npos && row.text.find(text::kPressCaptureDraft) == std::string::npos &&
+                            row.text.find(press) != std::string::npos && row.text.size() <= kWpdAgentMaxTextBytes && IsWpdAgentV3DisplayText(row.text),
+                        "a sentence of a failed capture of one camera names the capture button, omits the button of that camera or is too long");
+                }
+            }
+            for (const auto& row : *saved) Require(row.text.find("［撮影］") == std::string::npos, "a saved capture of one camera names the capture button");
             // The word that says which camera, and only the saved result says "no composite".
             for (const auto* rows : {&*saved, &*failed, &*uncertain}) {
                 Require((*rows)[0].text.find(camera) != std::string::npos, "a one-camera result row omitted the camera word");
@@ -750,7 +927,8 @@ void CheckOneCameraText() {
     // A word that names an alias, is empty or breaks the text rules gives no sentence: the alias is for the structured field.
     for (const std::string_view bad : {std::string_view{}, std::string_view{"CAM-A のカメラ"}, std::string_view{"cam-b のカメラ"},
              std::string_view{"左側の\nカメラ"}}) {
-        for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+        for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain, Reason::NoPhotographOutOfFocus,
+                 Reason::NoPhotographNoNotice, Reason::NoPhotographRepeated}) {
             Require(!text::DescribeOneCameraResult(reason, bad).has_value(), "a one-camera result accepted an invalid camera word");
         }
     }
@@ -772,25 +950,48 @@ void CheckOneCameraText() {
     // A word under 512 bytes that is fine alone, whose row passes 512 bytes (about 480 bytes: every reason adds more than 32).
     const std::string long_word = repeated_kana(160);
     Require(IsWpdAgentV2NonEmptyText(long_word) && long_word.size() == 480U, "the long word is not a text of 480 bytes");
-    for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain}) {
+    // How many times the word of the camera stands in the first row of each reason (#466: the sentence of an unknown cause, of a photograph
+    // that did not arrive and of a mark that is kept name the camera twice, once for the failure and once for the check or the power
+    // steps). A change of the wording that adds or removes a place changes this number, and the slope check below says so. The edge is
+    // read from the sentence that is shown, with the press of the button of one camera (48 bytes longer than the press of ［撮影］) in it.
+    const auto word_places = [](Reason reason) -> std::size_t {
+        return reason == Reason::NoPhotograph || reason == Reason::NoPhotographNoNotice || reason == Reason::NoPhotographRepeated ? 2U : 1U;
+    };
+    for (const auto reason : {Reason::Saved, Reason::NoPhotograph, Reason::CaptureUncertain, Reason::NoPhotographOutOfFocus,
+             Reason::NoPhotographNoNotice, Reason::NoPhotographRepeated}) {
         Require(!text::DescribeOneCameraResult(reason, one_digit_time).has_value(),
             "a one-camera result accepted a word with a one-digit time");
         Require(!text::DescribeOneCameraResult(reason, over_limit).has_value(), "a one-camera result accepted a word over 512 bytes");
         Require(!text::DescribeOneCameraResult(reason, long_word).has_value(),
             "a one-camera result accepted a word whose row passes 512 bytes");
-        // The edge of the row: the longest run of characters whose row still fits is a result, and one more character is not. The
-        // bytes of the sentence around the word are read from the result of a one-character word.
-        const auto probe = text::DescribeOneCameraResult(reason, repeated_kana(1));
-        Require(probe.has_value() && !probe->empty(), "a one-character camera word gave no sentence");
-        const std::size_t around = probe->front().text.size() - 3U;
-        const std::size_t fits = (kWpdAgentMaxTextBytes - around) / 3U;
-        const auto at_edge = text::DescribeOneCameraResult(reason, repeated_kana(fits));
-        Require(at_edge.has_value() && at_edge->front().text.size() <= kWpdAgentMaxTextBytes &&
-                at_edge->front().text.size() + 3U > kWpdAgentMaxTextBytes,
-            "the longest word whose row fits 512 bytes gave no sentence");
-        Require(IsWpdAgentV2NonEmptyText(repeated_kana(fits + 1U)), "the word one character over the edge is still a word the first gate takes");
-        Require(!text::DescribeOneCameraResult(reason, repeated_kana(fits + 1U)).has_value(),
-            "a one-camera result accepted a word whose row passes 512 bytes by one character");
+        // The edge of the row: the longest run of characters whose row still fits is a result, and one more character is not. The word
+        // stands `places` times in the row and the focus button the row names depends on the first character of the word (a word that
+        // starts with 左 or 右 names that side's button, any other word names both), so the edge is found for each kind of first character:
+        // a word of kana only, and a word that starts with 左. The bytes of the sentence around the words are read from the result of a
+        // word of one kana after the prefix.
+        const std::size_t places = word_places(reason);
+        for (const std::string_view prefix : {std::string_view{}, std::string_view{"左"}}) {
+            const auto word_of = [&](std::size_t count) { return std::string(prefix) + repeated_kana(count); };
+            const auto probe = text::DescribeOneCameraResult(reason, word_of(1));
+            const auto probe_two = text::DescribeOneCameraResult(reason, word_of(2));
+            Require(probe.has_value() && !probe->empty() && probe_two.has_value() && !probe_two->empty(),
+                "a short camera word gave no sentence");
+            // Every added kana adds three bytes at each place of the word: the number of places is read from the sentence and must be the
+            // number written above.
+            Require(probe_two->front().text.size() == probe->front().text.size() + 3U * places,
+                "the number of places of the camera word in the first row changed");
+            Require(text::AfButtonDraft(word_of(1)) == text::AfButtonDraft(word_of(40)),
+                "the focus button named for a word changes with the length of the word");
+            const std::size_t around = probe->front().text.size() - 3U * places;
+            const std::size_t fits = (kWpdAgentMaxTextBytes - around) / (3U * places);
+            const auto at_edge = text::DescribeOneCameraResult(reason, word_of(fits));
+            Require(at_edge.has_value() && at_edge->front().text.size() <= kWpdAgentMaxTextBytes &&
+                    at_edge->front().text.size() + 3U * places > kWpdAgentMaxTextBytes,
+                "the longest word whose row fits 512 bytes gave no sentence");
+            Require(IsWpdAgentV2NonEmptyText(word_of(fits + 1U)), "the word one character over the edge is still a word the first gate takes");
+            Require(!text::DescribeOneCameraResult(reason, word_of(fits + 1U)).has_value(),
+                "a one-camera result accepted a word whose row passes 512 bytes by one character");
+        }
     }
 
     // The reasons that both captures say go through DescribeResult. None of them says that the two photographs or the composite are
@@ -835,29 +1036,47 @@ void CheckPreflightRefusalText() {
         value.event_code = code;
         return value;
     };
+    // `action` (#466, a draft): what a person does next, which the camera agent's row says after the sentence. The development window's
+    // sentence is unchanged. The focus action names the left body's button; the loop below turns it for the right body.
     struct Case {
         VerifiedStillPreflight status;
         std::string_view sentence;
+        std::string_view action;
     };
+    constexpr std::string_view retry_or_power = "もう一度［撮影］を押してください。続く時は、カメラの電源を入れ直してください";
     const std::vector<Case> cases{
-        {status(StillPreflightKind::Event, 0xc102), "前の撮影の『撮影終了』の知らせが本体に残っていました（0xC102）。"},
-        {status(StillPreflightKind::Event, 0x400d), "前の撮影の『撮影終了』の知らせが本体に残っていました（0x400D）。"},
+        {status(StillPreflightKind::Event, 0xc102), "前の撮影の『撮影終了』の知らせが本体に残っていました（0xC102）。", retry_or_power},
+        {status(StillPreflightKind::Event, 0x400d), "前の撮影の『撮影終了』の知らせが本体に残っていました（0x400D）。", retry_or_power},
         {status(StillPreflightKind::Event, 0x4005),
-            "本体から『記録先が外れた』という知らせが届いていました（0x4005）。USB の抜き差し後に出ることがあります。"},
-        {status(StillPreflightKind::Event, 0xc101), "PC に取り込んでいない画像が本体にある、という知らせがありました（0xC101）。"},
-        {status(StillPreflightKind::Event, 0x4fff), "想定していない知らせがありました（0x4FFF）。"},
-        {status(StillPreflightKind::Event), "想定していない知らせがありました。"},
-        {status(StillPreflightKind::NotSettled), "本体の状態が続けて変わったので止めました。"},
-        {status(StillPreflightKind::Quality), "画質が JPEG Fine になっていません。"},
-        {status(StillPreflightKind::Size), "画像サイズが L になっていません。"},
-        {status(StillPreflightKind::LiveViewOn), "ライブビューが止まり切っていませんでした。"},
-        {status(StillPreflightKind::NotReady), "本体が 10 秒たっても準備中のままでした。"},
-        {status(StillPreflightKind::OutOfFocus), "ピントが合っていないと本体が答えました。"},
-        {status(StillPreflightKind::Identity), "登録済みのカメラとして確かめられませんでした。"},
-        {status(StillPreflightKind::Transport), "本体と通信できませんでした。"},
-        {status(StillPreflightKind::Close), "点検の後の接続の終了を確かめられませんでした。"},
-        {status(StillPreflightKind::DeadlineStop), "制限時間または停止の要求で点検を終えられませんでした。"},
-        {status(StillPreflightKind::None), "点検を終えられませんでした。"},
+            "本体から『記録先が外れた』という知らせが届いていました（0x4005）。USB の抜き差し後に出ることがあります。", retry_or_power},
+        {status(StillPreflightKind::Event, 0xc101), "PC に取り込んでいない画像が本体にある、という知らせがありました（0xC101）。",
+            "カメラの電源を切って入れ直し、準備の画面で止めを解いてから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Event, 0x4002), "想定していない知らせがありました（0x4002）。",
+            "カメラの電源を切って入れ直し、準備の画面で止めを解いてから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Event, 0x4fff), "想定していない知らせがありました（0x4FFF）。", retry_or_power},
+        {status(StillPreflightKind::Event), "想定していない知らせがありました。", retry_or_power},
+        {status(StillPreflightKind::NotSettled), "本体の状態が続けて変わったので止めました。",
+            "カメラ本体のボタンやダイヤルに触れずに少し待ってから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Quality), "画質が JPEG Fine になっていません。",
+            "カメラ本体で画質を JPEG Fine にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません"},
+        {status(StillPreflightKind::Size), "画像サイズが L になっていません。",
+            "カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません"},
+        {status(StillPreflightKind::LiveViewOn), "ライブビューが止まり切っていませんでした。",
+            "カメラ本体でライブビューが入っていないか確かめ、入っていれば止めてから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::NotReady), "本体が 10 秒たっても準備中のままでした。",
+            "カメラ本体の処理が終わるのを待ってから、もう一度［撮影］を押してください。続く時は、カメラの電源を入れ直してください"},
+        {status(StillPreflightKind::OutOfFocus), "ピントが合っていないと本体が答えました。",
+            "［左AF］でピントを合わせてから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Identity), "登録済みのカメラとして確かめられませんでした。",
+            "カメラの USB をつなぎ直し、ライブを止めて、ライブを始め直してから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Transport), "本体と通信できませんでした。",
+            "カメラの USB と電源を確かめてから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::Close), "点検の後の接続の終了を確かめられませんでした。",
+            "カメラの電源を切って入れ直してから、もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::DeadlineStop), "制限時間または停止の要求で点検を終えられませんでした。",
+            "もう一度［撮影］を押してください"},
+        {status(StillPreflightKind::None), "点検を終えられませんでした。",
+            "もう一度［撮影］を押してください。続く時は、カメラの USB と電源を確かめてください"},
     };
     for (const auto& item : cases) {
         Require(pre::RefusalSentence(item.status) == item.sentence, "a refusal sentence differs from the one the development window says");
@@ -888,8 +1107,32 @@ void CheckPreflightRefusalText() {
             Require(rows.size() == 1, "one refused body gives one row");
             Require(row_ok(rows.front()), "a row of a refused body is refused by the pipe's rules");
             Require(rows.front().kind == (body == 0 ? "refusalLeft" : "refusalRight"), "the row kind names the place of the body");
-            Require(rows.front().text == std::string(body == 0 ? "左のカメラ：" : "右のカメラ：") + std::string(item.sentence),
-                "the row is the word for the body, then the shared sentence");
+            std::string action(item.action);
+            if (body == 1 && item.status.kind == StillPreflightKind::OutOfFocus) {
+                const std::string left_button = "［左AF］";
+                action.replace(action.find(left_button), left_button.size(), "［右AF］");
+            }
+            Require(rows.front().text == std::string(body == 0 ? "左のカメラ：" : "右のカメラ：") + std::string(item.sentence) + action,
+                "the row is the word for the body, the shared sentence, then what to do next");
+            Require(rows.front().text.find("［撮影］") != std::string::npos && !action.empty(),
+                "a refusal row says what to do next, not only what happened");
+            // #466: every row that names the capture button names it with the one press of kPressCaptureDraft, so that a calibration shot and a
+            // capture of one camera (which cannot press ［撮影］) can change it: no ［撮影］ is left in either form, each says the button
+            // of its own screen, and the row is still a displayed sentence of the pipe inside 512 bytes.
+            {
+                std::vector<text::Row> calibration{{"result", rows.front().text}};
+                std::vector<text::Row> one_camera{{"result", rows.front().text}};
+                text::AdaptRowsToCalibrationShotDraft(calibration);
+                text::AdaptRowsToOneCameraShotDraft(one_camera);
+                Require(calibration[0].text.find("［撮影］") == std::string::npos &&
+                        calibration[0].text.find("校正の画面に戻って、もう一度撮影してください") != std::string::npos &&
+                        IsWpdAgentV3DisplayText(calibration[0].text) && calibration[0].text.size() <= kWpdAgentMaxTextBytes,
+                    "a refusal row of a calibration shot names the capture button or is not a displayed sentence");
+                Require(one_camera[0].text.find("［撮影］") == std::string::npos &&
+                        one_camera[0].text.find("もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください") != std::string::npos &&
+                        IsWpdAgentV3DisplayText(one_camera[0].text) && one_camera[0].text.size() <= kWpdAgentMaxTextBytes,
+                    "a refusal row of a capture of one camera names the capture button or is not a displayed sentence");
+            }
             ++checked_texts;
         }
     }
@@ -917,7 +1160,8 @@ void CheckPreflightRefusalText() {
 
 // #458: the approval of the settings is a warning, not a stop. The sentences that say so are pinned here: the row of a pair capture taken
 // with settings that were not approved, the notice of settings not yet approved, and the question of the approval. The sentence of a
-// capture that stopped for a settings write is the sentence of the press refused for the same reason, byte for byte.
+// capture that stopped for a settings write starts with the first sentence of the press refused for the same reason and then says what
+// to do next (#466; until then it was that sentence byte for byte).
 void CheckSettingsApprovalText() {
     const auto plain_display = [](std::string_view sentence) {
         Require(IsWpdAgentV3DisplayText(std::string(sentence)), "a sentence of the approval is not a displayed sentence of the pipe");
@@ -956,7 +1200,17 @@ void CheckSettingsApprovalText() {
 
     const auto write_hold = text::DescribeResult(text::ResultReason::RegistrationOrWriteHold);
     Require(write_hold.size() == 2U && write_hold[1].kind == "settings", "the result of a settings write hold has two rows");
-    CheckText(write_hold[1].text, PressRefusalText("settingsWriteHold"));
+    // #466: the result row says what happened in the words of the refused press, then what to do next. The press refusal itself is
+    // shared with presses other than the capture (a swap, a recalibration), so it keeps its own ending.
+    {
+        const auto refusal = PressRefusalText("settingsWriteHold");
+        const auto first_end = refusal.find("。");
+        Require(first_end != std::string_view::npos, "the refusal of a settings write hold has no first sentence");
+        const auto first = refusal.substr(0, first_end + std::string_view("。").size());
+        Require(std::string_view(write_hold[1].text).starts_with(first),
+            "the result of a settings write hold does not start with the first sentence of the refused press");
+        Require(write_hold[1].text.find("［撮影］") != std::string::npos, "the result of a settings write hold does not say what to do next");
+    }
     CheckText(write_hold[0].text, text::DescribeResult(text::ResultReason::SettingsMismatch).at(0).text);
     for (const auto& row : write_hold) {
         Require(row.text.find("承認") == std::string::npos, "the result of a settings write hold speaks of the approval");

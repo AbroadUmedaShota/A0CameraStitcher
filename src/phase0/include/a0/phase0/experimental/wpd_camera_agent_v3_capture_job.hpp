@@ -101,6 +101,12 @@ struct WpdAgentStillCaptureControl {
     std::atomic<bool> ending{false};
     std::atomic<bool> close_unconfirmed{false};
     std::atomic<WpdAgentV3CaptureStatus> stage{WpdAgentV3CaptureStatus::StoppingLive};
+    // #466: for each registered body (the order of the request's aliases), whether anything that can change what the body reports (the
+    // read of its notices, the shutter, the read of an image) was handed to its transport during this capture. Set by the channels just
+    // before the command and kept here, outside the core, so that a capture that ended by an exception can still tell which bodies were
+    // sent nothing. The capture clears both at its start.
+    // `mutable`: the capture transaction takes the control by const reference and its channels need the address of these flags.
+    mutable std::array<std::atomic<bool>, 2> command_sent{};
 };
 
 enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed };
@@ -205,6 +211,12 @@ enum class WpdAgentOneCameraEnd { saved, not_captured, uncertain };
 struct WpdAgentOneCameraShot {
     int target{-1};                                        // 0 = CAM-A, 1 = CAM-B; -1: none
     WpdAgentOneCameraEnd end{WpdAgentOneCameraEnd::not_captured};
+    // #466: set when the shutter was acknowledged and the body is known to have made no photograph (the capture core's statement and the
+    // hold records agreed that nothing is left). The result then says why and what to do. none for every other end.
+    CaptureNoPhotograph no_photograph{CaptureNoPhotograph::none};
+    // #466: set when the shutter was acknowledged, no original is in the folder and the mark of the target was kept because of what the Agent
+    // remembers of that body (a silent failure that repeated). The result then says so and gives the steps of the hold. none otherwise.
+    QuietHoldKept quiet_hold{QuietHoldKept::none};
 };
 
 // How a calibration shot ended: the flow's RecalibrationCaptureEnd, in this header's words.

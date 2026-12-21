@@ -705,6 +705,331 @@ void NamingBothBodiesIsTheDefault() {
     Check(trace[0] == trace[1], "naming both bodies gives the same marks, clears and result as naming none");
 }
 
+// #466: a body whose shutter was acknowledged and which made no photograph (the capture core states it as CaptureNoPhotograph, having read
+// the notices to the end with no image notice, no completion and no failed read) has its mark cleared, because the outcome is confirmed.
+void NoPhotographClearsTheMark() {
+    for (const auto reason : {CaptureNoPhotograph::out_of_focus, CaptureNoPhotograph::no_photograph_notice}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].original_published_and_verified = false;
+            facts[0].no_photograph = reason;
+            return facts;
+        });
+        Check(result == HeldPairCaptureResult::completed, "a capture with a stated no-photograph outcome completes");
+        Check(ReadCameraHolds(session, store.holds, kAliases, kMap).holds.empty(), "a stated no-photograph outcome leaves no mark");
+        Check(EntryCount(store.Folder() / "cleared") == 2, "both marks were archived as cleared, not deleted");
+    }
+}
+
+// The statement of no photograph does not stand alone: every other fact that says a photograph may exist, or that the notices were not
+// read to the end, keeps the mark as before.
+void NoPhotographDoesNotOverrideOtherEvidence() {
+    const std::array blockers{&CaptureHoldSignals::authorized_import_incomplete, &CaptureHoldSignals::shutter_uncertain,
+        &CaptureHoldSignals::object_after_failure, &CaptureHoldSignals::additional_unattributed_object,
+        &CaptureHoldSignals::object_at_preflight, &CaptureHoldSignals::card_image};
+    for (const auto flag : blockers) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].original_published_and_verified = false;
+            facts[0].no_photograph = CaptureNoPhotograph::no_photograph_notice;
+            facts[0].*flag = true;
+            return facts;
+        }) == HeldPairCaptureResult::completed, "the core completed and the mark was judged");
+        const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        Check(state.holds_readable && !state.holds.empty() && state.holds.front().alias == kAliases.front() &&
+            state.holds.front().kind == CameraHoldKind::power_cycle,
+            "another fact that a photograph may exist keeps the mark of that body");
+    }
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].original_published_and_verified = false;
+            facts[0].no_photograph = CaptureNoPhotograph::no_photograph_notice;
+            facts[0].notification_read_complete = false;
+            return facts;
+        }) == HeldPairCaptureResult::completed, "unread notices are judged");
+        Check(OnlyRow(ReadCameraHolds(session, store.holds, kAliases, kMap), CameraHoldKind::power_cycle).alias == kAliases.front(),
+            "notices that were not read to the end keep the mark");
+    }
+    {
+        // Without the statement, a body that sent the shutter and published no original keeps its mark, as before.
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] {
+            auto facts = NormalFacts();
+            facts[0].original_published_and_verified = false;
+            return facts;
+        }) == HeldPairCaptureResult::completed, "the core completed");
+        Check(OnlyRow(ReadCameraHolds(session, store.holds, kAliases, kMap), CameraHoldKind::power_cycle).alias == kAliases.front(),
+            "a shutter without an original and without the statement keeps the mark");
+    }
+}
+
+// #466 (a): a core that throws leaves the marks of the bodies that were handed nothing archived as cleared, and rethrows; a body that may
+// have been handed something keeps its mark.
+void ThrowingCoreReleasesOnlyBodiesThatWereHandedNothing() {
+    struct CoreInterrupted {};
+    for (const int sent_to : {-1, 0, 1}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const NothingSentProbe nothing_sent = [&](std::string_view alias) { return sent_to < 0 || alias != kAliases[static_cast<std::size_t>(sent_to)]; };
+        std::vector<std::string> cleared;
+        try {
+            (void)RunHeldPairCapture(session, store.holds, kAliases, kMap, []() -> std::vector<CaptureHoldSignals> { throw CoreInterrupted{}; },
+                [&](const HoldClearedEvent& event) { cleared.push_back(std::string(event.alias)); }, std::nullopt, nothing_sent);
+            Check(false, "the exception of the core reaches the caller after the release");
+        } catch (const CoreInterrupted&) {
+            CameraHoldSession restarted;
+            const auto left = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+            if (sent_to < 0) {
+                Check(left.holds_readable && left.holds.empty() && cleared.size() == 2U, "nothing was sent to either body: both marks are cleared");
+            } else {
+                Check(left.holds_readable && left.holds.size() == 1U &&
+                    left.holds.front().alias == kAliases[static_cast<std::size_t>(sent_to)] && cleared.size() == 1U,
+                    "only the mark of the body that may have been sent something stays");
+            }
+            Check(EntryCount(store.Folder() / "cleared") == (sent_to < 0 ? 2U : 1U), "released marks were archived, not deleted");
+        }
+    }
+    // Without a probe nothing is released, as before.
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    try {
+        (void)RunHeldPairCapture(session, store.holds, kAliases, kMap, []() -> std::vector<CaptureHoldSignals> { throw CoreInterrupted{}; });
+        Check(false, "the exception reaches the caller");
+    } catch (const CoreInterrupted&) {
+        CameraHoldSession restarted;
+        Check(ReadCameraHolds(restarted, store.holds, kAliases, kMap).holds.size() == 2U, "no probe: both marks stay");
+    }
+}
+
+// #466 (a): a check after the core that fails (facts of the wrong bodies) leaves the result `unsent_marks_released` only when every mark of
+// this run could be archived because nothing was sent; otherwise the result is the failure it was.
+void FailedCheckReleasesWhenNothingWasSent() {
+    for (const bool nothing_sent_to_b : {true, false}) {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const NothingSentProbe nothing_sent = [&](std::string_view alias) { return alias == kAliases[0] || nothing_sent_to_b; };
+        const auto result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+            auto facts = NormalFacts();
+            facts.pop_back();
+            return facts;
+        }, {}, std::nullopt, nothing_sent);
+        Check(result == (nothing_sent_to_b ? HeldPairCaptureResult::unsent_marks_released : HeldPairCaptureResult::hold_finalization_failed),
+            "a failed check names the release only when every mark was released");
+        const auto left = ReadCameraHolds(session, store.holds, kAliases, kMap).holds.size();
+        Check(left == (nothing_sent_to_b ? 0U : 1U), "the mark of a body that may have been sent something stays");
+    }
+}
+
+// ---- #466 H1: what the Agent remembers of a body after a silent failure ----
+
+// A shutter was acknowledged for CAM-A, no notice of a photograph ever came and nothing else was seen (CaptureNoPhotograph); CAM-B saved its original.
+[[nodiscard]] std::vector<CaptureHoldSignals> SilentFacts(std::size_t body = 0) {
+    auto facts = NormalFacts();
+    facts[body].original_published_and_verified = false;
+    facts[body].no_photograph = CaptureNoPhotograph::no_photograph_notice;
+    return facts;
+}
+
+// The capture stopped at its checks (no shutter) and the preflight read of `body` held a completion notice left over from an earlier capture.
+[[nodiscard]] std::vector<CaptureHoldSignals> LateNoticeFacts(std::size_t body = 0) {
+    auto facts = NormalFacts();
+    for (auto& entry : facts) {
+        entry.original_published_and_verified = false;
+        entry.shutter_not_sent = true;
+    }
+    facts[body].completion_notice_at_preflight = true;
+    return facts;
+}
+
+struct QuietRun {
+    HeldPairCaptureResult result{};
+    QuietHoldOutcomes quiet;
+};
+
+[[nodiscard]] QuietRun RunQuiet(Store& store, CameraHoldSession& session, const std::vector<CaptureHoldSignals>& facts) {
+    QuietRun run;
+    run.result = RunHeldPairCapture(session, store.holds, kAliases, kMap, [&] { return facts; }, {}, std::nullopt, {}, &run.quiet);
+    return run;
+}
+
+[[nodiscard]] bool HoldsOnly(CameraHoldSession& session, Store& store, std::string_view alias) {
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    return state.holds_readable && state.holds.size() == 1 && state.holds.front().alias == alias &&
+        state.holds.front().kind == CameraHoldKind::power_cycle;
+}
+
+[[nodiscard]] bool NoHolds(CameraHoldSession& session, Store& store) {
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    return state.holds_readable && state.holds.empty();
+}
+
+// What the person does on the preparation screen: confirm the recovery that the hold itself asks for.
+void ReleaseTheHold(CameraHoldSession& session, Store& store) {
+    const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
+    Check(state.holds_readable && state.holds.size() == 1, "one hold to release");
+    if (state.holds.size() != 1) return;
+    const auto& hold = state.holds.front();
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, hold.hold_serial, false, true, hold.recovery) ==
+        ReleaseCameraHoldResult::released, "the hold was released on the preparation screen");
+}
+
+// B2: the first silent failure of a body lets its mark go; the next one with no imported original of that body between keeps it.
+void SilentFailureIsLetGoOnceAndKeptWhenItRepeats() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    auto run = RunQuiet(store, session, SilentFacts());
+    Check(run.result == HeldPairCaptureResult::completed && NoHolds(session, store) && run.quiet.empty(), "the first silent failure lets the mark go");
+    run = RunQuiet(store, session, SilentFacts());
+    Check(run.result == HeldPairCaptureResult::completed && HoldsOnly(session, store, "CAM-A") &&
+        run.quiet.size() == 1U && run.quiet.at("CAM-A") == QuietHoldKept::repeated_silent_failure,
+        "the second silent failure in a row keeps the mark of that body and says why");
+    {
+        const auto row = OnlyRow(ReadCameraHolds(session, store.holds, kAliases, kMap), CameraHoldKind::power_cycle);
+        Check(row.cause == CameraHoldCause::in_flight && row.recovery == CameraHoldRecovery::power_cycle,
+            "the kept mark asks for a power cycle only, the recovery of a confirmed outcome");
+    }
+    // The person power-cycled the camera and released the hold: the count starts again, so the next silent failure is let go like a first one.
+    ReleaseTheHold(session, store);
+    run = RunQuiet(store, session, SilentFacts());
+    Check(run.result == HeldPairCaptureResult::completed && NoHolds(session, store) && run.quiet.empty(),
+        "the release of a power-cycle hold forgets the silent failures: the next one is let go again");
+    run = RunQuiet(store, session, SilentFacts());
+    Check(HoldsOnly(session, store, "CAM-A") && run.quiet.size() == 1U, "and the one after it is kept");
+    ReleaseTheHold(session, store);
+    // An original of that body, imported and verified, ends the count.
+    run = RunQuiet(store, session, NormalFacts());
+    Check(run.result == HeldPairCaptureResult::completed && NoHolds(session, store) && run.quiet.empty(), "a normal capture clears the marks");
+    run = RunQuiet(store, session, SilentFacts());
+    Check(NoHolds(session, store) && run.quiet.empty(), "after an imported original the next silent failure is let go again");
+    run = RunQuiet(store, session, SilentFacts());
+    Check(HoldsOnly(session, store, "CAM-A") && run.quiet.size() == 1U, "and the one after it is kept");
+}
+
+// The count is for each body. An out-of-focus answer is not a silent failure and neither starts nor adds to it. A restart forgets it.
+void SilentFailureCountIsForEachBodyAndOnlyForSilence() {
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts(0));
+        const auto run = RunQuiet(store, session, SilentFacts(1));
+        Check(NoHolds(session, store) && run.quiet.empty(), "a silent failure of the other body is its own first one");
+    }
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        auto facts = SilentFacts();
+        facts[0].no_photograph = CaptureNoPhotograph::out_of_focus;
+        for (int i = 0; i < 3; ++i) {
+            const auto run = RunQuiet(store, session, facts);
+            Check(run.result == HeldPairCaptureResult::completed && NoHolds(session, store) && run.quiet.empty(),
+                "an out-of-focus answer lets the mark go every time");
+        }
+        const auto run = RunQuiet(store, session, SilentFacts());
+        Check(NoHolds(session, store) && run.quiet.empty(), "and does not count as a silent failure");
+    }
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts());
+        CameraHoldSession restarted;
+        const auto run = RunQuiet(store, restarted, SilentFacts());
+        Check(NoHolds(restarted, store) && run.quiet.empty(), "a restarted Agent has forgotten the silent failure");
+    }
+    {
+        // A silent failure whose notices were not all read is not a confirmed outcome: its mark stays for that reason and it is not counted.
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        auto unread = SilentFacts();
+        unread[0].notification_read_complete = false;
+        auto run = RunQuiet(store, session, unread);
+        Check(HoldsOnly(session, store, "CAM-A") && run.quiet.empty(), "unread notices keep the mark for their own reason");
+        ReleaseTheHold(session, store);
+        run = RunQuiet(store, session, SilentFacts());
+        Check(NoHolds(session, store) && run.quiet.empty(), "and the unread one was not counted");
+    }
+}
+
+// B1: after a silent failure was let go, a completion notice read by a preflight of that body means a photograph came late: the mark stays and
+// says it is a late notice (the cause of an image notice at the preflight). A leftover completion alone, or one after the watch ended, is let go.
+void LateCompletionNoticeAfterASilentFailureKeepsTheMark() {
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        const auto run = RunQuiet(store, session, LateNoticeFacts());
+        Check(run.result == HeldPairCaptureResult::completed && NoHolds(session, store) && run.quiet.empty(),
+            "a leftover completion notice of a body that made no silent failure is let go");
+    }
+    {
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts());
+        const auto run = RunQuiet(store, session, LateNoticeFacts());
+        Check(run.result == HeldPairCaptureResult::completed && HoldsOnly(session, store, "CAM-A") &&
+            run.quiet.size() == 1U && run.quiet.at("CAM-A") == QuietHoldKept::late_notice,
+            "a completion notice at the next preflight of a watched body keeps its mark and says why");
+        const auto row = OnlyRow(ReadCameraHolds(session, store.holds, kAliases, kMap), CameraHoldKind::power_cycle);
+        Check(row.cause == CameraHoldCause::object_at_preflight && row.recovery == CameraHoldRecovery::power_cycle,
+            "the cause is the one of a notice of a photograph at the preflight");
+        // The person power-cycles the camera and releases the hold: the watch is over.
+        ReleaseTheHold(session, store);
+        const auto after = RunQuiet(store, session, LateNoticeFacts());
+        Check(NoHolds(session, store) && after.quiet.empty(), "after the release of the hold the watch has ended");
+    }
+    {
+        // The other body is not watched: its late notice is let go, and the watched body's mark goes with a run that saw nothing late.
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts(0));
+        const auto run = RunQuiet(store, session, LateNoticeFacts(1));
+        Check(NoHolds(session, store) && run.quiet.empty(), "a completion notice of an unwatched body is let go");
+    }
+    {
+        // An imported original of the body ends the watch.
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts());
+        (void)RunQuiet(store, session, NormalFacts());
+        const auto run = RunQuiet(store, session, LateNoticeFacts());
+        Check(NoHolds(session, store) && run.quiet.empty(), "after an imported original the watch has ended");
+    }
+    {
+        // An image notice at the preflight keeps the mark as it always did, and is not reported as the memory's decision.
+        Store store;
+        CameraHoldSession session;
+        store.Prepare(session);
+        (void)RunQuiet(store, session, SilentFacts());
+        auto facts = LateNoticeFacts();
+        facts[0].completion_notice_at_preflight = false;
+        facts[0].object_at_preflight = true;
+        const auto run = RunQuiet(store, session, facts);
+        Check(HoldsOnly(session, store, "CAM-A") && run.quiet.empty(), "an image notice keeps the mark for its own reason");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -714,7 +1039,10 @@ int main() {
         ReleaseRequiresCurrentSerialAndClosedSessions, RegistrationChanges, UnwritablePreflightDoesNotCallCore,
         UnrecordableCardImageRequiresBothChecksAfterRestart, KnownOutcomeKeepsOrdinaryRecoveryInThisSession,
         OnlyTheMarkedBodyIsMarkedAndCleared, RetainedHoldOfEitherBodyStopsASubsetCapture, RetainedHoldAfterASubsetCaptureIsOnlyThatBodys,
-        FactsMustBeTheMarkedBodies, InvalidMarkListsAreRefusedBeforeAnyWrite, NamingBothBodiesIsTheDefault}) {
+        FactsMustBeTheMarkedBodies, InvalidMarkListsAreRefusedBeforeAnyWrite, NamingBothBodiesIsTheDefault,
+        NoPhotographClearsTheMark, NoPhotographDoesNotOverrideOtherEvidence, ThrowingCoreReleasesOnlyBodiesThatWereHandedNothing,
+        FailedCheckReleasesWhenNothingWasSent, SilentFailureIsLetGoOnceAndKeptWhenItRepeats,
+        SilentFailureCountIsForEachBodyAndOnlyForSilence, LateCompletionNoticeAfterASilentFailureKeepsTheMark}) {
         try {
             test();
         } catch (...) {

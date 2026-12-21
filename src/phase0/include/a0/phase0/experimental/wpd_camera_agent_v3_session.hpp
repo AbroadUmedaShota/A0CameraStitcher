@@ -3012,6 +3012,9 @@ private:
     //     the sentences above. Today's placements, an upright body and an empty `placement` add nothing.
     // The hold notice and the row of the hand presses that were dropped are the capture's and are kept in their order. The choices are the
     // retake alone and there is no warning, as CheckOneCameraResult requires.
+    // #466: every row of the result, whichever way it was made (the sentences above, the capture's own rows, a refused check of a body, a
+    // mark that was kept, the notice of a hold), names the button of that camera where it says to press ［撮影］: that button cannot be
+    // pressed while one camera shows (AdaptRowsToOneCameraShotDraft).
     static WpdAgentV3Result OneCameraResultOf(const WpdAgentStillCaptureCompletion& completion, int target, const std::string& camera_word,
         const std::optional<a0::m2::experimental::RigPlacement>& placement = std::nullopt) {
         namespace stage_text = capture_stage_text;
@@ -3053,8 +3056,15 @@ private:
         // that the end does not count, so the result shows no image and says it could not be confirmed.
         const bool unconfirmed = end == WpdAgentOneCameraEnd::uncertain ||
             (result.record.past_deadline && end != WpdAgentOneCameraEnd::saved);
+        // #466: a shutter that the capture core knows made no photograph says why and what to do (a draft sentence); every other end that
+        // sent a shutter keeps the sentence of an unknown cause.
+        const auto no_photograph = named ? completion.one_camera->no_photograph : CaptureNoPhotograph::none;
+        const bool repeated_silent = named && completion.one_camera->quiet_hold == QuietHoldKept::repeated_silent_failure;
         const auto reason = end == WpdAgentOneCameraEnd::saved ? stage_text::OneCameraResult::Saved
             : unconfirmed ? stage_text::OneCameraResult::CaptureUncertain
+            : repeated_silent ? stage_text::OneCameraResult::NoPhotographRepeated
+            : no_photograph == CaptureNoPhotograph::out_of_focus ? stage_text::OneCameraResult::NoPhotographOutOfFocus
+            : no_photograph == CaptureNoPhotograph::no_photograph_notice ? stage_text::OneCameraResult::NoPhotographNoNotice
             : stage_text::OneCameraResult::NoPhotograph;
         std::vector<WpdAgentV3Row> rows;
         const auto described = shutter_sent ? stage_text::DescribeOneCameraResult(reason, camera_word) : std::nullopt;
@@ -3074,6 +3084,7 @@ private:
             std::ranges::none_of(rows, [](const WpdAgentV3Row& row) { return row.text == rig_layout_text::kResultOriginalsAsShotDraft; }))
             rows.push_back({"result", std::string(rig_layout_text::kResultOriginalsAsShotDraft)});
         for (auto& row : kept) rows.push_back(std::move(row));
+        stage_text::AdaptRowsToOneCameraShotDraft(rows);
         // Six rows at most (two sentences of the end or of the capture's own reason, two of a refused check or the deadline, the row of the
         // original as shot, the notices of the hold and of the hand presses), so this does not happen today. Over the limit, the row that a full
         // list gives up goes first (#304: the newest row that is neither a notice of a hold nor of a kept kind, as AppendHoldNotice chooses it),

@@ -115,6 +115,16 @@ public:
 private:
     std::optional<DWORD> handle_;bool completed_{},refresh_required_{};std::uint16_t completion_code_{};
 };
+// #466: the closed list of notice codes that are known to say no photograph exists: a completion left over from an earlier capture
+// (0xC102, 0x400D) and the codes that the ledger above already treats as updates or as ignored (0x4006, 0xC104, and the storage, metadata
+// and live-state changes 0x4004, 0x4008, 0xC10C). Keep it in step with WpdStillEventLedger::Observe. A code that is not on it (an unclassified
+// one, an image notice 0xC101, a card notice 0x4002) is never taken to say that nothing was photographed.
+inline bool WpdStillNoticeSaysNoPhotograph(std::uint16_t code){
+    switch(code){
+    case 0xc102:case 0x400d:case 0x4006:case 0xc104:case 0x4004:case 0x4008:case 0xc10c:return true;
+    default:return false;
+    }
+}
 struct WpdStillObjectInfo {std::uint32_t bytes{},width{},height{};};
 inline WpdStillObjectInfo ParseWpdStillObjectInfo(std::span<const unsigned char> data){
     if(data.size()<52 || data.size()>4096 || StillLittleEndian(data,4,2)!=0x3801)throw std::runtime_error("still object is not JPEG metadata");
@@ -273,7 +283,31 @@ inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::fun
                 if(event.code==0x4002)record->holds.card_image=true;
             }
         }
-        baseline.Observe(events,false);
+        try{baseline.Observe(events,false);}
+        catch(const WpdStillEventRejected&){
+            // #466: the whole batch was read and counted above before the ledger judged it (the ledger stops at the notice it refuses, so
+            // this is the batch that was read, not every notice the body still holds: the notices that come after it stay in the camera and
+            // are judged by the next preflight). The read of the notices counts as finished only when every code of this batch is on the
+            // closed list of codes known to say no photograph exists (WpdStillNoticeSaysNoPhotograph: a completion left over from an
+            // earlier capture, or an update the ledger ignores). An image notice (0xC101), a card notice (0x4002) and any code that is not
+            // on the list keep the mark false, as before; the first unclassified code is kept in `unclassified_notice_code` for the
+            // diagnostics. A completion notice is also noted in `completion_notice_at_preflight`, which a body that earlier made a silent
+            // failure is judged by (camera_hold.hpp QuietKeep).
+            if(record){
+                RecordGateHoldEvents(channel,record->holds);
+                bool every_code_known=true;
+                for(const auto& event:events){
+                    if(event.code==0xc102 || event.code==0x400d)record->holds.completion_notice_at_preflight=true;
+                    if(WpdStillNoticeSaysNoPhotograph(event.code))continue;
+                    every_code_known=false;
+                    if(event.code!=0xc101 && event.code!=0x4002 && !record->holds.unclassified_notice_code)
+                        record->holds.unclassified_notice_code=event.code;
+                }
+                if(every_code_known && !record->holds.object_at_preflight && !record->holds.card_image)
+                    record->holds.notification_read_complete=true;
+            }
+            throw;
+        }
     };
     auto drain_preflight=[&](WpdStillEventLedger& baseline){
         active();poll(baseline);
@@ -382,12 +416,15 @@ public:
         Publisher publisher{*this};
         // A shutter acknowledgement alone does not prove exposure completion.
         // Observe its final readiness/focus result before waiting for an image.
-        Ready();
+        // #466: the body's own answer right after the shutter (out of focus) and the end of the bounded wait for the image notice are kept
+        // as facts of this run, so that a capture that made no photograph can say why. Nothing else changes: both still throw as before.
+        try{Ready();}
+        catch(const WpdStillOutOfFocus&){focus_refused_=true;throw;}
         const auto event_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         while(!ledger_.Handle()){
             Active();ObserveEvents(ReadEvents());
             if(!ledger_.Handle()){
-                if(std::chrono::steady_clock::now()>=event_deadline)throw std::runtime_error("fresh SDRAM capture event timeout");
+                if(std::chrono::steady_clock::now()>=event_deadline){photo_wait_timed_out_=true;throw std::runtime_error("fresh SDRAM capture event timeout");}
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         }
@@ -441,6 +478,14 @@ private:
             observation_->holds.shutter_not_sent=!channel_.CaptureAttempted();
             observation_->holds.shutter_uncertain=channel_.CaptureAttempted() && !channel_.CaptureConfirmed();
             observation_->holds.authorized_import_incomplete=object_authorized_;
+            observation_->holds.no_photograph=CaptureNoPhotograph::none;
+            if(!channel_.CaptureAttempted()){
+                // #466: a run that handed nothing to the transport that can change what the body reports (the read of its notices, the
+                // shutter, the read of an image) has nothing unread, whatever stopped it. A channel that cannot say keeps the mark as it was.
+                if constexpr(requires{channel_.ConsequentialCommandSent();}){
+                    if(!channel_.ConsequentialCommandSent())observation_->holds.notification_read_complete=true;
+                }
+            }
             if(channel_.CaptureAttempted()){
                 const bool fully_observed=
                     wait_result_==WpdStillCompletionWaitResult::AlreadySeen ||
@@ -449,6 +494,18 @@ private:
                     failure_.result==WpdStillFailureObservationResult::Seen ||
                     failure_.result==WpdStillFailureObservationResult::TimedOut;
                 observation_->holds.notification_read_complete=!notification_failed_ && fully_observed;
+                // #466: no photograph is claimed only when the whole story is quiet: the shutter was acknowledged, the notices were read to
+                // the end with no failed read, the bounded observation after the failure ran to its end with no completion notice, no
+                // image notice (also not late), no card notice, no object authorized and nothing refused by the ledger. The reason is the
+                // body's own answer (out of focus right after the shutter) or the end of the 15 s wait for the image notice; a run that
+                // stopped for any other reason (deadline, stop, a failed read) claims nothing.
+                const auto& holds=observation_->holds;
+                const bool quiet=channel_.CaptureConfirmed() && holds.notification_read_complete && !object_authorized_ && !saw_object_ &&
+                    !ledger_.Completed() && !failure_.late_object_event && failure_.result==WpdStillFailureObservationResult::TimedOut &&
+                    !holds.card_image && !holds.object_after_failure && !holds.additional_unattributed_object && !holds.object_at_preflight &&
+                    !holds.shutter_uncertain && !holds.authorized_import_incomplete;
+                if(quiet && focus_refused_)observation_->holds.no_photograph=CaptureNoPhotograph::out_of_focus;
+                else if(quiet && photo_wait_timed_out_)observation_->holds.no_photograph=CaptureNoPhotograph::no_photograph_notice;
             }
         }catch(...){}
     }
@@ -530,6 +587,7 @@ private:
     WpdStillPreflightRecord local_preflight_;
     CaptureHoldSignals signals_{.notification_read_complete=true};
     bool notification_failed_{},object_authorized_{},saw_object_{};
+    bool focus_refused_{},photo_wait_timed_out_{};
     bool preflighted_{};
     WpdStillCompletionWaitResult wait_result_{};long long wait_ms_{};
     WpdStillFailureObservation failure_;

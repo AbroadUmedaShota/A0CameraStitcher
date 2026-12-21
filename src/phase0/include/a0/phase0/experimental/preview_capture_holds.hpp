@@ -12,8 +12,19 @@ inline const std::vector<std::string> kPreviewCaptureHoldAliases{"CAM-A", "CAM-B
     return ReadCameraHolds(session, location, kPreviewCaptureHoldAliases, digest);
 }
 
+// The development preview keeps the behaviour it had before #466: it does not clear the mark of a body whose shutter was acknowledged
+// and whose original was not published, whatever the capture core says about why (an out-of-focus answer, a silent failure). The core
+// states `no_photograph` for every channel, so the facts handed to the hold decision drop it here, and both entries below share the rule.
+// The only outcomes that clear a mark in the window are the ones that were confirmed before #466: no shutter sent, or an original
+// published and verified, with the notices read to the end. Aligning the window with the camera agent is a separate step.
+inline void DropPreviewNoPhotograph(CaptureHoldSignals& facts) {
+    facts.no_photograph = CaptureNoPhotograph::none;
+}
+
 [[nodiscard]] inline std::vector<CaptureHoldSignals> PreviewHoldFacts(const VerifiedStillPair& pair) {
-    return {pair.holds.begin(), pair.holds.end()};
+    std::vector<CaptureHoldSignals> facts{pair.holds.begin(), pair.holds.end()};
+    for (auto& body : facts) DropPreviewNoPhotograph(body);
+    return facts;
 }
 
 [[nodiscard]] inline std::vector<CaptureHoldSignals> PreviewHoldFacts(const VerifiedStillOriginal& original,
@@ -24,6 +35,7 @@ inline const std::vector<std::string> kPreviewCaptureHoldAliases{"CAM-A", "CAM-B
         auto body = index == camera ? original.holds : CaptureHoldSignals{};
         body.alias = kPreviewCaptureHoldAliases[index];
         if (index == camera) {
+            DropPreviewNoPhotograph(body);
             body.original_published_and_verified = original.published;
             body.authorized_import_incomplete = body.authorized_import_incomplete && !original.published;
         } else {

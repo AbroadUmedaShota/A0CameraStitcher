@@ -1859,12 +1859,15 @@ public:
 
     [[nodiscard]] std::string NextRun() { return "run-200-" + std::to_string(++run_count); }
 
-    WpdAgentStillCaptureCompletion RunOne(int target, WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::one_camera) {
+    // `placement`: the placement of the two bodies that the frozen view was drawn with (#466); empty is today's (CAM-A on the left).
+    WpdAgentStillCaptureCompletion RunOne(int target, WpdAgentCapturePurpose purpose = WpdAgentCapturePurpose::one_camera,
+        std::optional<m2::RigPlacement> placement = std::nullopt) {
         last_run = NextRun();
         WpdAgentStillCaptureControl control;
         running_control = &control;
-        const WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
+        WpdAgentStillCaptureRequest request{records::RunId::Check(last_run).value(), {"CAM-A", "CAM-B"}, digest,
             WpdAgentStillClock::now() + std::chrono::seconds{30}, setup, purpose, target};
+        request.rig_placement = placement;
         auto completion = RunWpdAgentStillCaptureOne(request, io, root, holds, control);
         running_control = nullptr;
         return completion;
@@ -2281,17 +2284,19 @@ void CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused() {
         std::function<void(OneCameraRig&)> arrange;
         std::vector<std::pair<std::size_t, std::string>> refused;
     };
-    const std::string quality = "画質が JPEG Fine になっていません。";
-    const std::string size = "画像サイズが L になっていません。";
-    const std::string live = "ライブビューが止まり切っていませんでした。";
-    const std::string focus = "ピントが合っていないと本体が答えました。";
+    // #466: each row says the refusal and what to do next (RefusalActionDraft). The focus row names the focus button of its own side.
+    const std::string quality = "画質が JPEG Fine になっていません。カメラ本体で画質を JPEG Fine にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません";
+    const std::string size = "画像サイズが L になっていません。カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません";
+    const std::string live = "ライブビューが止まり切っていませんでした。カメラ本体でライブビューが入っていないか確かめ、入っていれば止めてから、もう一度［撮影］を押してください";
+    const std::string focus_left = "ピントが合っていないと本体が答えました。［左AF］でピントを合わせてから、もう一度［撮影］を押してください";
+    const std::string focus_right = "ピントが合っていないと本体が答えました。［右AF］でピントを合わせてから、もう一度［撮影］を押してください";
     const std::vector<Case> cases{
         {"the quality of the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].bad_quality = true; }, {{0, quality}}},
         {"the image size of the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].wrong_size = true; }, {{1, size}}},
         {"Live View on in the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].live_on = true; }, {{0, live}}},
         {"Live View on in the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].live_on = true; }, {{1, live}}},
-        {"the focus of the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].out_of_focus_before_shutter = true; }, {{0, focus}}},
-        {"the focus of the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].out_of_focus_before_shutter = true; }, {{1, focus}}},
+        {"the focus of the left body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[0].out_of_focus_before_shutter = true; }, {{0, focus_left}}},
+        {"the focus of the right body", [&](OneCameraRig& rig) { rig.Approve(defaults); rig.body[1].out_of_focus_before_shutter = true; }, {{1, focus_right}}},
         {"the quality of both bodies", [&](OneCameraRig& rig) {
             rig.Approve(defaults);
             rig.body[0].bad_quality = true;
@@ -2351,7 +2356,7 @@ void CaptureThatStoppedAtItsCheckNamesTheBodyThatRefused() {
         const auto completion = target < 0 ? rig.RunPair() : rig.RunOne(target);
         Check(rig.Shutters() == 0 && completion.result.camera_side == WpdAgentV3CameraSide::NotSent, "the recheck refused before any shutter");
         Check(rig.opens[refused][0] == 1U && rig.opens[refused][1] == 1U, "the body passed the check and was opened for the recheck");
-        const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{refused, focus}}));
+        const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{refused, refused == 1U ? focus_right : focus_left}}));
         Check(RowsOfResult(completion.result) == expected, "the recheck's refusal is said in the result");
         CheckRefusalRowRules(completion.result, "the recheck's refusal");
     }
@@ -2400,7 +2405,7 @@ void CaptureThatStoppedForAnotherReasonAddsNoRefusalRow() {
         const auto pair = rig.RunPair();
         Check(rig.Shutters() == 0, "no shutter");
         Check(RowsOfResult(pair.result) == ExpectedStoppedRows(rig, capture_stage_text::ResultReason::RecordingDestination,
-            RefusalRows({{1, "画質が JPEG Fine になっていません。"}})), "the right body's own refusal is said beside the recording destination row");
+            RefusalRows({{1, "画質が JPEG Fine になっていません。カメラ本体で画質を JPEG Fine にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません"}})), "the right body's own refusal is said beside the recording destination row");
         CheckRefusalRowRules(pair.result, "the recording destination and a refusal");
     }
 }
@@ -2504,7 +2509,7 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
         const auto before = result.rows.size();
         capture_detail::AddCheckRefusalRows(result, pair, capture_stage_text::ResultReason::StoppedBeforeCapture);
         Check(result.rows.size() == before + 1U && result.rows.back().kind == "refusalRight" &&
-            result.rows.back().text == "右のカメラ：本体が 10 秒たっても準備中のままでした。", "the recheck's refusal of the right body is said");
+            result.rows.back().text == "右のカメラ：本体が 10 秒たっても準備中のままでした。カメラ本体の処理が終わるのを待ってから、もう一度［撮影］を押してください。続く時は、カメラの電源を入れ直してください", "the recheck's refusal of the right body is said");
         CheckRefusalRowRules(result, "the recheck's row");
     }
     {
@@ -6536,6 +6541,279 @@ void RemakeBasisIsRefusedForAnotherQuarterTurn() {
         "refusing a remake basis of a quarter turn writes nothing, neither into the settings folder nor into the records");
 }
 
+// ---- #466 H1 / H2: the preflight's unknown notices and the memory of a silent failure ----
+
+// H2: a code that the ledger does not know and that is not on the closed list keeps the hold, and its number is in the diagnostic line
+// (`notice_code`, "0x" and four hexadecimal digits). A completion left from an earlier capture, when this Agent remembers no silent failure of
+// that body, is let go as before (no hold, the start of Live View is kept).
+void UnclassifiedPreflightNoticeKeepsTheHoldAndALeftoverCompletionDoesNot() {
+    const auto& defaults = DefaultBodySettings();
+    const auto run = [](OneCameraRig& rig, int target) { return target < 0 ? rig.RunPair() : rig.RunOne(target); };
+    for (const int target : {-1, 0, 1}) {
+        for (const int refused : {0, 1}) {
+            {
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                rig.body[refused].preflight_event = 0x4009;
+                rig.body[refused].repeat_preflight_event = true;
+                const auto done = run(rig, target);
+                Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.HoldsEmpty() && !done.may_restart,
+                    "an unclassified code at the preflight keeps the hold");
+                Check(LineCount(rig.lines, "stage=hold outcome=kept reason=notification_unread notice_code=0x4009") == 1U,
+                    "the unclassified code is in the diagnostic line");
+                Check(HasAllRows(RowsOfResult(done.result), RowsOfReason(capture_stage_text::ResultReason::HoldNotice)),
+                    "the hold notice is in the result");
+            }
+            {
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                rig.body[refused].preflight_event = 0xc102;
+                rig.body[refused].repeat_preflight_event = true;
+                const auto done = run(rig, target);
+                Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && rig.HoldsEmpty() && done.may_restart,
+                    "a leftover completion of a body with no silent failure behind it is let go");
+                Check(LineCount(rig.lines, "notice_code") == 0U, "a code of the closed list is not written as an unclassified code");
+            }
+        }
+    }
+}
+
+// H1 (B1): after the Agent let go of a silent failure of a body, a completion notice read by the next preflight of that body keeps its mark.
+// The result says, for that body, what happened and the steps of the hold, and it does not add the general notice of a hold.
+void LateCompletionNoticeAfterASilentFailureKeepsTheHoldAndSaysWhat() {
+    const auto& defaults = DefaultBodySettings();
+    const auto run = [](OneCameraRig& rig, int target) { return target < 0 ? rig.RunPair() : rig.RunOne(target); };
+    // What the Agent remembers: a capture of this process that ended with a silent failure of `silent_body` and let its mark go.
+    const auto let_go_a_silent_failure = [](OneCameraRig& rig, std::size_t silent_body) {
+        const auto result = RunHeldPairCapture(rig.holds, rig.Location(), rig.aliases, rig.digest, [&] {
+            std::vector<CaptureHoldSignals> facts;
+            for (std::size_t i = 0; i < rig.aliases.size(); ++i) {
+                CaptureHoldSignals body;
+                body.alias = rig.aliases[i];
+                body.notification_read_complete = true;
+                if (i == silent_body) body.no_photograph = CaptureNoPhotograph::no_photograph_notice;
+                else body.original_published_and_verified = true;
+                facts.push_back(body);
+            }
+            return facts;
+        });
+        Check(result == HeldPairCaptureResult::completed && rig.HoldsEmpty(), "the first silent failure of a body is let go");
+    };
+    for (const int target : {-1, 0, 1}) {
+        for (const std::size_t late : {std::size_t{0}, std::size_t{1}}) {
+            if (target >= 0 && target != static_cast<int>(late)) continue;
+            {
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                let_go_a_silent_failure(rig, late);
+                rig.body[late].preflight_event = 0xc102;
+                rig.body[late].repeat_preflight_event = true;
+                const auto done = run(rig, target);
+                Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !rig.HoldsEmpty() && !done.may_restart,
+                    "a completion notice of a watched body keeps its hold");
+                const RowList expected{{"result", std::string(capture_stage_text::kQuietHoldNotSentDraft)},
+                    {std::string(still_preflight_text::kRowKinds[late]),
+                        capture_stage_text::DescribeQuietHoldBodyDraft(capture_stage_text::QuietHoldReason::LateNotice,
+                            still_preflight_text::kBodyWords[late])}};
+                Check(RowsOfResult(done.result) == expected, "the result says what happened to that body and what to do, and no general notice");
+                CheckRefusalRowRules(done.result, "the rows of a kept mark");
+                Check(LineCount(rig.lines, "stage=hold outcome=kept reason=late_notice_after_silent_failure") == 1U,
+                    "the reason is in the diagnostic line");
+            }
+            {
+                // The same notice of the other body (not watched) is let go.
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                let_go_a_silent_failure(rig, 1 - late);
+                rig.body[late].preflight_event = 0xc102;
+                rig.body[late].repeat_preflight_event = true;
+                const auto done = run(rig, target);
+                Check(rig.HoldsEmpty() && done.may_restart && LineCount(rig.lines, "late_notice") == 0U,
+                    "a completion notice of a body that is not watched is let go");
+            }
+        }
+    }
+}
+
+// The pieces of the above with no camera: the rows of a kept mark, the test of which holds remain, and the words of the diagnostic line.
+void QuietHoldRowsAndDiagnosticWordsAreFixed() {
+    namespace capture_detail = wpd_agent_still_capture_detail;
+    namespace text = capture_stage_text;
+    const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+    {
+        WpdAgentV3Result result;
+        Check(!capture_detail::AddQuietHoldRows(result, {}, aliases, true) && result.rows.empty(), "nothing is said when no mark was kept");
+        const QuietHoldOutcomes quiet{{"CAM-B", QuietHoldKept::repeated_silent_failure}};
+        Check(capture_detail::AddQuietHoldRows(result, quiet, aliases, true), "a kept mark is said");
+        const RowList expected{{"result", std::string(text::kQuietHoldSentDraft)},
+            {std::string(still_preflight_text::kRowKinds[1]),
+                text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::RepeatedSilentFailure, still_preflight_text::kBodyWords[1])}};
+        Check(RowsOfResult(result) == expected, "the rows of a repeated silent failure of the right body");
+        WpdAgentV3Result both;
+        const QuietHoldOutcomes two{{"CAM-A", QuietHoldKept::late_notice}, {"CAM-B", QuietHoldKept::repeated_silent_failure}};
+        Check(capture_detail::AddQuietHoldRows(both, two, aliases, false) && both.rows.size() == 3U &&
+            both.rows[0].text == text::kQuietHoldNotSentDraft && both.rows[1].kind == still_preflight_text::kRowKinds[0] &&
+            both.rows[2].kind == still_preflight_text::kRowKinds[1] && both.rows[1].text != both.rows[2].text,
+            "each body has a row of its own: a headline, then one row for each kept body");
+        Check(!capture_detail::AddQuietHoldRows(both, two, {"CAM-A"}, true), "a list of aliases that is not the two registered bodies says nothing");
+    }
+    {
+        CameraHold held;
+        held.alias = "CAM-B";
+        held.kind = CameraHoldKind::power_cycle;
+        const QuietHoldOutcomes quiet{{"CAM-B", QuietHoldKept::late_notice}};
+        Check(capture_detail::OnlyQuietHoldsRemain({true, {held}}, quiet), "the only hold is the kept mark");
+        CameraHold other = held;
+        other.alias = "CAM-A";
+        Check(!capture_detail::OnlyQuietHoldsRemain({true, {held, other}}, quiet), "a hold of another body keeps the general notice");
+        CameraHold card = held;
+        card.kind = CameraHoldKind::card_check;
+        Check(!capture_detail::OnlyQuietHoldsRemain({true, {held, card}}, quiet), "a card check keeps the general notice");
+        Check(!capture_detail::OnlyQuietHoldsRemain({false, {held}}, quiet) && !capture_detail::OnlyQuietHoldsRemain({true, {}}, quiet) &&
+            !capture_detail::OnlyQuietHoldsRemain({true, {held}}, {}), "unreadable, none and no kept mark are not 'only the kept marks'");
+    }
+    {
+        std::vector<std::string> lines;
+        WpdAgentStillCaptureBoundaries io;
+        io.log = [&](std::string_view line) { lines.emplace_back(line); };
+        VerifiedStillPair pair;
+        capture_detail::LogHoldDecision(io, pair, true, {}, true);
+        Check(lines.size() == 1U && lines[0] == "capture_pair stage=hold outcome=kept reason=core_exception",
+            "a capture whose core threw says so and not that notices were unread");
+        lines.clear();
+        pair.holds[1].unclassified_notice_code = 0x4009;
+        capture_detail::LogHoldDecision(io, pair, true);
+        Check(lines.size() == 1U && lines[0] == "capture_pair stage=hold outcome=kept reason=notification_unread notice_code=0x4009",
+            "an unclassified code is written with its number");
+        lines.clear();
+        for (auto& body : pair.holds) body.notification_read_complete = true;
+        capture_detail::LogHoldDecision(io, pair, true, {{"CAM-A", QuietHoldKept::late_notice}});
+        capture_detail::LogHoldDecision(io, pair, true, {{"CAM-A", QuietHoldKept::repeated_silent_failure}});
+        Check(lines.size() == 2U && lines[0] == "capture_pair stage=hold outcome=kept reason=late_notice_after_silent_failure" &&
+            lines[1] == "capture_pair stage=hold outcome=kept reason=repeated_silent_failure", "a mark kept for what the Agent remembers says why");
+    }
+}
+
+// What the Agent remembers: a capture of this process that ended with a silent failure of `silent_body` and let its mark go.
+void LetGoASilentFailureOf(OneCameraRig& rig, std::size_t silent_body) {
+    const auto result = RunHeldPairCapture(rig.holds, rig.Location(), rig.aliases, rig.digest, [&] {
+        std::vector<CaptureHoldSignals> facts;
+        for (std::size_t i = 0; i < rig.aliases.size(); ++i) {
+            CaptureHoldSignals body;
+            body.alias = rig.aliases[i];
+            body.notification_read_complete = true;
+            if (i == silent_body) body.no_photograph = CaptureNoPhotograph::no_photograph_notice;
+            else body.original_published_and_verified = true;
+            facts.push_back(body);
+        }
+        return facts;
+    });
+    Check(result == HeldPairCaptureResult::completed && rig.HoldsEmpty(), "the first silent failure of a body is let go");
+}
+
+// #466 (M3): a result with the row of one body's kept mark still says the refusal of the other body, and no body has two rows.
+void KeptMarkOfOneBodyKeepsTheRefusalOfTheOther() {
+    namespace text = capture_stage_text;
+    const auto& defaults = DefaultBodySettings();
+    const std::string live = "ライブビューが止まり切っていませんでした。カメラ本体でライブビューが入っていないか確かめ、入っていれば止めてから、もう一度［撮影］を押してください";
+    for (const int target : {-1, 0, 1}) {
+        for (const std::size_t quiet : {std::size_t{0}, std::size_t{1}}) {
+            const std::size_t refused = 1 - quiet;
+            // A one-camera capture of the body that refused: the other body's own state is set aside, but its notice still keeps its mark.
+            if (target >= 0 && target != static_cast<int>(refused)) continue;
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            LetGoASilentFailureOf(rig, quiet);
+            rig.body[quiet].preflight_event = 0xc102;
+            rig.body[quiet].repeat_preflight_event = true;
+            rig.body[refused].live_on = true;
+            const auto done = target < 0 ? rig.RunPair() : rig.RunOne(target);
+            Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent && !done.may_restart,
+                "a capture that stopped at its checks with a kept mark sent no shutter");
+            const RowList expected{{"result", std::string(text::kQuietHoldNotSentDraft)},
+                {std::string(still_preflight_text::kRowKinds[quiet]),
+                    text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::LateNotice, still_preflight_text::kBodyWords[quiet])},
+                {std::string(still_preflight_text::kRowKinds[refused]), std::string(still_preflight_text::kBodyWords[refused]) + "：" + live}};
+            Check(RowsOfResult(done.result) == expected,
+                "the kept mark of one body and the refusal of the other body are both said, one row for each body");
+            CheckRefusalRowRules(done.result, "the rows of a kept mark beside a refusal");
+        }
+    }
+    // The pieces: a body that has a row of its own is left out, the other body is not.
+    {
+        namespace capture_detail = wpd_agent_still_capture_detail;
+        const auto id = records::RunId::Check("run-200-1").value();
+        VerifiedStillPair pair;
+        for (std::size_t i = 0; i < 2; ++i) {
+            pair.preflight_checked[i] = true;
+            pair.preflight[i].kind = StillPreflightKind::LiveViewOn;
+            pair.preflight[i].closed = true;
+            pair.preflight[i].ready = false;
+        }
+        const std::vector<std::string> aliases{"CAM-A", "CAM-B"};
+        const QuietHoldOutcomes quiet{{"CAM-A", QuietHoldKept::late_notice}};
+        Check(capture_detail::QuietRowBodies(quiet, aliases) == std::array<bool, 2>{true, false}, "the body of a kept mark is covered");
+        auto result = capture_detail::EmptyResult(id, text::ResultReason::StoppedBeforeCapture);
+        const auto before = result.rows.size();
+        capture_detail::AddCheckRefusalRows(result, pair, text::ResultReason::StoppedBeforeCapture, std::nullopt,
+            capture_detail::QuietRowBodies(quiet, aliases));
+        Check(result.rows.size() == before + 1U && result.rows.back().kind == "refusalRight", "only the other body's refusal is added");
+    }
+}
+
+// #466 (M4): the words of a one-camera capture's own rows follow the placement of the frozen view. With CAM-B on the left, a refusal or a kept
+// mark of CAM-B says "left", and the focus button named is the left one. The commands, their order and the holds are those of today's placement.
+void OneCameraRowsFollowThePlacement() {
+    namespace text = capture_stage_text;
+    const auto& defaults = DefaultBodySettings();
+    const auto swapped = m2::SwapSides(m2::RigPlacement{});
+    const std::string focus_left = "ピントが合っていないと本体が答えました。［左AF］でピントを合わせてから、もう一度［撮影］を押してください";
+    const std::string focus_right = "ピントが合っていないと本体が答えました。［右AF］でピントを合わせてから、もう一度［撮影］を押してください";
+    {
+        // CAM-B on the left: its refusal is the left row.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[1].out_of_focus_before_shutter = true;
+        const auto done = rig.RunOne(1, WpdAgentCapturePurpose::one_camera, swapped);
+        Check(rig.Shutters() == 0 && done.result.camera_side == WpdAgentV3CameraSide::NotSent, "no shutter");
+        Check(RowsOfResult(done.result) == ExpectedStoppedRows(rig, text::ResultReason::StoppedBeforeCapture,
+            RowList{{"refusalLeft", "左のカメラ：" + focus_left}}), "CAM-B on the left: its refusal says the left camera and the left button");
+        CheckRefusalRowRules(done.result, "a refusal of the body on the left after a swap");
+    }
+    {
+        // The same refusal with today's placement, as a control: the right camera.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[1].out_of_focus_before_shutter = true;
+        const auto done = rig.RunOne(1);
+        Check(RowsOfResult(done.result) == ExpectedStoppedRows(rig, text::ResultReason::StoppedBeforeCapture,
+            RowList{{"refusalRight", "右のカメラ：" + focus_right}}), "today's placement: the refusal of CAM-B says the right camera");
+    }
+    {
+        // CAM-A on the right after the swap.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[0].out_of_focus_before_shutter = true;
+        const auto done = rig.RunOne(0, WpdAgentCapturePurpose::one_camera, swapped);
+        Check(RowsOfResult(done.result) == ExpectedStoppedRows(rig, text::ResultReason::StoppedBeforeCapture,
+            RowList{{"refusalRight", "右のカメラ：" + focus_right}}), "CAM-A on the right: its refusal says the right camera and the right button");
+    }
+    {
+        // The row of a mark kept for what the Agent remembers: CAM-B, on the left, got a late notice after a silent failure.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LetGoASilentFailureOf(rig, 1);
+        rig.body[1].preflight_event = 0xc102;
+        rig.body[1].repeat_preflight_event = true;
+        const auto done = rig.RunOne(1, WpdAgentCapturePurpose::one_camera, swapped);
+        const RowList expected{{"result", std::string(text::kQuietHoldNotSentDraft)},
+            {"refusalLeft", text::DescribeQuietHoldBodyDraft(text::QuietHoldReason::LateNotice, "左のカメラ")}};
+        Check(rig.Shutters() == 0 && !rig.HoldsEmpty() && RowsOfResult(done.result) == expected,
+            "CAM-B on the left: the kept mark is said for the left camera");
+        CheckRefusalRowRules(done.result, "a kept mark of the body on the left after a swap");
+    }
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -6619,6 +6897,11 @@ int main() {
         CaptureGoesAheadWhenTheConditionDrawsNoPicture();
         TurnedOriginalsSayTheyStandAsShot();
         RemakeBasisIsRefusedForAnotherQuarterTurn();
+        UnclassifiedPreflightNoticeKeepsTheHoldAndALeftoverCompletionDoesNot();
+        LateCompletionNoticeAfterASilentFailureKeepsTheHoldAndSaysWhat();
+        QuietHoldRowsAndDiagnosticWordsAreFixed();
+        KeptMarkOfOneBodyKeepsTheRefusalOfTheOther();
+        OneCameraRowsFollowThePlacement();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

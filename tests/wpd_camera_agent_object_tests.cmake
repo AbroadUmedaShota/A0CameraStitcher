@@ -26,7 +26,11 @@ set(root "a0_phase0_record_store_system_root/record_root_system")
 set(open_objects "${lease};${main};${record}/agent_records;${record}/record_write;${review}")
 set(read_objects "${lease};${main};${record}/agent_records;${review}")
 set(write_objects "${lease};${main};${record}/record_write;${review}")
-set(stream_objects "${identity};${main};${record}/original_persist;a0_m2_fixed_composite_v2/fixed_composite_condition_v2;a0_m2_fixed_composite_v2/fixed_composite_condition_v3")
+# a0_m2_fixed_composite_v2/rig_placement (#463) reads the profile file of a v3 or v4 condition through the same read-only reader as the units
+# of condition v2 and v3 (condition_v2_io::ReadRegularFile: a regular file only, at most kMaximumFixedCompositeProfileBytes, one ifstream
+# in fixed_composite_condition_v2_io.hpp, which tests/wpd_camera_agent_source_tests.cmake counts). The stream open of that reader is
+# compiled into its object. It holds no write, delete, move, copy or resize call of its own, and those stay refused to it as to every unit.
+set(stream_objects "${identity};${main};${record}/original_persist;a0_m2_fixed_composite_v2/fixed_composite_condition_v2;a0_m2_fixed_composite_v2/fixed_composite_condition_v3;a0_m2_fixed_composite_v2/rig_placement")
 # The camera settings write: the unit of the option reads and appends its record files and makes its folder (the shared write path, as
 # often as tests/wpd_camera_agent_settings_write_source.cmake counts), and asks for the known folder through wpd_agent_paths.hpp. The disabled
 # unit is on no list.
@@ -159,6 +163,18 @@ foreach(a0_name "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z")
     a0_expect_object("a0_phase0_record_store_settings/settings_root" "${a0_name}" refused "the units of the settings entrance")
     a0_expect_object("a0_phase0_record_store_settings/settings_publish" "${a0_name}" refused "the units of the settings entrance")
 endforeach()
+# The unit of the placement of the two cameras (#463): the read-only stream open is allowed to it as to the units of condition v2 and v3, no
+# other unit of the library that is not on the list of the streams gets it (the layout record's reader, the creation units), and none of
+# the write, delete, move, copy, resize or open-for-write calls is allowed to it.
+a0_expect_object("a0_m2_fixed_composite_v2/rig_placement" "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" allowed "the unit of the placement")
+foreach(a0_unit a0_m2_fixed_composite_v2/rig_layout_record a0_m2_fixed_composite_v2/fixed_composite_creation_v3 a0_m2_fixed_composite_v2/fixed_composite_creation)
+    a0_expect_object("${a0_unit}" "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" refused "a unit of the library that is not on the list of the streams")
+endforeach()
+foreach(a0_name _wfopen fopen __imp_CreateFileW __imp_WriteFile __imp_FlushFileBuffers __imp_MoveFileW __imp_MoveFileExW __imp_DeleteFileW
+        __imp_CopyFileW __imp_ReplaceFileW __imp_SetEndOfFile __imp_SetFileInformationByHandle __imp_DeviceIoControl __imp_CreateHardLinkW
+        __std_fs_remove __std_fs_rename __std_fs_copy_file __std_fs_resize __std_fs_create_directory __std_fs_change_permissions)
+    a0_expect_object("a0_m2_fixed_composite_v2/rig_placement" "${a0_name}" refused "the unit of the placement")
+endforeach()
 # The record store's detail functions: named by the store library, and in the opt-in build by the two units of the settings entrance and by no
 # other unit; the caller and test seam entries of the store are named by none.
 set(a0_detail "?WriteBytesExclusive@detail@record_store@phase0@a0@@YAXAEBVpath@filesystem@std@@AEBV?$vector@EV?$allocator@E@std@@@7@@Z")
@@ -191,7 +207,21 @@ foreach(a0_name _wfopen fopen __imp_MoveFileW __imp_DeleteFileW __imp_CopyFileW 
     a0_expect_object("${recalibration_enabled}" "${a0_name}" refused "the unit of the recalibration option")
 endforeach()
 
+# The diagnostic file (agent_diagnostics.cpp): it removes, replaces, moves, copies, truncates or resizes nothing, and it makes, opens or writes
+# nothing through a call of its own (the folder and the stream come from the store's detail functions, which the store library may name).
+foreach(a0_name __imp_DeleteFileW __imp_DeleteFileA __imp_RemoveDirectoryW __imp_ReplaceFileW __imp_MoveFileW __imp_MoveFileExW __imp_CopyFileW
+        __imp_SetEndOfFile __imp_SetFileInformationByHandle __std_fs_remove __std_fs_remove_all __std_fs_rename __std_fs_copy_file
+        __std_fs_resize __std_fs_create_directory _wremove _wunlink _wfopen fopen __imp_CreateFileW __imp_WriteFile __imp_FlushFileBuffers
+        __imp_CreateDirectoryW __imp_DeviceIoControl)
+    a0_expect_object("${record}/agent_diagnostics" "${a0_name}" refused "the diagnostic file")
+endforeach()
+foreach(a0_unit "${main}" "${record}/agent_records" "${record}/record_write" "${record}/record_paths" "${record}/original_persist" "${identity}")
+    a0_expect_object("${a0_unit}" "__imp_DeleteFileW" refused "no other unit of the Agent removes a file")
+endforeach()
+
 string(REPLACE "|" ";" units "${OBJECT_UNITS}")
+set(all_violations "")
+set(inspected_units 0)
 foreach(entry IN LISTS units)
     string(REGEX MATCH "^([^/]+)/([^/]+)[.]cpp$" descriptor "${entry}")
     if(descriptor STREQUAL "")
@@ -222,9 +252,16 @@ foreach(entry IN LISTS units)
     endif()
     a0_check_agent_object("${unit}" "${symbols}" violations)
     if(violations)
-        message(FATAL_ERROR "Agent object check: ${unit}: ${violations}")
+        # Every unit is read before the check ends, so that one run names every violation and not only the first.
+        string(REPLACE ";" ", " shown_violations "${violations}")
+        list(APPEND all_violations "${unit}: ${shown_violations}")
     endif()
+    math(EXPR inspected_units "${inspected_units} + 1")
 endforeach()
+if(all_violations)
+    string(REPLACE ";" "\n  " shown_all_violations "${all_violations}")
+    message(FATAL_ERROR "Agent object check: ${inspected_units} units read, violations:\n  ${shown_all_violations}")
+endif()
 if(SETTINGS_WRITE_ENABLED AND NOT "${OBJECT_UNITS}" MATCHES "A0CameraStitcher[.]WpdCameraAgent/wpd_agent_settings_write[.]cpp")
     message(FATAL_ERROR "Agent object check: the opt-in build has no object of the settings write unit to inspect")
 endif()

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "a0/phase0/experimental/still_pair.hpp"
 #include "a0/phase0/experimental/wpd_product_capture_gate.hpp"
 #include "a0/phase0/experimental/wpd_still_core.hpp"
@@ -68,10 +69,15 @@ public:
     using Send = std::function<WpdLiveViewExchange(IPortableDeviceValues*)>;
     using Admission = std::function<bool()>;
 
+    // `command_sent` (#466), when given, is set to true just before the first command that can change what the body reports is handed to
+    // the transport: the read of its notices, the shutter, the read of an image's information or of the image. It is owned by the caller and
+    // outlives the channel, so that a capture which ended by an exception can still tell whether it sent such a command to this body.
+    // Reads of a property, the readiness query and the closing of a transfer do not set it.
     WpdProductStillChannel(ProductCaptureSession session, Send exchange, Admission may_continue,
-        Admission may_cleanup, std::span<const unsigned char> preflight_media = {})
+        Admission may_cleanup, std::span<const unsigned char> preflight_media = {}, std::atomic<bool>* command_sent = nullptr)
         : gate_(session), exchange_(std::move(exchange)), may_continue_(std::move(may_continue)),
-          may_cleanup_(std::move(may_cleanup)), preflight_media_(preflight_media.begin(), preflight_media.end()) {
+          may_cleanup_(std::move(may_cleanup)), preflight_media_(preflight_media.begin(), preflight_media.end()),
+          command_sent_(command_sent) {
         if (!exchange_ || !may_continue_ || !may_cleanup_) throw std::invalid_argument("missing capture admission or transport");
     }
 
@@ -81,6 +87,9 @@ public:
     [[nodiscard]] bool PreShutterObjectReported() const { return gate_.PreShutterObjectReported(); }
     [[nodiscard]] bool AdditionalObjectReported() const { return gate_.AdditionalObjectReported(); }
     [[nodiscard]] auto ShutterDispatchedAt() const { return shutter_dispatched_at_; }
+    // Whether this channel handed a command that can change what the body reports to the transport (see the constructor). Read by the
+    // capture core to tell a run that sent nothing from one that may have consumed a notice.
+    [[nodiscard]] bool ConsequentialCommandSent() const { return consequential_sent_; }
 
     WpdLiveViewCommandResult Ready() {
         auto request = BuildWpdProductCaptureRequest(ProductCaptureOperation::DeviceReady);
@@ -91,6 +100,7 @@ public:
     void ShutterOnce() {
         auto request = BuildWpdProductCaptureRequest(ProductCaptureOperation::Shutter);
         if (!gate_.ArmShutterOnce(preflight_media_)) throw std::runtime_error("capture media or shutter admission refused");
+        NoteConsequentialCommand();
         const auto reply = Dispatch(request.Get());
         if (!InspectWpdLiveViewCommand(reply.status, reply.results.Get(), true).Ok()) {
             throw std::runtime_error("still shutter completion unconfirmed; not retried");
@@ -127,8 +137,14 @@ public:
     }
 
 private:
+    void NoteConsequentialCommand() {
+        consequential_sent_ = true;
+        if (command_sent_) command_sent_->store(true);
+    }
+
     std::vector<unsigned char> ReadPayload(ProductCaptureOperation operation, std::uint32_t parameter, std::uint64_t cap,
         const std::function<void(std::span<const unsigned char>)>& partial_sink) {
+        if (operation != ProductCaptureOperation::ReadProperty) NoteConsequentialCommand();
         WpdLiveViewTransferOptions options;
         options.may_continue = may_continue_;
         options.may_cleanup = may_cleanup_;
@@ -176,5 +192,7 @@ private:
     std::vector<unsigned char> preflight_media_;
     std::optional<std::chrono::steady_clock::time_point> shutter_dispatched_at_;
     std::uint32_t handle_{};
+    std::atomic<bool>* command_sent_{};
+    bool consequential_sent_{};
 };
 }

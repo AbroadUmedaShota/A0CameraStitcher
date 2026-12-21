@@ -382,11 +382,55 @@ void StateRefusalsReadTheirNotices() {
             Check(!run.record.holds.notification_read_complete && run.record.holds.object_at_preflight &&
                 run.event_reads == first + 2, item.name);
         });
-        // A notice that the ledger refuses and that is no image or card (a completion left over from an earlier capture) also leaves it unread.
-        run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0xc102, 0}}); }, [&](const StateRefusalRun& run) {
-            Check(!run.record.holds.notification_read_complete && !run.record.holds.object_at_preflight && !run.record.holds.card_image,
-                item.name);
-        });
+        // #466: a notice that the ledger refuses and that is a completion left over from an earlier capture (0xC102, 0x400D, the closed
+        // list of WpdStillNoticeSaysNoPhotograph) no longer leaves the stream unread: the whole batch was read and counted, and none of it
+        // says a photograph exists. (Before: unread, so the camera stayed held.) The completion is noted for the memory of the hold.
+        for (const std::uint16_t leftover : {std::uint16_t{0xc102}, std::uint16_t{0x400d}}) {
+            run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{leftover, 0}}); }, [&](const StateRefusalRun& run) {
+                Check(run.record.holds.notification_read_complete && !run.record.holds.object_at_preflight && !run.record.holds.card_image &&
+                    run.record.holds.completion_notice_at_preflight && run.record.holds.unclassified_notice_code == 0 &&
+                    run.event_reads == first + 1, item.name);
+            });
+        }
+        // H2 (#466; before: a code that the ledger does not know, 0x4005 or 0x4fff, also counted as read): a code that is not on the closed list is
+        // never taken to say that nothing was photographed. The stream stays unread and the code is kept for the diagnostics, wherever in the
+        // batch it stands: the ledger stops at the first notice it refuses, but the whole batch is judged.
+        for (const std::uint16_t unknown : {std::uint16_t{0x4005}, std::uint16_t{0x4fff}, std::uint16_t{0x4009}}) {
+            run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{unknown, 0}}); }, [&](const StateRefusalRun& run) {
+                Check(!run.record.holds.notification_read_complete && !run.record.holds.object_at_preflight && !run.record.holds.card_image &&
+                    !run.record.holds.completion_notice_at_preflight && run.record.holds.unclassified_notice_code == unknown &&
+                    run.event_reads == first + 1, item.name);
+            });
+            run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0xc102, 0}, {unknown, 0}}); },
+                [&](const StateRefusalRun& run) {
+                    Check(!run.record.holds.notification_read_complete && run.record.holds.completion_notice_at_preflight &&
+                        run.record.holds.unclassified_notice_code == unknown, item.name);
+                });
+            run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{unknown, 0}, {0xc102, 0}}); },
+                [&](const StateRefusalRun& run) {
+                    Check(!run.record.holds.notification_read_complete && run.record.holds.completion_notice_at_preflight &&
+                        run.record.holds.unclassified_notice_code == unknown, item.name);
+                });
+        }
+        // The codes that the ledger itself treats as an update or ignores are on the list: with a leftover completion they do not keep the
+        // stream unread, and they are not an unclassified code.
+        run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0x4006, 0}, {0xc104, 0}, {0xc102, 0}}); },
+            [&](const StateRefusalRun& run) {
+                Check(run.record.holds.notification_read_complete && run.record.holds.completion_notice_at_preflight &&
+                    run.record.holds.unclassified_notice_code == 0, item.name);
+            });
+        // An image or a card notice is no unclassified code: it has its own fact.
+        run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0xc101, run.body.handle}, {0x4002, 0}}); },
+            [&](const StateRefusalRun& run) { Check(run.record.holds.unclassified_notice_code == 0, item.name); });
+        // The same batch with an image or card notice beside the leftover keeps the stream unread.
+        run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0xc102, 0}, {0xc101, run.body.handle}}); },
+            [&](const StateRefusalRun& run) {
+                Check(!run.record.holds.notification_read_complete && run.record.holds.object_at_preflight, item.name);
+            });
+        run_case([&](StateRefusalRun& run) { run.arrives[first] = Notices({{0xc102, 0}, {0x4002, 0}}); },
+            [&](const StateRefusalRun& run) {
+                Check(!run.record.holds.notification_read_complete && run.record.holds.card_image, item.name);
+            });
         // (c) A read that fails, in the first or the second place, or a deadline or stop in between: unread, and no error but the original.
         run_case([&](StateRefusalRun& run) { run.failing_read = first; }, [&](const StateRefusalRun& run) {
             Check(!run.record.holds.notification_read_complete && run.event_reads == first + 1 && run.record.polls == polls_after(0), item.name);
@@ -466,9 +510,21 @@ void PassingAndUntypedPreflightsAreNotChanged() {
         StateRefusalRun run;
         run.arrives[0] = Notices({{0xc102, 0}});
         run.Run();
-        Check(run.thrown == Thrown::Other && run.event_reads == 1 && !run.record.holds.notification_read_complete &&
+        // #466 (before: the stream stayed unread): the batch held no image or card notice, so it was read to the end.
+        Check(run.thrown == Thrown::Other && run.event_reads == 1 && run.record.holds.notification_read_complete &&
+            run.record.holds.completion_notice_at_preflight && run.record.holds.unclassified_notice_code == 0 &&
             run.trace == Trace{kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand},
-            "a notice refused on the baseline stops the preflight as it did, with the stream unread");
+            "a leftover completion refused on the baseline stops the preflight as it did, and the stream counts as read");
+    }
+    {
+        // H2 (#466): a code that the ledger does not know is refused as before, and the stream stays unread, with the code kept.
+        StateRefusalRun run;
+        run.arrives[0] = Notices({{0x4009, 0}});
+        run.Run();
+        Check(run.thrown == Thrown::Other && run.event_reads == 1 && !run.record.holds.notification_read_complete &&
+            !run.record.holds.completion_notice_at_preflight && run.record.holds.unclassified_notice_code == 0x4009 &&
+            run.trace == Trace{kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand},
+            "an unclassified code refused on the baseline keeps the stream unread and is kept");
     }
     {
         StateRefusalRun run;
@@ -481,6 +537,107 @@ void PassingAndUntypedPreflightsAreNotChanged() {
 
 } // namespace
 
+// ---- #466: what a capture that made no photograph says about itself, and a run that sent nothing ----
+// The core states `no_photograph` only when the shutter was acknowledged, no original was published and the notices were read to the end
+// with no image notice, no completion and no failed read. The reason is the body's own answer right after the shutter (out of focus) or
+// the end of the 15 s wait for the image notice.
+void NoPhotographIsStatedOnlyWhenTheStoryIsQuiet() {
+    const std::vector<unsigned char> media{1};
+    {
+        Fake body;
+        body.out_of_focus_after_shutter = true;
+        body.use_script = true;   // no notice follows the shutter
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        run.ObserveCompletionBeforeClose();
+        Check(observation.holds.no_photograph == CaptureNoPhotograph::out_of_focus && observation.holds.notification_read_complete &&
+            !observation.holds.shutter_not_sent && !observation.holds.shutter_uncertain && body.object_reads == 0,
+            "an out-of-focus answer after the shutter, with quiet notices, was not stated");
+    }
+    {
+        // The same answer with an image notice that arrives late is not a statement of no photograph (the existing late-object scene).
+        Fake body;
+        body.out_of_focus_after_shutter = true;
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        run.ObserveCompletionBeforeClose();
+        Check(observation.holds.object_after_failure && observation.holds.no_photograph == CaptureNoPhotograph::none,
+            "a late image notice was stated as no photograph");
+    }
+    {
+        // A run that is stopped before the observation after the failure ran to its end states nothing.
+        Fake body;
+        body.out_of_focus_after_shutter = true;
+        body.use_script = true;
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        Check(observation.holds.no_photograph == CaptureNoPhotograph::none,
+            "a capture whose notices were not observed to the end was stated as no photograph");
+    }
+    {
+        // A body that never announced an image: the 15 s wait ends, then the observation after the failure. This scene takes the whole wait.
+        Fake body;
+        body.use_script = true;
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        run.ObserveCompletionBeforeClose();
+        Check(observation.holds.no_photograph == CaptureNoPhotograph::no_photograph_notice && observation.holds.notification_read_complete &&
+            body.object_reads == 0, "the end of the wait for the image notice was not stated");
+    }
+    {
+        // A card notice during the wait is not a statement of no photograph.
+        Fake body;
+        body.use_script = true;
+        body.post_script = {{{0x4002, 0}}};
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        run.Preflight();
+        run.Shutter();
+        ExpectFailure([&] { (void)run.Collect(); });
+        run.ObserveCompletionBeforeClose();
+        Check(observation.holds.card_image && observation.holds.no_photograph == CaptureNoPhotograph::none,
+            "a card notice was stated as no photograph");
+    }
+}
+
+// A run that handed the transport nothing that can change what the body reports (only the readiness and property reads) has nothing unread,
+// whatever stopped it; a run that read the notices and failed has. The shutter was not sent in either.
+void ARunThatSentNothingHasNothingUnread() {
+    const std::vector<unsigned char> media{1};
+    for (const std::uint32_t failing : {0x1015u, 0x90c7u}) {
+        Fake body;
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) {
+            DWORD code{};
+            request->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE, &code);
+            if (code == failing) throw std::runtime_error("synthetic read failure");
+            return body.Emulate(request);
+        }, admitted, admitted, media);
+        WpdStillCaptureObservation observation;
+        WpdStillCaptureRunCore run(channel, admitted, [](auto) {}, &observation, short_wait);
+        ExpectFailure([&] { run.Preflight(); });
+        Check(observation.holds.shutter_not_sent && body.shutters == 0 && !channel.ConsequentialCommandSent() == (failing == 0x1015u) &&
+            observation.holds.notification_read_complete == (failing == 0x1015u),
+            "a failed property read sent nothing and has nothing unread; a failed notice read has");
+    }
+}
+
 int main() {
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized)) return EXIT_FAILURE;
@@ -492,6 +649,8 @@ int main() {
         PublicationIsIndependentOfCleanup();
         PassingAndUntypedPreflightsAreNotChanged();
         StateRefusalsReadTheirNotices();
+        NoPhotographIsStatedOnlyWhenTheStoryIsQuiet();
+        ARunThatSentNothingHasNothingUnread();
     } catch (const std::exception& error) {
         std::cerr << "Still capture core: " << error.what() << '\n';
         status = EXIT_FAILURE;
