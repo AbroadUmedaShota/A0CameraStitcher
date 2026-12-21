@@ -310,6 +310,19 @@ function Get-Ifd([byte[]]$b, [long]$tiffBase, [long]$ifdOffset, [bool]$be) {
 
 function Get-ExifAscii([byte[]]$b, $e) { return $script:Latin1.GetString($b, $e.Off, $e.Total).Split([char]0)[0].Trim() }
 
+# A record that a running app is still writing is read as it stands: the reader allows the writer's own access, so the open does not
+# fail while the app runs (today the camera agent's diagnostic file, which its writer shares for reading only). This holds for every
+# record file read here, and it is sound only because the writers under the records append or publish a finished file under a new
+# name: do not put a writer there that truncates and rewrites a file in place. Any other failure still stops the check.
+function Read-RecordText {
+    param([string]$Path)
+    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = [IO.StreamReader]::new($fs, $script:Utf8, $true)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $fs.Dispose() }
+}
+
 function Add-ExifNeedles {
     param($Set, [string]$Path)
     $fs = [IO.File]::OpenRead($Path)
@@ -458,7 +471,7 @@ function Get-LocalNeedles {
     foreach ($f in $sourceFiles) {
         $texts.Add($f.FullName.Substring($SourceRoot.Length))
         if ($f.Length -lt 1MB -and $script:TextExtensions -contains $f.Extension.ToLowerInvariant()) {
-            $texts.Add([IO.File]::ReadAllText($f.FullName, $script:Utf8))
+            $texts.Add((Read-RecordText $f.FullName))
         }
     }
     foreach ($t in @($texts)) {
