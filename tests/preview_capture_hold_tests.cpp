@@ -84,8 +84,8 @@ void WindowAndAgentUseTheSameHolds() {
     CameraHoldSession restarted_agent;
     const auto after_window = ReadCameraHolds(restarted_agent, location, kPreviewCaptureHoldAliases, kMap);
     Check(after_window.holds.size() == 1 && after_window.holds.front().alias == "CAM-B" &&
-        after_window.holds.front().recovery == CameraHoldRecovery::power_cycle_and_card_check,
-        "Agent reopened on the same bytes must keep the window's uncertain outcome held");
+        after_window.holds.front().recovery == CameraHoldRecovery::power_cycle,
+        "Agent reopened on the same bytes must keep the window's uncertain outcome held, asking for the power cycle only (#466)");
     const auto changed = RunPreviewHeldCapture(window, location, kChangedMap, never_capture, project);
     Check(changed.holds.holds.size() == 1 && changed.holds.holds.front().kind == CameraHoldKind::registration_changed && invoked == 1,
         "the window cannot expose after the map changes with holds present");

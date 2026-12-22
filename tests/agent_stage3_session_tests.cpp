@@ -207,6 +207,8 @@ public:
             WpdAgentCameraStatus camera;
             camera.alias = alias;
             camera.state = live_.camera;
+            // A failed camera carries its sentence (the state of the pipe requires one).
+            if (live_.camera == WpdAgentCameraState::Failed) camera.failure_text = "ライブを続けられませんでした";
             if (live_.frame_age_ms) {
                 camera.frame_count = 1;
                 camera.frame_age_ms = live_.frame_age_ms;
@@ -1027,6 +1029,12 @@ void TestCaptureDispatch() {
             row->reason == wpd_agent_v3_session_detail::RefusalText(Code::CaptureRunning),
             "during a capture the button \"自動調整\" is refused with the sentence of a running capture");
         Refused(SendPress(dispatcher, Press::AutoAdjust, 0, 101), Code::CaptureRunning);
+        // #466: the release of a hold is refused while a capture runs, whatever the state of the cameras.
+        const auto release = std::ranges::find(capturing.presses, Press::ReleaseCameraHold, &WpdAgentV3PressStatus::press);
+        Check(release != capturing.presses.end() && !release->allowed &&
+            release->reason == wpd_agent_v3_session_detail::RefusalText(Code::CaptureRunning),
+            "during a capture the release of a hold is refused with the sentence of a running capture");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, 1, 103), Code::CaptureRunning);
     }
     live.finish_live_close = true;
     for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{2}; !finished && WpdAgentStillClock::now() < end;) {
@@ -1073,6 +1081,20 @@ void TestCaptureDispatch() {
     live.camera = WpdAgentCameraState::Live;
     Refused(SendPress(dispatcher, Press::AutoAdjust, 0, 102), Code::LiveNotRunning);
     live.camera = WpdAgentCameraState::Stopped;
+    {
+        // #466: a close that was not confirmed is never released. The release row says the sentence of the StartLive row, in the same bytes,
+        // and the press is refused with liveRunning; nothing is sent to a camera.
+        const auto unconfirmed = State(dispatcher);
+        const auto release = std::ranges::find(unconfirmed.presses, Press::ReleaseCameraHold, &WpdAgentV3PressStatus::press);
+        const auto start = std::ranges::find(unconfirmed.presses, Press::StartLive, &WpdAgentV3PressStatus::press);
+        Check(release != unconfirmed.presses.end() && start != unconfirmed.presses.end() && !release->allowed && !start->allowed &&
+            release->reason == "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください" && release->reason == start->reason,
+            "after an unconfirmed close the release row says to close the app, as the StartLive row does");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, 1, 104), Code::LiveRunning);
+        live.camera = WpdAgentCameraState::Failed;
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, 1, 105), Code::LiveRunning);
+        live.camera = WpdAgentCameraState::Stopped;
+    }
     Check(finished && workers.load() == 2 && live.start_count == 2 && restart_log == 1 &&
         SendPress(dispatcher, Press::StartLive, 0, 9).result_code == "AgentFailure" &&
         !dispatcher.Shutdown(), "an unconfirmed still close refuses automatic and explicit reopen and reports unsafe shutdown");
@@ -2187,6 +2209,79 @@ void TestSessionsClosedWhileStageTwoEnds() {
             "without the wait the meaning is the same as before: closed, and the hold is released");
         Check(SendPress(dispatcher, Press::StartLive, 0, 3).success && live.start_count == 1, "a person's StartLive is taken once when nothing waits");
     }
+}
+
+// #466: the release of a hold does not wait for the camera sessions to be closed. A camera that failed keeps StartLive refused until a
+// StopLive acknowledgement, and a person who has to release a hold before the next capture is not stopped by that. The press is taken when
+// every camera is Stopped or Failed (one at least Failed) and stage 1 has no Live start, worker or close under way and no unconfirmed
+// close; Live that runs, starts or stops keeps the refusal of Live running. The press sends nothing to a camera.
+void TestReleaseWithAFailedCamera() {
+    const auto release_row = [](const WpdAgentV3StatePayload& state) {
+        return std::ranges::find_if(state.presses, [](const auto& item) { return item.press == Press::ReleaseCameraHold; });
+    };
+    const auto live_running_text = wpd_agent_v3_session_detail::RefusalText(Code::LiveRunning);
+    const Sandbox sandbox;
+    const auto root = records::TrustedRecordRoot::ForKnownFolder();
+    FakeLive live;
+    live.capture_transitions = true;
+    WpdAgentStage3Boundaries<FakeStage2> boundaries{root, [] { return kRegistration; }};
+    boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+    Session session(boundaries, live);
+    Dispatcher dispatcher(session, 1, [] { return true; });
+    unsigned sequence = 0;
+
+    // The camera failed and StartLive is refused (the session waits for the acknowledgement of a person).
+    live.camera = WpdAgentCameraState::Failed;
+    live.start_allowed = false;
+    const auto initial = State(dispatcher);
+    Check(initial.holds.size() == 1, "the new root has its first hold");
+    const auto serial = initial.holds.front().hold_serial;
+    const auto start_row = std::ranges::find_if(initial.presses, [](const auto& item) { return item.press == Press::StartLive; });
+    Check(start_row != initial.presses.end() && !start_row->allowed, "the failed camera keeps StartLive refused");
+    Check(release_row(initial) != initial.presses.end() && release_row(initial)->allowed && release_row(initial)->reason.empty(),
+        "the release of a hold is allowed with a failed camera and nothing running");
+
+    // Work of stage 1 that is under way, or a close that was not confirmed, keeps the refusal.
+    live.stage1_working = true;
+    {
+        const auto state = State(dispatcher);
+        Check(release_row(state) != state.presses.end() && !release_row(state)->allowed && release_row(state)->reason == live_running_text,
+            "a Live start, worker or close under way refuses the release row");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, serial, ++sequence), Code::LiveRunning);
+    }
+    live.stage1_working = false;
+    live.stage1_blocked = true;
+    {
+        const auto state = State(dispatcher);
+        Check(release_row(state) != state.presses.end() && !release_row(state)->allowed && release_row(state)->reason == live_running_text,
+            "a stage 1 session that was not confirmed closed refuses the release row");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, serial, ++sequence), Code::LiveRunning);
+    }
+    live.stage1_blocked = false;
+
+    // Live that runs, starts or stops is not a failed camera: the refusal stays what it was.
+    for (const auto camera : {WpdAgentCameraState::Live, WpdAgentCameraState::Starting, WpdAgentCameraState::Stopping}) {
+        live.camera = camera;
+        const auto state = State(dispatcher);
+        Check(release_row(state) != state.presses.end() && !release_row(state)->allowed && release_row(state)->reason == live_running_text,
+            "a camera that runs, starts or stops refuses the release row");
+        Refused(SendPress(dispatcher, Press::ReleaseCameraHold, serial, ++sequence), Code::LiveRunning);
+    }
+
+    // A stopped camera whose session is not closed (StartLive refused, none failed) is not the failed case either.
+    live.camera = WpdAgentCameraState::Stopped;
+    {
+        const auto state = State(dispatcher);
+        Check(release_row(state) != state.presses.end() && !release_row(state)->allowed && release_row(state)->reason == live_running_text,
+            "stopped cameras whose session is not closed keep the refusal");
+    }
+
+    // The failed camera again, nothing running: the press is taken, the hold is released, and nothing is sent to a camera.
+    live.camera = WpdAgentCameraState::Failed;
+    Check(SendPress(dispatcher, Press::ReleaseCameraHold, serial, ++sequence).success && State(dispatcher).holds.empty(),
+        "the hold is released while a camera is failed");
+    Check(live.start_count == 0 && live.stop_count == 0 && live.camera == WpdAgentCameraState::Failed,
+        "the release sent nothing to a camera and opened no session");
 }
 
 // The presses that are refused while the screen reads or writes, with the codes of each press; the state says so too. A screen that holds
@@ -6024,6 +6119,7 @@ int main(int argc, char** argv) {
         TestSeamViewOfTheSession();
         TestCameraSettingsConditions();
         TestSessionsClosedWhileStageTwoEnds();
+        TestReleaseWithAFailedCamera();
         TestCameraSettingsBusy();
         TestCameraSettingsPanelStands();
         TestCameraSettingsLive();

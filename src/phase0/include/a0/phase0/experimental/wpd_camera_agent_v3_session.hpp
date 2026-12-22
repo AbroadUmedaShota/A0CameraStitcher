@@ -858,12 +858,15 @@ public:
         } else {
             for (const auto& press : live->presses)
                 if (LiveRestartBlocked() && press.press == WpdAgentV2Press::StartLive)
-                    state.presses.push_back({WpdAgentV3Press::StartLive, false,
-                        "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください"});
+                    state.presses.push_back({WpdAgentV3Press::StartLive, false, std::string(kCloseUnconfirmedReason)});
                 else state.presses.push_back({static_cast<WpdAgentV3Press>(press.press), press.allowed, press.reason});
             state.presses.push_back({WpdAgentV3Press::CapturePair, !capture, std::string(capture_reason)});
             add_pair_only(WpdAgentV3Press::ReturnToAutomatic, ReturnRefusal(*live, state.placement));
-            add(WpdAgentV3Press::ReleaseCameraHold, capture_close_unconfirmed_?std::optional{Code::LiveRunning}:ReleaseAvailability(SessionsClosed(*live), holds));
+            // The release does not wait for Live to start again (#466), but a capture whose close was not confirmed is never released: the
+            // row says the sentence of the StartLive row for it, and the press is refused (Press).
+            if (capture_close_unconfirmed_)
+                state.presses.push_back({WpdAgentV3Press::ReleaseCameraHold, false, std::string(kCloseUnconfirmedReason)});
+            else add(WpdAgentV3Press::ReleaseCameraHold, ReleaseAvailability(ReleaseSessionsClear(*live), holds));
             add(WpdAgentV3Press::ApproveCaptureSettings, ApprovalAvailability(state.settings.status));
         }
 
@@ -1494,13 +1497,14 @@ public:
         }
         if (request.press == Press::ReleaseCameraHold) {
             if (capture_close_unconfirmed_) return Code::LiveRunning;
-            if (const auto refusal = ReleaseAvailability(SessionsClosed(*live), holds)) return refusal;
+            const bool sessions_clear = ReleaseSessionsClear(*live);
+            if (const auto refusal = ReleaseAvailability(sessions_clear, holds)) return refusal;
             const auto seen = std::find_if(visible_holds_.begin(), visible_holds_.end(), [&](const CameraHold& hold) {
                 return static_cast<std::uint32_t>(hold.hold_serial) == request.seen_hold_serial;
             });
             if (seen == visible_holds_.end()) return Code::HoldChanged;
             return wpd_agent_v3_session_detail::ReleaseRefusal(ReleaseCameraHold(
-                holds_, holds_location_, aliases, digest, seen->hold_serial, false, SessionsClosed(*live), seen->recovery));
+                holds_, holds_location_, aliases, digest, seen->hold_serial, false, sessions_clear, seen->recovery));
         }
         throw std::logic_error("unknown stage 3 press");
     }
@@ -1752,6 +1756,32 @@ private:
         return std::nullopt;
     }
 
+    // #466: whether a person may release a camera hold now. Releasing sends nothing to a camera and opens no session, so it needs only that no
+    // work holds a camera, not that every camera session is closed. Two cases:
+    //   1. The sessions are closed (SessionsClosed), as before.
+    //   2. A camera has failed and none runs: every camera is Stopped or Failed (at least one Failed), no Live start, worker or close of stage 1
+    //      is under way, stage 1 did not leave an unconfirmed close, and no focus press owns a camera. A Failed camera keeps StartLive refused
+    //      until a StopLive acknowledgement (so LiveSessionsClosed is false then), and a person who has to release a hold before the next
+    //      capture must not be stopped by that. A stage 2 session that cannot report its workers (no LiveWorkersIdle or LiveBlocked) cannot
+    //      prove it, so the case does not apply to it.
+    // A capture, a calibration step, a settings read or write, a recording destination preparation, a remake and an unconfirmed capture or
+    // settings close are refused before this is asked (State and Press), or here (LiveRestartBlocked). Live that runs, starts or stops
+    // is neither case and keeps the refusal of Live running.
+    bool ReleaseSessionsClear(const WpdAgentV2StatePayload& state) {
+        if (SessionsClosed(state)) return true;
+        if (LiveRestartBlocked() || FocusBusy()) return false;
+        if (state.cameras.empty()) return false;
+        const bool any_failed = std::ranges::any_of(state.cameras, [](const auto& camera) {
+            return camera.state == WpdAgentCameraState::Failed;
+        });
+        const bool none_running = std::ranges::all_of(state.cameras, [](const auto& camera) {
+            return camera.state == WpdAgentCameraState::Stopped || camera.state == WpdAgentCameraState::Failed;
+        });
+        if (!any_failed || !none_running) return false;
+        if constexpr (kStage2ReportsSends) return stage2_.LiveWorkersIdle() && !stage2_.LiveBlocked();
+        else return false;
+    }
+
     std::optional<Code> ReturnRefusal(const WpdAgentV2StatePayload& state, const WpdAgentV3Placement& placement) const {
         if (!Live(state)) return Code::LiveNotRunning;
         if (placement.source != WpdAgentV3PlacementSource::Manual || !boundaries_.return_to_automatic)
@@ -1997,6 +2027,11 @@ private:
         // A camera of the settings screen that could not be closed: Live is not started again and the process ends keeping its lease.
         if (boundaries_.settings_write.close_failed()) settings_close_unconfirmed_ = true;
     }
+
+    // The sentence of a row that is refused because a capture left a camera whose close was not confirmed: the StartLive row and the
+    // release row say it in the same bytes (#466).
+    static constexpr std::string_view kCloseUnconfirmedReason =
+        "カメラが閉じたことを確認できませんでした。撮影用のアプリを閉じてください";
 
     // A capture or the settings screen left a camera whose close was not confirmed: Live does not start again.
     bool LiveRestartBlocked() const { return capture_close_unconfirmed_ || settings_close_unconfirmed_; }

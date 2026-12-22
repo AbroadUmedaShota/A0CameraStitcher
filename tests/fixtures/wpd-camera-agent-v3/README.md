@@ -63,7 +63,7 @@
 - `ApproveCaptureSettings` は、設定が違えば `settingsMismatch` の文、承認待ちの設定が無ければ（未読・承認済み）「承認する撮影の設定はありません」
 - `capture.rows` は、撮影の途中の進みの行、設定の警告の行、ライブの場所を言う行（`liveStarting`・`liveIdle`・`drawingSwap`。下の「ライブの場所を言う行」）。止めが読めない時の行は書かない（`state-holds-unreadable`）
 - `focus` の行の理由は、撮影中「撮影中です」、ライブが止まっている「ライブが停止しています」、映像が古い「映像を待っています」（表 `DescribeFocusReason`）。フォーカスを組み込んだ Agent では、映像からの推定が頼まれている・走っている間も「前の操作が終わるまで待ってください」で断る（見本はどれも推定が頼まれていない形なので、この文を持つ見本は無い）
-- 止めの文: `registrationChanged` と `powerCycle` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。電源だけの版になるのは、この Agent の撮影で結果を確かめ、カードに写真が残った台の `powerCycle` だけで、その見本は無い。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
+- 止めの文: `powerCycle` は、同じ台の `cardCheck` が並んでいない時は電源だけの版（`入れ直した`）で、カードの手順は出さない（#466。カードの写真は元の画像にならないため）。同じ台の `cardCheck` の記録がある時（`state-hold-same-camera`）と `registrationChanged` は、電源を入れ直して本体でカードの中も確かめる版（`両方済ませた`）。記録と Agent の覚えがそう決める（`camera_hold.hpp`）。この Agent の撮影で結果を確かめた台の `powerCycle` も電源だけの版。`cardCheck`・`recordsMissing`・`unknownRecord` は今の文
 
 段 2 のセッションの文: ライブが止まっている時の `StopLive` は「ライブは止まっています」、`StepPosition` は「ライブが動いている時だけ、位置を動かせます」、合成の条件が読めない時の `StepPosition` は「固定の合成条件を読めていないので、位置を動かせません」（`state-capture-no-condition`）。
 

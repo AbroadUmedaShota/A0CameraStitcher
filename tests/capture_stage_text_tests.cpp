@@ -100,10 +100,11 @@ void CheckConfirm(const text::Confirmation& actual, const JsonValue& expected, b
 
 // The recovery that the hold record and the session's memory give a hold (camera_hold.hpp ReadSnapshot and Refresh): a registration
 // that changed always asks for both the power cycle and the card check; a card check is its own; a mark of unknown records asks for the
-// power cycle (the fixtures' unknown records are no camera marks). A power cycle asks for both unless the Agent confirmed that body's
-// outcome in a capture of this run and kept a card image; the fixtures have no such hold, so each of their power cycles asks for both.
-text::HoldRecovery RecoveryOf(text::HoldKind kind) {
-    return kind == text::HoldKind::RegistrationChanged || kind == text::HoldKind::PowerCycle
+// power cycle (the fixtures' unknown records are no camera marks). A power cycle asks for the card check as well only when a card-check
+// hold of the same camera is listed beside it (#466): without one it asks for the power cycle alone, so a sample whose power cycle has no
+// card-check hold of its camera has the power-cycle-only sentence, and `state-hold-same-camera` (both listed) has the combined one.
+text::HoldRecovery RecoveryOf(text::HoldKind kind, bool card_check_of_same_camera) {
+    return kind == text::HoldKind::RegistrationChanged || (kind == text::HoldKind::PowerCycle && card_check_of_same_camera)
         ? text::HoldRecovery::PowerCycleAndCardCheck : text::HoldRecovery::Standard;
 }
 
@@ -133,7 +134,11 @@ void CheckHolds(const JsonValue& state) {
         }
         const auto& alias_field = Field(hold, "alias");
         const std::string_view alias = alias_field.kind == JsonKind::null_value ? "" : StringField(hold, "alias");
-        const auto actual = text::DescribeHold(kind, cause, alias, RecoveryOf(kind));
+        const bool card_check_of_same_camera = !alias.empty() && std::ranges::any_of(Field(state, "holds").array, [&](const JsonValue& other) {
+            return StringField(other, "kind") == "cardCheck" && Field(other, "alias").kind != JsonKind::null_value &&
+                StringField(other, "alias") == alias;
+        });
+        const auto actual = text::DescribeHold(kind, cause, alias, RecoveryOf(kind, card_check_of_same_camera));
         Require(actual.has_value(), "hold did not produce text");
         CheckRows(actual->rows, Field(hold, "rows").array, !alias.empty());
         CheckRows(actual->result_rows, Field(hold, "resultRows").array, !alias.empty());
@@ -600,6 +605,27 @@ void CheckCombinedRecoveryText() {
         "押すと、止めを解いて今の登録で新しく作ります。このアプリはカードの写真を消しません。");
     CheckText(group->confirm.accept, "両方済ませた");
     CheckText(group->confirm.cancel, "まだ");
+}
+
+// #466: a power-cycle hold of a camera that has no card-check record asks for the power cycle alone. The sentence names no card step, and
+// the action and the confirmation do not either; the row ends on the instruction to press the button.
+void CheckPowerCycleOnlyText() {
+    const auto camera = text::DescribeHold(text::HoldKind::PowerCycle, text::HoldCause::InFlight, "CAM-B", text::HoldRecovery::Standard);
+    Require(camera.has_value(), "power-cycle-only recovery omitted the camera hold");
+    CheckText(camera->rows[1].text,
+        "CAM-B の電源を切って入れ直してから、下のボタンを押してください。押すまで撮影はできません。", true);
+    CheckText(camera->result_rows[1].text,
+        "CAM-B の電源を切って入れ直してから、準備の画面の『CAM-B の電源を入れ直しました』を押してください。"
+        "押すまで撮影はできません。", true);
+    CheckText(camera->action, "CAM-B の電源を入れ直しました", true);
+    CheckText(camera->confirm.text,
+        "CAM-B の電源を切って入れ直しましたか。押すと、この止めを解いて撮影できるようにします。", true);
+    CheckText(camera->confirm.accept, "入れ直した");
+    CheckText(camera->confirm.cancel, "まだ");
+    const std::array<std::string_view, 4> sentences{camera->rows[1].text, camera->result_rows[1].text, camera->action, camera->confirm.text};
+    for (const std::string_view sentence : sentences) {
+        Require(sentence.find("カード") == std::string_view::npos, "power-cycle-only text names the card step");
+    }
 }
 
 void CheckAdditionalText() {
@@ -1276,6 +1302,7 @@ int main(int argc, char** argv) {
         const fs::path root(argv[1]);
         CheckPressRefusals(root);
         CheckCombinedRecoveryText();
+        CheckPowerCycleOnlyText();
         CheckAdditionalText();
         CheckOneCameraText();
         CheckNoOriginalText();

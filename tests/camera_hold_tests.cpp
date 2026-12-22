@@ -400,11 +400,13 @@ void UnreadableAndUnknownRecords() {
         Check(row.cause == CameraHoldCause::record_unreadable && row.hold_serial > 0, "malformed records hold the named body and have a visible serial");
         Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, 0, false, true, std::nullopt) == ReleaseCameraHoldResult::hold_changed,
             "release without a matching serial is refused");
-        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, row.hold_serial, false, true, CameraHoldRecovery::power_cycle) ==
-            ReleaseCameraHoldResult::hold_changed, "unreadable power records cannot fall back to power-only proof");
+        // #466: the kind comes from the name of the record, and without a card record of the body the power cycle is the only step.
+        Check(row.recovery == CameraHoldRecovery::power_cycle, "an unreadable power record without a card record asks for the power cycle only");
         Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, row.hold_serial, false, true,
-            CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
-            "operator can archive an unreadable active entry");
+            CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::hold_changed,
+            "a proof for a step that is not asked for does not release the hold");
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, row.hold_serial, false, true, CameraHoldRecovery::power_cycle) ==
+            ReleaseCameraHoldResult::released, "operator can archive an unreadable active entry");
     }
     const auto unknown = store.Folder() / "unknown.ext";
     const auto unknown_folder = store.Folder() / "unrecognized-folder";
@@ -434,20 +436,20 @@ void ReleaseRequiresCurrentSerialAndClosedSessions() {
     }) == HeldPairCaptureResult::completed, "fixture retains a valid hold");
     const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
     const auto serial = OnlyRow(state, CameraHoldKind::power_cycle).hold_serial;
-    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, true, true, CameraHoldRecovery::power_cycle_and_card_check) ==
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, true, true, CameraHoldRecovery::power_cycle) ==
         ReleaseCameraHoldResult::capture_running,
         "capture must have finished");
-    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, false, CameraHoldRecovery::power_cycle_and_card_check) ==
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, false, CameraHoldRecovery::power_cycle) ==
         ReleaseCameraHoldResult::live_running,
         "live and its sessions must be closed");
     const auto active = store.Folder() / "CAM-A.power-cycle";
     Write(active, "changed");
-    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, true, CameraHoldRecovery::power_cycle_and_card_check) ==
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, serial, false, true, CameraHoldRecovery::power_cycle) ==
         ReleaseCameraHoldResult::hold_changed,
         "a replacement entry is never moved using the old serial");
     const auto fresh = ReadCameraHolds(session, store.holds, kAliases, kMap);
     Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, fresh.holds.at(0).hold_serial, false, true,
-        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::released,
         "the newly observed hold can be released");
     Check(!fs::exists(active) && EntryCount(store.Folder() / "released") == 1, "release moves the record without discarding it");
 }
@@ -495,7 +497,7 @@ void UnwritablePreflightDoesNotCallCore() {
     Check(fs::is_regular_file(registration), "failed archive leaves registration in place");
 }
 
-void UnrecordableCardImageRequiresBothChecksAfterRestart() {
+void UnrecordableCardImageAsksForBothStepsInItsProcess() {
     Store store;
     CameraHoldSession session;
     store.Prepare(session);
@@ -512,32 +514,100 @@ void UnrecordableCardImageRequiresBothChecksAfterRestart() {
     Check(!fs::exists(store.Folder() / "CAM-A.card-check") && !fs::exists(store.Folder() / "CAM-A.card-check.partial"),
         "the failure left neither full nor partial card evidence");
 
-    const auto check_power_proof = [&](CameraHoldSession& process) {
-        const auto state = ReadCameraHolds(process, store.holds, kAliases, kMap);
+    // The body reported a card image, so it stays held until its card is checked. No card record exists, so the process that saw the
+    // card image remembers it: its power-cycle hold asks for both steps, and the power cycle alone does not release it.
+    {
+        const auto state = ReadCameraHolds(session, store.holds, kAliases, kMap);
         Check(state.holds_readable && state.holds.size() == 2, "both prewritten marks still hold capture");
         const auto& marked = state.holds.at(0);
         Check(marked.alias == "CAM-A" && marked.kind == CameraHoldKind::power_cycle &&
             marked.recovery == CameraHoldRecovery::power_cycle_and_card_check,
-            "a retained mark without a durably confirmed outcome requires both physical checks");
+            "the process that saw the card image asks for the power cycle and the card check");
+        const auto& other = state.holds.at(1);
+        Check(other.alias == "CAM-B" && other.kind == CameraHoldKind::power_cycle && other.recovery == CameraHoldRecovery::power_cycle,
+            "the body that reported no card image is asked for the power cycle only");
         for (const auto proof : {CameraHoldRecovery::power_cycle, CameraHoldRecovery::card_check}) {
-            Check(ReleaseCameraHold(process, store.holds, kAliases, kMap, marked.hold_serial, false, true, proof) ==
-                ReleaseCameraHoldResult::hold_changed, "one physical check cannot release the uncertain hold");
+            Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, marked.hold_serial, false, true, proof) ==
+                ReleaseCameraHoldResult::hold_changed, "one step alone cannot release the hold of the body that reported a card image");
         }
-        Check(ReleaseCameraHold(process, store.holds, kAliases, kMap, marked.hold_serial, false, true, std::nullopt) ==
+        Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, marked.hold_serial, false, true, std::nullopt) ==
             ReleaseCameraHoldResult::hold_changed, "a serial without operator confirmation cannot release the hold");
-        return marked.hold_serial;
-    };
-    (void)check_power_proof(session);
+        const auto again = ReadCameraHolds(session, store.holds, kAliases, kMap);
+        Check(again.holds.size() == 2 && again.holds.at(0).hold_serial == marked.hold_serial &&
+            again.holds.at(0).recovery == CameraHoldRecovery::power_cycle_and_card_check, "the refused releases changed nothing");
+    }
+
+    // A process started afterwards has no record of the card image: no card-check record could be written, and nothing else on disk says
+    // it. It asks for the power cycle only (#466).
     CameraHoldSession restarted;
-    const auto serial = check_power_proof(restarted);
+    const auto restarted_state = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+    Check(restarted_state.holds_readable && restarted_state.holds.size() == 2, "both marks hold capture after a restart");
+    const auto& restarted_mark = restarted_state.holds.at(0);
+    Check(restarted_mark.alias == "CAM-A" && restarted_mark.kind == CameraHoldKind::power_cycle &&
+        restarted_mark.recovery == CameraHoldRecovery::power_cycle,
+        "a retained mark without a card record asks for the power cycle only after a restart");
+    for (const auto proof : {CameraHoldRecovery::power_cycle_and_card_check, CameraHoldRecovery::card_check}) {
+        Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, restarted_mark.hold_serial, false, true, proof) ==
+            ReleaseCameraHoldResult::hold_changed, "a proof for a step that is not asked for cannot release the hold");
+    }
     bool called = false;
     Check(RunHeldPairCapture(restarted, store.holds, kAliases, kMap, [&] { called = true; return NormalFacts(); }) ==
-        HeldPairCaptureResult::camera_hold && !called, "a restart cannot capture before recovery checks");
-    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, serial, false, true,
+        HeldPairCaptureResult::camera_hold && !called, "a restart cannot capture before the power cycle is confirmed");
+
+    // In the process that saw the card image, both steps release the hold, and only the named camera's.
+    const auto current = ReadCameraHolds(session, store.holds, kAliases, kMap).holds.at(0);
+    Check(ReleaseCameraHold(session, store.holds, kAliases, kMap, current.hold_serial, false, true,
         CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
-        "the current serial and both checks release the named hold");
+        "the current serial and both steps release the named hold");
     Check(!fs::exists(store.Folder() / "CAM-A.power-cycle") && fs::is_regular_file(store.Folder() / "CAM-B.power-cycle"),
         "recovery applies only to the named camera");
+}
+
+// #466: when a card record of the same body exists, its power-cycle hold still asks for both steps after a restart, and a card record of
+// the other body does not change the first body's power-cycle-only text. Each hold of a body is judged by the records of that body.
+void CardRecordKeepsBothStepsForItsOwnBodyOnly() {
+    Store store;
+    CameraHoldSession session;
+    store.Prepare(session);
+    Check(RunHeldPairCapture(session, store.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[1].card_image = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "a card image of the second body is recorded as card evidence");
+    CameraHoldSession restarted;
+    const auto state = ReadCameraHolds(restarted, store.holds, kAliases, kMap);
+    Check(state.holds_readable && state.holds.size() == 2 && state.holds[0].alias == kAliases[1] &&
+        state.holds[0].kind == CameraHoldKind::power_cycle && state.holds[1].alias == kAliases[1] &&
+        state.holds[1].kind == CameraHoldKind::card_check, "the second body holds its power cycle and its card check");
+    Check(state.holds[0].recovery == CameraHoldRecovery::power_cycle_and_card_check, "a power cycle beside a card record asks for both steps");
+    Check(state.holds[1].recovery == CameraHoldRecovery::card_check, "the card record keeps its own card-only confirmation");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, state.holds[0].hold_serial, false, true,
+        CameraHoldRecovery::power_cycle) == ReleaseCameraHoldResult::hold_changed,
+        "the power cycle alone does not release a body that has a card record");
+    Check(ReleaseCameraHold(restarted, store.holds, kAliases, kMap, state.holds[0].hold_serial, false, true,
+        CameraHoldRecovery::power_cycle_and_card_check) == ReleaseCameraHoldResult::released,
+        "both steps release the power-cycle hold of the body that has a card record");
+
+    // The first body has no card record: a power-cycle hold of it asks for the power cycle only, whatever the second body has.
+    Store other;
+    CameraHoldSession other_session;
+    other.Prepare(other_session);
+    Check(RunHeldPairCapture(other_session, other.holds, kAliases, kMap, [] {
+        auto facts = NormalFacts();
+        facts[0].authorized_import_incomplete = true;
+        facts[1].card_image = true;
+        return facts;
+    }) == HeldPairCaptureResult::completed, "the first body keeps a power-cycle hold and the second a card record");
+    CameraHoldSession other_restarted;
+    const auto both = ReadCameraHolds(other_restarted, other.holds, kAliases, kMap);
+    bool first_is_power_only = false;
+    bool second_is_combined = false;
+    for (const auto& row : both.holds) {
+        if (row.kind != CameraHoldKind::power_cycle) continue;
+        if (row.alias == kAliases[0]) first_is_power_only = row.recovery == CameraHoldRecovery::power_cycle;
+        if (row.alias == kAliases[1]) second_is_combined = row.recovery == CameraHoldRecovery::power_cycle_and_card_check;
+    }
+    Check(first_is_power_only && second_is_combined, "a card record of one body does not add the card step to the other body");
 }
 
 void KnownOutcomeKeepsOrdinaryRecoveryInThisSession() {
@@ -1037,7 +1107,8 @@ int main() {
         InterruptedNotificationsRemainHeld, CoreAndCallbackExceptionsPreserveEvidence, CardEvidencePrecedesClearCallbacks,
         PendingCardRecordRequiresCardCheck, UnreadableAndUnknownRecords,
         ReleaseRequiresCurrentSerialAndClosedSessions, RegistrationChanges, UnwritablePreflightDoesNotCallCore,
-        UnrecordableCardImageRequiresBothChecksAfterRestart, KnownOutcomeKeepsOrdinaryRecoveryInThisSession,
+        UnrecordableCardImageAsksForBothStepsInItsProcess, CardRecordKeepsBothStepsForItsOwnBodyOnly,
+        KnownOutcomeKeepsOrdinaryRecoveryInThisSession,
         OnlyTheMarkedBodyIsMarkedAndCleared, RetainedHoldOfEitherBodyStopsASubsetCapture, RetainedHoldAfterASubsetCaptureIsOnlyThatBodys,
         FactsMustBeTheMarkedBodies, InvalidMarkListsAreRefusedBeforeAnyWrite, NamingBothBodiesIsTheDefault,
         NoPhotographClearsTheMark, NoPhotographDoesNotOverrideOtherEvidence, ThrowingCoreReleasesOnlyBodiesThatWereHandedNothing,

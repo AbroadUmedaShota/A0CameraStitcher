@@ -231,9 +231,17 @@ struct Snapshot {
         result.rows.push_back({{std::nullopt, CameraHoldKind::unknown_record, std::nullopt, 0, recovery}, std::move(unknown_entries), 0});
     }
     for (const auto& alias : registered_aliases) {
+        // #466: a power-cycle hold also asks for the card check only when a card-check record of the same camera exists (a card notice was
+        // seen and its record was written, or a record of the card remains, a pending one included). A card photograph does not become an
+        // original, so without such a record the person is asked to power-cycle the camera and nothing more. The kind comes from the name
+        // of the record, so a power-cycle record whose content cannot be read is judged the same way. A card image whose record could not
+        // be written is not seen here: the session remembers it and Refresh asks for both steps for as long as this process runs.
+        const bool card_recorded = std::ranges::any_of(result.entries, [&](const NamedEntry& entry) {
+            return entry.alias == alias && entry.kind == CameraHoldKind::card_check;
+        });
         for (const auto kind : {CameraHoldKind::power_cycle, CameraHoldKind::card_check}) {
-            const auto recovery = kind == CameraHoldKind::power_cycle ? CameraHoldRecovery::power_cycle_and_card_check
-                : CameraHoldRecovery::card_check;
+            const auto recovery = kind == CameraHoldKind::card_check ? CameraHoldRecovery::card_check
+                : card_recorded ? CameraHoldRecovery::power_cycle_and_card_check : CameraHoldRecovery::power_cycle;
             ObservedHold row{{alias, kind, CameraHoldCause::record_unreadable, 0, recovery}, {}, 0};
             for (const auto& entry : result.entries) {
                 if (entry.alias != alias || entry.kind != kind) continue;
@@ -268,6 +276,9 @@ private:
     std::map<std::int32_t, CameraHoldCause> capture_causes_;
     std::map<std::string, camera_hold_detail::NamedEntry> confirmed_power_marks_;
     std::map<std::string, camera_hold_detail::QuietHistory> quiet_;
+    // The bodies that reported a card image whose card-check record could not be written, each with the serial of the power-cycle mark of
+    // that capture. No record on disk says it, so it is kept here, for this process only.
+    std::map<std::string, std::int32_t> card_unrecorded_;
     std::string observed_map_;
     std::uint64_t archive_sequence_{static_cast<std::uint64_t>(random_()) << 31};
     friend struct camera_hold_detail::SessionAccess;
@@ -319,6 +330,17 @@ struct SessionAccess {
         session.quiet_.erase(alias);
     }
 
+    // A body reported a card image and its card-check record could not be written: its power-cycle hold of that capture goes on asking for
+    // the card check as well, so that the body stays held until its card is checked. Never throws past the caller's handler: an allocation
+    // failure here leaves the hold as it is on disk.
+    static void RememberCardUnrecorded(CameraHoldSession& session, const std::string& alias, std::int32_t power_mark_serial) noexcept {
+        try { session.card_unrecorded_.insert_or_assign(alias, power_mark_serial); } catch (...) {}
+    }
+
+    static void ForgetCardUnrecorded(CameraHoldSession& session, const std::string& alias) {
+        session.card_unrecorded_.erase(alias);
+    }
+
     [[nodiscard]] static Snapshot Refresh(CameraHoldSession& session, const records::HoldsLocation& location,
         const std::vector<std::string>& aliases, std::string_view map_sha256) {
         auto snapshot = ReadSnapshot(location, aliases, map_sha256);
@@ -327,6 +349,7 @@ struct SessionAccess {
             session.capture_causes_.clear();
             session.confirmed_power_marks_.clear();
             session.quiet_.clear();
+            session.card_unrecorded_.clear();
             session.observed_map_ = map_sha256;
         }
         for (auto& row : snapshot.rows) {
@@ -335,6 +358,11 @@ struct SessionAccess {
                 if (confirmed != session.confirmed_power_marks_.end() && confirmed->second.recorded_serial == row.recorded_serial &&
                     confirmed->second.entry == row.observed.front()) {
                     row.row.recovery = CameraHoldRecovery::power_cycle;
+                }
+                // Decided last, so that nothing above lowers it: the card image of this capture has no record of its own.
+                const auto card = session.card_unrecorded_.find(*row.row.alias);
+                if (card != session.card_unrecorded_.end() && card->second == row.recorded_serial) {
+                    row.row.recovery = CameraHoldRecovery::power_cycle_and_card_check;
                 }
             }
             const auto previous = std::ranges::find_if(session.last_rows_, [&](const auto& old) { return row.SameAs(old); });
@@ -570,6 +598,7 @@ inline bool ReleaseUnsentMarks(CameraHoldSession& session, const records::HoldsL
                 records::CreateHoldExclusive(location, records::HoldFileKind::card_check, Name(entry.alias),
                     HoldBytes(entry.alias, CameraHoldKind::card_check, serial));
             } catch (const records::RecordStoreError&) {
+                SessionAccess::RememberCardUnrecorded(session, entry.alias, entry.recorded_serial);
                 finalization_failed = true;
                 continue;
             }
@@ -672,7 +701,11 @@ inline void ArchiveReleasedRecord(CameraHoldSession& session, const records::Hol
         (kind != CameraHoldKind::registration_changed || (after.registration_matches && after.entries.empty()));
     // #466: the person power-cycled the camera and released its power-cycle hold, so a photograph that might still come late is not a concern
     // and the count of silent failures of that body starts again. A release of a card-check hold does not say that the camera was power-cycled.
-    if (released && kind == CameraHoldKind::power_cycle && found->row.alias) SessionAccess::EndQuietWatch(session, *found->row.alias);
+    if (released && kind == CameraHoldKind::power_cycle && found->row.alias) {
+        SessionAccess::EndQuietWatch(session, *found->row.alias);
+        // The release of that hold was confirmed with the recovery its row asked for, the card check included when the row asked for it.
+        SessionAccess::ForgetCardUnrecorded(session, *found->row.alias);
+    }
     return released ? ReleaseCameraHoldResult::released : ReleaseCameraHoldResult::hold_move_failed;
 }
 
