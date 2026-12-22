@@ -1259,7 +1259,9 @@ void RegistrationRowsFollowTheEstimateButton() {
             }
             const auto fitted_lines = [&](bool estimate_button) {
                 std::vector<std::string> fitted;
-                for (auto& line : RegistrationStatusLines(record, estimate_button)) {
+                // #467: the Agent's result is shown on the operator app's result screen, which has no button "自動調整" (the argument after the
+                // flag is false); the window's own status lines (the default) are checked below against them.
+                for (auto& line : RegistrationStatusLines(record, estimate_button, false)) {
                     auto one = capture_detail::FitPipeTextOrEmpty(std::move(line));
                     if (!one.empty()) fitted.push_back(std::move(one));
                 }
@@ -1277,7 +1279,7 @@ void RegistrationRowsFollowTheEstimateButton() {
                 // that says nothing otherwise), and the request to adjust again is, where the record asks for it.
                 const auto lines = RowTexts(result, "registration");
                 Require(!lines.empty() && lines == fitted_lines(estimate_button), "the registration rows are the status lines of this Agent", what);
-                const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, estimate_button));
+                const auto position_line = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(record, estimate_button, false));
                 Require(!position_line.empty() && std::ranges::find(lines, position_line) != lines.end(),
                     "the sentence of the position is in the registration rows", what);
                 if (item.gate_failed || item.beyond) {
@@ -1285,9 +1287,16 @@ void RegistrationRowsFollowTheEstimateButton() {
                         "the request to adjust again is in the registration rows", what);
                 }
                 if (estimate_button) {
-                    // With the button: the window's status lines as they are, naming the button where the window's do.
+                    // With the button: the window's status lines, naming the button where the window's do, with one difference (#467): where the
+                    // window says "［自動調整］を押す", the result screen says to go back to the live view with 「撮り直す」 first.
                     Require(lines == fitted_lines(true) && std::ranges::any_of(lines, NamesTheEstimateButton),
                         "an Agent with the button says the window's sentences, which name it", what);
+                    if (item.gate_failed || item.beyond) {
+                        Require(std::ranges::any_of(lines, [](const auto& line) { return line.find("［撮り直す］で映像に戻ってから［自動調整］を押す") != std::string::npos; }),
+                            "the request on the result screen says to go back to the live view first", what);
+                        Require(std::ranges::none_of(lines, [](const auto& line) { return line.find("合わせ直してください（［自動調整］を押す）") != std::string::npos; }),
+                            "the request on the result screen does not say to press the button there", what);
+                    }
                 } else {
                     for (const auto& row : result.rows)
                         Require(!NamesTheEstimateButton(row.text), "no row names the button", what + " / " + row.kind);
@@ -1333,8 +1342,8 @@ void SeamViewAnswerFollowsTheSavedComposite() {
     Check(answer->seam.crops[0].top == 0U && answer->seam.crops[1].top == 580U && answer->seam.crops[2].top == 1160U,
         "the crops start at the first row, in the middle and end at the last row");
     // The sentences are the shared ones, fitted: none names the run, a pair or a camera, and every one passes the rules of the pipe.
-    const auto shared = MakeSeamView(saved, true);
-    Check(answer->title == capture_detail::FitPipeText(shared.title) && answer->title.find(run) == std::string::npos &&
+    const auto shared = MakeSeamView(saved, true, false);   // #467: the Agent's answer is made for the result screen, which has no button "自動調整"
+    Check(answer->title ==capture_detail::FitPipeText(shared.title) && answer->title.find(run) == std::string::npos &&
         answer->help.size() == shared.help.size() && answer->summary.size() == shared.summary.size() &&
         answer->lines == capture_detail::FitPipePanelLines(shared) && !answer->lines.empty(),
         "the title, the help, the summary and the numbers are the shared view's");
@@ -1347,7 +1356,7 @@ void SeamViewAnswerFollowsTheSavedComposite() {
     std::vector<m2::WarningCode> codes;
     for (std::size_t i = 0; !m2::WarningCodeText(static_cast<m2::WarningCode>(i)).empty(); ++i) codes.push_back(static_cast<m2::WarningCode>(i));
     const auto many = SavedReviewWithSeam(codes);
-    const auto uncut = MakeSeamView(many, true);
+    const auto uncut = MakeSeamView(many, true, false);
     const auto cut = capture_detail::MakeSeamViewAnswer(many, run, true);
     const auto fit = [](const std::string& line) { return line.empty() ? std::string{} : capture_detail::FitPipeText(line); };
     const std::size_t others = uncut.lines.size() - uncut.warnings_count;
@@ -1403,7 +1412,7 @@ void SeamViewSaysUnconfirmedFirst() {
         for (const bool estimate_button : {false, true}) {
             const auto what = std::string(saved.blend ? (saved.fixed_composite_registration->warnings.empty() ? "no warning" : "every warning")
                                                       : "no seam column") + (estimate_button ? " / with the button" : "");
-            const auto shared = MakeSeamView(saved, estimate_button);
+            const auto shared = MakeSeamView(saved, estimate_button, false);
             Require(shared.usable && shared.seam_available == saved.blend.has_value() &&
                 shared.summary == std::vector<std::string>{sentence, SeamViewSummaryLine(saved)},
                 "the shared view says the unconfirmed sentence first and the inspector's summary line second", what);
@@ -1604,7 +1613,7 @@ void ResultAndSeamViewAreMadeFromOneRecord() {
             Require(std::equal(rows.begin(), rows.end(), answer->lines.begin()),
                 "the registration rows of the result are the first lines of the numbers of the seam view", what);
             // Not only equal to each other: the lines are the status lines of the shared text for this Agent.
-            const auto expected = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(*saved.fixed_composite_registration, estimate_button));
+            const auto expected = capture_detail::FitPipeTextOrEmpty(ConfirmedPositionText(*saved.fixed_composite_registration, estimate_button, false));
             Require(expected.empty() || std::ranges::find(answer->lines, expected) != answer->lines.end(),
                 "the sentence of the position is among the lines of the seam view", what);
         }
@@ -1642,7 +1651,7 @@ void ManyWarningsKeepTheBrightnessAndColourLines() {
         saved.blend->color.global_gain = {1.021, 0.982, 1.013};
         saved.blend->color.paper_cells = 1234;
         const auto what = std::string(measured ? "colour measured" : "colour not measured");
-        const auto uncut = MakeSeamView(saved, true);
+        const auto uncut = MakeSeamView(saved, true, false);
         const auto answer = capture_detail::MakeSeamViewAnswer(saved, run, true);
         Require(uncut.lines.size() > kWpdAgentV3MaxRows, "the premise: the numbers of every warning are over the limit", what);
         Require(answer && answer->lines.size() <= kWpdAgentV3MaxRows && CheckWpdAgentV3SeamView(*answer) == nullptr,
@@ -3195,6 +3204,22 @@ void OneCameraFinishLeavesThePositionAlone() {
         "a capture of one camera counts the dropped presses in the sentence of one camera");
     Check(IsWpdAgentV3DisplayText(one_camera.result.rows.front().text) && IsWpdAgentV3Text(one_camera.result.rows.front().text),
         "the sentence of one camera passes the text rule of a result row");
+    // The estimate just before the shot decided no position (#467): one row with the reason, only when it did.
+    const std::vector<std::string> not_decided_reasons{"too-dark", "unique-blocks"};
+    WpdAgentStillCaptureCompletion decided;
+    wpd_agent_product_still_detail::AddEstimateNotDecidedRow(decided, false, not_decided_reasons);
+    Check(decided.result.rows.empty(), "an estimate that was not left undecided adds no row");
+    WpdAgentStillCaptureCompletion undecided;
+    wpd_agent_product_still_detail::AddEstimateNotDecidedRow(undecided, true, not_decided_reasons);
+    Check(undecided.result.rows.size() == 1 && undecided.result.rows.front().kind == "handNotice" &&
+        undecided.result.rows.front().text == LiveEstimateNotDecidedBeforeCaptureText(not_decided_reasons),
+        "an estimate left undecided is said in one row with its reasons");
+    Check(IsWpdAgentV3DisplayText(undecided.result.rows.front().text) && IsWpdAgentV3Text(undecided.result.rows.front().text),
+        "the not-decided sentence passes the text rule of a result row");
+    WpdAgentStillCaptureCompletion full;
+    for (std::size_t i = 0; i < kWpdAgentV3MaxRows; ++i) full.result.rows.push_back({"handNotice", "row"});
+    wpd_agent_product_still_detail::AddEstimateNotDecidedRow(full, true, not_decided_reasons);
+    Check(full.result.rows.size() == kWpdAgentV3MaxRows, "a full list of rows takes no further row");
 }
 
 } // namespace

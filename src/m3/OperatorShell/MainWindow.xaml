@@ -1852,6 +1852,9 @@
                                                         </StackPanel>
                                                     </ScrollViewer>
                                                     <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                                                        <!-- 帯の行（［自動調整］の進み具合と結果など）: 窓が低い時は下から先に切れるので、切れてほしくない帯の行を上に置き、並びの文はその下に置く。 -->
+                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
+                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                         <!-- 並びの文（#463）: 映像がどう並んでいるか（line）と、記録についての文（recordNote）。カメラ用プログラムの文をそのまま出し、無い時は出ない。 -->
                                                         <TextBlock Margin="0,8,0,0" Text="{Binding RigLayoutLine}" TextWrapping="Wrap" AutomationProperties.AutomationId="WpdRigLayoutLine"
                                                                    Visibility="{Binding IsRigLayoutLineVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -1862,8 +1865,6 @@
                                                         <TextBlock Margin="0,4,0,0" Text="{Binding PlacementAsideReason}" TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
                                                                    AutomationProperties.AutomationId="WpdPlacementAsideReason"
                                                                    Visibility="{Binding IsPlacementAsideReasonVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
-                                                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding CompositeRows}"
-                                                                      ItemTemplate="{StaticResource WpdCaptureRowTemplate}" />
                                                     </StackPanel>
                                                     <!-- ライブの映像の拡大の吹き出し: 映像にマウスを乗せると、カーソルの近くにその部分を映像の画素の4倍で出す（表示だけ）。
                                                          中身は WpdPictureMagnifier が決める。クリックは取らず、枠と描画だけの要素なので読み上げの木にも出ない。最後の子なので他の欄の上に重なる。 -->
@@ -2727,6 +2728,12 @@
                                                     <TextBlock x:Name="WpdCaptureStage_AutoAdjustReason" Margin="0,4,0,0" Text="{Binding AutoAdjustReason}"
                                                                TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}"
                                                                Visibility="{Binding HasAutoAdjustReason, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                    <!-- 位置合わせの押下（自動調整・矢印・回転・自動の位置に戻す）をカメラ用プログラムが断った時の文: 押した場所のすぐ下に、断りの文をそのまま出す。
+                                                         次の押下で消える。同じ文を下の知らせ（WpdCaptureStage_Notice）には並べない。読み上げは下の知らせと同じく、文が出た時に読む。 -->
+                                                    <TextBlock x:Name="WpdCaptureStage_PositionPressNotice" Margin="0,4,0,0" Text="{Binding PositionPressNotice}"
+                                                               TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}"
+                                                               AutomationProperties.LiveSetting="Polite" controls:LiveRegion.Announce="True"
+                                                               Visibility="{Binding HasPositionPressNotice, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     <!-- 動かす映像と刻みの選び: 項目の文はカメラ用プログラムの文。見出しは付けず、ツールチップと読み上げの名前で言う。 -->
                                                     <Grid x:Name="WpdCaptureStage_PositionChoices" Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>

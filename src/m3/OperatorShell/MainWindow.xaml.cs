@@ -784,7 +784,8 @@ public partial class MainWindow : Window
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false,
             Background = (Brush)FindResource("CardBrush"),
-            Foreground = Foreground,
+            // The main window sets no Foreground, so its own value is the system's black, which cannot be read on the card colour.
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
             FontFamily = FontFamily,
             Resources = Resources,
         };
@@ -795,7 +796,12 @@ public partial class MainWindow : Window
         buttons.Children.Add(accept);
         buttons.Children.Add(cancel);
         var content = new StackPanel { Margin = new Thickness(16) };
-        content.Children.Add(new TextBlock { Text = confirm.Text, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock
+        {
+            Text = confirm.Text,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
+        });
         content.Children.Add(buttons);
         dialog.Content = content;
         return dialog.ShowDialog() == true;

@@ -80,6 +80,11 @@ struct OldWindowHand {
         const auto after=live_notice_after_hand;
         SetLiveNotice(after);
     }
+    // The notice of a press that found an estimate running goes once no estimate is asked for or running (#467).
+    void LiveEstimateBusyEndsWhenIdle(){
+        if(live_notice!=LiveEstimateRefusedText(LiveAskResult::busy))return;
+        if(!screen.runtime || screen.runtime->Status().placement.activity==LivePlacementActivity::idle)SetLiveNotice({});
+    }
     // What an accepted check (or a run that adds up to nothing) says: in place of the notice, or, while the refusal of the estimate button is shown, after it.
     void SayAfterHandStep(const std::string& text){
         if(live_notice==LiveEstimateRefusedByHandText())live_notice_after_hand=text;
@@ -160,6 +165,7 @@ struct OldWindowHand {
         if(live_notice_until_drawn && screen.runtime && screen.runtime->DrawnWithPlacement(screen.drawn))SetLiveNotice({});
         UpdateHandUndrawnMark();
         LiveEstimateRefusalEndsWhenStill();
+        LiveEstimateBusyEndsWhenIdle();
         // A run that waits starts when the position that the run before it accepted has been drawn (nothing waits to be drawn any more).
         if(!hand_future.valid() && hand_run_waits){
             if(!screen.runtime || screen.closing || screen.stopping || screen.runtime->Status().placement.capturing){
@@ -308,7 +314,7 @@ struct OldWindowHand {
         }
         const auto result=screen.runtime->RequestEstimate(LiveEstimateAsk::button);
         LiveHandLog(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
-        if(result!=LiveAskResult::busy)SetLiveNotice(LiveEstimateRefusedText(result));
+        SetLiveNotice(LiveEstimateRefusedText(result));   // #467: a press that finds an estimate running says so (the notice goes once the estimate is over)
         if(result==LiveAskResult::accepted)hand_undrawn=false;
         return true;
     }

@@ -166,7 +166,8 @@ internal static partial class WpdCaptureStageContracts
         foreach (var name in new[]
         {
             "WpdCaptureStage_LevelColumn", "WpdCaptureStage_PositionHost", "WpdCaptureStage_PositionCard", "WpdCaptureStage_AutoAdjust",
-            "WpdCaptureStage_AutoAdjustReason", "WpdCaptureStage_PositionChoices", "WpdCaptureStage_PositionCross", "WpdCaptureStage_StepReason",
+            "WpdCaptureStage_AutoAdjustReason", "WpdCaptureStage_PositionPressNotice", "WpdCaptureStage_PositionChoices",
+            "WpdCaptureStage_PositionCross", "WpdCaptureStage_StepReason",
             "WpdCaptureStage_AfBlock", "WpdCaptureStage_FocusGuide", "WpdCaptureStage_FocusLines", "WpdCaptureStage_MergedAfHint",
             "WpdCaptureStage_SavedFilesScroll", "WpdCaptureStage_ResultAdjustCross",
         })
@@ -188,19 +189,21 @@ internal static partial class WpdCaptureStageContracts
             "The card is shown by the stage's preparation flag, and carries no data context.");
         Check.Equal("1", RightColumnAttribute(host, "Grid.Row"));
 
-        // The order of the card is the order of the keyboard: the title, AutoAdjust, its reason, the two choices, the cross, why the steps
-        // cannot be pressed, and the AF sentences.
+        // The order of the card is the order of the keyboard: the title, AutoAdjust, its reason, the sentence of a refused press of the card,
+        // the two choices, the cross, why the steps cannot be pressed, and the AF sentences. (This check read seven parts before the sentence
+        // of a refused press was added under the reason of AutoAdjust; that part is the only change to what it expects.)
         var section = card.Elements().Single();
         var parts = section.Elements().ToArray();
-        Check.True(parts.Length == 7, $"The position card holds seven parts (found {parts.Length}).");
+        Check.True(parts.Length == 8, $"The position card holds eight parts (found {parts.Length}).");
         Check.True(RightColumnAttribute(parts[0], "Text") == "位置合わせ", "The title of the card is first.");
         Check.True(RightColumnNameOf(parts[1]) == "WpdCaptureStage_AutoAdjust", "AutoAdjust is directly under the title.");
         Check.True(RightColumnNameOf(parts[2]) == "WpdCaptureStage_AutoAdjustReason", "The reason of AutoAdjust is under its button.");
-        Check.True(RightColumnNameOf(parts[3]) == "WpdCaptureStage_PositionChoices", "The two choices follow.");
+        Check.True(RightColumnNameOf(parts[3]) == "WpdCaptureStage_PositionPressNotice", "The sentence of a refused press follows the reason of AutoAdjust.");
+        Check.True(RightColumnNameOf(parts[4]) == "WpdCaptureStage_PositionChoices", "The two choices follow.");
         var cross = RightColumnNamed(markup, "WpdCaptureStage_PositionCross");
-        Check.True(ReferenceEquals(cross.Parent, parts[4]), "The cross follows the choices.");
-        Check.True(RightColumnNameOf(parts[5]) == "WpdCaptureStage_StepReason", "The reason the steps cannot be pressed follows the cross.");
-        Check.True(RightColumnNameOf(parts[6]) == "WpdCaptureStage_AfBlock", "The AF sentences are last.");
+        Check.True(ReferenceEquals(cross.Parent, parts[5]), "The cross follows the choices.");
+        Check.True(RightColumnNameOf(parts[6]) == "WpdCaptureStage_StepReason", "The reason the steps cannot be pressed follows the cross.");
+        Check.True(RightColumnNameOf(parts[7]) == "WpdCaptureStage_AfBlock", "The AF sentences are last.");
 
         var autoAdjust = parts[1];
         Check.Equal("自動調整", RightColumnAttribute(autoAdjust, "Content"));
@@ -211,13 +214,23 @@ internal static partial class WpdCaptureStageContracts
             "The reason of a disabled AutoAdjust stays in its tooltip and its help text.");
         Check.True(RightColumnAttribute(parts[2], "Visibility") == "{Binding HasAutoAdjustReason, Converter={StaticResource BoolToVisibilityConverter}}",
             "The line under AutoAdjust takes no room while there is nothing to say.");
-        Check.True(RightColumnAttribute(parts[5], "Visibility") == "{Binding HasStepReason, Converter={StaticResource BoolToVisibilityConverter}}",
+        // The sentence of a refused press of the card is the stage's own sentence as it came, takes no room while there is none, and is read
+        // out when it appears, as the notice at the bottom is.
+        Check.True(RightColumnAttribute(parts[3], "Text") == "{Binding PositionPressNotice}" &&
+                RightColumnAttribute(parts[3], "Visibility") == "{Binding HasPositionPressNotice, Converter={StaticResource BoolToVisibilityConverter}}",
+            "The line of a refused press takes no room while there is nothing to say.");
+        var controlsNamespace = markup.Root!.GetNamespaceOfPrefix("controls");
+        Check.True(controlsNamespace is not null, "The markup declares the prefix of the live region.");
+        Check.True(RightColumnAttribute(parts[3], "AutomationProperties.LiveSetting") == "Polite" &&
+                (string?)parts[3].Attribute(controlsNamespace! + "LiveRegion.Announce") == "True",
+            "The line of a refused press is a live region, so it is read out when it appears.");
+        Check.True(RightColumnAttribute(parts[6], "Visibility") == "{Binding HasStepReason, Converter={StaticResource BoolToVisibilityConverter}}",
             "The line under the cross takes no room while the steps can be pressed.");
-        Check.True(RightColumnAttribute(parts[6], "Visibility") == "{Binding HasAfSection, Converter={StaticResource BoolToVisibilityConverter}}",
+        Check.True(RightColumnAttribute(parts[7], "Visibility") == "{Binding HasAfSection, Converter={StaticResource BoolToVisibilityConverter}}",
             "The AF block, and its line, take no room while there is no AF sentence.");
 
         // The two choices have no heading; their names are in the tooltip and in the name that is read.
-        var choices = RightColumnChildren(parts[3], "ComboBox").ToArray();
+        var choices = RightColumnChildren(parts[4], "ComboBox").ToArray();
         Check.True(choices.Length == 2 && choices.All(choice => RightColumnAttribute(choice, "ToolTip") != string.Empty &&
                 RightColumnAttribute(choice, "ToolTip") == RightColumnAttribute(choice, "AutomationProperties.Name")) &&
                 choices.Select(choice => RightColumnAttribute(choice, "ToolTip")).SequenceEqual(new[] { "動かす映像", "刻み" }),
@@ -254,16 +267,18 @@ internal static partial class WpdCaptureStageContracts
                 level.Descendants().Any(element => element.Name.LocalName == "PhotoTiltFigureView"),
             "The level indicator and the tilt figure stay beside the live picture.");
         var under = level.ElementsAfterSelf().First(element => RightColumnAttribute(element, "Grid.Row") == "2");
-        // The two sentences of the placement (#463) are the Agent's too, and stand before its rows. A third line (#304) holds the Agent's reason for
-        // a swap or a turn that was not taken while another notice is shown; it is the Agent's sentence as it came, so it stands with the others.
-        // (This check read three parts before that line was added; the line is the only change to what it expects.)
+        // The Agent's rows of the composite (the progress and the result of AutoAdjust) come first, and the sentences of the placement (#463) stand
+        // after them: on a low window the bottom of this area is cut first, and the rows must not be what is cut. A third sentence (#304) holds
+        // the Agent's reason for a swap or a turn that was not taken while another notice is shown; it is the Agent's sentence as it came, so it
+        // stands with the other two. (This check read the two sentences of the placement and then the rows before the rows were put first;
+        // the order is the only change to what it expects.)
         var underParts = under.Elements().ToArray();
-        Check.True(underParts.Length == 4 && RightColumnAttribute(underParts[0], "Text") == "{Binding RigLayoutLine}" &&
-                RightColumnAttribute(underParts[1], "Text") == "{Binding RigLayoutRecordNote}" &&
-                RightColumnAttribute(underParts[2], "Text") == "{Binding PlacementAsideReason}" &&
-                RightColumnAttribute(underParts[3], "ItemsSource") == "{Binding CompositeRows}" &&
+        Check.True(underParts.Length == 4 && RightColumnAttribute(underParts[0], "ItemsSource") == "{Binding CompositeRows}" &&
+                RightColumnAttribute(underParts[1], "Text") == "{Binding RigLayoutLine}" &&
+                RightColumnAttribute(underParts[2], "Text") == "{Binding RigLayoutRecordNote}" &&
+                RightColumnAttribute(underParts[3], "Text") == "{Binding PlacementAsideReason}" &&
                 under.Descendants().All(element => element.Name.LocalName != "Button"),
-            "Under the live picture there are only the Agent's sentences of the placement and its rows of the composite.");
+            "Under the live picture there are only the Agent's rows of the composite and then its sentences of the placement.");
 
         // On the two-camera capture screen the setup judgement, the camera choice and the sentence of the operating mode take no room; the
         // other routes keep them.

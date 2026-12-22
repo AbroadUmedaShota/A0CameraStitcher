@@ -699,6 +699,40 @@ void HandTexts(){
     CHECK(Contains(LiveHandBecameConditionText(),"条件の位置に戻った"));
     CHECK(LiveEstimateRefusedText(LiveAskResult::accepted).empty() && Contains(LiveEstimateRefusedText(LiveAskResult::capturing),"撮影中は［自動調整］を押せません") &&
         !LiveEstimateRefusedText(LiveAskResult::busy).empty() && !LiveEstimateRefusedText(LiveAskResult::disabled).empty());
+    // #467: a press that finds the estimate running says so and what to do (it said "自動合成中です…" nowhere but in the state row before).
+    CHECK(LiveEstimateRefusedText(LiveAskResult::busy)=="自動調整は実行中です。終わるまで待ってから撮影してください");
+    // #467: the estimate before the shot decided no position: the one sentence, with the reason, for the state row of the window and the result of the
+    // operator app.
+    {
+        const std::vector<std::string> dark{"too-dark"},blocks{"unique-blocks"},ambiguous{"coarse-ambiguous"};
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(dark)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 暗すぎます）");
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(blocks)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 模様が足りません）");
+        CHECK(LiveEstimateNotDecidedBeforeCaptureText(ambiguous)=="撮影の前の自動調整は、映像から位置を決められませんでした（理由: 映像からは、位置を一つに決めきれませんでした）");
+        // The reason is the one of LiveEstimateReasonText, whatever the list holds.
+        CHECK(Contains(LiveEstimateNotDecidedBeforeCaptureText({}),"理由: "+LiveEstimateReasonText({})));
+        // The sentence of the shot says it after what the shot did, once, and only when the note carries the conclusion.
+        LivePlacementCaptureNote note;
+        note.level="confirmed";note.made_with_placement=true;
+        const auto plain=LivePlacementCaptureText(note);
+        CHECK(!Contains(plain,"撮影の前の自動調整"));
+        note.estimate_not_decided=true;note.estimate_not_decided_reasons=blocks;
+        const auto said=LivePlacementCaptureText(note);
+        CHECK(said==plain+"。"+LiveEstimateNotDecidedBeforeCaptureText(blocks));
+        CHECK(Contains(said,"撮影の前の自動調整は、映像から位置を決められませんでした（理由: 模様が足りません）"));
+        // The conclusion is the last thing the sentence says, after the layer 2 that the JPEG has.
+        note.level="G4";note.made_with_placement=false;note.layer_two_dropped=true;
+        const auto with_layer_two=LivePlacementCaptureText(note);
+        const auto conclusion=LiveEstimateNotDecidedBeforeCaptureText(blocks);
+        CHECK(Contains(with_layer_two,LivePlacementLayerTwoText(note)) && with_layer_two.size()>=conclusion.size() &&
+            with_layer_two.compare(with_layer_two.size()-conclusion.size(),conclusion.size(),conclusion)==0);
+        // The state row after the shot (the machine's outcome is cleared by the shot; the note carries it).
+        LivePlacementView shot;
+        shot.live_enabled=true;
+        note.layer_two_dropped=false;note.level="confirmed";note.made_with_placement=true;
+        shot.capture=note;
+        CHECK(Contains(LivePlacementStateText(shot),LiveEstimateNotDecidedBeforeCaptureText(blocks)));
+        CHECK(Contains(LivePlacementEventText(shot),LiveEstimateNotDecidedBeforeCaptureText(blocks)));
+    }
     // The operator app's refusal of its estimate button when no estimate can be asked for (the v3 pipe's autoAdjustUnavailable) is the
     // development preview's sentence for a button that its condition turns off, byte for byte.
     {

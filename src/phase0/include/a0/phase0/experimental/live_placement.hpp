@@ -88,6 +88,32 @@ enum class LivePlacementActivity {idle,requested,estimating};
 
 // The answer to RequestEstimate.
 enum class LiveAskResult {accepted,busy,disabled,capturing};
+[[nodiscard]] inline std::string_view LiveAskResultCode(LiveAskResult result){
+    switch(result){
+    case LiveAskResult::accepted:return "accepted";
+    case LiveAskResult::busy:return "busy";
+    case LiveAskResult::disabled:return "disabled";
+    case LiveAskResult::capturing:return "capturing";
+    }
+    return {};
+}
+// The diagnostic lines of the estimate (#467): words only, no value of a position and no path. The machine writes no log: its caller does.
+// A position that an estimate put in place: why it was asked for, and the source of P (auto-start or auto-button).
+[[nodiscard]] inline std::string LiveEstimatePlacedLine(LiveEstimateAsk ask,LivePlacementSource source){
+    std::string line="live_estimate_placed ask=";
+    line+=LiveEstimateAskCode(ask);
+    line+=" source=";
+    line+=LivePlacementSourceCode(source);
+    return line;
+}
+// What the press of the estimate button came to at the machine.
+[[nodiscard]] inline std::string LiveEstimatePressLine(LiveAskResult result){
+    std::string line="live_estimate_press result=";
+    line+=LiveAskResultCode(result);
+    return line;
+}
+// A shot that began while an estimate was running (or its result waited) dropped that estimate.
+[[nodiscard]] inline std::string LiveEstimateDroppedLine(){return "live_estimate_dropped reason=capture";}
 
 // What the last estimate that was asked for came to. none: no estimate was asked for since the session began (or P was replaced since).
 enum class LivePlacementOutcomeKind {none,placed,not_decided};
@@ -110,6 +136,10 @@ struct LivePlacementCaptureNote {
     std::optional<double> difference_px;
     double difference_pitch_mm{0};         // the pitch of the JPEG's pixels, to give the difference in mm too (0: unknown)
     bool difference_beyond_range{false};   // the estimate on the originals was outside the condition's ranges
+    // The estimate just before the shot decided nothing (#467): said after the shot, as the outcome itself is cleared by ApplyCapture. The
+    // reasons are the codes the estimate was refused for (LiveEstimateReasonText says them); they may be empty.
+    bool estimate_not_decided{false};
+    std::vector<std::string> estimate_not_decided_reasons;
 };
 
 struct LivePlacementCounters {
@@ -749,6 +779,7 @@ public:
         if(seam_difference_px && std::isfinite(*seam_difference_px) && *seam_difference_px>=0)note.difference_px=seam_difference_px;
         if(std::isfinite(difference_pitch_mm) && difference_pitch_mm>0)note.difference_pitch_mm=difference_pitch_mm;
         note.difference_beyond_range=difference_beyond_range;
+        if(outcome_==LivePlacementOutcomeKind::not_decided){note.estimate_not_decided=true;note.estimate_not_decided_reasons=failure_;}
         pending_.reset();in_flight_=false;
         ++revision_;++wanted_serial_;
         activity_=LivePlacementActivity::idle;ask_.reset();

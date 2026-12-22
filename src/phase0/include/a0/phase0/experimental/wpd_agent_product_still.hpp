@@ -281,6 +281,19 @@ inline void AddUnenteredPressRow(WpdAgentStillCaptureCompletion& completion, uns
     catch (...) {}
 }
 
+// The row that says the estimate just before the shot decided no position, with the reason (#467). It is the sentence of the live screens
+// (LiveEstimateNotDecidedBeforeCaptureText), so that the result says what the state row said. Its kind is handNotice, which a version remade
+// from the saved photos carries over from the version shown. Added only for a pair capture, when the room of the rows allows it; a failure to
+// make the row changes nothing of the result.
+inline void AddEstimateNotDecidedRow(WpdAgentStillCaptureCompletion& completion, bool not_decided, const std::vector<std::string>& reasons) {
+    if (!not_decided || completion.result.rows.size() >= kWpdAgentV3MaxRows) return;
+    try {
+        auto text = wpd_agent_still_capture_detail::FitPipeTextOrEmpty(LiveEstimateNotDecidedBeforeCaptureText(reasons));
+        if (!text.empty()) completion.result.rows.push_back({"handNotice", std::move(text)});
+    }
+    catch (...) {}
+}
+
 // The three boundaries of the tilt against the mat (display only; the session never lets the value decide anything). The measuring reads the
 // verified original again as it is stored, checked against the size and the SHA-256 the capture recorded, and measures it with the profile of
 // its camera by the component the development preview uses; a file that cannot be read or does not match its record throws, and the board says
@@ -351,11 +364,19 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
                 } catch (...) {}
             }
         }
+        // The estimate just before the shot decided nothing (the view's own copy, read when it froze); a stage session whose view has no such
+        // member (a test's) never has one.
+        bool estimate_not_decided = false;
+        std::vector<std::string> estimate_reasons;
+        if constexpr (requires { view->estimate_not_decided; view->estimate_not_decided_reasons; }) {
+            estimate_not_decided = view->estimate_not_decided && ShouldApplyVerifiedReview(purpose);
+            estimate_reasons = view->estimate_not_decided_reasons;
+        }
         using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
         auto verified_review = std::make_shared<std::optional<Review>>();
         WpdAgentStillCaptureJob job;
         job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
-            unentered=view->unentered_presses, root, host, map_digest,
+            unentered=view->unentered_presses, root, host, map_digest, estimate_not_decided, estimate_reasons=std::move(estimate_reasons),
             verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
             WpdAgentStillCaptureBoundaries io;
             io.current_registration_digest = map_digest;
@@ -383,6 +404,7 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
                                                                   : RunWpdAgentStillCapture(request, io, root, holds, control);
             if (result_transfer_failed) completion.may_restart = false;
             AddUnenteredPressRow(completion, unentered, !IsOneCameraCapture(request.purpose));
+            AddEstimateNotDecidedRow(completion, estimate_not_decided, estimate_reasons);
             return completion;
         };
         job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {

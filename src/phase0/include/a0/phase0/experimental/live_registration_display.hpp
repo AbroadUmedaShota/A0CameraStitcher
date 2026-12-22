@@ -264,6 +264,12 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
     return "写真から直した位置をライブで描いています。描けてからもう一度押してください";
 }
 
+// The estimate just before a shot decided no position (#467): said after the shot, with the reason, in the state sentence of the live screens
+// and in the result row of the camera agent (one function for both). `reasons` are the codes the estimate was refused for.
+[[nodiscard]] inline std::string LiveEstimateNotDecidedBeforeCaptureText(const std::vector<std::string>& reasons) {
+    return "撮影の前の自動調整は、映像から位置を決められませんでした（理由: " + LiveEstimateReasonText(reasons) + "）";
+}
+
 // What the shot did (#437): the JPEG was made with the position the live view drew, or the cheap check refused that position and the JPEG
 // has the condition's own. Either way the live C keeps its position. The record's difference at the seam to the estimate on the originals is
 // always said (or that the estimate was not usable). A JPEG remade with a position corrected from the photos is said without what the live C
@@ -285,6 +291,7 @@ inline constexpr std::string_view kLiveEstimatorUnavailableReason = "live-estima
         text = "撮影の JPEG は位置合わせの段 " + note.level + " で作りました。ライブの位置は変えていません";
     }
     if (!layer_two.empty()) text += "。" + layer_two;
+    if (note.estimate_not_decided) text += "。" + LiveEstimateNotDecidedBeforeCaptureText(note.estimate_not_decided_reasons);
     return text;
 }
 
@@ -518,11 +525,12 @@ struct LiveHandRetryContext {
     }
 }
 
-// The button of the automatic estimate while a capture holds the position.
+// The button of the automatic estimate while a capture holds the position, or while an estimate runs (#467: a press that finds an estimate
+// running says so and what to do; the shot is not stopped).
 [[nodiscard]] inline std::string LiveEstimateRefusedText(LiveAskResult result) {
     switch (result) {
     case LiveAskResult::accepted: return {};
-    case LiveAskResult::busy: return "自動合成中です…";
+    case LiveAskResult::busy: return "自動調整は実行中です。終わるまで待ってから撮影してください";
     case LiveAskResult::disabled: return "この固定の合成条件では、映像からの自動調整は無効です";
     case LiveAskResult::capturing: return "撮影中は［自動調整］を押せません。撮影が終わってから押してください";
     }

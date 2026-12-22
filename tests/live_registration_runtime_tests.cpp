@@ -289,6 +289,15 @@ void AskedOnlyByRequest(){
     run(600,600);
     status=rig.runtime->Status();
     CHECK(rig.jobs.size()==3 && SameNine(status.placement.mapping,ex::RegisteredMapping{third,{},std::nullopt}) && status.rebakes==3 && status.placement.counters.jobs==3);
+    // #467: the diagnostic lines of the estimate, words only: what a press came to at the machine, and what put a position in place.
+    {
+        const auto count=[&](const std::string& wanted){int n=0;for(const auto& line:rig.log)if(line==wanted)++n;return n;};
+        CHECK(count("live_estimate_placed ask=start source=auto-start")==1);
+        CHECK(count("live_estimate_placed ask=button source=auto-button")==2);
+        CHECK(count("live_estimate_press result=accepted")==2 && count("live_estimate_press result=busy")==1);
+        CHECK(count("live_estimate_press result=capturing")==0 && count("live_estimate_press result=disabled")==0);
+        for(const auto& line:rig.log)if(line.rfind("live_estimate_",0)==0)CHECK(line.find_first_of("0123456789/\\:.")==std::string::npos);
+    }
     // A job that has the frames of the start is not a job of its own either: the estimator saw the frames of the pass that began it.
     for(const auto& job:rig.jobs)CHECK(job.kind==LiveJobKind::full && job.base_pose.IsZero() && job.start_pose.IsZero() && job.start_surface.IsZero());
 }

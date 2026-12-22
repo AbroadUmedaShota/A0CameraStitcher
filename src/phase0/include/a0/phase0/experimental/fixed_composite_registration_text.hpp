@@ -986,7 +986,12 @@ struct ConfirmedSeamDifference {
 // given the entrance of the estimate); a host without it (a camera agent with no estimate connected) is told only what it can press: to correct the
 // position by hand, to go back to the automatic position (only a hand position has one), or to take again. The sentence that says an estimate is
 // made once more is not written for it either: such a host makes no estimate.
-[[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record, bool estimate_button = true) {
+// `estimate_on_result` (#467): the screen that shows this sentence has the button "自動調整" itself (the development preview does; the operator app's
+// result screen does not: its button is on the live screen, so a person is told to go back to the live view with 「撮り直す」 first). Said only
+// when `estimate_button` is. When the estimate on the originals is beyond the condition's ranges and the position is still the condition's own,
+// pressing "自動調整" again cannot help before the cameras are calibrated again, so the sentence says the calibration first and the button after it.
+[[nodiscard]] inline std::string ConfirmedPositionText(const a0::m2::experimental::SavedFixedCompositeRegistration& record, bool estimate_button = true,
+    bool estimate_on_result = true) {
     using namespace registration_text_detail;
     namespace ex2 = a0::m2::experimental;
     const auto& capture = record.registration;
@@ -1005,7 +1010,14 @@ struct ConfirmedSeamDifference {
     const auto say = [&](SeamDifferenceSubject subject) { return SeamDifferencePhrase(seam.px, seam.pitch_mm, beyond, subject); };
     const std::string difference = say(SeamDifferenceSubject::used);
     const bool asks_again = capture.gate.state == ex2::registration_gate::GateState::fail || beyond;
+    // The position is still the condition's own and the estimate on the originals is beyond the ranges: the estimate cannot decide a position the
+    // condition does not allow, so the calibration comes first (#467).
+    const bool calibrate_first = beyond && condition_position && !by_hand;
     const std::string again = !asks_again ? std::string()
+        : calibrate_first && estimate_button && estimate_on_result ? std::string("。合わせ直してください（先にワンボタン校正をやり直す。［自動調整］は校正のあとに押す）")
+        : calibrate_first && estimate_button ? std::string("。合わせ直してください（先にワンボタン校正をやり直す。そのあと［撮り直す］で映像に戻ってから［自動調整］を押す）")
+        : calibrate_first ? std::string("。合わせ直してください（先にワンボタン校正をやり直す）")
+        : estimate_button && !estimate_on_result ? std::string("。合わせ直してください（［撮り直す］で映像に戻ってから［自動調整］を押す）")
         : estimate_button ? std::string("。合わせ直してください（［自動調整］を押す）")
         : by_hand ? std::string("。合わせ直してください（位置を手で直すか、「自動に戻す」を押すか、撮り直す）")
                   : std::string("。合わせ直してください（位置を手で直すか、撮り直す）");

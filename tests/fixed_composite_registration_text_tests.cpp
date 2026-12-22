@@ -1296,6 +1296,54 @@ int main() {
             Check(Contains(ConfirmedPositionText(record), "ライブは手で直した位置のままです" + again), "the request follows the sentence of a refused position");
             record.registration = ex::CaptureRegistration{};
         }
+        // #467: the estimate is beyond the ranges and the position is still the condition's own: the calibration comes first, and the button only after it.
+        // The operator app's result screen has no button 「自動調整」: it is told to go back to the live view with 「撮り直す」 first. The default
+        // (the window, and every caller that does not pass the new argument) says what it said.
+        {
+            set(S::fixed_condition, L::g4, false, std::nullopt, sha, {});
+            record.registration.confirmed_position->mapping.pose = record.base_pose;
+            record.registration.registration.has_estimate = true;
+            record.registration.registration.state = cr::RegistrationState::verified;
+            record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+            const std::string lead = "ライブで見ていた条件の位置で作りました（";
+            const std::string first_on_result = "。合わせ直してください（先にワンボタン校正をやり直す。［自動調整］は校正のあとに押す）";
+            const std::string first_in_live = "。合わせ直してください（先にワンボタン校正をやり直す。そのあと［撮り直す］で映像に戻ってから［自動調整］を押す）";
+            const std::string first_no_button = "。合わせ直してください（先にワンボタン校正をやり直す）";
+            const auto on_result = ConfirmedPositionText(record);
+            Check(on_result == ConfirmedPositionText(record, true, true), "the new argument defaults to the window's wording");
+            Check(on_result.rfind(lead, 0) == 0 && on_result.ends_with(first_on_result), "beyond the ranges at the condition's position, the window: calibration first");
+            const auto body = on_result.substr(0, on_result.size() - first_on_result.size());
+            const auto in_live = ConfirmedPositionText(record, true, false);
+            Check(in_live == body + first_in_live, "the screen without the button: calibration, then 「撮り直す」 and the button");
+            const auto no_button = ConfirmedPositionText(record, false);
+            Check(no_button == body + first_no_button && !Contains(no_button, "自動調整"), "a host without the button: calibration only");
+            Check(no_button == ConfirmedPositionText(record, false, false), "a host without the button does not read the argument");
+            for (const auto& text : {on_result, in_live, no_button}) {
+                CheckSentence(text, "calibration first");
+                Check(Contains(text, "ワンボタン校正をやり直す"), "the calibration is said");
+                Check(!Contains(text, "［自動調整］") || text.find("ワンボタン校正") < text.find("［自動調整］"), "the calibration is said before the button");
+            }
+            // The position is not the condition's own: the estimate can decide it, so the button comes first as it did.
+            set(S::auto_button, L::confirmed, true, std::nullopt, sha, {});
+            record.registration.registration.has_estimate = true;
+            record.registration.registration.state = cr::RegistrationState::verified;
+            record.registration.registration.exceeded = {cr::EnvelopeComponent::position};
+            const std::string press = "。合わせ直してください（［自動調整］を押す）";
+            const std::string go_back = "。合わせ直してください（［撮り直す］で映像に戻ってから［自動調整］を押す）";
+            const auto elsewhere = ConfirmedPositionText(record);
+            Check(elsewhere.ends_with(press) && !Contains(elsewhere, "ワンボタン校正"), "a position of the live view, beyond the ranges: the window's wording as it was");
+            const auto elsewhere_body = elsewhere.substr(0, elsewhere.size() - press.size());
+            Check(ConfirmedPositionText(record, true, false) == elsewhere_body + go_back, "the screen without the button: back to the live view, then the button");
+            Check(!Contains(ConfirmedPositionText(record, false), "自動調整"), "a host without the button does not name it");
+            // The gate failed and nothing is beyond a range: the same difference between the two screens.
+            record.registration = ex::CaptureRegistration{};
+            set(S::auto_button, L::confirmed, true, 1.5, sha, {});
+            record.registration.gate.state = rg::GateState::fail;
+            const auto failed = ConfirmedPositionText(record);
+            const auto failed_body = failed.substr(0, failed.size() - press.size());
+            Check(failed.ends_with(press) && ConfirmedPositionText(record, true, false) == failed_body + go_back, "the gate failed: the screen without the button says to go back first");
+            record.registration = ex::CaptureRegistration{};
+        }
         // A host without the button "自動調整" (the operator app): the request names only what that host can press, and no sentence says that an estimate
         // is made. Every other part of the sentence is the window's.
         {

@@ -123,6 +123,23 @@ bool IsKeyText(std::string_view key) noexcept {
     return lowered.find(kRefusedKeyWordResidual) == std::string_view::npos;
 }
 
+// The key whose value may be several words joined by ',': the reasons an estimate was refused for (live_estimate_refused). Each word has the
+// shape of a word, and no more than kMaximumListedWords of them are listed.
+constexpr std::string_view kWordListKey = "reasons";
+constexpr std::size_t kMaximumListedWords = 8;
+
+bool IsWordListText(std::string_view text) noexcept {
+    std::size_t count = 0;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t comma = text.find(',', start);
+        const std::string_view word = text.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+        if (!IsWordText(word) || ++count > kMaximumListedWords) return false;
+        if (comma == std::string_view::npos) return true;
+        start = comma + 1;
+    }
+}
+
 bool IsWordToken(std::string_view token) noexcept {
     const std::size_t equals = token.find('=');
     if (equals == std::string_view::npos) return IsWordText(token) || IsAliasText(token);
@@ -130,6 +147,7 @@ bool IsWordToken(std::string_view token) noexcept {
     const std::string_view value = token.substr(equals + 1);
     if (!IsKeyText(key)) return false;
     if (IsWordText(value) || IsAliasText(value) || IsNumberText(value)) return true;
+    if (key == kWordListKey && IsWordListText(value)) return true;
     const std::size_t code_digits = ResultCodeDigitsOf(key);
     return code_digits != 0 && IsHexCodeText(value, code_digits);
 }
@@ -157,6 +175,9 @@ constexpr std::string_view kKeptHeads[] = {
     "transport_open_begin", "transport_open_complete", "transport_close_begin", "transport_close_complete", "transport_cancel_begin",
     "transport_cancel_complete", "shutdown_transfers_drained", "shutdown_both_stops_attempted", "peer_camera_end_observation_begin",
     "peer_camera_end_live_off_observed", "peer_camera_end_observation_failed",
+    // The estimate of the live position (#467): why one was refused, what put a position in place, what a press of the button came to, and
+    // that a shot dropped the one that was running. Written when a person presses, when Live View starts or when a shot is taken, never per frame.
+    "live_estimate_refused", "live_estimate_placed", "live_estimate_press", "live_estimate_dropped",
     // The result of a person's press.
     "remake_basis", "recalibration_phase", "recalibration_press_refused", "recalibration_shot_ignored",
     "recalibration_mat_pair_outdated", "recalibration_job_started", "recalibration_job_finished", "recalibration_confirmed",

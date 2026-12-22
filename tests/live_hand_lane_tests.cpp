@@ -1012,8 +1012,23 @@ void PressEstimateSameAsTheWindowBefore(){
         CHECK(ActivityOf(p.a)==LivePlacementActivity::requested);
         const auto press=PressEstimateBoth(p);
         CHECK(press.kind==LiveEstimatePressResult::answered && press.answer==LiveAskResult::busy && press.Taken());
-        CHECK(p.lane.notice.empty() && p.a.screen.lines.size()==1 && p.a.screen.lines.back()==EstimateLine("busy"));
+        // #467: a press that finds the estimate running says so (it said nothing before, and a person shot before the estimate ended).
+        CHECK(p.lane.notice==LiveEstimateRefusedText(LiveAskResult::busy) && !p.lane.notice.empty() && !p.lane.notice_until_drawn);
+        CHECK(p.a.screen.lines.size()==1 && p.a.screen.lines.back()==EstimateLine("busy"));
         p.Same("the first session");
+    }
+    // The notice of a press that found the estimate running stays while it runs and goes once it is over (#467: it must not stay after it).
+    {
+        Pair p;
+        const auto press=PressEstimateBoth(p);
+        CHECK(press.answer==LiveAskResult::busy && p.lane.notice==LiveEstimateRefusedText(LiveAskResult::busy));
+        p.AdvanceBoth();
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::requested && p.lane.notice==LiveEstimateRefusedText(LiveAskResult::busy));
+        p.a.EstimateNothing();p.b.EstimateNothing();
+        CHECK(ActivityOf(p.a)==LivePlacementActivity::idle);
+        p.AdvanceBoth();
+        CHECK(p.lane.notice.empty());
+        p.Same("the busy notice ended with the estimate");
     }
     // The estimate of the start decided nothing: the button asks for one (no sentence), a second press while it is asked for is taken and says nothing,
     // and an estimate that was stopped while it ran is still asked for, so the button is busy again.
@@ -1026,12 +1041,12 @@ void PressEstimateSameAsTheWindowBefore(){
         CHECK(p.lane.notice.empty() && !p.lane.notice_until_drawn && p.a.screen.lines.back()==EstimateLine("accepted") && ActivityOf(p.a)==LivePlacementActivity::requested);
         p.Same("asked");
         const auto again=PressEstimateBoth(p);
-        CHECK(again.answer==LiveAskResult::busy && p.lane.notice.empty() && p.a.screen.lines.back()==EstimateLine("busy"));
+        CHECK(again.answer==LiveAskResult::busy && p.lane.notice==LiveEstimateRefusedText(LiveAskResult::busy) && p.a.screen.lines.back()==EstimateLine("busy"));
         p.Same("asked again");
         p.a.EstimateNothing(true);p.b.EstimateNothing(true);
         CHECK(ActivityOf(p.a)==LivePlacementActivity::requested);
         const auto stopped=PressEstimateBoth(p);
-        CHECK(stopped.answer==LiveAskResult::busy && p.lane.notice.empty());
+        CHECK(stopped.answer==LiveAskResult::busy && p.lane.notice==LiveEstimateRefusedText(LiveAskResult::busy));
         p.Same("stopped while it ran");
         p.a.EstimateNothing();p.b.EstimateNothing();
         CHECK(ActivityOf(p.a)==LivePlacementActivity::idle && PressEstimateBoth(p).answer==LiveAskResult::accepted);

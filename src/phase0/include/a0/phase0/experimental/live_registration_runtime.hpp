@@ -315,10 +315,15 @@ public:
     [[nodiscard]] bool Enabled() const {return config_.live_enabled;}
 
     // The button: one estimate is asked for (refused while one is asked for or running, and when the condition has no live estimate).
+    // One diagnostic line says what the press came to at the machine (#467: words only).
     LiveAskResult RequestEstimate(LiveEstimateAsk ask){
-        std::lock_guard lock(mutex_);
-        const auto result=machine_.RequestEstimate(ask);
-        PublishStatusLocked();
+        LiveAskResult result{};
+        {
+            std::lock_guard lock(mutex_);
+            result=machine_.RequestEstimate(ask);
+            PublishStatusLocked();
+        }
+        Log(LiveEstimatePressLine(result));
         return result;
     }
     // A capture ended with a JPEG made with `mapping` (the mapping of the geometry level it chose) from the condition of `condition_sha256`.
@@ -444,6 +449,8 @@ public:
             <<" dropped_estimate="<<(begin.dropped_estimate?1:0);
         line<<" quality_accepted=0";
         Log(line.str());
+        // #467: the estimate that was running (or whose position waited to be drawn) is dropped by the shot; one word line says so.
+        if(begin.grant && begin.dropped_estimate)Log(LiveEstimateDroppedLine());
         return begin;
     }
     // The pair capture ended with no JPEG that applies: P is free again.
@@ -693,7 +700,7 @@ private:
         std::shared_ptr<const Plan> from;
         std::uint64_t serial{},wanted_serial{};
         a0::m2::experimental::RegisteredMapping wanted;
-        std::optional<std::string> line;
+        std::optional<std::string> line,placed;
         {
             std::lock_guard lock(mutex_);
             if(!base_ || !base_->live)return;
@@ -703,19 +710,23 @@ private:
             if(EstimateHeldLocked())return;   // a hand press is checked: the estimate's position waits for its answer
             if(LivePlacementSameMapping(from->live->baked,wanted)){
                 // Already drawn (P itself, or a position that came out the same as P).
-                if(machine_.HasPending())machine_.Committed();
+                placed=CommitPendingLocked();
                 bake_failed_=false;failed_wanted_serial_.reset();
                 line=PlacementLineLocked(*from);
-                if(!line)return;
+                if(!line && !placed)return;
             }
         }
-        if(line){Log(*line);return;}
+        if(line || placed){
+            if(placed)Log(*placed);
+            if(line)Log(*line);
+            return;
+        }
         if(stop && stop())return;
         const auto started=std::chrono::steady_clock::now();
         auto baked=RebakePreviewB(*from,wanted);
         const auto milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         std::ostringstream text;text.imbue(std::locale::classic());
-        std::optional<std::string> placement_line,dropped_line;
+        std::optional<std::string> placement_line,dropped_line,placed_line;
         {
             std::lock_guard lock(mutex_);
             // A table that was baked and is not taken is counted (rebakes_dropped).
@@ -725,7 +736,7 @@ private:
             text<<"C live_rebake wanted_serial="<<wanted_serial<<" ms="<<milliseconds;
             if(baked.ok){
                 current_=std::make_shared<const Plan>(std::move(baked.plan));
-                if(machine_.HasPending())machine_.Committed();
+                placed_line=CommitPendingLocked();
                 bake_failed_=false;failed_wanted_serial_.reset();
                 ++rebakes_;result.rebaked=true;
                 text<<" ok=1";
@@ -742,8 +753,20 @@ private:
             }
         }
         Log(text.str());
+        if(placed_line)Log(*placed_line);
         if(placement_line)Log(*placement_line);
         if(dropped_line)Log(*dropped_line);
+    }
+    // The position that waits to be drawn became P (the machine's Committed). When it was an estimate's, the line that says why that estimate was
+    // asked for and where P comes from (#467); nothing for a hand step's or a photo-corrected position. Called with the lock held; the caller logs.
+    [[nodiscard]] std::optional<std::string> CommitPendingLocked(){
+        if(!machine_.HasPending())return std::nullopt;
+        const bool estimate=machine_.PendingIsEstimate();
+        machine_.Committed();
+        if(!estimate)return std::nullopt;
+        const auto view=machine_.View();
+        if(!view.outcome_ask)return std::nullopt;
+        return LiveEstimatePlacedLine(*view.outcome_ask,view.source);
     }
 
     // The line of a job: what asked for it, what it came to, what the estimator measured (outcome.detail). Written for every job (there are

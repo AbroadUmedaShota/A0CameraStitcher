@@ -362,7 +362,8 @@ inline constexpr std::size_t kDiagnosticQueueMaxLines = 256;
 //     an identifier, a path or a secret (serial, digest, sha, hash, label, path, folder, secret, token, password, user, value, map,
 //     tilt, seam, delta, shift, offset, scale, angle, degree, pitch, roll, position, residual). The value is a word as above, a
 //     camera alias, a decimal number of 1 to 6 digits with no sign or point, or "0x" and lower case hexadecimal digits when the key is
-//     a result code: 1 to 8 digits for hr, mtp and start_ready, 1 to 4 digits for notice_code.
+//     a result code: 1 to 8 digits for hr, mtp and start_ready, 1 to 4 digits for notice_code. The key "reasons" alone may also hold 1 to
+//     8 words of the first kind joined by ',' with no space (the reasons an estimate was refused for, #467).
 // A backslash, a slash, a colon, a point, a quote, a non-ASCII character, a control character, a long number and a mix of letters and
 // digits in a value are therefore all refused.
 [[nodiscard]] bool IsDiagnosticLine(std::string_view line) noexcept;

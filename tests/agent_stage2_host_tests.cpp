@@ -1481,7 +1481,8 @@ void EstimatePressedAgainWhileItRuns(const fs::path& live_folder) {
     CHECK(PumpUntil(agent, [&] { return RowText(State(agent), "placementNote") == "自動合成中です…"; }, 5000));
     CHECK(agent.session.AskEstimate(2));
     CHECK(LogHas("C ui_live_estimate_requested=1 result=busy quality_accepted=0"));
-    CHECK(HandNotice(State(agent)) == "<none>");
+    // #467: a press made while the estimate runs is told (it was swallowed before), with the sentence of the busy answer.
+    CHECK(HandNotice(State(agent)) == LiveEstimateRefusedText(LiveAskResult::busy));
     script->held = false;
     CHECK(EstimateSettledAt(agent, LivePlacementSource::auto_button, 3));
     CHECK(StaysAt(agent, *script, 2));
@@ -1559,6 +1560,8 @@ void EstimateDuringAPairCapture(const fs::path& live_folder) {
     CHECK(still && still->grant && still->grant->serial == 2 && still->grant->source == LivePlacementSource::auto_start &&
         SameMappingBits(still->grant->mapping, ScriptedMapping(base, 1)));
     CHECK(LogHas(" serial=2 source=auto-start dropped_pending=0 dropped_estimate=1 quality_accepted=0"));
+    // #467: the diagnostic lines of the press and of the estimate that the shot dropped (words only).
+    CHECK(LogHas("live_estimate_press result=accepted") && LogHas("live_estimate_dropped reason=capture"));
     script->held = false;
     CHECK(PumpUntil(agent, [&] { return LogHas("C live_registration job=full reason=button accept=discarded-stale"); }, 10000));
     auto view = agent.session.PlacementView();
@@ -1726,7 +1729,8 @@ void EstimateButtonOfTheHandHeader(const fs::path& live_folder) {
     const auto serial = runtime->Status().placement.serial;
     CHECK(serial >= 1);
     auto press = AgentHandEstimatePress(lane, serial, serial, drawn);
-    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::busy && lane.notice.empty());
+    CHECK(press && press->kind == LiveEstimatePressResult::answered && press->answer == LiveAskResult::busy &&
+        lane.notice == LiveEstimateRefusedText(LiveAskResult::busy));
     CHECK(!AgentHandEstimatePress(lane, serial + 1, serial, drawn) && lane.notice == LiveHandSeenSerialStaleText() &&
         logged("C ui_live_estimate_requested=1 refused=seen-serial-ahead seen_serial=" + std::to_string(serial + 1) + " "));
     lane.NoteNonHandPlacementChange(serial);

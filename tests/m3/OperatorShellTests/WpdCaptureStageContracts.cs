@@ -76,6 +76,7 @@ internal static partial class WpdCaptureStageContracts
         await AfAreaMarksAllAsync();
         await OneCameraAllAsync();
         await RigLayoutAllAsync();
+        await PlacementPressAllAsync();
         await RigPlacementMarkAllAsync();
         await SettingsReturnAllAsync();
         await RigLayoutClientShapesAsync();
@@ -269,6 +270,16 @@ internal static partial class WpdCaptureStageContracts
             var primaryText = (SolidColorBrush)window.FindResource("TextPrimaryBrush");
             Check.True(resultText.Foreground is SolidColorBrush foreground && foreground.Color == primaryText.Color,
                 "The capture result uses the light text color of the dark theme.");
+            // The confirm window is built in code on the card colour. The main window sets no Foreground of its own, so taking its value
+            // gives the system's black there; the window and its message take the theme's text colour by name.
+            var confirmSource = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "MainWindow.xaml.cs"));
+            var confirmStart = confirmSource.IndexOf("private bool ConfirmWpdCaptureOperation(", StringComparison.Ordinal);
+            var confirmEnd = confirmSource.IndexOf("dialog.ShowDialog()", Math.Max(confirmStart, 0), StringComparison.Ordinal);
+            Check.True(confirmStart >= 0 && confirmEnd > confirmStart, "The confirm window's code is found.");
+            var confirmCode = confirmSource[confirmStart..confirmEnd];
+            Check.False(confirmCode.Contains("Foreground = Foreground", StringComparison.Ordinal),
+                "The confirm window does not take the main window's own text colour.");
+            Check.Equal(2, confirmCode.Split("Foreground = (Brush)FindResource(\"TextPrimaryBrush\")").Length - 1);
             var unconfirmedRow = displayedResult.Rows.Single(row => row.Kind == "unconfirmed");
             Check.True(unconfirmedRow.Text.Contains("未確認", StringComparison.Ordinal) && VisualDescendants<TextBlock>(window).Any(text =>
                     text.IsVisible && Equals(text.DataContext, unconfirmedRow) && text.Text == unconfirmedRow.Text),
@@ -934,8 +945,23 @@ internal static partial class WpdCaptureStageContracts
                 Code = "liveNotRunning",
             }));
         }
+        // The presses of the position card (the estimate, a step, the return to automatic). OnPositionPress answers one with a refusal; set, a step
+        // and the return to automatic are recorded like the estimate, and unset they stay unsupported.
+        public Func<WpdV3Press, WpdV3Refusal?>? OnPositionPress { get; set; }
+        private Task<WpdV3Reply<WpdV3PressResult>> PositionPress(WpdV3Press press, int seenSerial)
+        {
+            if (OnPositionPress?.Invoke(press) is { } refusal)
+            {
+                Calls.Add((press, seenSerial));
+                return Task.FromResult(WpdV3Reply<WpdV3PressResult>.Refused(refusal));
+            }
+
+            return Record(press, seenSerial);
+        }
+
         public Task<WpdV3Reply<WpdV3PressResult>> StepPositionAsync(string cameraAlias, WpdV3StepDirection direction,
-            WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            WpdV3StepSize size, int seenSerial, CancellationToken cancellationToken = default) =>
+            OnPositionPress is null ? throw new NotSupportedException() : PositionPress(WpdV3Press.StepPosition, seenSerial);
         public string? LastFocusAlias { get; private set; }
 
         // The AF presses of Ctrl+F, in the order they were sent. OnFocus answers a press with a refusal and FocusFailure with a failed answer;
@@ -971,9 +997,9 @@ internal static partial class WpdCaptureStageContracts
             return Record(action, -1);
         }
         public Task<WpdV3Reply<WpdV3PressResult>> ReturnToAutomaticAsync(int seenSerial, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            OnPositionPress is null ? throw new NotSupportedException() : PositionPress(WpdV3Press.ReturnToAutomatic, seenSerial);
         public Task<WpdV3Reply<WpdV3PressResult>> AutoAdjustAsync(int seenSerial, CancellationToken cancellationToken = default) =>
-            Record(WpdV3Press.AutoAdjust, seenSerial);
+            PositionPress(WpdV3Press.AutoAdjust, seenSerial);
         // The picture of a camera in the per-camera view. Nothing set: the test does not ask for one.
         public Func<string, WpdFrameResult>? FrameFor { get; set; }
         public Task<WpdV3Reply<WpdFrameResult>> GetFrameAsync(string cameraAlias, CancellationToken cancellationToken = default) =>

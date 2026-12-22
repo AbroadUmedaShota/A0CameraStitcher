@@ -677,8 +677,9 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
         result.revision = revision;
         AddRow(result, "revision", text::AgentRevisionRowText(*revision));
     }
-    // The sentences name the button "自動調整" only when the Agent has it: they name only what the operator app can press.
-    for (auto& line : RegistrationStatusLines(record, estimate_button)) AddRow(result, "registration", std::move(line));
+    // The sentences name the button "自動調整" only when the Agent has it: they name only what the operator app can press. The operator app's
+    // result screen has no such button (it is on the live screen), so a sentence that names it says to go back to the live view first (#467).
+    for (auto& line : RegistrationStatusLines(record, estimate_button, false)) AddRow(result, "registration", std::move(line));
     AddRow(result, "tolerance", WarningToleranceText(record));
     for (auto& [code, sentence] : notes) AddRow(result, "warningNote", FitPipeText(std::move(sentence)));
 }
@@ -726,7 +727,8 @@ inline void AddComposite(WpdAgentV3Result& result, const m2::SavedStillReview& s
 [[nodiscard]] inline std::optional<WpdAgentV3SeamView> MakeSeamViewAnswer(
     const m2::SavedStillReview& saved, std::string_view run_id, bool estimate_button) noexcept {
     try {
-        const auto shared = MakeSeamView(saved, estimate_button);
+        // The numbers say what the result rows say: the operator app's result screen has no button "自動調整" (#467).
+        const auto shared = MakeSeamView(saved, estimate_button, false);
         if (!shared.usable) return std::nullopt;
         WpdAgentV3SeamView answer;
         answer.present = true;

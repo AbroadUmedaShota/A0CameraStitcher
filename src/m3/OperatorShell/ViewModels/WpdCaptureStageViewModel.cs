@@ -360,6 +360,11 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     private bool _waitingForCapture;
     private bool _closed;
     private string _notice = string.Empty;
+
+    // The sentence of a press of the position card (the estimate, a hand step, the return to automatic) that the Agent refused, kept beside
+    // _notice so that the card can show it where the person pressed. It is in force only while _notice still holds the same sentence, so
+    // whatever clears or replaces the notice also ends it, as for the placement's own notice (_placementNotice).
+    private string _positionPressNotice = string.Empty;
     private WpdV3Capture? _lastConfirmedCapture;
     private IReadOnlyList<WpdV3Row>? _captureRowsSource;
     private IReadOnlyList<WpdV3Row> _captureRowsShown = [];
@@ -2152,6 +2157,18 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     public bool HasAutoAdjustReason => AutoAdjustReason.Length > 0;
 
     /// <summary>
+    /// The Agent's own sentence for a press of the position card that it refused (the estimate, a hand step, the return to automatic), shown in
+    /// the card under the estimate button where the person pressed. The screen makes no sentence: it is the sentence of the refusal as it came,
+    /// or the screen's existing one when the Agent gave none. Empty when no such press was refused, from the next press on, while the card is
+    /// not shown, and when another notice has taken the place of this one.
+    /// </summary>
+    public string PositionPressNotice =>
+        IsPreparationVisible && _positionPressNotice.Length > 0 && _notice == _positionPressNotice ? _positionPressNotice : string.Empty;
+
+    /// <summary>True while <see cref="PositionPressNotice"/> has a sentence: the position card shows the line only then.</summary>
+    public bool HasPositionPressNotice => PositionPressNotice.Length > 0;
+
+    /// <summary>
     /// True while the hand steps cannot be pressed and <see cref="StepReason"/> has a sentence: the position card shows the line under the
     /// arrows only then. Which sentence it is, and whether a step may be pressed, are not decided here.
     /// </summary>
@@ -2406,8 +2423,11 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
     /// <summary>The notice is shown under the buttons of the result's controls, while the result is on the screen.</summary>
     public bool ShowNoticeInResult => IsResultPanelVisible && Notice.Length > 0;
 
-    /// <summary>The notice is shown in its place at the bottom of the controls, while no result is on the screen.</summary>
-    public bool ShowNoticeBelow => !IsResultPanelVisible && Notice.Length > 0;
+    /// <summary>
+    /// The notice is shown in its place at the bottom of the controls, while no result is on the screen. A refused press of the position card
+    /// is told in the card (<see cref="PositionPressNotice"/>) and not here as well, so that one sentence is not said in two places.
+    /// </summary>
+    public bool ShowNoticeBelow => !IsResultPanelVisible && Notice.Length > 0 && !HasPositionPressNotice;
 
     // The reason why the composite on the screen is not written, said for as long as it holds: the notice above is cleared by the next press,
     // and this one is not, because the composite is still not checked. It is the screen's existing sentence, and it is empty while a check is
@@ -2495,6 +2515,10 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _recordingDestinationPreparation is { Status: WpdV3RecordingDestinationPreparationStatus.Idle, Allowed: true } &&
         _state is { HoldsReadable: true, Holds.Count: 0, Capture.Status: WpdV3CaptureStatus.None or WpdV3CaptureStatus.Ended } state &&
         state.Cameras.Count == 2 && state.Cameras.All(camera => camera.State == WpdCameraState.Stopped);
+    // The presses that move the displayed position (the estimate, the hand steps, the return to automatic) do not wait for the layout to be
+    // read again after a press of the placement (_sideAfHeldForLayout): a swap's hold has no count that ends it, so a layout answer that
+    // never comes would keep them off for good. Each of them names the serial of the picture it was pressed on, and the Agent refuses a
+    // press that names an old one.
     private bool CanMoveDisplayedPosition => IsPreparationVisible && IsJoinedView && _liveFrame is not null && ReadyForAgentPress;
     private bool CanAutoAdjust => CanMoveDisplayedPosition && !_waitingForCapture && AgentAllows(WpdV3Press.AutoAdjust);
 
@@ -3531,14 +3555,14 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             return Task.CompletedTask;
         var alias = MovableAlias;
         var size = StepSize;
-        return SendAsync((client, token) => client.StepPositionAsync(alias, move, size, frame.PlacementSerial, token));
+        return SendAsync((client, token) => client.StepPositionAsync(alias, move, size, frame.PlacementSerial, token), positionPress: true);
     }
 
     private Task ReturnToAutomaticAsync()
     {
         if (!CanMoveDisplayedPosition || !AgentAllows(WpdV3Press.ReturnToAutomatic) || _liveFrame is not { } frame)
             return Task.CompletedTask;
-        return SendAsync((client, token) => client.ReturnToAutomaticAsync(frame.PlacementSerial, token));
+        return SendAsync((client, token) => client.ReturnToAutomaticAsync(frame.PlacementSerial, token), positionPress: true);
     }
 
     // One press sends one AutoAdjust against the shown picture. The Agent answers an old picture by leaving the
@@ -3548,7 +3572,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         if (!CanAutoAdjust || _liveFrame is not { } frame)
             return Task.CompletedTask;
         var seenSerial = frame.PlacementSerial;
-        return SendAsync((client, token) => client.AutoAdjustAsync(seenSerial, token), canSend: CanSendAutoAdjust);
+        return SendAsync((client, token) => client.AutoAdjustAsync(seenSerial, token), canSend: CanSendAutoAdjust, positionPress: true);
     }
 
     private void ClearLiveImages()
@@ -3614,7 +3638,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
 
     private async Task SendAsync(Func<IWpdCameraAgentClientV3, CancellationToken, Task<WpdV3Reply<WpdV3PressResult>>> send,
         bool capture = false, bool recordingDestinationPreparation = false, Func<bool>? canSend = null, bool settings = false,
-        FocusAtFramesRun? focusRun = null, bool namesOwnSerial = false, string? silentResultCode = null)
+        FocusAtFramesRun? focusRun = null, bool namesOwnSerial = false, string? silentResultCode = null, bool positionPress = false)
     {
         // A press of any other kind ends a Ctrl+F that is waiting to send to its next camera.
         if (focusRun is null)
@@ -3625,6 +3649,7 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         _placementAsideAsked = false;
         _busy = true;
         _notice = string.Empty;
+        _positionPressNotice = string.Empty;
         NotifyControls();
         try
         {
@@ -3661,7 +3686,12 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
                     // answered by reading the panel again, below.
                     // A press that an Agent without that part refuses (UnknownPress) is not a failure to tell the person about.
                     if (!(settings && refusal.Code == SeenSerialChangedCode) && refusal.ResultCode != silentResultCode)
+                    {
                         _notice = RefusalNotice(refusal);
+                        // A refused press of the position card is told in the card beside the button the person pressed (PositionPressNotice).
+                        if (positionPress)
+                            _positionPressNotice = _notice;
+                    }
                     if (capture)
                         _waitingForCapture = false;
                     if (recordingDestinationPreparation)

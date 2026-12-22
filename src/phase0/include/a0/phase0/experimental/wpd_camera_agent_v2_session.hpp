@@ -296,6 +296,10 @@ public:
         std::optional<LivePlacementGrant> grant;
         std::shared_ptr<LiveRegistrationRuntime> runtime;
         unsigned unentered_presses{};
+        // The estimate just before the shot decided no position (#467): the codes it was refused for, read when the view froze (the shot holds P,
+        // so it is also what ApplyCapture keeps in the note). The result says it with the reason (LiveEstimateNotDecidedBeforeCaptureText).
+        bool estimate_not_decided{false};
+        std::vector<std::string> estimate_not_decided_reasons;
         // Set instead of drawn, grant and runtime when the condition is read and C is decided not to be drawn at the size of the frames: the
         // size and overlap that the capture is given (the development window's case "no picture by condition"). No position was frozen, so
         // the view has no runtime and the capture ends nothing on the position machine.
@@ -346,10 +350,15 @@ public:
             return view;
         }
         if(!runtime_ || picture->serial!=seen_serial)return std::nullopt;
-        const auto hand_waited=runtime_->Status().placement.hand_wanted.has_value();
+        const auto placement_before=runtime_->Status().placement;
+        const auto hand_waited=placement_before.hand_wanted.has_value();
         auto begin=runtime_->BeginCapture(picture->plan,seen_serial);
         if(!begin.grant)return std::nullopt;
         try{
+            if(placement_before.outcome==LivePlacementOutcomeKind::not_decided){
+                view.estimate_not_decided=true;
+                view.estimate_not_decided_reasons=placement_before.last_failure;
+            }
             view.drawn=picture->plan;
             view.grant=std::move(begin.grant);
             view.runtime=runtime_;

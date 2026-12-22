@@ -339,6 +339,12 @@ public:
         const auto after=notice_after_hand;
         SetNotice(after);
     }
+    // The notice of a press that found an estimate running goes once no estimate is asked for or running (#467).
+    void EstimateBusyEndsWhenIdle(){
+        if(notice!=LiveEstimateRefusedText(LiveAskResult::busy))return;
+        const auto runtime=Runtime();
+        if(!runtime || runtime->Status().placement.activity==LivePlacementActivity::idle)SetNotice({});
+    }
     // What an accepted check (or a run that adds up to nothing) says: in place of the notice, or, while the refusal of the estimate button is shown, after it.
     void SayAfterHandStep(const std::string& text){
         if(notice==LiveEstimateRefusedByHandText())notice_after_hand=text;
@@ -445,6 +451,7 @@ public:
         if(notice_until_drawn){const auto runtime=Runtime();if(runtime && !runtime->Status().placement.photo_corrected_wanted && runtime->DrawnWithPlacement(DrawnPlan()))SetNotice({});}
         UpdateUndrawnMark();
         EstimateRefusalEndsWhenStill();
+        EstimateBusyEndsWhenIdle();
         // A run that waits starts when the position that the run before it accepted has been drawn (nothing waits to be drawn any more).
         if(!future.valid() && run_waits){
             const auto runtime=Runtime();
@@ -627,9 +634,10 @@ public:
         }
         const auto result=runtime->RequestEstimate(LiveEstimateAsk::button);
         Log(std::string("C ui_live_estimate_requested=1 result=")+(result==LiveAskResult::accepted?"accepted":result==LiveAskResult::capturing?"capturing":"busy")+" quality_accepted=0");
-        // Empty when the estimate is asked for. A press while one is asked for or running says nothing more: the state row says so already, and a
-        // notice would stay after the estimate ended.
-        if(result!=LiveAskResult::busy)SetNotice(LiveEstimateRefusedText(result));
+        // Empty when the estimate is asked for. A press while one is asked for or running says that it runs and what to do (#467: a press that said
+        // nothing left the person pressing again, and shooting before the estimate ended); the notice goes once the estimate is over
+        // (EstimateBusyEndsWhenIdle), so that it does not stay after it.
+        SetNotice(LiveEstimateRefusedText(result));
         // The estimate is the position from now on: a press that comes after it is not waited for on the picture of a position that it replaces. (The mark is
         // up here only when the picture is drawn with P already, or when the bake of P failed.)
         if(result==LiveAskResult::accepted)undrawn=false;

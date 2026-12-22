@@ -365,8 +365,22 @@ void TestShapeRefused() {
         {"a bare number", "capture_pair 12"},
         {"a word of 41 letters", std::string(41, 'g')},
         {"a key of 41 characters", std::string(41, 'k') + "=1"},
+        // The list of words that the key "reasons" alone may hold (#467): every part has the shape of a word, and nothing else is joined by ','.
+        {"a comma in the value of another key", "capture_pair reason=a,b"},
+        {"a list of words under a key that only looks like the list key", "capture_pair reasons_list=a,b"},
+        {"a list that ends with a comma", "live_estimate_refused reasons=a, source=auto-start"},
+        {"a list that starts with a comma", "live_estimate_refused reasons=,a source=auto-start"},
+        {"an empty part of a list", "live_estimate_refused reasons=a,,b source=auto-start"},
+        {"a part of a list with a digit", "live_estimate_refused reasons=a,b1 source=auto-start"},
+        {"a part of a list that is a path", "live_estimate_refused reasons=a,b/c source=auto-start"},
+        {"a part of a list with a capital", "live_estimate_refused reasons=a,B source=auto-start"},
+        {"a part of a list that is a number", "live_estimate_refused reasons=a,12 source=auto-start"},
+        {"a part of a list that is an alias", "live_estimate_refused reasons=a,CAM-A source=auto-start"},
+        {"a list of nine words", "live_estimate_refused reasons=a,b,c,d,e,f,g,h,i source=auto-start"},
     };
     for (const auto& [label, line] : refused) Check(!IsDiagnosticLine(line), "a line is refused: " + label);
+    Check(IsDiagnosticLine("live_estimate_refused reasons=a,b,c,d,e,f,g,h source=auto-start"), "a list of eight words is accepted for the key reasons");
+    Check(IsDiagnosticLine("live_estimate_refused reasons=too-dark source=manual"), "one word is accepted for the key reasons");
     // The same words with a plain value are accepted, so the refusals above are about the one thing each names.
     Check(IsDiagnosticLine("capture_pair count=999999"), "six digits are accepted");
     Check(IsDiagnosticLine(std::string(40, 'g')), "a word of 40 letters is accepted");
@@ -426,6 +440,17 @@ void TestKeptHeads() {
         "CAM-A peer_camera_end_observation_begin=1 scheduling_grace_ms=2000 original_stop_deadline=1",
         "CAM-A peer_camera_end_live_off_observed=1 stop_commands=0",
         "CAM-A peer_camera_end_observation_failed code=0",
+        "live_estimate_refused reasons=none source=fixed-condition",
+        "live_estimate_refused reasons=too-dark source=auto-start",
+        "live_estimate_refused reasons=unique-blocks,coarse-ambiguous source=auto-button",
+        "live_estimate_placed ask=start source=auto-start",
+        "live_estimate_placed ask=condition-changed source=auto-start",
+        "live_estimate_placed ask=button source=auto-button",
+        "live_estimate_press result=accepted",
+        "live_estimate_press result=busy",
+        "live_estimate_press result=capturing",
+        "live_estimate_press result=disabled",
+        "live_estimate_dropped reason=capture",
         "remake_basis refused reason=placement_differs",
         "recalibration_phase=mat_pair",
         "recalibration_press_refused=no-shot",

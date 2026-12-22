@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -15,6 +16,7 @@ using A0CameraStitcher.M3.OperatorShell.ViewModels;
 // window's own handlers, the hit test under the cursor, and the stage.
 //   1. A heading band dragged onto the other band is one swap press; a drag the Agent does not allow sends nothing and shows its reason.
 //   2. A click on the picture of a camera shown turned by a quarter turn reaches the pixel of the JPEG as the camera sent it.
+//   3. The first click on the estimate button, while the bubble of the placement is open, is one press of the estimate.
 //
 // THIS GROUP MOVES THE REAL MOUSE (--wpd-rig-mouse). It needs an interactive desktop, a window that can come to the front, and a hand that
 // stays off the mouse while it runs (about ten seconds). The cursor is put back where it was at the end.
@@ -159,6 +161,7 @@ internal static partial class WpdCaptureStageContracts
             await RigMouseRefusedDragSendsNothingAsync(window, stage, client);
             await RigMouseDragSendsOneSwapAsync(window, stage, client);
             await RigMouseClickOnTurnedPictureReachesTheJpegPixelAsync(window, stage, client);
+            await RigMouseFirstClickOnTheEstimateWhileTheBubbleIsOpenAsync(window, stage, client);
         }
         catch (RigMouseSkipException skip)
         {
@@ -300,6 +303,46 @@ internal static partial class WpdCaptureStageContracts
             $"The click on the shown pixel (100, 50) of the picture turned once reaches the pixel (50, 323) of the JPEG (within {tolerance} for this scale); the press is ({press.X}, {press.Y}).");
         Check.Equal(swapsBefore, client.SwapPresses.Count);
         Console.WriteLine("  wpd-rig-mouse a click on the picture turned once reaches the pixel of the JPEG as it was sent");
+    }
+
+    // ---- 3. the first click on a button of the position card while the bubble of the placement is open ----
+
+    // The bubble of the placement is a popup that closes when something outside it is pressed. This step opens it, in the joined view, and
+    // clicks the estimate button once with the real mouse: the one click must reach the Agent as exactly one press of the estimate. Whether a
+    // click outside a popup that closes by itself is also taken by the button under it is a property of the operating system's message and of
+    // the popup, and is not read from the code; a result of two or zero presses is the finding, not a fault of this step.
+    private static async Task RigMouseFirstClickOnTheEstimateWhileTheBubbleIsOpenAsync(MainWindow window, WpdCaptureStageViewModel stage, RigAfFake client)
+    {
+        client.Layout = RigLayoutOf(5, "CAM-A", "CAM-B", turnAllowed: true);
+        stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+        var ready = State("state-live-ready");
+        await stage.ApplyStateAsync(ready, RightColumnFrame(ready));
+        window.UpdateLayout();
+
+        var popup = (Popup)window.FindName("WpdCaptureStage_RigLayoutPopup");
+        var autoAdjust = (Button)window.FindName("WpdCaptureStage_AutoAdjust");
+        Check.True(autoAdjust.IsVisible && autoAdjust.IsEnabled, "The estimate button is shown and can be pressed in the joined view.");
+
+        // The button must be where the click lands (not scrolled out of its area, not under another part); the desktop's own limits are a skip.
+        var target = RigMouseCenterOf(autoAdjust);
+        if (!RigMouseIsInside(window.InputHitTest(window.PointFromScreen(target)) as DependencyObject, autoAdjust))
+            throw new RigMouseSkipException("the estimate button is not fully shown in this window, so its middle is not the place that a click on it would reach");
+        RigMouseRequireReach(window, target, "the estimate button");
+
+        stage.IsRigLayoutPanelOpen = true;
+        await RigMouseWaitAsync(200);
+        Check.True(popup.IsOpen, "The bubble of the placement is open before the click.");
+        var before = client.Calls.Count(call => call.Press == WpdV3Press.AutoAdjust);
+
+        await RigMouseClickAsync(window, target);
+        await RigMouseUntilAsync(() => client.Calls.Count(call => call.Press == WpdV3Press.AutoAdjust) > before,
+            "the one press of the estimate from the first click while the bubble is open");
+        await OneSettleAsync();
+        await RigMouseWaitAsync(300);
+
+        Check.Equal(before + 1, client.Calls.Count(call => call.Press == WpdV3Press.AutoAdjust));
+        Check.False(stage.IsRigLayoutPanelOpen, "The click outside the bubble closed it.");
+        Console.WriteLine("  wpd-rig-mouse the first click on the estimate button while the bubble of the placement is open sends one press");
     }
 
     // ---- the mouse ----
