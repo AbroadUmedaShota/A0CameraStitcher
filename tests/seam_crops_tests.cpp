@@ -1190,6 +1190,8 @@ void RealReview(const fs::path& root,const fs::path& inspector){
         // The same expectation as before (exit code 0). The output also says that a report with a manual placement decodes its two originals.
         const auto run=RunCaptured(inspector,L"--report \""+made.report.wstring()+L"\" --seam-crops-smoke",240000,root);
         Check(run.code==0);
+        // A smoke run that fails says which of its stages did, in its own output; the log keeps it.
+        if(run.code!=0)std::cout<<"seam-crops smoke exit="<<run.code<<" output:\n"<<run.out<<"\n";
         Check(Has(run.out,"review_loaded=1 ui_window_visible=1") && Field(run.out,"fixed_mapping=")==0 && Field(run.out,"original_decodes=")==2);
         // The window of a report whose position is placed by hand keeps the title and the help line it always had.
         {const auto titles=LinesAfter(run.out,"window_title="),helps=LinesAfter(run.out,"help_line=");
