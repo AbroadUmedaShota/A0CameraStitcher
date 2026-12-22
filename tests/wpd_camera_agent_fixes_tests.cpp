@@ -327,6 +327,93 @@ void LogNeverCarriesTheTextOfAnException() {
     check(AgentLogLine("name \xe3\x83\xa6\xe3\x83\xbc\xe3\x82\xb6\xe3\x83\xbc") == kAgentLogWithheldLine, "a line with non-ASCII text is replaced");
     check(AgentLogLine(std::string(kAgentLogLineMaxLength + 1, 'a')) == kAgentLogWithheldLine, "a line that is too long is replaced");
     check(AgentLogLine(std::string(kAgentLogLineMaxLength, 'a')) == std::string(kAgentLogLineMaxLength, 'a'), "a line at the limit is kept");
+
+    // The job line of the live estimate (#467): too long for one line once it has numbers, and "value/limit" holds a slash. It is written
+    // as several lines that each pass the filter unchanged; nothing but numbers and codes of the strict shape is taken apart.
+    const std::string head = "C live_registration job=full reason=button accept=kept-previous failure=prediction-uncertain,residual-shape";
+    {
+        // A short line without a slash stays the one line it was.
+        const std::string line = head + " detail=estimate_state=undetermined seam=1 blocks=0 exceeded=none quality_accepted=0";
+        check(AgentEstimateJobLines(line).empty(), "a short job line is not taken apart");
+        check(AgentLogLine(line) == line, "a short job line is written as it is");
+    }
+    {
+        std::string line = head + " detail=estimate_state=undetermined";
+        std::vector<std::string> words;
+        for (int index = 0; index < 60; ++index) words.push_back("value_" + std::to_string(index) + "=-" + std::to_string(index) + ".125e-05");
+        for (const auto& word : words) line += " " + word;
+        line += " exceeded=rx:3.75/3.5,tx:-12.5/10 quality_accepted=0";
+        check(line.size() > kAgentLogLineMaxLength, "the job line of the test is longer than a line may be");
+        check(AgentLogLine(line) == kAgentLogWithheldLine, "the filter alone still withholds the long job line");
+        const auto parts = AgentEstimateJobLines(line);
+        check(parts.size() >= 2 && parts.size() <= kAgentEstimateJobMaxLines, "a long job line is written as a few lines");
+        std::string joined;
+        for (std::size_t index = 0; index < parts.size(); ++index) {
+            const auto& part = parts[index];
+            check(part.size() <= kAgentLogLineMaxLength && AgentLogLine(part) == part, "each part passes the filter unchanged");
+            const std::string start = index == 0 ? std::string(kAgentEstimateJobFirstWords)
+                                                 : std::string(kAgentEstimateJobMoreWords) + std::to_string(index + 1);
+            check(part.rfind(start + " ", 0) == 0, "each part begins with its own words");
+            joined += part.substr(start.size());
+        }
+        // The words are the line's own, in order, with '|' for the '/' between two numbers.
+        std::string expected = line.substr(kAgentEstimateJobFirstWords.size());
+        for (char& character : expected)
+            if (character == '/') character = '|';
+        check(joined == expected, "the parts hold every word of the line once, in order");
+        check(joined.find("exceeded=rx:3.75|3.5,tx:-12.5|10") != std::string::npos, "value and limit are written with a bar");
+    }
+    {
+        // A short line with "value/limit" is written as one line, with the bar.
+        const std::string line = head + " detail=estimate_state=out-of-envelope exceeded=rz:1.5/1 quality_accepted=0";
+        const auto parts = AgentEstimateJobLines(line);
+        check(parts.size() == 1 && parts[0] == head + " detail=estimate_state=out-of-envelope exceeded=rz:1.5|1 quality_accepted=0",
+            "a short job line with value/limit is one line");
+    }
+    // Not of the strict shape: the result is empty, and the filter withholds the line as before. The long lines are made of short
+    // words, so each is refused for the one fault it names; the same line without the fault is taken apart.
+    std::string filler;
+    for (int index = 0; index < 60; ++index) filler += " k" + std::to_string(index) + "=1.25";
+    const std::string long_line = head + " detail=x=1" + filler;
+    check(long_line.size() > kAgentLogLineMaxLength && long_line.size() < kAgentEstimateJobMaxLength, "the long line of the test is between the two limits");
+    check(!AgentEstimateJobLines(long_line).empty(), "the long line without a fault is taken apart");
+    std::string too_long = head + " detail=x=1";
+    while (too_long.size() <= kAgentEstimateJobMaxLength) too_long += " k=1.25";
+    for (const std::string& line : {
+             head + " detail=" + unix_path,                                    // a path: a slash beside a letter
+             head + " detail=cannot open " + unix_path,                        // a sentence
+             head + " detail=" + path,                                         // a backslash
+             head + " detail=a/1",                                             // a slash beside a letter
+             head + " detail=1/",                                              // a slash at the end
+             long_line + " word",                                              // a word that is not key=value
+             long_line + " Key=1",                                             // an upper case key
+             long_line + " k=(1)",                                             // a character outside the list
+             long_line + " k=a\\b",                                            // a backslash in a long line
+             long_line + " k=a/b",                                             // a slash beside a letter in a long line
+             long_line + "  k=1",                                              // two spaces
+             long_line + " k=1 ",                                              // a space at the end
+             long_line + " position_check_detail=bad allocation",              // the text of an exception: a sentence
+             long_line + " position_check_detail=overflow",                    // the text of an exception: one word
+             head + " detail=x=1 position_check_detail=overflow k=1/2",        // the same in a short line
+             too_long,                                                         // longer than is taken apart
+             "C live_placement serial=1" + filler + " k=1/2",                  // another line
+             "CAM-A failure:" + filler}) {
+        check(AgentEstimateJobLines(line).empty(), "a line that is not a job line of the strict shape is not taken apart");
+    }
+    {
+        // The limits: a line of exactly the length of one line and one a character longer, and the most lines a job line is written as.
+        std::string exact = head + " detail=x=1/2 pad=";
+        exact += std::string(kAgentLogLineMaxLength - exact.size(), '1');
+        const auto one = AgentEstimateJobLines(exact);
+        check(exact.size() == kAgentLogLineMaxLength && one.size() == 1 && one[0].size() == kAgentLogLineMaxLength, "a job line of exactly one line's length is one line");
+        const auto two = AgentEstimateJobLines(exact + "1");
+        check(two.size() == 2 && two[0].size() <= kAgentLogLineMaxLength && two[1].size() <= kAgentLogLineMaxLength, "a job line one character longer is two lines");
+        std::string many = head + " detail=x=1";
+        const std::string wide = " wide=" + std::string(300, '1');
+        for (std::size_t count = 0; count < kAgentEstimateJobMaxLines - 1; ++count) many += wide;
+        check(many.size() <= kAgentEstimateJobMaxLength && AgentEstimateJobLines(many).size() == kAgentEstimateJobMaxLines, "the most lines a job line is written as");
+    }
+    check(AgentLogLine(head + " detail=" + unix_path) == kAgentLogWithheldLine, "a job line with a path is still withheld");
 }
 
 // Every place where the core writes the text of an exception goes through a marker that the filter knows, and every step that the core

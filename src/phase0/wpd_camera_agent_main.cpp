@@ -114,7 +114,7 @@ constexpr std::array<const wchar_t*, 4> kSdkModuleFileNames{
 // time) for the lines that are queued. Submit never waits for the disk and never throws, and without a sink nothing changes.
 std::atomic<a0::phase0::record_store::DiagnosticLogSink*> g_diagnostic_sink{nullptr};
 
-void Log(std::string_view line) {
+void LogOneLine(std::string_view line) {
     // One write per line: the tick thread and the pipe thread both log.
     static std::mutex log_mutex;
     const std::string shown = a0::phase0::experimental::AgentLogLine(line);
@@ -125,6 +125,18 @@ void Log(std::string_view line) {
     const std::lock_guard<std::mutex> lock(log_mutex);
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
+}
+
+void Log(std::string_view line) {
+    // The job line of the live estimate is too long for one line once it has numbers: it is written as several (AgentEstimateJobLines,
+    // #467). Every other line, and a job line that is not of the strict shape, is written as before. Each line still goes through
+    // AgentLogLine in LogOneLine.
+    const auto parts = a0::phase0::experimental::AgentEstimateJobLines(line);
+    if (parts.empty()) {
+        LogOneLine(line);
+        return;
+    }
+    for (const auto& part : parts) LogOneLine(part);
 }
 
 void StartDiagnosticFile() noexcept {

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a0::phase0::experimental {
 
@@ -165,6 +166,101 @@ inline std::string DescribeCause(std::string_view cause) {
     if (result.size() > kAgentLogLineMaxLength || !detail::IsPrintableAsciiWithoutSeparator(result))
         return std::string(kAgentLogWithheldLine);
     return result;
+}
+
+// The job line of the live estimate (#467). Once the estimator has measured something its line is longer than a line may be, and it
+// writes "value/limit" for a component outside its range, so AgentLogLine withheld it exactly when its numbers were wanted. A line of
+// that one kind and of the strict shape below is written as several lines, each within the limit, with '|' for the '/' between two
+// numbers.
+//
+// The shape: the head "C live_registration job=", then only words "key=value" separated by one space; a key of lower case letters,
+// digits and '_'; a value of letters, digits and ". , : + - _ = /"; a '/' only between two characters that are digits or '.'. A text
+// (an exception's, a path, a sentence) is not of this shape: the result is empty and the caller writes the line as before, through
+// AgentLogLine, which withholds it as before. A line that AgentLogLine writes as it is (short, no '/') also gives an empty result, so
+// it stays the line it was. A line with the one word whose value is the text of an exception (kAgentEstimateJobTextKey) is never taken
+// apart, whatever that text is: a text of one word would otherwise be of the shape.
+//
+// Every line that is returned passes AgentLogLine unchanged. Each begins with the word "C", which is not a head the diagnostic file
+// keeps, so the file keeps none of them (they hold measured values).
+inline constexpr std::string_view kAgentEstimateJobHead = "C live_registration job=";
+inline constexpr std::string_view kAgentEstimateJobFirstWords = "C live_registration";
+inline constexpr std::string_view kAgentEstimateJobMoreWords = "C live_registration_more part=";
+// The key whose value is the text of an exception (the position check of the live estimate writes it).
+inline constexpr std::string_view kAgentEstimateJobTextKey = "position_check_detail";
+// The longest job line that is taken apart, and the most lines it is written as. A longer one is withheld as before.
+inline constexpr std::size_t kAgentEstimateJobMaxLength = 2400;
+inline constexpr std::size_t kAgentEstimateJobMaxLines = 8;
+
+namespace agent_log_detail {
+
+inline bool IsEstimateJobKey(std::string_view key) noexcept {
+    if (key.empty()) return false;
+    for (const char character : key) {
+        const bool allowed = (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '_';
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+inline bool IsNumberCharacter(char character) noexcept { return (character >= '0' && character <= '9') || character == '.'; }
+
+// The value with '|' for each '/' between two numbers; false when a character or a '/' is not allowed.
+inline bool EstimateJobValue(std::string_view value, std::string& out) {
+    out.clear();
+    for (std::size_t index = 0; index < value.size(); ++index) {
+        const char character = value[index];
+        if (character == '/') {
+            if (index == 0 || index + 1 >= value.size() || !IsNumberCharacter(value[index - 1]) || !IsNumberCharacter(value[index + 1])) return false;
+            out.push_back('|');
+            continue;
+        }
+        const bool allowed = (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+                             (character >= '0' && character <= '9') || character == '.' || character == ',' || character == ':' ||
+                             character == '+' || character == '-' || character == '_' || character == '=';
+        if (!allowed) return false;
+        out.push_back(character);
+    }
+    return true;
+}
+
+}  // namespace agent_log_detail
+
+[[nodiscard]] inline std::vector<std::string> AgentEstimateJobLines(std::string_view line) {
+    namespace detail = agent_log_detail;
+    if (!line.starts_with(kAgentEstimateJobHead) || line.size() > kAgentEstimateJobMaxLength) return {};
+    if (line.size() <= kAgentLogLineMaxLength && line.find('/') == std::string_view::npos) return {};
+    // The words after "C live_registration ": each is "key=value" of the shape above.
+    std::vector<std::string> words;
+    std::size_t at = kAgentEstimateJobFirstWords.size() + 1;
+    while (at < line.size()) {
+        std::size_t end = line.find(' ', at);
+        if (end == std::string_view::npos) end = line.size();
+        const std::string_view word = line.substr(at, end - at);
+        const std::size_t equals = word.find('=');
+        if (equals == std::string_view::npos || !detail::IsEstimateJobKey(word.substr(0, equals))) return {};
+        if (word.substr(0, equals) == kAgentEstimateJobTextKey) return {};
+        std::string value;
+        if (!detail::EstimateJobValue(word.substr(equals + 1), value)) return {};
+        words.push_back(std::string(word.substr(0, equals + 1)) + value);
+        at = end + 1;
+        if (end + 1 == line.size()) return {};   // a space at the end
+    }
+    if (words.empty()) return {};
+    std::vector<std::string> lines;
+    std::string current(kAgentEstimateJobFirstWords);
+    for (const auto& word : words) {
+        if (current.size() + 1 + word.size() > kAgentLogLineMaxLength) {
+            lines.push_back(std::move(current));
+            if (lines.size() >= kAgentEstimateJobMaxLines) return {};
+            current.assign(kAgentEstimateJobMoreWords);
+            current.append(std::to_string(lines.size() + 1));
+            if (current.size() + 1 + word.size() > kAgentLogLineMaxLength) return {};   // one word longer than a line
+        }
+        current.push_back(' ');
+        current.append(word);
+    }
+    lines.push_back(std::move(current));
+    return lines;
 }
 
 }  // namespace a0::phase0::experimental
