@@ -7,6 +7,9 @@
 #   2. The functions that pick the bodies to shoot or to open, and the one that names a camera of the capture, carry none of those names:
 #      StillTargets, StillTargetsOneCamera, FreezeProductCaptureWith, CaptureCameraAlias, ObservePreflightSettings, AbsentAliases (the
 #      one-camera branch is made of them). The body of each is cut out of its file by matching its braces.
+#  2b. The one function that FreezeProductCaptureWith hands the request of the capture to and that reads the placement
+#      (NoteWhereTheBodiesSitForWords, for the words of a one-camera capture's rows, #466) is defined once, uses the request only to assign
+#      the placement kept for those words (request.rig_placement) and names nothing that picks a body.
 #   3. The function that takes a press of the placement (PressRigLayout of the Agent session), the two it calls to make the new placement
 #      (PlacementAskedFor of the Agent session, ChangeRigLayout of the stage 2 session) and the judgement of that press
 #      (wpd_agent_rig_layout_press.hpp) name no port, no send, no start or stop of Live (as a call or as a press), no press passed on, no
@@ -181,6 +184,53 @@ foreach(row IN LISTS alias_functions)
             list(APPEND violations "${relative}: the body of ${func_name} names the placement (${CMAKE_MATCH_0}); it picks a body by alias")
         endif()
     endforeach()
+endforeach()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# 2b. The one function that FreezeProductCaptureWith hands the request of the capture to and that reads the placement:
+#     NoteWhereTheBodiesSitForWords, which keeps the placement for the words of a one-camera capture's rows (#466). It stands outside the
+#     body that check 2 reads, so it is read here: defined exactly once; of the request it names only the placement kept for the words, and
+#     only to assign it (request.rig_placement = ...); it names nothing that picks a body (the target of a one-camera capture, the bodies
+#     that are present, an alias). The attribute of its parameters is taken out before the cutting: the cutter reads no bracket inside a
+#     parameter list.
+set(words_helper_file "src/phase0/include/a0/phase0/experimental/wpd_agent_product_still.hpp")
+set(words_helper_name "NoteWhereTheBodiesSitForWords")
+set(words_helper_picks "one_camera_target|present|aliases|alias")
+# `text` is folded and has no comment and no literal. `out_found` gets the count of the definitions, `out_faults` what a definition does
+# that it may not.
+function(a0_words_helper_read text out_found out_faults)
+    string(REPLACE "@LB@@LB@maybe_unused@RB@@RB@" "" text "${text}")
+    a0_function_bodies("${text}" "${words_helper_name}" bodies)
+    list(LENGTH bodies found)
+    set(faults "")
+    set(write_regex "([^A-Za-z0-9_])request[ \t\n]*[.][ \t\n]*rig_placement[ \t\n]*=([^=])")
+    foreach(body IN LISTS bodies)
+        set(padded " ${body} ")
+        if("${padded}" MATCHES "[^A-Za-z0-9_](${words_helper_picks})[^A-Za-z0-9_]")
+            list(APPEND faults "it names what picks a body (${CMAKE_MATCH_1})")
+        endif()
+        string(REGEX MATCHALL "${write_regex}" writes "${padded}")
+        list(LENGTH writes write_count)
+        if(write_count EQUAL 0)
+            list(APPEND faults "it does not assign request.rig_placement (a request under another name is not read by this check)")
+        endif()
+        string(REGEX REPLACE "${write_regex}" "\\1\\2" rest "${padded}")
+        if("${rest}" MATCHES "[^A-Za-z0-9_]request[^A-Za-z0-9_]")
+            list(APPEND faults "it uses the request for more than the assignment of request.rig_placement")
+        endif()
+    endforeach()
+    set(${out_found} "${found}" PARENT_SCOPE)
+    set(${out_faults} "${faults}" PARENT_SCOPE)
+    set(violations "${violations}" PARENT_SCOPE)
+endfunction()
+a0_read_code("${words_helper_file}" words_code)
+a0_without_literals("${words_code}" words_bare)
+a0_words_helper_read("${words_bare}" words_found words_faults)
+if(NOT words_found EQUAL 1)
+    list(APPEND violations "${words_helper_file}: ${words_found} definitions of ${words_helper_name}, expected 1")
+endif()
+foreach(fault IN LISTS words_faults)
+    list(APPEND violations "${words_helper_file}: ${words_helper_name} is handed the request of the capture: ${fault}")
 endforeach()
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -543,6 +593,30 @@ a0_fold("void f(){ const char* s = \"}{\"; RigLayout r; }" blind_literal)
 a0_without_literals("${blind_literal}" blind_literal_bare)
 if("${blind_literal_bare}" MATCHES "[}{]\"")
     list(APPEND violations "blindness: a literal is not taken out")
+endif()
+# 2b. The function that is handed the request: as it stands it is found and accepted; one statement more that picks a body, passes the
+#     request on or reads it is seen; a request under another name is seen; a call is not a definition.
+set(blind_words_head "template<class S> inline void NoteWhereTheBodiesSitForWords(@LB@@LB@maybe_unused@RB@@RB@ S& stage, P purpose, @LB@@LB@maybe_unused@RB@@RB@ R& request) noexcept")
+set(blind_words_keep "if (IsOneCameraCapture(purpose)) { try { request.rig_placement = stage.RigView().placement@SC@ } catch (...) {} }")
+a0_words_helper_read("${blind_words_head} { ${blind_words_keep} }" blind_words_found blind_words_faults)
+if(NOT blind_words_found EQUAL 1 OR NOT "${blind_words_faults}" STREQUAL "")
+    list(APPEND violations "blindness: the function that is handed the request is refused as it stands, or not found (${blind_words_found}: ${blind_words_faults})")
+endif()
+foreach(sample IN ITEMS "request.one_camera_target = 1@SC@" "request.present@LB@1@RB@ = false@SC@" "Choose(request)@SC@"
+        "if (request.rig_placement == p) { stage.Stop()@SC@ }" "auto alias = stage.Alias(0)@SC@")
+    a0_words_helper_read("${blind_words_head} { ${blind_words_keep} ${sample} }" blind_words_found blind_words_faults)
+    if(NOT blind_words_found EQUAL 1 OR "${blind_words_faults}" STREQUAL "")
+        list(APPEND violations "blindness: the check of the function that is handed the request does not see: ${sample}")
+    endif()
+endforeach()
+string(REPLACE "request" "r" blind_words_renamed "${blind_words_head} { ${blind_words_keep} }")
+a0_words_helper_read("${blind_words_renamed}" blind_words_found blind_words_faults)
+if(NOT blind_words_found EQUAL 1 OR "${blind_words_faults}" STREQUAL "")
+    list(APPEND violations "blindness: a request under another name passes the check of the function that is handed it")
+endif()
+a0_words_helper_read("void F(){ NoteWhereTheBodiesSitForWords(stage, purpose, request)@SC@ }" blind_words_found blind_words_faults)
+if(NOT blind_words_found EQUAL 0)
+    list(APPEND violations "blindness: a call of the function that is handed the request is taken for its definition (${blind_words_found})")
 endif()
 # 3. The calls that a placement press must not make.
 list(LENGTH call_label total_calls)
