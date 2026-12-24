@@ -838,6 +838,18 @@ void Decisions() {
             auto out_of_range = p; out_of_range.verification.state = cr::RegistrationState::out_of_envelope;
             CHECK(!CandidateCheckVerified(rc::Proposal{}) && !CandidateCheckVerified(not_ready) && !CandidateCheckVerified(not_run) && !CandidateCheckVerified(not_passed) &&
                 !CandidateCheckVerified(undetermined) && !CandidateCheckVerified(out_of_range));
+            // What the sample's seam asks of that check (#468): the same, or a candidate that the computation kept when the check's estimate was verified
+            // and only its displacement was over the line. No candidate, another refusal beside it, or an estimate that was not verified: not.
+            CHECK(CandidateCheckEstimateHeld(p) && !CandidateCheckEstimateHeld(rc::Proposal{}) && !CandidateCheckEstimateHeld(not_passed));
+            auto kept = not_passed; kept.ready = false; kept.refusals = {rc::Refusal::reestimate_displacement}; kept.candidate.emplace();
+            CHECK(CandidateCheckEstimateHeld(kept) && !CandidateCheckVerified(kept));
+            auto dropped = kept; dropped.candidate.reset();
+            auto two = kept; two.refusals.push_back(rc::Refusal::tilt_exceeded);
+            auto other = kept; other.refusals = {rc::Refusal::reestimate_not_verified};
+            auto kept_undetermined = kept; kept_undetermined.verification.state = cr::RegistrationState::undetermined;
+            auto kept_not_run = kept; kept_not_run.verification.performed = false;
+            CHECK(!CandidateCheckEstimateHeld(dropped) && !CandidateCheckEstimateHeld(two) && !CandidateCheckEstimateHeld(other) &&
+                !CandidateCheckEstimateHeld(kept_undetermined) && !CandidateCheckEstimateHeld(kept_not_run));
         }
         // too-few-points on the sample's estimate, told by the same counts: the blocks that were counted agree and the fine stage stopped on
         // its first measurement (a shortage); more than half of the blocks disagree, or the stop came on the second measurement (a doubt).

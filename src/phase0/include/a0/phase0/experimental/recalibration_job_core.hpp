@@ -209,6 +209,16 @@ inline constexpr std::string_view kRightEdgeNotConfirmedCode="right-edge-not-con
     return proposal.ready && proposal.verification.performed && proposal.verification.passed &&
         proposal.verification.state==a0::m2::experimental::content_registration::RegistrationState::verified;
 }
+// Whether the estimate of that check held, for the sample's seam: CandidateCheckVerified, or the candidate that the computation kept when the
+// check's estimate was verified and only its displacement was over the line (the path of the mat; the displacement is its own finding, #468).
+// The position of the cameras is confirmed in both; what is not is how far the seam is from its line, which the findings say with their numbers.
+[[nodiscard]] inline bool CandidateCheckEstimateHeld(const a0::m2::experimental::recalibration::Proposal& proposal){
+    namespace rc=a0::m2::experimental::recalibration;
+    if(CandidateCheckVerified(proposal))return true;
+    return !proposal.ready && proposal.candidate && proposal.verification.performed &&
+        proposal.verification.state==a0::m2::experimental::content_registration::RegistrationState::verified &&
+        proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement;
+}
 
 // What the sample composite said, reduced to what the decision needs.
 struct RecalibrationSampleFacts {
@@ -227,7 +237,7 @@ struct RecalibrationSampleFacts {
     // Why the gate did not run (the reason of its entry in the time budget's skipped stages: time-budget or stage-failed); empty when it
     // ran or when no entry is found. Only carried to the finding, which tells the person what to do next.
     std::string gate_skipped_reason;
-    // CandidateCheckVerified of the proposal that the sample was made from. False (the safe side) unless the caller says so.
+    // CandidateCheckEstimateHeld of the proposal that the sample was made from. False (the safe side) unless the caller says so.
     bool candidate_check_verified{};
     // The reasons of the seam gate's own findings (RegistrationGateResult::findings, the `reason` of each), and whether the maximum that the
     // sentence names is a measured one (the seam gate had a result and its maximum is not a prediction). The safe side: none, and false.
@@ -1263,7 +1273,7 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
         // 5. The sample: the composite that a capture makes, with the candidate as the selection (nothing is written to the settings).
         stage(RecalibrationStage::sample);
         RecalibrationSampleFacts sample;
-        sample.candidate_check_verified=CandidateCheckVerified(proposal);
+        sample.candidate_check_verified=CandidateCheckEstimateHeld(proposal);
         PairCompositeOutcome composed;
         fs::path review_folder;   // set when the sample is made; the seam crops are read from it
         try{
