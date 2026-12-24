@@ -533,6 +533,23 @@ inline void AddMatTiltBoundaries(WpdAgentStage3Boundaries<Stage2Session>& bounda
     };
 }
 
+// Where the two bodies sit now, for the words of a one-camera capture's rows (#463). The setup of a one-camera capture is empty and its view
+// carries no condition, so the placement now (the one the session's own words for the camera use) goes in the request's own field: the
+// words of its rows name the cameras by the side they sit on, as the rows of a pair capture do. A stage 2 session that cannot say leaves it
+// empty (today's placement). Nothing that decides reads the field. This stands outside FreezeProductCaptureWith: that function picks the
+// bodies by alias and names no placement (tests/rig_layout_source_tests.cmake, 2).
+template<class Stage2Session>
+inline void NoteWhereTheBodiesSitForWords([[maybe_unused]] Stage2Session& stage, [[maybe_unused]] WpdAgentCapturePurpose purpose,
+    [[maybe_unused]] WpdAgentStillCaptureRequest& request) noexcept {
+    if constexpr (requires(Stage2Session& s) { s.RigView().placement; }) {
+        if (IsOneCameraCapture(purpose)) {
+            try {
+                request.rig_placement = stage.RigView().placement;
+            } catch (...) {}
+        }
+    }
+}
+
 // The freezing of a capture: the frozen view that `freeze_view` gives for the serial the person saw, the request of `purpose` and the job
 // that the session runs and finishes. The same for every purpose (the capture path does not change for a calibration shot). Only a pair
 // capture gives its verified review to the frozen runtime (ShouldApplyVerifiedReview); for every other purpose the frozen runtime ends its
@@ -572,16 +589,8 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
         WpdAgentStillCaptureRequest request{id, {"CAM-A", "CAM-B"}, std::string(digest), deadline, std::move(setup), purpose,
             one_camera_target};
         request.present = view->present;
-        // The setup of a one-camera capture is empty and its view carries no condition, so the placement now (the one the session's own words
-        // for the camera use, #463) goes in its own field: the words of its rows name the cameras by the side they sit on, as the rows of a
-        // pair capture do. A stage 2 session that cannot say leaves it empty (today's placement). Nothing that decides reads it.
-        if constexpr (requires(Stage2Session& s) { s.RigView().placement; }) {
-            if (IsOneCameraCapture(purpose)) {
-                try {
-                    request.rig_placement = stage.RigView().placement;
-                } catch (...) {}
-            }
-        }
+        // The words of a one-camera capture's rows say where the two bodies sit now. Nothing that decides reads it.
+        NoteWhereTheBodiesSitForWords(stage, purpose, request);
         // The estimate just before the shot decided nothing (the view's own copy, read when it froze); a stage session whose view has no such
         // member (a test's) never has one.
         bool estimate_not_decided = false;
