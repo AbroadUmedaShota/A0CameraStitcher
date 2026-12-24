@@ -841,7 +841,14 @@ void Decisions() {
             // What the sample's seam asks of that check (#468): the same, or a candidate that the computation kept when the check's estimate was verified
             // and only its displacement was over the line. No candidate, another refusal beside it, or an estimate that was not verified: not.
             CHECK(CandidateCheckEstimateHeld(p) && !CandidateCheckEstimateHeld(rc::Proposal{}) && !CandidateCheckEstimateHeld(not_passed));
-            auto kept = not_passed; kept.ready = false; kept.refusals = {rc::Refusal::reestimate_displacement}; kept.candidate.emplace();
+            // A candidate that only has to be there (no field of it is read here). It is written out because a candidate cannot be made
+            // empty: the render parameters of its binding have no default.
+            const render::CameraProjection no_camera{render::CameraIntrinsics{0, 0, 0, 0}, render::LensDistortion{0, 0, 0, 0, 0}, render::Matrix3{}};
+            auto kept = not_passed; kept.ready = false; kept.refusals = {rc::Refusal::reestimate_displacement};
+            kept.candidate = rc::Candidate{std::string{}, std::string{}, m2e::FixedCompositeConditionV3{}, std::string{}, std::string{},
+                m2e::FixedCompositeProfileBinding{render::DocumentRenderParameters{render::OutputRaster{render::DocumentRegionUm{0, 0, 0, 0}, 0, 0, 0},
+                    no_camera, no_camera, a0::m2::StitchLayout::camera_a_left_camera_b_right, render::Resampling::bilinear}, std::nullopt, std::string{}, std::string{}},
+                m2e::CreationCheckDetailsV3{}};
             CHECK(CandidateCheckEstimateHeld(kept) && !CandidateCheckVerified(kept));
             auto dropped = kept; dropped.candidate.reset();
             auto two = kept; two.refusals.push_back(rc::Refusal::tilt_exceeded);
