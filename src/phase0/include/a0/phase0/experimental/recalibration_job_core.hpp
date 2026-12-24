@@ -265,13 +265,13 @@ struct RecalibrationSampleFacts {
         if(reason==known)return true;
     return false;
 }
-// An excess that was measured, and nothing but measured: the seam gate's reasons name a measured misalignment, none of them is a
-// prediction, a placement that the surroundings contradict, a transition outside the band or a reason that is not known, and the gate's
-// own findings are empty. A cause alone (displacement also covers those) does not say it.
-[[nodiscard]] inline bool MeasuredExcessOnly(const RecalibrationSampleFacts& facts){
+// An excess that was measured: the seam gate's reasons name a measured misalignment, and none of them is a prediction, a placement that
+// the surroundings contradict, a transition outside the band or a reason that is not known. A cause alone (displacement also covers
+// those) does not say it. The gate's own findings are not read here (MeasuredExcessOnly, and ClassifySample for each of them).
+[[nodiscard]] inline bool MeasuredExcess(const RecalibrationSampleFacts& facts){
     namespace gate=a0::m2::experimental::registration_gate;
     const bool cause=facts.gate_cause==gate::GateCause::lift || facts.gate_cause==gate::GateCause::pose || facts.gate_cause==gate::GateCause::displacement;
-    if(!cause || !facts.gate_findings.empty() || !facts.gate_maximum_measured)return false;
+    if(!cause || !facts.gate_maximum_measured)return false;
     bool misalignment=false;
     for(const auto& reason:facts.gate_reasons){
         if(reason=="predicted-misalignment" || reason=="global-placement-mismatch" || reason=="transition-outside-band" || !KnownSeamGateReason(reason))return false;
@@ -279,6 +279,8 @@ struct RecalibrationSampleFacts {
     }
     return misalignment;
 }
+// A measured excess and nothing beside it: the gate's own findings are empty.
+[[nodiscard]] inline bool MeasuredExcessOnly(const RecalibrationSampleFacts& facts){return facts.gate_findings.empty() && MeasuredExcess(facts);}
 
 // The gate and the estimate of the sample. The gate says `fail` for two different things: an excess that it measured (cause lift, pose,
 // displacement: checked and wrong, rejected) and a seam that it could not measure (cause unmeasurable). The second, and `undetermined`,
@@ -288,9 +290,13 @@ struct RecalibrationSampleFacts {
 // gate that did not run (`not_run`) is never confirmed, whatever the cause (the time ran short, or the stage failed): that is a check that
 // did not work, not too little to measure; the cause is carried in the finding's reason, and only the sentence differs. The estimate is
 // told apart by all of its reasons.
-// An excess that was measured (MeasuredExcessOnly: a seam-misalignment reason and nothing of the kinds that are not a measured excess, no
-// finding of the gate itself, a measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both
-// estimates are `verified` (the check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`.
+// An excess that was measured (MeasuredExcess: a seam-misalignment reason and nothing of the kinds that are not a measured excess, a
+// measured maximum) is `gate-line-not-met` instead of `gate-fail` only when the policy allows it and both estimates are `verified` (the
+// check of the computation and the sample's own); one that is not, or any other cause, is `gate-fail`. The gate's own findings beside
+// such an excess (a stretch too short of marks to measure, a point near the line that a second measurement did not confirm) are each
+// their own finding after it (ClassifyGateFinding, the unconfirmed point as `gate-line-unconfirmed`), so the person sees the number and
+// what was not measured and decides (#468). One of them that is never offered (one-sided-content by the policy, transition-outside-band,
+// gate-undetermined, a code that is not known) leaves the whole a `gate-fail`, as before.
 // A seam that could not be measured because a point near or over the line was not confirmed (`unconfirmed-content`, cause unmeasurable) is
 // `gate-line-unconfirmed` on the same two conditions (both estimates `verified`, kRecalibrationLineNotMetPolicy allows it); otherwise it
 // stays `gate-unconfirmed-content`, which `policy` decides.
@@ -317,8 +323,20 @@ struct RecalibrationSampleFacts {
     if(facts.gate==gate::GateState::pass){}
     else if(facts.gate==gate::GateState::not_run)add(FindingClass::rejected,"gate-not-run",facts.gate_skipped_reason);
     else if(facts.gate==gate::GateState::fail && !unmeasurable){
-        const bool measured_excess=MeasuredExcessOnly(facts);
-        if(measured_excess && trusted && line_policy==LineNotMetPolicy::allow_with_warning)add(FindingClass::unverified,kGateLineNotMetCode);
+        std::vector<RecalibrationFinding> beside;
+        std::vector<std::string> seen;
+        bool offered=MeasuredExcess(facts) && trusted && line_policy==LineNotMetPolicy::allow_with_warning;
+        for(const auto& symbol:facts.gate_findings){
+            if(!offered)break;
+            if(std::find(seen.begin(),seen.end(),symbol)!=seen.end())continue;
+            seen.push_back(symbol);
+            beside.push_back(ClassifyGateFinding(symbol,policy,true));
+            if(beside.back().klass!=FindingClass::unverified)offered=false;
+        }
+        if(offered){
+            add(FindingClass::unverified,kGateLineNotMetCode);
+            for(auto& finding:beside)findings.push_back(std::move(finding));
+        }
         else add(FindingClass::rejected,"gate-fail");
     }
     else if(facts.gate==gate::GateState::undetermined || unmeasurable){

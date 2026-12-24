@@ -717,16 +717,50 @@ void Decisions() {
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
                 CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, false) == RecalibrationVerdict::unusable);
-                // The gate's own findings are read for an excess too: any of them leaves a rejection, whatever the policy about suspect content.
-                for (const char* own : {"nothing-measured", "unconfirmed-content", "one-sided-content", "transition-outside-band", "content-unmeasured", "gate-undetermined", "something-new"})
-                    for (const auto policy : {SuspectContentPolicy::allow_with_warning, SuspectContentPolicy::reject}) {
-                        f = one([&](auto& t) {
-                            t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
-                            t.gate_findings = {own};
-                        }, policy);
+                // The gate's own findings are read for an excess too (#468). One that is never offered leaves a rejection, whatever the policy about
+                // suspect content; one that is offered is its own finding after the excess, and the person decides on all of them.
+                const auto beside = [&](std::vector<std::string> own, SuspectContentPolicy policy) {
+                    return one([&](auto& t) {
+                        t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
+                        t.gate_findings = std::move(own);
+                    }, policy);
+                };
+                for (const auto policy : {SuspectContentPolicy::allow_with_warning, SuspectContentPolicy::reject}) {
+                    for (const char* own : {"transition-outside-band", "gate-undetermined", "something-new"}) {
+                        f = beside({own}, policy);
                         CHECK(Is(f, FindingClass::rejected, "gate-fail"));
                         CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::unusable);
+                        f = beside({"content-unmeasured", own}, policy);
+                        CHECK(Is(f, FindingClass::rejected, "gate-fail"));
                     }
+                    for (const auto& [own, code] : std::vector<std::pair<std::string, std::string>>{{"nothing-measured", "gate-nothing-measured"},
+                             {"content-unmeasured", "gate-content-unmeasured"}, {"dx-unmeasured", "gate-dx-unmeasured"}, {"placement-unverified", "gate-placement-unverified"}}) {
+                        f = beside({own, own}, policy);
+                        CHECK(f.size() == 2 && f[0].klass == FindingClass::unverified && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == code);
+                        CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+                        CHECK(DecideVerdict(f, UnverifiedPolicy::refuse_to_confirm, true) == RecalibrationVerdict::unusable);
+                    }
+                }
+                // A point near the line that a second measurement did not confirm, beside the excess: the same finding as when the seam could not be measured.
+                f = beside({"unconfirmed-content", "content-unmeasured"}, SuspectContentPolicy::reject);
+                CHECK(f.size() == 3 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-line-unconfirmed" && f[2].code == "gate-content-unmeasured");
+                CHECK(DecideVerdict(f, UnverifiedPolicy::confirm_with_warning, true) == RecalibrationVerdict::usable_unverified);
+                f = beside({"unconfirmed-content"}, SuspectContentPolicy::allow_with_warning);
+                CHECK(f.size() == 2 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-unconfirmed-content");
+                // Content in one camera only is offered by the policy about suspect content alone.
+                f = beside({"one-sided-content"}, SuspectContentPolicy::reject);
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                f = beside({"one-sided-content"}, SuspectContentPolicy::allow_with_warning);
+                CHECK(f.size() == 2 && f[0].code == "gate-line-not-met" && f[1].klass == FindingClass::unverified && f[1].code == "gate-one-sided-content");
+                // Beside an excess that is not offered (an estimate that is not verified, the policy of before), the findings are not listed: one rejection.
+                f = one([&](auto& t) { t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true; t.gate_findings = {"content-unmeasured"}; });
+                CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                {
+                    auto t = s; t.candidate_check_verified = true; t.gate = gate::GateState::fail; t.gate_cause = cause; t.gate_reasons = {"seam-misalignment"}; t.gate_maximum_measured = true;
+                    t.gate_findings = {"content-unmeasured"};
+                    f = ClassifySample(t, kLimits, kRecalibrationSuspectContentPolicy, LineNotMetPolicy::reject);
+                    CHECK(Is(f, FindingClass::rejected, "gate-fail"));
+                }
                 // What the seam gate's reasons say: a measured misalignment alone is a measured excess. A prediction, a placement that the
                 // surroundings contradict, a transition outside the band, a reason that is not known, or no misalignment among them: not.
                 for (const auto& reasons : std::vector<std::vector<std::string>>{
