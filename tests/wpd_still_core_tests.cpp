@@ -917,16 +917,23 @@ void TheSettingsValuesAreTheSameBytesBothWays() {
     }
     Check(closed.seen == 0 && borrowed.seen == 1, "the channel does not say what the body answered as its Live View state");
 
-    // Each way refuses the other state, with the text of every refused setting value, and still says what it read.
+    // Each way refuses the other state and still says what it read. Today's channel refuses Live View on with the text of every refused
+    // setting value. A channel that expects Live View on refuses Live View off as the body's own state, with the kind and the text of the
+    // check's read, so that the capture can name it.
     for (const bool live_expected : {false, true}) {
         Fake body;
         body.live_on = !live_expected;
         WpdProductStillChannel channel(Session::Preflight, [&](auto* request) { return body.Emulate(request); }, admitted, admitted,
             std::span<const unsigned char>{}, nullptr, live_expected);
         std::string what;
+        bool state_refused{};
+        WpdStillStateRefusal reason{};
         try { (void)channel.ReadCaptureSetting(0xd1a2u); }
+        catch (const WpdStillStateRefused& error) { state_refused = true; reason = error.Reason(); what = error.what(); }
         catch (const std::exception& error) { what = error.what(); }
-        Check(what == "capture setting value refused" && channel.LiveStatusSeen() == (live_expected ? 0 : 1),
+        Check(state_refused == live_expected && (!live_expected || reason == WpdStillStateRefusal::LiveViewOff) &&
+            what == (live_expected ? "capture requires Live View on" : "capture setting value refused") &&
+            channel.LiveStatusSeen() == (live_expected ? 0 : 1),
             "a Live View state that the capture does not accept was handed to the settings record");
     }
 }
