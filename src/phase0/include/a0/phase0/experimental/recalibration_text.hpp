@@ -435,6 +435,14 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="mat-refused")return RecalibrationMatStageSentence(finding.reason,display,notes);
     if(IsMatStageCode(c))return RecalibrationMatStageSentence(c,display,notes);
     if(c=="paper-shift-not-measured")return RecalibrationSentence{"図面を置いて撮った写真から、右のカメラの位置のずれを測れませんでした。この点は確かめていません","見本を見て、使うかどうかを決めてください"};
+    if(c=="right-edge-not-confirmed"){
+        // The right edge of the range could not be measured on the grid of the mat; the calibration is offered and says so (#468). `reason` is the mat stage's code.
+        const std::string decide="見本の右の端を見て、使うかどうかを決めてください";
+        if(finding.reason=="mat-right-edge-too-few-nodes")
+            return RecalibrationSentence{"合成の範囲の右の端は、マットの方眼がそこまで写っていなかったので、確かめていません",
+                decide+"。確かめるには、マットの方眼が右のカメラに写る範囲の右の端まで届くように置いて、マットだけの撮影（1/2）からやり直してください"};
+        return RecalibrationSentence{"合成の範囲の右の端を、マットの方眼から測れませんでした。この点は確かめていません",decide};
+    }
     return std::nullopt;
 }
 
@@ -499,7 +507,19 @@ inline const char* RestartFromMat(){return "図面を外して、マットだけ
     if(c=="raster-too-large")return {"合成の画像が大きすぎます","間隔を少し狭めてください"};
     if(c=="raster-outside-sheet")return {"合成の範囲が、校正が想定する用紙の外に出ます","間隔を少し狭めてください"};
     if(c=="profile-invalid")return {"新しい校正を組み立てられませんでした","撮り直してください。続く時は技術担当へ知らせてください"};
-    if(c=="reestimate-displacement")return {"新しい校正で確かめたところ、継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    if(c=="reestimate-displacement"){
+        // Offered with the number (class unverified, the path of the mat; `reason` is the displacement in pixels): the person decides on the sample (#468).
+        if(finding.klass==FindingClass::unverified){
+            std::string measured;
+            char* end=nullptr;
+            const double px=r.empty()?std::numeric_limits<double>::quiet_NaN():std::strtod(r.c_str(),&end);
+            if(std::isfinite(px) && end && *end=='\0')
+                measured="約 "+(gate?recalibration_text_detail::SeamLength(px,*gate):registration_text_detail::Q(px,registration_text_detail::Unit::px))+" の";
+            return {"新しい校正を図面の写真で確かめたところ、継ぎ目に"+measured+"ずれが残っています",
+                "見本の継ぎ目を見て、使うかどうかを決めてください。撮影のたびに、写真から位置を合わせ直します"};
+        }
+        return {"新しい校正で確かめたところ、継ぎ目のずれが基準を超えました","紙を替えて撮り直してください"};
+    }
     if(c=="reestimate-not-verified"){
         if(finding.klass==FindingClass::unverified)return {"新しい校正での確かめが、確かな値になりませんでした","紙を替えて撮り直すと確かめられます"};
         return {"新しい校正で確かめたところ、位置が範囲の外になりました","撮り直してください"};
@@ -636,6 +656,15 @@ inline std::string RasterLine(const a0::m2::experimental::recalibration::Display
     if(!moved.empty())text+="（"+moved+"）";
     return text;
 }
+// What the range that follows the cameras lost to stay inside the sheet of the calibration (#468): said in mm, because that part is not in the composite.
+inline std::string SheetCutLine(const a0::m2::experimental::recalibration::Display& d){
+    if(!d.has_new)return {};
+    std::string parts;
+    if(Present(d.sheet_cut_right_mm))parts+="右の"+Approx(d.sheet_cut_right_mm,Unit::mm);
+    if(Present(d.sheet_cut_bottom_mm))parts+=std::string(parts.empty()?"":"、")+"下の"+Approx(d.sheet_cut_bottom_mm,Unit::mm);
+    if(parts.empty())return {};
+    return "合成の範囲は、校正が持っている用紙の端までにしました（カメラはその外も写していますが、"+parts+" は合成に入りません）";
+}
 inline std::string GateLine(const RecalibrationGateFacts& g){
     using S=a0::m2::experimental::registration_gate::GateState;
     if(!g.known)return "継ぎ目のずれ: 見本を合成できなかったため、確かめていません";
@@ -677,6 +706,7 @@ inline std::string GateLine(const RecalibrationGateFacts& g){
     if(d.has_overlap)add("重なりの幅: いちばん狭い行で"+Approx(d.narrowest_overlap_mm,Unit::mm));
     add(SeamLine(d));
     add(RasterLine(d));
+    add(SheetCutLine(d));
     if(facts.drawing_start_left_trim_mm)
         add(std::string(rig_layout_text::kDrawingStartLeftTrimHeadDraft)+Approx(*facts.drawing_start_left_trim_mm,Unit::mm)+
             std::string(rig_layout_text::kDrawingStartLeftTrimTailDraft));

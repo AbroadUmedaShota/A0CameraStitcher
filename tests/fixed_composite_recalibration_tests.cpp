@@ -2052,13 +2052,15 @@ void RefusalsFromPose(){
         const auto middle=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),pose,fit,"{}");
         CHECK(middle.candidate && middle.refusals.empty());
     }
-    // Beyond the sheet, and beyond what the render accepts.
+    // Beyond the sheet: the range is held inside the sheet and nothing is refused for it (#468); what was given up is reported. Beyond what the render
+    // accepts there is no candidate, and the refusal is not the sheet's.
     {
         const auto proposal=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),PoseForShift(parameters.camera_b,500.0,false),fit,"{}");
-        CHECK(!proposal.candidate && has(proposal,rc::Refusal::raster_outside_sheet));
-        CHECK(!proposal.display.has_new);   // the width is known, the seam and the height are not: the screen must not show the "after" side
+        CHECK(!has(proposal,rc::Refusal::raster_outside_sheet));
+        CHECK(proposal.display.sheet_cut_right_mm>0 && proposal.display.right_new_mm>0);
+        std::cerr<<"beyond the sheet: candidate="<<proposal.candidate.has_value()<<" cut_right_mm="<<proposal.display.sheet_cut_right_mm<<" right_mm="<<proposal.display.right_new_mm<<" "<<proposal.detail<<'\n';
         const auto huge=rc::ProposeFromPose(MakeInputs(active,nullptr,nullptr),PoseForShift(parameters.camera_b,3500.0,false),fit,"{}");
-        CHECK(!huge.candidate && (has(huge,rc::Refusal::raster_too_large) || has(huge,rc::Refusal::raster_outside_sheet)));
+        CHECK(!huge.candidate && !has(huge,rc::Refusal::raster_outside_sheet));
     }
     // Inputs that are wrong are the caller's error, not a refusal.
     {
@@ -2806,6 +2808,13 @@ void MatRefusals(){
         Check(p.mat.has_value() && !p.mat->findings.empty() && std::string(mat::RefusalCode(p.mat->findings.front().refusal))==code,(what+": the report names it").c_str());
         Check(p.detail.find(code)!=std::string::npos,(what+": the log names it").c_str());
     };
+    // #468: a right edge that the mat could not measure does not refuse the candidate. The candidate stays, nothing is refused, and the finding is kept in the
+    // report of the right edge (the job offers the candidate with it). A right edge that was measured and is over its line stops, as before.
+    const auto kept_with_edge=[&](const rc::Proposal& p,const char* code,const std::string& what){
+        Check(p.candidate.has_value() && p.refusals.empty(),(what+": the candidate is kept and nothing is refused").c_str());
+        Check(p.mat.has_value() && p.mat->findings.empty() && p.mat->right_edge_looked && !p.mat->right_edge.findings.empty() &&
+            std::string(mat::RefusalCode(p.mat->right_edge.findings.front().refusal))==code,(what+": the report of the right edge names "+code).c_str());
+    };
     // the tilt
     for(const auto& line:{std::pair<double,const char*>{3.70,"mat-tilt-exceeded"},std::pair<double,const char*>{3.40,"mat-tilt-boundary"}}){
         const std::string what="mat: A turned by "+std::to_string(line.first);
@@ -2848,14 +2857,14 @@ void MatRefusals(){
         for(auto& node:wobbly.intersections[1])node.normalised.x+=(node.i%2?0.0016:0.0004);   // 1.6 and 0.4 mm: 1.2 mm apart
         const auto q=ProposeMat(rig,wobbly);
         if(q.mat)std::cerr<<"rows 1.2 mm apart: "<<q.mat->right_edge.rows<<" rows, value "<<q.mat->right_edge.value_mm<<", spread "<<q.mat->right_edge.row_spread_mm<<", error "<<q.mat->right_edge.error_mm<<", "<<q.detail<<'\n';
-        refused_by(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
+        kept_with_edge(q,"mat-right-edge-unmeasurable","mat: right edge rows 1.2 mm apart");
         // An error over its line is a measurement that cannot be trusted, not a value over the line of 3 mm: the screen is told "unmeasurable".
         Check(q.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && q.display.mat_lines.right_edge_error_mm>1.0 &&
             q.display.mat_lines.right_edge_state!=rc::MatLineShown::exceeded,"mat: rows 1.2 mm apart are shown as unmeasurable, not as over the line");
         auto few=base;
         few.intersections[1].clear();
         const auto f=ProposeMat(rig,few);
-        refused_by(f,"mat-right-edge-too-few-nodes","mat: no nodes of B");
+        kept_with_edge(f,"mat-right-edge-too-few-nodes","mat: no nodes of B");
         Check(f.display.mat_lines.right_edge_state==rc::MatLineShown::unmeasurable && f.display.mat_lines.right_edge_mm==0,"mat: no nodes of B are shown as unmeasurable");
         // 2.8 mm is inside the line
         auto inside_line=base;
@@ -3295,8 +3304,9 @@ void MatCheckDecision(){
         {S::not_measured,CheckKind::doubt,false,false,{R::reestimate_not_verified},""},
         {S::measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
         {S::not_measured,CheckKind::out_of_range,false,false,{R::reestimate_not_verified},""},
-        {S::measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
-        {S::not_measured,CheckKind::over_line,false,false,{R::reestimate_displacement},""},
+        // #468: a check that held and found a displacement over its line keeps the candidate (the job offers it with the number).
+        {S::measured,CheckKind::over_line,false,true,{R::reestimate_displacement},""},
+        {S::not_measured,CheckKind::over_line,false,true,{R::reestimate_displacement},""},
     };
     int index=0;
     for(const auto& row:rows){

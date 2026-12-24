@@ -1429,6 +1429,14 @@ void MatPairFirst(const Pair& pair) {
                 false, {{FindingClass::rejected, "reestimate-doubtful"}}},
             {"seam still moves", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_displacement}; p.candidate.reset(); p.verification.performed = true; }, false,
                 {{FindingClass::rejected, "reestimate-displacement"}}},
+            // #468: a candidate that the computation kept is offered with the finding, for the person to decide.
+            {"seam still moves, candidate kept", [&](rc::Proposal& p) { p.refusals = {rc::Refusal::reestimate_displacement}; p.verification.performed = true;
+                p.verification.state = cr::RegistrationState::verified; p.verification.seam_displacement_px = 4.7;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); }, true, {{FindingClass::unverified, "reestimate-displacement"}}},
+            {"right edge not confirmed", [&](rc::Proposal& p) { p.ready = true; p.verification.performed = true; p.verification.passed = true; p.verification.state = cr::RegistrationState::verified;
+                p.mat->paper_shift = shift_of(rc::PaperShiftState::measured, ""); p.mat->right_edge_looked = true;
+                p.mat->right_edge.findings = {rc::mat::Finding{rc::mat::Refusal::right_edge_too_few_nodes, -1}}; }, true,
+                {{FindingClass::unverified, "right-edge-not-confirmed"}}},
         };
         int serial = 0;
         for (const auto& c : cases) {
@@ -1442,7 +1450,7 @@ void MatPairFirst(const Pair& pair) {
                 // The mat path's own findings come first; whatever the sample of a flat pair adds comes after (gate, estimate), so only the ones of the path are compared.
                 std::vector<std::pair<FindingClass, std::string>> own;
                 for (const auto& f : o.findings)
-                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
+                    if (f.code == "reestimate-not-verified" || f.code == "reestimate-doubtful" || f.code == "reestimate-displacement" || f.code == "paper-shift-not-measured" || f.code == "right-edge-not-confirmed" || f.code == "mat-refused" || f.code == "profile-invalid" || f.code == "mat-check-not-run")
                         own.emplace_back(f.klass, f.code);
                 if (own != c.findings) std::cerr << "case: " << c.name << std::endl;
                 CHECK(own == c.findings);

@@ -62,6 +62,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -108,6 +109,10 @@ inline constexpr std::chrono::seconds kRecalibrationSampleWindow{900};
 // (MakeProvisionalCondition refused). The code of a placement that is not the one the calibration may write for is
 // a0::m2::experimental::kPlacementChangedCode. Both are stopped before anything is made in the staging folder.
 inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
+// Finding code (class unverified) of a candidate of the mat path whose right edge the grid of the mat could not measure (the grid does not reach the
+// edge, or the measurement's error is over its line). `reason` is the mat stage's code (mat-right-edge-too-few-nodes, mat-right-edge-unmeasurable).
+// The candidate is offered with the warning (#468). A right edge that was measured and is over its line is not this: it stops the candidate (mat-refused).
+inline constexpr std::string_view kRightEdgeNotConfirmedCode="right-edge-not-confirmed";
 
 // ---- Pure decisions (no files, no images) ----
 // How each refusal of the computation counts (docs/design/recalibration-from-pair.md, section 5):
@@ -148,6 +153,17 @@ inline constexpr std::string_view kPlacementUnusableCode="placement-unusable";
             finding.klass=FindingClass::rejected;
             finding.reason=rc::RefusalReasonOf(proposal,refusal);
             break;
+        case rc::Refusal::reestimate_displacement:{
+            // The estimate on the new profile held, and the seam still moves by more than the line. A proposal that kept its candidate (the path of the mat)
+            // is offered with the number (class unverified; `reason` is the displacement in pixels, one decimal); one that let it go is rejected (#468).
+            finding.klass=proposal.candidate?FindingClass::unverified:FindingClass::rejected;
+            if(proposal.candidate && std::isfinite(proposal.verification.seam_displacement_px)){
+                char text[32];
+                std::snprintf(text,sizeof text,"%.1f",proposal.verification.seam_displacement_px);
+                finding.reason=text;
+            }
+            break;
+        }
         case rc::Refusal::estimate_not_verified:
             finding.klass=FindingClass::no_candidate;
             if(!proposal.estimate.reasons.empty())finding.reason=proposal.estimate.reasons.front();
@@ -1187,12 +1203,19 @@ inline bool IsCanonicalOriginal(const fs::path& file,std::string_view alias){
                 out.findings.clear();
                 find(FindingClass::rejected,"mat-refused",std::string(rc::mat::RefusalCode(rc::mat::Refusal::paper_shift_not_measured)));
             }
-            const bool kept_unverified=check_only_unmade && !shift_not_measured;
+            // The check held and found a displacement over its line: the candidate that the computation kept is offered with that one finding (#468).
+            const bool displacement_kept=!proposal.ready && proposal.candidate && proposal.refusals.size()==1 && proposal.refusals.front()==rc::Refusal::reestimate_displacement &&
+                out.findings.size()==1 && out.findings.front().klass==FindingClass::unverified;
+            const bool kept_unverified=(check_only_unmade && !shift_not_measured) || displacement_kept;
             if(proposal.ready && !candidate)find(FindingClass::rejected,"profile-invalid");
             if(!proposal.ready && !kept_unverified)candidate.reset();
             // A shift of the paper that could not be measured leaves the matrices as the stage made them: a candidate whose check of the new profile came out verified may be used, and says that it was not checked there.
             if(candidate && proposal.mat && proposal.mat->paper_shift && proposal.mat->paper_shift->state==rc::PaperShiftState::not_measured)
                 find(FindingClass::unverified,"paper-shift-not-measured",proposal.mat->paper_shift->reason);
+            // The right edge of the range that the grid of the mat could not measure: the candidate is offered, and says so (#468).
+            // The reason is the mat stage's own code of the first finding.
+            if(candidate && proposal.mat && proposal.mat->right_edge_looked && !proposal.mat->right_edge.findings.empty())
+                find(FindingClass::unverified,kRightEdgeNotConfirmedCode.data(),std::string(rc::mat::RefusalCode(proposal.mat->right_edge.findings.front().refusal)));
         }else{
         only_unverified=OnlyUnverifiedCheck(proposal,limits);
         if(proposal.ready && !candidate){find(FindingClass::rejected,"profile-invalid");}

@@ -840,6 +840,28 @@ void MatPath() {
         CHECK(Has(bottom.reason, "3.9 cm") && Has(bottom.reason, "3.5 cm"));
         const auto edge_line = RecalibrationFindingSentence({FindingClass::rejected, "mat-refused", "mat-right-edge-exceeded"}, nullptr, &facts);
         CHECK(Has(edge_line.reason, "3.3 mm") && Has(edge_line.reason, "止める線は 3 mm"));
+        // A right edge that the mat could not measure is offered with the candidate (#468): the sentences say what was not confirmed and leave the decision
+        // to the person; neither says that the calibration cannot be used or that the calibration before is kept. A right edge over its line stops, as above.
+        const auto edge_short = RecalibrationFindingSentence({FindingClass::unverified, "right-edge-not-confirmed", "mat-right-edge-too-few-nodes"}, nullptr, &facts);
+        CHECK(Has(edge_short.reason, "確かめていません") && Has(edge_short.remedy, "使うかどうかを決めてください") && Has(edge_short.remedy, "右の端まで届くように"));
+        const auto edge_unmeasured = RecalibrationFindingSentence({FindingClass::unverified, "right-edge-not-confirmed", "mat-right-edge-unmeasurable"}, nullptr, &facts);
+        CHECK(Has(edge_unmeasured.reason, "測れませんでした") && Has(edge_unmeasured.remedy, "使うかどうかを決めてください"));
+        for (const auto& s : {edge_short, edge_unmeasured}) CHECK(!Has(s.reason + s.remedy, "使えません") && !Has(s.reason + s.remedy, "前の校正のまま"));
+        // A verified check that left a displacement at the seam: offered with the number on the path of the mat, refused without one on the path of one pair.
+        const auto moved_kept = RecalibrationFindingSentence({FindingClass::unverified, "reestimate-displacement", "4.7"}, nullptr, &facts);
+        CHECK(Has(moved_kept.reason, "4.7 px") && Has(moved_kept.reason, "ずれが残っています") && Has(moved_kept.remedy, "使うかどうかを決めてください"));
+        const auto moved_refused = RecalibrationFindingSentence({FindingClass::rejected, "reestimate-displacement", {}}, nullptr, &facts);
+        CHECK(Has(moved_refused.reason, "基準を超えました") && moved_refused.reason != moved_kept.reason);
+        // What the range lost to stay inside the sheet is said in the result lines, and only when something was lost.
+        auto cut = facts;
+        cut.display.has_new = true;
+        cut.display.sheet_cut_right_mm = 22.4;
+        const auto has_line = [](const std::vector<std::string>& lines, const char* part) {
+            return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(part) != std::string::npos; });
+        };
+        CHECK(has_line(RecalibrationResultLines(cut), "用紙の端までにしました") && has_line(RecalibrationResultLines(cut), "22.4 mm"));
+        cut.display.sheet_cut_right_mm = 0;
+        CHECK(!has_line(RecalibrationResultLines(cut), "用紙の端までにしました"));
         // A line that was not looked at gives no number.
         auto none = facts;
         none.display.mat_lines.bottom_cut_state = rc::MatLineShown::not_looked;

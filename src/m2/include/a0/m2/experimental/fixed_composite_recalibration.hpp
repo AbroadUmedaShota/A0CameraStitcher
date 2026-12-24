@@ -332,6 +332,9 @@ struct Display {
     bool has_new{};
     std::uint32_t width_previous_px{},height_previous_px{},width_new_px{},height_new_px{};
     double right_previous_mm{},right_new_mm{};
+    // How much of the raster that follows the cameras was given up to keep it inside the sheet of the profile, at the right and at the bottom
+    // edge (mm; zero when nothing was). Filled as soon as the raster is decided, like the width and the right edge.
+    double sheet_cut_right_mm{},sheet_cut_bottom_mm{};
     // The top and bottom edge of the raster on the drawing, before and after (mm).
     double top_previous_mm{},bottom_previous_mm{},top_new_mm{},bottom_new_mm{};
     // How near the seam is to the edges of the photographs (the nearest over the rows), in camera pixels and as a share of the

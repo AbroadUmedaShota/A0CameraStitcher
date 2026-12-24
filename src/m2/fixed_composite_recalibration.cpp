@@ -1159,21 +1159,46 @@ void FillNew(Display& display,const Plan& plan){
     }
 }
 
+// The raster held inside the sheet that the profile describes. A camera that sits further out than at the calibration before sees past the sheet's right
+// edge (or its bottom edge), and the raster that follows it would go beyond the sheet. The columns and the rows beyond the sheet are given up; the left and
+// the top edge stay. Nothing is refused for it: an output region stays inside the sheet, and the calibration is still made (#468).
+// `cut_right_mm`, `cut_bottom_mm`: how much was given up at each edge (zero when nothing was).
+render::OutputRaster RasterInsideSheet(const render::OutputRaster& raster,const ParentFacts& facts,double& cut_right_mm,double& cut_bottom_mm){
+    cut_right_mm=cut_bottom_mm=0.0;
+    const auto dpi=static_cast<std::int64_t>(raster.dpi);
+    const auto sheet_right_um=static_cast<std::int64_t>(std::floor(facts.sheet_width_mm*1000.0));
+    const auto sheet_bottom_um=static_cast<std::int64_t>(std::floor(facts.sheet_height_mm*1000.0));
+    auto out=raster;
+    if(out.region_um.bottom>sheet_bottom_um){
+        // The rows whose bottom edge is inside the sheet.
+        const std::int64_t rows=(sheet_bottom_um-out.region_um.top)*dpi/25400;
+        if(rows<1)throw RecalibrationRefused(Refusal::range_collapsed,"no row of the new raster is inside the sheet of the profile","no-height");
+        const auto before=out.region_um.bottom;
+        out=RasterOfRows(out,RowSpan{0,static_cast<long long>(rows)-1});
+        cut_bottom_mm=static_cast<double>(before-out.region_um.bottom)/1000.0;
+    }
+    if(out.region_um.right>sheet_right_um){
+        // The columns whose right edge is inside the sheet (RasterWithWidth refuses a raster that has no width left).
+        const std::int64_t width=(sheet_right_um-out.region_um.left)*dpi/25400;
+        const auto before=out.region_um.right;
+        out=RasterWithWidth(out,width);
+        cut_right_mm=static_cast<double>(before-out.region_um.right)/1000.0;
+    }
+    return out;
+}
+
 // The pieces that make the candidate; throws RecalibrationRefused.
 Plan MakePlan(const Inputs& in,const FixedCompositeProfileBinding& parent,const ParentFacts& facts,const PoseParameters& p_hat,const Provenance& provenance,
     Display& display){
     const auto& active=in.active;
     const auto raster=[&]{
-        try{return ProposeRaster(active,parent,p_hat,in.raster,in.seam);}
+        try{return RasterInsideSheet(ProposeRaster(active,parent,p_hat,in.raster,in.seam),facts,display.sheet_cut_right_mm,display.sheet_cut_bottom_mm);}
         catch(const RecalibrationRefused& e){
             if(e.GetReason()==Refusal::band_uncovered)display.target_cover_shortfall=AllRowsUncovered(active.raster,true);
             throw;
         }
     }();
-    const double right_mm=static_cast<double>(raster.region_um.right)/1000.0,bottom_mm=static_cast<double>(raster.region_um.bottom)/1000.0;
-    display.width_new_px=raster.width_pixels;display.right_new_mm=right_mm;
-    if(right_mm>facts.sheet_width_mm || bottom_mm>facts.sheet_height_mm)
-        throw RecalibrationRefused(Refusal::raster_outside_sheet,"the new raster goes beyond the sheet of the profile");
+    display.width_new_px=raster.width_pixels;display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
     Announce(in,Stage::bake);
     std::string profile;
     try{profile=ReanchoredProfileText(in.profile_bytes,p_hat,provenance);}
@@ -1639,11 +1664,9 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     // 2. the raster
     render::OutputRaster raster=in.active.raster;
     try{
-        raster=ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam);
-        const double right_mm=static_cast<double>(raster.region_um.right)/1000.0,bottom_mm=static_cast<double>(raster.region_um.bottom)/1000.0;
-        out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=right_mm;
-        if(right_mm>facts.sheet_width_mm || bottom_mm>facts.sheet_height_mm)
-            throw RecalibrationRefused(Refusal::raster_outside_sheet,"the new raster goes beyond the sheet of the profile");
+        raster=RasterInsideSheet(ProposeRasterForCameras(in.active,parent,camera_a_after,camera_b_after,in.raster,in.seam),facts,
+            out.display.sheet_cut_right_mm,out.display.sheet_cut_bottom_mm);
+        out.display.width_new_px=raster.width_pixels;out.display.right_new_mm=static_cast<double>(raster.region_um.right)/1000.0;
     }catch(const RecalibrationRefused& e){
         if(e.GetReason()==Refusal::band_uncovered)out.display.target_cover_shortfall=AllRowsUncovered(in.active.raster,true);
         Refuse(out,e.GetReason(),e.what(),e.GetSubReason());return;
@@ -1737,7 +1760,10 @@ void RunMatPath(const Inputs& in,const MatCandidateInputs& mi,const FixedComposi
     edge.bottom_mm=static_cast<double>(raster.region_um.bottom)/1000.0;
     report.right_edge=mat::RightEdgeOnCandidate(edge);
     report.right_edge_looked=true;
-    if(!report.right_edge.findings.empty()){out.candidate.reset();RefuseByMat(out,report,report.right_edge.findings);return;}
+    // A right edge that was measured and is over its line stops the candidate, as before (the owner's stop line). One that could not be measured (the grid of
+    // the mat does not reach it, or the measurement's error is over its own line) does not refuse the candidate (#468): the findings stay in
+    // `report.right_edge`, and the job offers the candidate as one whose right edge was not confirmed, for the person to decide on the sample.
+    if(report.right_edge.measured && !report.right_edge.findings.empty()){out.candidate.reset();RefuseByMat(out,report,report.right_edge.findings);return;}
 }
 }
 
@@ -1933,7 +1959,8 @@ void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_regi
     if(v.state==content_registration::RegistrationState::verified){
         Refuse(proposal,Refusal::reestimate_displacement,"verification: the estimate on the new profile still moves the seam by "+Num(v.seam_displacement_px)+
             " px (the line is "+Num(v.limit_px)+" px)");
-        proposal.candidate.reset();
+        // The estimate held and found what is left at the seam: the candidate stays in the proposal with this one refusal, and the job offers it with the
+        // number for the person to decide (#468). A capture corrects a displacement of this kind from its own photographs.
         return;
     }
     std::string reasons;
