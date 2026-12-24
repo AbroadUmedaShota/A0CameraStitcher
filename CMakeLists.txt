@@ -288,6 +288,21 @@ option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED "Enable the move of both AF
 if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA)
     message(FATAL_ERROR "The move of both AF frames requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA.")
 endif()
+# The capture with Live View open of the operator screen (#426 stage 4, ADR-0044): a capture borrows the Live View sessions that are open
+# and sends through them, in place of stopping and closing Live View first. OFF by default: the Agent reads
+# src/phase0/agent_live_capture/off, whose one function installs nothing, and every capture stops and closes Live View first, as before.
+# ON reads src/phase0/agent_live_capture/on, whose function gives the stage 3 session the boundaries of the hold of the Live View
+# sessions. The folder is the only switch, as for the focus press: no source, no definition and no conditional compilation. It stands on
+# the cameras of the focus builds, which can lend their open session, so it requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS; it can be built
+# together with the move of the AF frame, the calibration, the recording destination and the settings write alike. The folder is chosen in
+# cmake/a0_wpd_camera_agent_isolation.cmake, and the source and map checks read the option (-DLIVE_OPEN_CAPTURE_ENABLED below).
+option(A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE "Enable the capture with Live View open in the dedicated WPD Agent build" OFF)
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE AND NOT A0_BUILD_WPD_CAMERA_AGENT)
+    message(FATAL_ERROR "The capture with Live View open requires the WPD Camera Agent build.")
+endif()
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE AND NOT A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+    message(FATAL_ERROR "The capture with Live View open requires A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS.")
+endif()
 # The one-button recalibration of the operator screen (the optional operation `calibration` and the press `Recalibration` of v3; #351, #439).
 # OFF by default: the standard Agent builds the disabled translation unit, which returns an empty boundary, so it has no operation, no press
 # and none of the calibration's parts (the flow, the desk, the job, the confirmation, the reader of the mark, the sinks), and links none of
@@ -310,7 +325,7 @@ if(A0_BUILD_WPD_CAMERA_AGENT)
         ${A0_WPD_CAMERA_AGENT_SETTINGS_WRITE_SOURCE}
         ${A0_WPD_CAMERA_AGENT_RECALIBRATION_SOURCE})
     target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/include src/common/include
-        ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
+        ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE} ${A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_INCLUDE})
     target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
     target_link_libraries(A0CameraStitcher.WpdCameraAgent PRIVATE a0_wpd_live_view_transfer advapi32 bcrypt ole32 shell32 windowscodecs PortableDeviceGuids)
     # The libraries of the stage 2 lanes (the allowlist of cmake/a0_wpd_camera_agent_isolation.cmake; src/m2/include comes with them).
@@ -1769,6 +1784,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME wpd_product_live_focus_camera_contracts COMMAND a0_wpd_product_live_focus_camera_tests)
     set_tests_properties(wpd_product_live_focus_camera_contracts PROPERTIES TIMEOUT 60)
+    # The loan of a camera's open Live View session to a still capture (wpd_product_live_loan.hpp; #426 stage 4, ADR-0044): the word of the
+    # loan through every change from every state, and the hold of the two cameras of the focus builds at their frame boundary, on the same
+    # kind of fake body. The argument is the header, which the test also reads as a file. No device, no camera, not linked into any product
+    # or agent binary.
+    add_executable(a0_wpd_product_live_loan_tests tests/wpd_product_live_loan_tests.cpp)
+    target_link_libraries(a0_wpd_product_live_loan_tests PRIVATE a0_wpd_live_view_transfer ole32 shell32 windowscodecs PortableDeviceGuids)
+    if(MSVC)
+        target_compile_options(a0_wpd_product_live_loan_tests PRIVATE /W4 /permissive- /EHsc /utf-8)
+    endif()
+    add_test(NAME wpd_product_live_loan_contracts COMMAND a0_wpd_product_live_loan_tests
+        "${CMAKE_SOURCE_DIR}/src/phase0/include/a0/phase0/experimental/wpd_product_live_loan.hpp")
+    set_tests_properties(wpd_product_live_loan_contracts PROPERTIES TIMEOUT 60)
     # Read-only camera settings (#416 stage A): table, property description parser, display, comparison,
     # the read-only gate and the read flow against synthetic bodies. No device, no camera, and independent of
     # A0_BUILD_WPD_DUAL_PREVIEW.
@@ -1912,7 +1939,9 @@ if(BUILD_TESTING)
         target_compile_options(a0_wpd_still_core_tests PRIVATE /W4 /permissive- /EHsc)
     endif()
     add_test(NAME wpd_still_core_contracts COMMAND a0_wpd_still_core_tests)
-    set_tests_properties(wpd_still_core_contracts PROPERTIES TIMEOUT 60)
+    # Two of its scenes wait the whole 15 seconds for an image that does not come (the second one came with #426 stage 4), so half of the
+    # former limit of 60 seconds is waiting: the limit leaves room for a loaded machine.
+    set_tests_properties(wpd_still_core_contracts PROPERTIES TIMEOUT 120)
 
     add_executable(a0_recording_destination_preparation_tests tests/recording_destination_preparation_tests.cpp)
     target_include_directories(a0_recording_destination_preparation_tests PRIVATE src/phase0/include)
@@ -3799,6 +3828,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DLIVE_AF_AREA_JOINED_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED}"
+            "-DLIVE_OPEN_CAPTURE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DBINARY_ROOT=${CMAKE_BINARY_DIR}"
@@ -3815,6 +3845,7 @@ if(BUILD_TESTING AND A0_BUILD_WPD_CAMERA_AGENT AND MSVC)
             "-DLIVE_FOCUS_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS}"
             "-DLIVE_AF_AREA_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA}"
             "-DLIVE_AF_AREA_JOINED_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED}"
+            "-DLIVE_OPEN_CAPTURE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE}"
             "-DSETTINGS_WRITE_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_SETTINGS_WRITE}"
             "-DRECALIBRATION_ENABLED=${A0_BUILD_WPD_CAMERA_AGENT_RECALIBRATION}"
             "-DWORK_DIR=${a0_agent_check_dir}/map_copies"

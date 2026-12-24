@@ -29,6 +29,8 @@ public:
     // (0x5003 != 7360x4912), from the first profile read or only after the
     // StoreAdded refresh (second profile read).
     bool live_on{},wrong_size{},live_on_after_refresh{},wrong_size_after_refresh{};
+    // #426: Live View reads off (0xd1a2 == 0) from this read of the property on, counted from 1 over the life of the body; 0 means never.
+    int live_off_from_profile_read{};
     // #381: the camera's event queue outlives one session. A late completion
     // is queued there and only a later session's preflight 0x90C7 reads it.
     std::vector<WpdStillEvent>* camera_queue{};bool completion_late{},duplicate_completion{},duplicate_sent{};
@@ -68,7 +70,8 @@ protected:
         }
         if(id==WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITH_DATA_TO_READ.pid){
             current_operation=code;offset=0;
-            if(code==0x1015){if(parameter==0xd1a2){++profile_reads;data={static_cast<unsigned char>((live_on || (live_on_after_refresh && profile_reads>1))?1:0)};}
+            if(code==0x1015){if(parameter==0xd1a2){++profile_reads;const bool off_now=live_off_from_profile_read>0 && profile_reads>=live_off_from_profile_read;
+                    data={static_cast<unsigned char>(((live_on || (live_on_after_refresh && profile_reads>1)) && !off_now)?1:0)};}
                 else if(parameter==0x5004)data={static_cast<unsigned char>((bad_quality || (bad_quality_after_refresh && profile_reads>1))?4:2)};
                 else if(parameter==0xd10b)data=recording_media;
                 else if(parameter==0x5003)data=Text((wrong_size || (wrong_size_after_refresh && profile_reads>1))?L"5520x3680":L"7360x4912");

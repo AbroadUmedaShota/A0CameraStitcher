@@ -22,6 +22,8 @@ set(a0_agent_project [==[
 add_executable(A0CameraStitcher.WpdCameraAgent ${A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES})
 # The one folder of the focus press of the option (A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS), as the top-level CMakeLists.txt puts it.
 target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE ${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE})
+# The one folder of the capture with Live View open of the options (A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE), put the same way.
+target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE ${A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_INCLUDE})
 target_compile_definitions(A0CameraStitcher.WpdCameraAgent PRIVATE UNICODE _UNICODE NOMINMAX)
 add_library(a0_wpd_live_view_codec STATIC src/phase0/experimental/wpd_live_view_codec.cpp)
 add_library(a0_wpd_live_view_transfer STATIC src/phase0/experimental/wpd_live_view_transfer.cpp)
@@ -268,6 +270,50 @@ check_case(joined_without_focus_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAME
 check_case(joined_alone_has_no_joined_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_AF_AREA_JOINED=ON" "${a0_joined_never}")
 check_case(focus_folder_through_library "folder of the focus press other than through its own include" ""
     "target_include_directories(a0_m2_render INTERFACE \"\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_focus/off\")")
+# The capture with Live View open (A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE, #426 stage 4, ADR-0044; it needs the focus press): beside the
+# folder of the focus press, the Agent has exactly the one folder of src/phase0/agent_live_capture of its options on its own include path.
+# Each build is accepted with its own folder only; no folder, both folders, the folder of the other state, and a folder reached through a
+# library are refused. The cases that take a folder away keep the folder of the focus press, so that the stop seen is the one of this folder.
+set(a0_capture_refused "exactly the folder of the capture with Live View open of A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE")
+set(a0_capture_options "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON;-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE=ON")
+set(a0_capture_folders "\${CMAKE_SOURCE_DIR}/src/phase0/agent_live_capture")
+set(a0_capture_has_off "get_target_property(a0_agent_dirs A0CameraStitcher.WpdCameraAgent INCLUDE_DIRECTORIES)
+if(NOT \"${a0_capture_folders}/off\" IN_LIST a0_agent_dirs OR \"${a0_capture_folders}/on\" IN_LIST a0_agent_dirs)
+    message(FATAL_ERROR \"the case does not put exactly the folder off of the capture with Live View open on the include path\")
+endif()")
+set(a0_capture_has_on "get_target_property(a0_agent_dirs A0CameraStitcher.WpdCameraAgent INCLUDE_DIRECTORIES)
+if(NOT \"${a0_capture_folders}/on\" IN_LIST a0_agent_dirs OR \"${a0_capture_folders}/off\" IN_LIST a0_agent_dirs)
+    message(FATAL_ERROR \"the case does not put exactly the folder on of the capture with Live View open on the include path\")
+endif()")
+set(a0_capture_only_focus "set_property(TARGET A0CameraStitcher.WpdCameraAgent PROPERTY INCLUDE_DIRECTORIES \"\${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE}\")")
+check_case(live_open_capture_standard_folder ACCEPT "" "${a0_capture_has_off}")
+check_case(live_open_capture_focus_build_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS=ON" "${a0_capture_has_off}")
+check_case(live_open_capture_build ACCEPT "${a0_capture_options}" "${a0_capture_has_on}")
+check_case(live_open_capture_folder_missing "${a0_capture_refused}" "" "${a0_capture_only_focus}")
+check_case(live_open_capture_folder_missing_in_capture_build "${a0_capture_refused}" "${a0_capture_options}" "${a0_capture_only_focus}")
+check_case(live_open_capture_two_folders "${a0_capture_refused}" ""
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_capture_folders}/on\")")
+check_case(live_open_capture_two_folders_in_capture_build "${a0_capture_refused}" "${a0_capture_options}"
+    "target_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_capture_folders}/off\")")
+check_case(live_open_capture_other_folder "${a0_capture_refused}" ""
+    "${a0_capture_only_focus}\ntarget_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_capture_folders}/on\")")
+check_case(live_open_capture_other_folder_in_capture_build "${a0_capture_refused}" "${a0_capture_options}"
+    "${a0_capture_only_focus}\ntarget_include_directories(A0CameraStitcher.WpdCameraAgent PRIVATE \"${a0_capture_folders}/off\")")
+check_case(live_open_capture_folder_through_library "folder of the capture with Live View open other than through its own include" ""
+    "target_include_directories(a0_m2_render INTERFACE \"${a0_capture_folders}/off\")")
+check_case(live_open_capture_folder_through_library_in_capture_build
+    "folder of the capture with Live View open other than through its own include" "${a0_capture_options}"
+    "target_include_directories(a0_m2_render INTERFACE \"${a0_capture_folders}/on\")")
+# The option without the focus press (the top-level CMakeLists.txt stops the configure of the whole project for it: "requires
+# A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS"). These small projects do not include it; what they can show is that the Agent's module never puts the
+# folder on of the capture on the include path for that combination.
+check_case(live_open_capture_without_focus_has_no_on_folder ACCEPT "-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE=ON" "${a0_capture_has_off}")
+# The option is not a way round the other stops, and the other options are not a way round it: the build with every option of the focus
+# family, the settings write and the capture is accepted with the folder on, and a source that is on no list is refused there too.
+check_case(live_open_capture_and_joined_and_settings_write_build ACCEPT
+    "${a0_settings_option};${a0_joined_options};-DA0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE=ON" "${a0_capture_has_on}")
+check_case(live_open_capture_other_source "not on the allowlist" "${a0_capture_options}"
+    "target_sources(A0CameraStitcher.WpdCameraAgent PRIVATE src/phase0/other.cpp)")
 # The bridge from the grid reading to the calibration stays out: it links the tilt component and the recalibration of the fixed composite, and
 # the Agent may link neither it nor that recalibration.
 check_case(recal_bridge "allowlist|must not link" ""

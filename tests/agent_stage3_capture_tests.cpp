@@ -3,6 +3,7 @@
 #include "a0/phase0/experimental/wpd_agent_product_still.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_dispatcher.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v3_response_reader.hpp"
+#include "a0/phase0/experimental/wpd_product_live_loan.hpp"
 #include "record_root_test_seam.hpp"
 #include "rig_turn_cases.hpp"
 #include "wpd_still_fake.hpp"
@@ -2427,7 +2428,7 @@ void CheckRefusalRowsCoverEveryKindAndRespectTheLimits() {
     using Kind = StillPreflightKind;
     const auto id = records::RunId::Check("run-200-1").value();
     const std::vector<Kind> kinds{Kind::None, Kind::Event, Kind::LiveViewOn, Kind::Quality, Kind::Size, Kind::RecordingMedia, Kind::NotSettled,
-        Kind::NotReady, Kind::OutOfFocus, Kind::Identity, Kind::Transport, Kind::Close, Kind::DeadlineStop};
+        Kind::NotReady, Kind::OutOfFocus, Kind::Identity, Kind::Transport, Kind::Close, Kind::DeadlineStop, Kind::LiveViewOff};
     const auto refused_pair = [](Kind left, Kind right, std::optional<std::uint16_t> code = 0xc102) {
         VerifiedStillPair pair;
         const std::array<Kind, 2> kind{left, right};
@@ -7016,6 +7017,892 @@ void OneCameraRowsFollowThePlacement() {
     }
 }
 
+// #426 (ADR-0044): a capture that sends through the sessions that Live View lent to it.
+//
+// The capture core does not know who opened a session: its port says it (WpdAgentStillPort::borrowed). The channels of a borrowed port
+// expect Live View on, and the capture says the end of its camera transaction to its host (io.transaction_ended), which gives the
+// sessions back. Everything else is the capture of before: the same commands in the same order, the same holds, the same originals, the
+// same rows and the same records. The scenes below run the two ways on the same scripted bodies and hold them equal. No camera, no
+// device and no Live View is used: a body is the scripted one of wpd_still_fake.hpp, whose Live View state is a flag.
+
+// Makes the bodies of a rig the bodies of a capture with Live View open: Live View is on in both, and every port that the capture asks for
+// says that its session was lent. The rig is left as it is otherwise, so what differs between the two ways is the word of the port alone.
+void LendSessions(OneCameraRig& rig) {
+    for (auto& body : rig.body) body.live_on = true;
+    rig.io.open = [open = rig.io.open](std::string_view alias, ProductCaptureSession phase) {
+        auto port = open(alias, phase);
+        port.borrowed = true;
+        return port;
+    };
+}
+
+// What one capture of a rig left behind, and what its host saw at the moment the end of the camera transaction was said.
+struct WayOutcome {
+    WpdAgentV3CameraSide side{WpdAgentV3CameraSide::NotSent};
+    WpdAgentV3ResultKind kind{WpdAgentV3ResultKind::None};
+    std::vector<WpdAgentV3Choice> choices;
+    RowList rows;
+    std::vector<std::string> images;                        // the role, the alias, the digest and the size of each image, as one word
+    std::optional<BodySettings> settings;
+    bool may_restart{}, shot_without_approval{};
+    std::vector<std::string> trace, lines, loan_lines, files;
+    std::array<std::vector<unsigned char>, 2> originals;    // the bytes of the saved original of each body; empty when none was saved
+    std::array<int, 2> shutters{};
+    std::array<std::array<unsigned, 2>, 2> opens{};
+    std::array<unsigned, 2> closed{};
+    bool holds_empty{}, sessions_closed{};
+    // At the end of the camera transaction.
+    unsigned ends{};
+    std::size_t commands_at_end{}, lines_at_end{};
+    bool holds_empty_at_end{}, sessions_closed_at_end{}, control_seen_at_end{}, said_at_end{};
+    std::array<std::uint8_t, 2> live_seen_at_end{kWpdAgentLiveSeenNotRead, kWpdAgentLiveSeenNotRead};
+    std::vector<bool> said_at_line;                         // for each line of the log, whether the control already said the end
+};
+
+// The names of every folder and file under `folder`, relative to it, in order.
+std::vector<std::string> NamesUnder(const fs::path& folder) {
+    std::vector<std::string> names;
+    if (!fs::exists(folder)) return names;
+    for (const auto& entry : fs::recursive_directory_iterator(folder)) names.push_back(fs::relative(entry.path(), folder).generic_string());
+    std::ranges::sort(names);
+    return names;
+}
+
+// Runs one capture of the rig as it was arranged (target -1: the pair; `present`: a one-camera capture of a registration of which only
+// those bodies were found) and collects what it left. `end_throws`: the host's boundary for the end of the transaction fails.
+WayOutcome RunWay(OneCameraRig& rig, int target, std::optional<std::array<bool, 2>> present = std::nullopt, bool end_throws = false) {
+    WayOutcome seen;
+    rig.ResetCounts();
+    rig.io.transaction_ended = [&] {
+        ++seen.ends;
+        seen.commands_at_end = rig.trace.size();
+        seen.lines_at_end = rig.lines.size();
+        seen.holds_empty_at_end = rig.HoldsEmpty();
+        seen.sessions_closed_at_end = !rig.opened[0] && !rig.opened[1];
+        if (rig.running_control) {
+            seen.control_seen_at_end = true;
+            seen.said_at_end = rig.running_control->transaction_ended.load();
+            for (std::size_t i = 0; i < seen.live_seen_at_end.size(); ++i) seen.live_seen_at_end[i] = rig.running_control->live_seen[i].load();
+        }
+        if (end_throws) throw std::runtime_error("synthetic failure of the host at the end of the transaction");
+    };
+    rig.on_line = [&](std::string_view) {
+        seen.said_at_line.push_back(rig.running_control && rig.running_control->transaction_ended.load());
+    };
+    const auto done = target < 0 ? rig.RunPair() : present ? rig.RunOnePresent(target, *present) : rig.RunOne(target);
+    rig.io.transaction_ended = nullptr;
+    rig.on_line = nullptr;
+
+    seen.side = done.result.camera_side;
+    seen.kind = done.result.kind;
+    seen.choices = done.result.choices;
+    seen.rows = RowsOfResult(done.result);
+    for (const auto& image : done.result.images) {
+        seen.images.push_back(std::to_string(static_cast<int>(image.role)) + "/" + image.camera_alias.value_or("-") + "/" + image.sha256 +
+            "/" + std::to_string(image.bytes));
+    }
+    if (done.settings) seen.settings = done.settings->bodies;
+    seen.may_restart = done.may_restart;
+    seen.shot_without_approval = done.shot_without_approval;
+    seen.trace = rig.trace;
+    for (const auto& line : rig.lines) (line.find("stage=live_loan") != std::string::npos ? seen.loan_lines : seen.lines).push_back(line);
+    // The lines about lent sessions, as this capture wrote them (not copies of them), have the shape and the head that the diagnostic
+    // file keeps: a line that the file would refuse is found here and not on the machine.
+    for (const auto& line : seen.loan_lines) {
+        Check(records::IsDiagnosticLine(line) && records::IsKeptDiagnosticLine(line),
+            "a line of a capture with lent sessions has the shape that the diagnostic file keeps");
+    }
+    seen.files = NamesUnder(rig.root.Path() / "pairs" / rig.last_run);
+    for (std::size_t i = 0; i < seen.originals.size(); ++i) {
+        const auto original = rig.root.Path() / fs::path("pairs/" + rig.last_run + "/capture/" + rig.aliases[i] + "/original.jpg");
+        if (fs::exists(original)) seen.originals[i] = synthetic::ReadBytes(original);
+        seen.shutters[i] = rig.body[i].shutters;
+    }
+    seen.opens = rig.opens;
+    seen.closed = rig.closed;
+    seen.holds_empty = rig.HoldsEmpty();
+    seen.sessions_closed = !rig.opened[0] && !rig.opened[1];
+    return seen;
+}
+
+// T3: the census of what a capture hands to the transport of the bodies. Every entry of the trace is one operation, "<tag>:<opcode>" with
+// its first argument when it has one. A capture sends the readiness question (0x90c8), the read of the notices (0x90c7), the read of a
+// property of the capture table (0x1015), the shutter (0x90c0 with the argument 0xffffffff, once for each body in `exposed` and never
+// for another) and the description and the read of the image (0x1008, 0x1009). It never sends the auto focus (0x90c1), a focus drive
+// (0x9204), the focus frame (0x9205), the start or the end of Live View (0x9201, 0x9202), a frame of Live View (0x9203), a write of a
+// property (0x1016), 0x9207, 0x90cb or 0x90c2. The scripted body refuses every operation it does not know, so a trace that ends is
+// already within the first list; the second list is said again here so that it is read where the capture with Live View open is held.
+void CheckCaptureCensus(const std::vector<std::string>& trace, std::array<bool, 2> exposed, const std::string& said) {
+    const auto check = [&](bool value, const char* what) { Check(value, (said + what).c_str()); };
+    check(!trace.empty() && OnlyAllowedCommands(trace), "only the commands of the check, the shot and the import are sent");
+    for (const auto& entry : trace) {
+        check(entry.size() >= 6 && (entry[0] == 'A' || entry[0] == 'B') && entry[1] == ':', "an entry of the trace names its body and its operation");
+        const auto operation = entry.substr(2, 4);
+        if (operation == "1015") {
+            check(entry.size() == 16 && entry[6] == '(' && entry.back() == ')', "a property read names its property");
+            const auto code = static_cast<std::uint32_t>(std::stoul(entry.substr(7, 8), nullptr, 16));
+            check(FindProductCaptureProperty(code) != nullptr, "only the properties of the capture table are read");
+        }
+        if (operation == "90c0") check(entry.substr(6) == "(ffffffff)", "the shutter is sent in its one form");
+    }
+    for (const char* forbidden : {"90c1", "9204", "9205", "9201", "9202", "9203", "1016", "9207", "90cb", "90c2"}) {
+        check(TraceCount(trace, std::string("A:") + forbidden) == 0 && TraceCount(trace, std::string("B:") + forbidden) == 0,
+            "no focus, no drive, no focus frame, no start or end of Live View, no frame and no write is sent");
+    }
+    for (std::size_t i = 0; i < exposed.size(); ++i) {
+        const std::string tag(1, i == 0 ? 'A' : 'B');
+        check(TraceCount(trace, tag + ":90c0") == (exposed[i] ? 1U : 0U) && TraceCount(trace, tag + ":90c0(ffffffff)") == (exposed[i] ? 1U : 0U),
+            "one shutter for each body that is exposed and none for another");
+        check(TraceCount(trace, tag + ":1009") == (exposed[i] ? 1U : 0U) && (TraceCount(trace, tag + ":1008") != 0) == exposed[i],
+            "the image of each exposed body is described and read once, and no other body is asked for one");
+    }
+}
+
+// The lines that a capture on borrowed sessions adds to its log, in order of their words: the Live View state that each channel read at
+// the check and at the recheck, and for each exposed body whether it answered "out of focus" after the shutter.
+std::vector<std::string> ExpectedLoanLines(int target, std::array<bool, 2> checked = {true, true}) {
+    std::vector<std::string> lines;
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::string alias = i == 0 ? "CAM-A" : "CAM-B";
+        const bool exposed = target < 0 || static_cast<std::size_t>(target) == i;
+        if (checked[i]) lines.push_back("capture_pair stage=live_loan step=check camera=" + alias + " live_seen=1 ready_a002=0");
+        if (exposed) lines.push_back("capture_pair stage=live_loan step=recheck camera=" + alias + " live_seen=1 ready_a002=0");
+        if (exposed) lines.push_back("capture_pair stage=live_loan step=collect camera=" + alias + " focus_answer=0");
+    }
+    std::ranges::sort(lines);
+    return lines;
+}
+
+// T3, T5 and the boundary of the end of the transaction: the same scripted bodies and the same approved settings, shot once with sessions
+// of the capture's own (Live View off, as before) and once with lent sessions (Live View on), as a pair and as one camera of either side.
+void BorrowedSessionsGiveTheCaptureOfBefore() {
+    const auto& defaults = DefaultBodySettings();
+    for (const int target : {-1, 0, 1}) {
+        const std::string said = target < 0 ? "pair: " : target == 0 ? "one camera, CAM-A: " : "one camera, CAM-B: ";
+        const auto check = [&](bool value, const char* what) { Check(value, (said + what).c_str()); };
+        const std::array<bool, 2> exposed{target != 1, target != 0};
+        WayOutcome own, lent;
+        std::array<std::vector<unsigned char>, 2> jpeg;
+        {
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            own = RunWay(rig, target);
+            for (std::size_t i = 0; i < jpeg.size(); ++i) jpeg[i] = rig.body[i].jpeg;
+        }
+        {
+            OneCameraRig rig;
+            rig.Approve(defaults);
+            LendSessions(rig);
+            lent = RunWay(rig, target);
+            check(rig.body[0].jpeg == jpeg[0] && rig.body[1].jpeg == jpeg[1], "the bodies of the two ways hold the same images");
+        }
+
+        // Each way is a saved capture, with one shutter for each exposed body, A before B, and nothing left behind.
+        for (const auto* way : {&own, &lent}) {
+            check(way->side == WpdAgentV3CameraSide::Complete && way->may_restart && way->holds_empty && way->sessions_closed &&
+                !way->shot_without_approval, "the capture is complete, every session is closed and no hold is left");
+            check(way->shutters == std::array<int, 2>{exposed[0] ? 1 : 0, exposed[1] ? 1 : 0}, "one shutter for each exposed body");
+            CheckCaptureCensus(way->trace, exposed, said);
+            for (std::size_t i = 0; i < 2; ++i)
+                check(exposed[i] ? way->originals[i] == jpeg[i] : way->originals[i].empty(), "the original of each exposed body is its own bytes");
+            if (target < 0) {
+                check(TraceIndex(way->trace, "A:90c8") < TraceIndex(way->trace, "B:90c8") &&
+                    TraceIndex(way->trace, "A:90c0") < TraceIndex(way->trace, "B:90c0"), "A is read and exposed before B");
+            }
+        }
+
+        // T5: what the two ways sent, kept and said is the same.
+        check(lent.trace == own.trace, "the commands and their order are the same on both ways");
+        check(lent.rows == own.rows && lent.kind == own.kind && lent.side == own.side && lent.choices == own.choices &&
+            lent.images == own.images, "the result is the same on both ways");
+        check(lent.originals == own.originals, "the originals are the same bytes on both ways");
+        check(lent.settings == own.settings, "the settings that the check read are the same bytes on both ways");
+        if (target < 0) {
+            // A pair keeps the settings of both bodies. Their Live View slot is the byte of a capture of before on both ways.
+            check(lent.settings.has_value(), "a pair keeps the settings that its check read");
+            for (const auto& body : *lent.settings)
+                check(body[PropertyIndexOf(0xd1a2)] == std::vector<unsigned char>{0},
+                    "the Live View slot of the settings is the byte of before, not the state of the lent session");
+        }
+        check(!lent.files.empty() && lent.files == own.files, "the records of the run have the same shape on both ways");
+        check(std::ranges::none_of(lent.files, [](const std::string& name) { return name.find("capture-path") != std::string::npos; }),
+            "no record of the run says which way the capture took");
+        check(lent.opens == own.opens && lent.closed == own.closed, "the capture asks for and ends its ports as before");
+        check(lent.lines == own.lines, "the lines of the log are the same on both ways, apart from the lines of the loan");
+
+        // The lines of the loan are written for lent sessions only, and they are these.
+        check(own.loan_lines.empty(), "a capture with sessions of its own writes no line of the loan");
+        auto loan_lines = lent.loan_lines;
+        std::ranges::sort(loan_lines);
+        check(loan_lines == ExpectedLoanLines(target), "the log says the Live View state each channel read and the answer after the shutter");
+
+        // The end of the camera transaction is said once on both ways: after the last command, with the holds settled and every port
+        // ended, and before the control says it. What was read of the Live View state is in the control by then.
+        for (const auto* way : {&own, &lent}) {
+            check(way->ends == 1, "the end of the camera transaction is said once");
+            check(way->commands_at_end == way->trace.size(), "nothing is sent to a body after the end of the transaction was said");
+            check(way->holds_empty_at_end && way->sessions_closed_at_end, "the holds are settled and every port is ended when it is said");
+            check(way->control_seen_at_end && !way->said_at_end, "the host is told before the control says the end");
+            const auto all_lines = way->lines.size() + way->loan_lines.size();
+            check(way->said_at_line.size() == all_lines && way->lines_at_end <= all_lines, "every line of the log was seen");
+            for (std::size_t i = 0; i < way->said_at_line.size(); ++i)
+                check(way->said_at_line[i] == (i >= way->lines_at_end), "the control says the end from the moment the host was told, not before");
+        }
+        check(own.live_seen_at_end == std::array<std::uint8_t, 2>{0, 0}, "the control holds Live View off for sessions of the capture's own");
+        check(lent.live_seen_at_end == std::array<std::uint8_t, 2>{1, 1}, "the control holds Live View on for lent sessions");
+    }
+}
+
+// The end of the camera transaction is said once on every way out of a capture, also when nothing was sent, and a host that fails there
+// changes nothing of the capture.
+void TransactionEndIsSaidOnceOnEveryWayOut() {
+    const auto& defaults = DefaultBodySettings();
+    WayOutcome saved;
+    {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LendSessions(rig);
+        saved = RunWay(rig, -1);
+        Check(saved.side == WpdAgentV3CameraSide::Complete && saved.ends == 1, "the saved pair of the comparison");
+    }
+    {
+        // The host's boundary throws: the capture is the same capture.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LendSessions(rig);
+        const auto failed = RunWay(rig, -1, std::nullopt, true);
+        Check(failed.ends == 1 && failed.side == saved.side && failed.kind == saved.kind && failed.rows == saved.rows &&
+            failed.images == saved.images && failed.trace == saved.trace && failed.lines == saved.lines &&
+            failed.loan_lines == saved.loan_lines && failed.holds_empty && failed.may_restart,
+            "a host that fails at the end of the transaction changes nothing of the capture");
+        Check(!failed.said_at_line.empty() && failed.lines_at_end < failed.said_at_line.size() && failed.said_at_line.back(),
+            "the control says the end of the transaction although the host failed");
+    }
+    for (const bool borrowed : {false, true}) {
+        // Refused at the check (a settings write rises when the first port is asked for): no shutter, and the end is said once.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        if (borrowed) LendSessions(rig);
+        rig.on_open = [&rig](std::size_t, ProductCaptureSession) { rig.settings_hold = true; };
+        const auto refused = RunWay(rig, -1);
+        Check(refused.shutters == std::array<int, 2>{0, 0} && refused.side == WpdAgentV3CameraSide::NotSent && refused.ends == 1 &&
+            refused.commands_at_end == refused.trace.size() && refused.sessions_closed_at_end && !refused.said_at_end,
+            "a capture that stopped at its check says the end of its transaction once");
+    }
+    for (const bool borrowed : {false, true}) {
+        // Refused at the entrance (no such target): nothing is opened, and the end is still said once, when the capture is left.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        if (borrowed) LendSessions(rig);
+        const auto refused = RunWay(rig, 2);
+        Check(refused.trace.empty() && refused.opens == std::array<std::array<unsigned, 2>, 2>{} && refused.ends == 1 &&
+            refused.live_seen_at_end == std::array<std::uint8_t, 2>{kWpdAgentLiveSeenNotRead, kWpdAgentLiveSeenNotRead} &&
+            refused.loan_lines.empty(), "a capture that was refused at its entrance says the end once and read no Live View state");
+    }
+    for (const int target : {0, 1}) {
+        // A body that Live View did not find is not asked for on either way: nothing is read of it and no line names it.
+        const std::size_t other = target == 0 ? 1U : 0U;
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LendSessions(rig);
+        const auto one = RunWay(rig, target, std::array<bool, 2>{target == 0, target == 1});
+        std::array<bool, 2> checked{target == 0, target == 1};
+        auto loan_lines = one.loan_lines;
+        std::ranges::sort(loan_lines);
+        Check(one.side == WpdAgentV3CameraSide::Complete && one.shutters[static_cast<std::size_t>(target)] == 1 && one.shutters[other] == 0 &&
+            TraceCount(one.trace, std::string(1, other == 0 ? 'A' : 'B') + ":") == 0 && one.opens[other] == std::array<unsigned, 2>{0, 0},
+            "the body that was not found is not asked for and the target is shot");
+        Check(one.ends == 1 && one.live_seen_at_end[static_cast<std::size_t>(target)] == 1 &&
+            one.live_seen_at_end[other] == kWpdAgentLiveSeenNotRead && loan_lines == ExpectedLoanLines(target, checked),
+            "nothing is read or said of the Live View state of a body that was not found");
+    }
+}
+
+// A lent session whose body has Live View off is not a session to shoot through: the check refuses that body before any shutter and the
+// result names it, with what to do. Nothing is sent that would turn Live View on. For one camera the state of the other body is set
+// aside, as its Live View state always was.
+void BorrowedSessionWithLiveViewOffIsRefusedAndNamed() {
+    const auto& defaults = DefaultBodySettings();
+    const std::string off = "カメラのライブビューが止まっていたため、撮影しませんでした。［撮り直す］で映像に戻してから、もう一度［撮影］を押してください。";
+    Check(off == std::string(capture_stage_text::kLiveViewOffSentenceDraft) + std::string(capture_stage_text::kLiveViewOffActionDraft),
+        "the sentence of a lent session with Live View off is the one of the text table");
+    struct Case {
+        const char* what;
+        std::array<bool, 2> live_off;
+    };
+    const std::vector<Case> cases{
+        {"Live View off in the left body of a lent pair", {true, false}},
+        {"Live View off in the right body of a lent pair", {false, true}},
+        {"Live View off in both bodies of a lent pair", {true, true}},
+    };
+    for (const auto& item : cases) {
+        std::vector<std::pair<std::size_t, std::string>> refused;
+        for (std::size_t i = 0; i < 2; ++i)
+            if (item.live_off[i]) refused.emplace_back(i, off);
+        const auto arrange = [&](OneCameraRig& rig) {
+            rig.Approve(defaults);
+            LendSessions(rig);
+            for (std::size_t i = 0; i < 2; ++i)
+                if (item.live_off[i]) rig.body[i].live_on = false;
+        };
+        RowList pair_rows;
+        {
+            OneCameraRig rig;
+            arrange(rig);
+            const auto pair = RunWay(rig, -1);
+            Check(pair.shutters == std::array<int, 2>{0, 0} && pair.side == WpdAgentV3CameraSide::NotSent && pair.images.empty(), item.what);
+            const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows(refused));
+            Check(pair.rows == expected && pair.choices == std::vector{WpdAgentV3Choice::Retake}, item.what);
+            Check(pair.holds_empty && pair.may_restart && pair.sessions_closed && pair.ends == 1, item.what);
+            // Both bodies are still read, with the reads of a check and nothing else.
+            Check(OnlyAllowedCommands(pair.trace) && TraceCount(pair.trace, "A:") != 0 && TraceCount(pair.trace, "B:") != 0 &&
+                TraceCount(pair.trace, "A:90c0") == 0 && TraceCount(pair.trace, "B:90c0") == 0 &&
+                TraceCount(pair.trace, "A:9201") == 0 && TraceCount(pair.trace, "B:9201") == 0, item.what);
+            for (std::size_t i = 0; i < 2; ++i) {
+                const std::string alias = i == 0 ? "CAM-A" : "CAM-B";
+                // The refused body was asked whether it is ready, for its Live View state and twice for its notices, as a body that a
+                // capture of before refuses for its Live View state.
+                if (item.live_off[i])
+                    Check(CommandsSentTo(pair.trace, i == 0 ? 'A' : 'B') == std::vector<std::string>{"90c8", "1015(0000d1a2)", "90c7", "90c7"},
+                        item.what);
+                Check(pair.live_seen_at_end[i] == (item.live_off[i] ? 0 : 1) &&
+                    LineCount(pair.loan_lines, "capture_pair stage=live_loan step=check camera=" + alias + " live_seen=" +
+                        (item.live_off[i] ? "0" : "1") + " ready_a002=0") == 1, item.what);
+            }
+            Check(LineCount(pair.loan_lines, "step=recheck") == 0 && LineCount(pair.loan_lines, "step=collect") == 0, item.what);
+            pair_rows = pair.rows;
+        }
+        for (const int target : {0, 1}) {
+            const std::size_t body = static_cast<std::size_t>(target);
+            OneCameraRig rig;
+            arrange(rig);
+            const auto one = RunWay(rig, target);
+            if (!item.live_off[body]) {
+                Check(one.shutters[body] == 1 && one.shutters[1 - body] == 0 && one.side == WpdAgentV3CameraSide::Complete &&
+                    std::ranges::none_of(one.rows, [](const auto& row) { return row.first.starts_with("refusal"); }), item.what);
+                continue;
+            }
+            const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{body, off}}));
+            Check(one.shutters == std::array<int, 2>{0, 0} && one.side == WpdAgentV3CameraSide::NotSent && one.rows == expected &&
+                one.holds_empty && one.ends == 1, item.what);
+            Check(refused.size() != 1 || one.rows == pair_rows, item.what);
+        }
+    }
+    // Live View that went off between the check and the recheck right before the shutter is refused in the same words, by the body
+    // whose capture session read it (for a pair the left one, which is rechecked first; for one camera the target).
+    for (const int target : {-1, 0, 1}) {
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LendSessions(rig);
+        const std::size_t refused = target == 1 ? 1U : 0U;
+        rig.on_open = [&rig, refused](std::size_t index, ProductCaptureSession phase) {
+            if (phase == ProductCaptureSession::Capture && index == refused) rig.body[index].live_on = false;
+        };
+        const auto done = RunWay(rig, target);
+        const std::string alias = refused == 0 ? "CAM-A" : "CAM-B";
+        Check(done.shutters == std::array<int, 2>{0, 0} && done.side == WpdAgentV3CameraSide::NotSent && done.holds_empty && done.may_restart &&
+            done.sessions_closed && done.ends == 1, "Live View that went off before the recheck: no shutter and no hold");
+        Check(rig.opens[refused] == std::array<unsigned, 2>{1, 1}, "the body passed the check and was asked for again for the recheck");
+        const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{refused, off}}));
+        Check(done.rows == expected, "the recheck's refusal of a lent session is said in the result");
+        Check(LineCount(done.loan_lines, "capture_pair stage=live_loan step=check camera=" + alias + " live_seen=1 ready_a002=0") == 1 &&
+            LineCount(done.loan_lines, "capture_pair stage=live_loan step=recheck camera=" + alias + " live_seen=0 ready_a002=0") == 1 &&
+            LineCount(done.loan_lines, "step=collect") == 0, "the log says what the check and the recheck read of the Live View state");
+    }
+    // Live View that went off inside one step, between the read of the body's state and the read of its settings (the second read of
+    // the Live View state in that step): refused in the same words and named, at the check and at the recheck alike. It is the body's
+    // own state and not a failure of the transport, and for a pair the other body's settings are not held against it.
+    for (const auto phase : {ProductCaptureSession::Preflight, ProductCaptureSession::Capture}) {
+        for (const int target : {-1, 0, 1}) {
+            for (const std::size_t refused : {std::size_t{0}, std::size_t{1}}) {
+                if (target >= 0 && static_cast<std::size_t>(target) != refused) continue;   // the other body's settings are not read
+                OneCameraRig rig;
+                rig.Approve(defaults);
+                LendSessions(rig);
+                Check(rig.body[refused].profile_reads == 0, "a new body was not asked for its Live View state yet");
+                rig.on_open = [&rig, refused, phase](std::size_t index, ProductCaptureSession opened) {
+                    if (opened == phase && index == refused && rig.body[index].live_off_from_profile_read == 0)
+                        rig.body[index].live_off_from_profile_read = rig.body[index].profile_reads + 2;
+                };
+                const auto done = RunWay(rig, target);
+                const char* what = phase == ProductCaptureSession::Preflight ? "Live View that went off before the settings read of the check"
+                                                                             : "Live View that went off before the settings read of the recheck";
+                const std::string alias = refused == 0 ? "CAM-A" : "CAM-B";
+                Check(rig.body[refused].profile_reads == rig.body[refused].live_off_from_profile_read,
+                    "the read that refused was the second read of the Live View state in that step, and nothing asked again");
+                Check(done.shutters == std::array<int, 2>{0, 0} && done.side == WpdAgentV3CameraSide::NotSent && done.images.empty(), what);
+                Check(done.holds_empty && done.may_restart && done.sessions_closed && done.ends == 1, what);
+                const auto expected = ExpectedStoppedRows(rig, capture_stage_text::ResultReason::StoppedBeforeCapture, RefusalRows({{refused, off}}));
+                Check(done.rows == expected, what);
+                Check(OnlyAllowedCommands(done.trace) && TraceCount(done.trace, "A:90c0") == 0 && TraceCount(done.trace, "B:90c0") == 0, what);
+                if (phase == ProductCaptureSession::Preflight) {
+                    Check(LineCount(done.loan_lines, "capture_pair stage=live_loan step=check camera=" + alias + " live_seen=0 ready_a002=0") == 1 &&
+                        LineCount(done.loan_lines, "step=recheck") == 0 && LineCount(done.loan_lines, "step=collect") == 0, what);
+                } else {
+                    Check(LineCount(done.loan_lines, "capture_pair stage=live_loan step=check camera=" + alias + " live_seen=1 ready_a002=0") == 1 &&
+                        LineCount(done.loan_lines, "capture_pair stage=live_loan step=recheck camera=" + alias + " live_seen=0 ready_a002=0") == 1 &&
+                        LineCount(done.loan_lines, "step=collect") == 0, what);
+                    Check(LineCount(done.lines, "capture_pair stage=recheck outcome=refused camera=" + alias) == 1 &&
+                        LineCount(done.lines, "reason=read_settings") == 0, "the log names the refusal of the recheck, not a failed read");
+                }
+            }
+        }
+    }
+    {
+        // The rows pass the rules of a displayed sentence, as every refusal row does.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        LendSessions(rig);
+        rig.body[0].live_on = false;
+        rig.body[1].live_on = false;
+        const auto done = rig.RunPair();
+        CheckRefusalRowRules(done.result, "the rows of a lent pair with Live View off");
+        Check(std::ranges::count_if(done.result.rows, [](const WpdAgentV3Row& row) { return row.kind.starts_with("refusal"); }) == 2,
+            "one row for each body of a lent pair with Live View off");
+    }
+    {
+        // The reverse stays as it was: a capture with sessions of its own refuses a body whose Live View is on, in the words of before.
+        OneCameraRig rig;
+        rig.Approve(defaults);
+        rig.body[0].live_on = true;
+        const auto pair = RunWay(rig, -1);
+        Check(pair.shutters == std::array<int, 2>{0, 0} && pair.loan_lines.empty() && pair.live_seen_at_end[0] == 1 &&
+            std::ranges::none_of(pair.rows, [&](const auto& row) { return row.second.find(off) != std::string::npos; }) &&
+            std::ranges::count_if(pair.rows, [](const auto& row) { return row.first == "refusalLeft"; }) == 1,
+            "a capture with sessions of its own still refuses a body whose Live View is on, and does not say the sentence of a lent session");
+    }
+}
+
+// A device of the loan slot's scenes. Nothing is ever sent to it: every method answers "not implemented", so a slot that used its device
+// would show. It counts its references and says when the last one was dropped.
+class CountedDevice final : public IPortableDevice {
+public:
+    explicit CountedDevice(bool& released) : released_(released) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IPortableDevice)) {
+            *out = static_cast<IPortableDevice*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --references_;
+        if (left == 0) {
+            released_ = true;
+            delete this;
+        }
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Open(LPCWSTR, IPortableDeviceValues*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SendCommand(const DWORD, IPortableDeviceValues*, IPortableDeviceValues**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Content(IPortableDeviceContent**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Capabilities(IPortableDeviceCapabilities**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Cancel() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Close() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Advise(const DWORD, IPortableDeviceEventCallback*, IPortableDeviceValues*, LPWSTR*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Unadvise(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetPnPDeviceID(LPWSTR*) override { return E_NOTIMPL; }
+
+private:
+    std::atomic<ULONG> references_{0};
+    bool& released_;
+};
+
+// The slot that holds the sessions a capture borrowed (ProductStillLoan): it keeps a session only when it is given whole, lends it only
+// from the moment the host said so and only while the hand-over word says it is lent, and gives every session back once, the device
+// first. What the hand-over word of a camera answers is a flag here; the identities are words of the test.
+void LoanSlotLendsOnlyWhatIsLentNow() {
+    using wpd_agent_product_still_detail::ProductStillLoan;
+    using Device = Microsoft::WRL::ComPtr<IPortableDevice>;
+    struct Word {
+        bool lent{true};
+        bool released{};                 // the last reference to the device was dropped
+        unsigned returns{};
+        bool released_at_return{};
+        bool throws{};
+    };
+    const auto put = [](ProductStillLoan& slot, std::size_t index, Word& word, std::string identity) {
+        return slot.Put(index, Device(new CountedDevice(word.released)), [&word] { return word.lent; }, [&word] {
+            ++word.returns;
+            word.released_at_return = word.released;
+            if (word.throws) throw std::runtime_error("synthetic failure of a return");
+        }, std::move(identity));
+    };
+    {
+        // What is not a whole session is not kept, and its device is let go at once.
+        Word beyond, unnamed, unasked, unreturned;
+        ProductStillLoan slot;
+        Check(!slot.Active() && !slot.Holds(0) && !slot.Holds(1) && !slot.Holds(2) && !slot.LentNow(0) && !slot.Borrow(0),
+            "a new slot holds and lends nothing");
+        Check(!put(slot, 2, beyond, "identity-a") && beyond.released, "a place that is not one of the two bodies keeps nothing");
+        Check(!put(slot, 0, unnamed, {}) && unnamed.released, "a session without an identity is not kept");
+        Check(!slot.Put(0, Device{}, [] { return true; }, [] {}, "identity-a"), "a session without a device is not kept");
+        const bool unasked_kept = slot.Put(0, Device(new CountedDevice(unasked.released)), {}, [] {}, "identity-a");
+        Check(!unasked_kept && unasked.released, "a session that cannot be asked whether it is lent is not kept");
+        const bool unreturned_kept = slot.Put(0, Device(new CountedDevice(unreturned.released)), [] { return true; }, {}, "identity-a");
+        Check(!unreturned_kept && unreturned.released, "a session that cannot be given back is not kept");
+        Check(!slot.Holds(0) && !slot.Holds(1) && !slot.ReturnAll(), "nothing was kept, and nothing is given back");
+    }
+    std::array<Word, 2> words;
+    {
+        Word second;
+        ProductStillLoan slot;
+        Check(put(slot, 0, words[0], "identity-a") && slot.Holds(0) && !slot.Holds(1), "the session of a body is kept in its place");
+        Check(!put(slot, 0, second, "identity-b") && second.released && slot.Holds(0) && words[0].returns == 0 && !words[0].released,
+            "a place that is taken keeps its session and refuses another");
+        Check(!slot.Active() && !slot.LentNow(0) && !slot.Borrow(0), "nothing is lent before the host said that the capture borrows");
+        Check(put(slot, 1, words[1], "identity-b") && slot.Holds(1), "the session of the other body is kept in its place");
+        slot.Activate();
+        Check(slot.Active() && slot.LentNow(0) && slot.LentNow(1) && !slot.LentNow(2) && !slot.Borrow(2), "both sessions are lent now");
+        {
+            const auto left = slot.Borrow(0);
+            const auto right = slot.Borrow(1);
+            Check(left && left->device && left->identity == "identity-a" && right && right->device && right->identity == "identity-b" &&
+                left->device.Get() != right->device.Get(), "each body is given its own device and the identity its worker read");
+        }
+        // The hand-over word of one body no longer says "lent to this capture": that body gives nothing, the other one still does.
+        words[1].lent = false;
+        Check(!slot.LentNow(1) && !slot.Borrow(1) && slot.Holds(1) && slot.LentNow(0) && slot.Borrow(0).has_value(),
+            "a session is lent only while the hand-over word says so");
+        words[1].lent = true;
+        Check(slot.LentNow(1) && words[0].returns == 0 && words[1].returns == 0 && !words[0].released && !words[1].released,
+            "asking changes nothing: nothing was given back and no device was let go");
+
+        Check(slot.ReturnAll(), "the sessions are given back");
+        for (const auto& word : words)
+            Check(word.returns == 1 && word.released && word.released_at_return, "each session is given back once, its device let go first");
+        Check(!slot.Active() && !slot.Holds(0) && !slot.Holds(1) && !slot.LentNow(0) && !slot.Borrow(0) && !slot.Borrow(1),
+            "after the return the slot holds and lends nothing");
+        Check(!slot.ReturnAll() && words[0].returns == 1 && words[1].returns == 1, "a second return does nothing");
+    }
+    Check(words[0].returns == 1 && words[1].returns == 1, "a slot that already gave everything back gives nothing back when it ends");
+    {
+        // A capture that sessions were lent to takes no more: the slot is closed from the moment it lends.
+        Word first, late;
+        ProductStillLoan slot;
+        Check(put(slot, 0, first, "identity-a"), "the first session is kept");
+        slot.Activate();
+        Check(!put(slot, 1, late, "identity-b") && late.released && !slot.Holds(1), "nothing is added to a slot that lends");
+        Check(slot.ReturnAll() && first.returns == 1 && first.released, "the one session it holds is given back");
+    }
+    {
+        // The slot ends while it still holds sessions (the capture was left on a way that did not say the end): they go back then.
+        Word kept;
+        {
+            ProductStillLoan slot;
+            Check(put(slot, 1, kept, "identity-b"), "a session is kept");
+            slot.Activate();
+            Check(kept.returns == 0, "nothing is given back while the slot lives");
+        }
+        Check(kept.returns == 1 && kept.released && kept.released_at_return, "a slot that ends gives back what it holds");
+    }
+    {
+        // A return that fails does not keep the other session, and nothing stays in the slot.
+        Word failing, fine;
+        failing.throws = true;
+        ProductStillLoan slot;
+        Check(put(slot, 0, failing, "identity-a") && put(slot, 1, fine, "identity-b"), "both sessions are kept");
+        slot.Activate();
+        Check(slot.ReturnAll() && failing.returns == 1 && fine.returns == 1 && failing.released && fine.released &&
+            !slot.Holds(0) && !slot.Holds(1) && !slot.Active(), "a return that fails does not hold back the other session");
+        Check(!slot.ReturnAll() && failing.returns == 1, "the failed return is not tried again by the slot");
+    }
+}
+
+// #426: what marks a borrowed session as faulted. Only an answer that says that the session itself failed does: a command that was not
+// dispatched, an answer without results or without a status of its own, a failure that the driver reports. An answer of the body, its
+// refusal by a response code included, does not: a body that says "no" must not make every later capture close Live View first.
+void BorrowedSessionFaultIsNotTheBodysAnswer() {
+    using wpd_agent_product_still_detail::BorrowedSessionFaulted;
+    Check(!BorrowedSessionFaulted({S_OK, Reply(true)}) && !BorrowedSessionFaulted({S_OK, Reply()}),
+        "an answer of the body is not a fault of the session");
+    for (const DWORD response : {DWORD{0xa002}, DWORD{0x2019}}) {
+        auto refused = Reply(true);
+        Check(refused->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE, response) == S_OK &&
+            !BorrowedSessionFaulted({S_OK, refused}), "a refusal by the body's response code is not a fault of the session");
+    }
+    Check(BorrowedSessionFaulted({E_FAIL, Reply(true)}), "a command that was not dispatched is a fault of the session");
+    Check(BorrowedSessionFaulted({S_OK, nullptr}), "an answer without results is a fault of the session");
+    WpdValues bare;
+    Check(CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&bare)) == S_OK &&
+        BorrowedSessionFaulted({S_OK, bare}), "an answer without a status of its own is a fault of the session");
+    auto failed = Reply(true);
+    Check(failed->SetErrorValue(WPD_PROPERTY_COMMON_HRESULT, E_FAIL) == S_OK && BorrowedSessionFaulted({S_OK, failed}),
+        "a command that the driver says failed is a fault of the session, although its dispatch succeeded");
+}
+
+// A camera of a stage 2 session that can lend: a real hand-over word, the identity its worker read at the open, and a device that
+// nothing is ever sent to.
+struct LendingCamera {
+    ProductLiveLoan word;
+    std::string identity;
+    bool with_device{true};
+    bool device_released{};
+    ProductLiveLoan& Loan() { return word; }
+    std::string OpenedIdentity() { return identity; }
+    Microsoft::WRL::ComPtr<IPortableDevice> LoanDevice() {
+        if (!with_device) return {};
+        return Microsoft::WRL::ComPtr<IPortableDevice>(new CountedDevice(device_released));
+    }
+};
+
+// A stage 2 session that can lend, with the names of the product's session with the cameras of the focus builds (it says kStillLoan).
+// What its hold, the end of its Live View and its close answer is scripted, and its calls are counted. Its lend follows the contract of
+// the product's: each camera that runs is lent with a fresh token and handed to the visitor; a visitor that does not keep it (false,
+// or an exception) gets it returned at once, the lend stops there and the answer is false.
+struct LendingStage : FactoryStage {
+    static constexpr bool kStillLoan = true;
+    enum class StillHoldProgress { waiting, held, closed_path, live_ending };
+    enum class LiveEndProgress { waiting, closed, blocked };
+    bool hold_active{}, live_ending{}, hold_begins{true}, lend_throws{};
+    StillHoldProgress hold_says{StillHoldProgress::waiting};
+    LiveEndProgress live_end_says{LiveEndProgress::waiting};
+    StillCloseProgress close_says{StillCloseProgress::waiting};
+    unsigned hold_polls{}, live_end_polls{}, close_polls{}, hold_begun{}, loan_ended{}, loan_aborted{};
+    std::array<LendingCamera, 2> cameras;
+    std::array<bool, 2> running{true, true};
+    bool StillHoldActive() const { return hold_active; }
+    StillHoldProgress PollStillHold() {
+        ++hold_polls;
+        return hold_says;
+    }
+    bool StillLiveEnding() const { return live_ending; }
+    LiveEndProgress PollLiveEnd() {
+        ++live_end_polls;
+        return live_end_says;
+    }
+    StillCloseProgress PollStillClose() {
+        ++close_polls;
+        return close_says;
+    }
+    bool BeginStillHold() {
+        ++hold_begun;
+        return hold_begins;
+    }
+    bool EndStillLoan() {
+        ++loan_ended;
+        return true;
+    }
+    void AbortStillLoan() { ++loan_aborted; }
+    template<class Visit>
+    bool TakeStillLoan(Visit&& visit) {
+        if (lend_throws) throw std::runtime_error("synthetic failure of the lend");
+        bool lent = true;
+        for (std::size_t index = 0; lent && index < cameras.size(); ++index) {
+            if (!running[index]) continue;
+            auto& camera = cameras[index];
+            const auto token = camera.Loan().Lend();
+            if (!token) {
+                lent = false;
+                break;
+            }
+            bool kept = false;
+            try {
+                kept = visit(index, camera, *token);
+            } catch (...) {}
+            if (!kept) {
+                (void)camera.Loan().Return(*token);
+                lent = false;
+            }
+        }
+        return lent;
+    }
+};
+static_assert(!wpd_agent_product_still_detail::kStageLendsLiveSessions<FactoryStage>);
+static_assert(wpd_agent_product_still_detail::kStageLendsLiveSessions<LendingStage>);
+
+// The product's boundaries compile for a stage 2 session that can lend as well (the lend and the return of the job, the wait and the
+// four boundaries of the hold), without a lease, a device or a body in this test process.
+[[maybe_unused]] WpdAgentStage3Boundaries<LendingStage> CompileNativeFactoryThatLends(
+    const records::TrustedRecordRoot& root, const a0::phase0::HardwareProcessLease& lease) {
+    struct Registration {
+        std::string map_sha256;
+        std::array<std::string, 2> identities;
+    };
+    WpdAgentProductStillHost host{lease, WpdAgentStillClock::now(), [] { return false; },
+        [](IPortableDevice*) { return std::string{}; }, [](std::string_view) {}};
+    auto boundaries = MakeWpdAgentProductStillBoundaries<LendingStage>(root, std::move(host),
+        [] { return std::optional<Registration>{}; });
+    InstallWpdAgentLiveOpenCapture(boundaries);
+    return boundaries;
+}
+
+// #426: the wait of the stage 3 session on the stage 2 session (the boundary capture_closed of the product). While a hold is open it
+// is the wait for the parked workers; a hold that is over without a loan goes on with the close of before in the same call; Live View
+// that ends by itself is waited for and said as its own answer. A stage that cannot lend is asked for the close of before only.
+void ProductWaitFollowsTheHoldOfAStageThatLends() {
+    using wpd_agent_product_still_detail::ProductCaptureClosed;
+    using Progress = WpdAgentCaptureCloseProgress;
+    using Hold = LendingStage::StillHoldProgress;
+    using LiveEnd = LendingStage::LiveEndProgress;
+    using Close = FactoryStage::StillCloseProgress;
+    const std::vector<std::pair<Close, Progress>> closes{
+        {Close::waiting, Progress::Waiting}, {Close::closed, Progress::Closed}, {Close::failed, Progress::Failed}};
+    {
+        FactoryStage stage;
+        Check(ProductCaptureClosed(stage) == Progress::Failed, "a stage that cannot lend answers by its close of before");
+    }
+    for (const auto& [closed_as, expected] : closes) {
+        LendingStage stage;
+        stage.close_says = closed_as;
+        Check(ProductCaptureClosed(stage) == expected && stage.close_polls == 1 && stage.hold_polls == 0 && stage.live_end_polls == 0,
+            "without a hold the wait is the close of before, and nothing of the hold is asked");
+    }
+    {
+        LendingStage stage;
+        stage.hold_active = true;
+        stage.close_says = Close::closed;
+        Check(ProductCaptureClosed(stage) == Progress::Waiting && stage.hold_polls == 1 && stage.close_polls == 0,
+            "while the workers have not parked the wait goes on, and the close is not asked");
+        stage.hold_says = Hold::held;
+        Check(ProductCaptureClosed(stage) == Progress::Held && stage.hold_polls == 2 && stage.close_polls == 0 && stage.live_end_polls == 0,
+            "parked workers are said as held, and the close is not asked");
+    }
+    for (const auto& [closed_as, expected] : closes) {
+        LendingStage stage;
+        stage.hold_active = true;
+        stage.hold_says = Hold::closed_path;
+        stage.close_says = closed_as;
+        Check(ProductCaptureClosed(stage) == expected && stage.hold_polls == 1 && stage.close_polls == 1 && stage.live_end_polls == 0,
+            "a hold that is over without a loan goes on with the close of before in the same call");
+    }
+    for (const bool hold_still_asked : {true, false}) {
+        const std::vector<std::pair<LiveEnd, Progress>> ends{
+            {LiveEnd::waiting, Progress::Waiting}, {LiveEnd::closed, Progress::LiveEnded}, {LiveEnd::blocked, Progress::LiveEnded}};
+        for (const auto& [ended_as, expected] : ends) {
+            LendingStage stage;
+            stage.hold_active = hold_still_asked;
+            stage.hold_says = Hold::live_ending;
+            stage.live_ending = true;
+            stage.live_end_says = ended_as;
+            stage.close_says = Close::closed;
+            Check(ProductCaptureClosed(stage) == expected && stage.live_end_polls == 1 && stage.close_polls == 0 &&
+                stage.hold_polls == (hold_still_asked ? 1U : 0U),
+                "Live View that ends by itself is waited for and said as ended, and the capture closes nothing");
+        }
+    }
+}
+
+// #426: the lend of the product (the job's take_loan). A session is kept only with the identity that is registered for its body, every
+// body that the frozen view found has to be kept, and a lend that is not whole gives everything back: the words say Held again and no
+// device is kept, so the capture of that press is taken with closed sessions.
+void ProductLendKeepsOnlyWholeRegisteredPairs() {
+    using wpd_agent_product_still_detail::ProductStillLoan;
+    using wpd_agent_product_still_detail::TakeProductStillLoan;
+    using State = ProductLiveLoanState;
+    const std::array<std::string, 2> registered{"identity-a", "identity-b"};
+    const std::array<bool, 2> both{true, true};
+    const auto park = [&](LendingStage& stage) {
+        for (std::size_t i = 0; i < stage.cameras.size(); ++i) {
+            stage.cameras[i].identity = registered[i];
+            Check(stage.cameras[i].word.RequestHold() && stage.cameras[i].word.AcknowledgeHold(), "a camera of the scene is parked");
+        }
+    };
+    const auto all_held = [](LendingStage& stage) {
+        return stage.cameras[0].word.State() == State::Held && stage.cameras[1].word.State() == State::Held;
+    };
+    {
+        LendingStage stage;
+        park(stage);
+        ProductStillLoan slot;
+        Check(TakeProductStillLoan(stage, slot, registered, both), "two parked sessions with the registered identities are lent");
+        Check(slot.Active() && slot.Holds(0) && slot.Holds(1) && slot.LentNow(0) && slot.LentNow(1), "the slot lends both");
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto borrowed = slot.Borrow(i);
+            Check(borrowed && borrowed->device && borrowed->identity == registered[i] && stage.cameras[i].word.State() == State::Lent &&
+                !stage.cameras[i].device_released, "the capture gets the device and the registered identity of a lent session");
+        }
+        Check(slot.ReturnAll() && all_held(stage) && stage.cameras[0].device_released && stage.cameras[1].device_released && !slot.Active(),
+            "the return gives both sessions back to their workers and lets the devices go");
+    }
+    {
+        LendingStage stage;
+        park(stage);
+        stage.cameras[1].identity = "identity-of-another-body";
+        ProductStillLoan slot;
+        Check(!TakeProductStillLoan(stage, slot, registered, both), "a session whose identity is not the registered one is not lent");
+        Check(!slot.Active() && !slot.Holds(0) && !slot.Holds(1) && !slot.Borrow(0) && all_held(stage) && stage.cameras[0].device_released,
+            "and the session that was already kept goes back with it");
+    }
+    {
+        LendingStage stage;
+        park(stage);
+        ProductStillLoan slot;
+        const std::array<std::string, 2> unregistered{"", "identity-b"};
+        Check(!TakeProductStillLoan(stage, slot, unregistered, both) && !slot.Active() && !slot.Holds(1) && all_held(stage),
+            "a body without a registered identity is not lent, and nothing is kept");
+    }
+    {
+        LendingStage stage;
+        park(stage);
+        stage.cameras[0].with_device = false;
+        ProductStillLoan slot;
+        Check(!TakeProductStillLoan(stage, slot, registered, both) && !slot.Active() && !slot.Holds(0) && !slot.Holds(1) && all_held(stage),
+            "a session that is not open any more is not lent, and nothing is kept");
+    }
+    {
+        // The session lent what runs, and a body that the frozen view found is not among it.
+        LendingStage stage;
+        park(stage);
+        stage.running = {true, false};
+        ProductStillLoan slot;
+        Check(!TakeProductStillLoan(stage, slot, registered, both) && !slot.Active() && !slot.Holds(0) && all_held(stage) &&
+            stage.cameras[0].device_released, "a body that the view found and that was not lent gives the other session back");
+        ProductStillLoan one;
+        Check(TakeProductStillLoan(stage, one, registered, std::array<bool, 2>{true, false}) && one.Active() && one.Holds(0) &&
+            !one.Holds(1) && one.LentNow(0) && !one.Borrow(1) && stage.cameras[0].word.State() == State::Lent &&
+            stage.cameras[1].word.State() == State::Held, "a view that found one body lends that body's session alone");
+        Check(one.ReturnAll() && all_held(stage), "and it goes back");
+    }
+    {
+        // A worker that did not park (its word is not held): the session's lend answers false, and what was lent before it goes back.
+        LendingStage stage;
+        park(stage);
+        Check(stage.cameras[1].word.Release(), "the second camera of the scene is not parked");
+        ProductStillLoan slot;
+        Check(!TakeProductStillLoan(stage, slot, registered, both) && !slot.Active() && !slot.Holds(0) &&
+            stage.cameras[0].word.State() == State::Held && stage.cameras[1].word.State() == State::Live,
+            "a lend that is not whole keeps nothing");
+    }
+    {
+        LendingStage stage;
+        park(stage);
+        stage.lend_throws = true;
+        ProductStillLoan slot;
+        Check(!TakeProductStillLoan(stage, slot, registered, both) && !slot.Active() && all_held(stage),
+            "a lend that fails is answered as not lent");
+    }
+}
+
+// #426: the four boundaries of the capture with Live View open, as the build with its option installs them on the product's
+// boundaries: the hold is asked of the stage 2 session, a hold or a loan ends by the session's close of before, and the abort is the
+// session's stop at once. The end of a loan never says that Live View went on without a close.
+void LiveOpenCaptureInstallsTheFourBoundaries() {
+    const CaptureSandbox sandbox;
+    WpdAgentStage3Boundaries<LendingStage> boundaries{records::TrustedRecordRoot::ForKnownFolder()};
+    Check(!boundaries.capture_hold_begin && !boundaries.capture_hold_cancel && !boundaries.capture_loan_end && !boundaries.capture_loan_abort,
+        "boundaries that nothing was installed on ask for no hold");
+    InstallWpdAgentLiveOpenCapture(boundaries);
+    Check(boundaries.capture_hold_begin && boundaries.capture_hold_cancel && boundaries.capture_loan_end && boundaries.capture_loan_abort,
+        "the four boundaries are installed together");
+    LendingStage stage;
+    Check(boundaries.capture_hold_begin(stage) && stage.hold_begun == 1, "the hold is asked of the stage 2 session");
+    stage.hold_begins = false;
+    Check(!boundaries.capture_hold_begin(stage) && stage.hold_begun == 2, "a session that cannot hold now says so");
+    boundaries.capture_hold_cancel(stage);
+    Check(stage.loan_ended == 1 && stage.loan_aborted == 0, "a hold is cancelled by the close of before");
+    for (const bool way : {false, true})
+        Check(!boundaries.capture_loan_end(stage, way), "the end of a loan never says that Live View went on without a close");
+    Check(stage.loan_ended == 3 && stage.loan_aborted == 0, "a loan ends by the close of before");
+    boundaries.capture_loan_abort(stage);
+    Check(stage.loan_aborted == 1 && stage.loan_ended == 3 && stage.hold_begun == 2 && stage.close_polls == 0,
+        "the abort is the session's stop at once, and nothing is polled by it");
+}
+
 int main() {
     try {
         const wpd_agent_still_capture_detail::CaptureApartment apartment;
@@ -7106,6 +7993,14 @@ int main() {
         NoOriginalWithNoNamedFactSaysWhatReachedTheAgent();
         KeptMarkOfOneBodyKeepsTheRefusalOfTheOther();
         OneCameraRowsFollowThePlacement();
+        BorrowedSessionsGiveTheCaptureOfBefore();
+        TransactionEndIsSaidOnceOnEveryWayOut();
+        BorrowedSessionWithLiveViewOffIsRefusedAndNamed();
+        LoanSlotLendsOnlyWhatIsLentNow();
+        BorrowedSessionFaultIsNotTheBodysAnswer();
+        ProductWaitFollowsTheHoldOfAStageThatLends();
+        ProductLendKeepsOnlyWholeRegisteredPairs();
+        LiveOpenCaptureInstallsTheFourBoundaries();
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 capture contracts: " << error.what() << '\n';
         return EXIT_FAILURE;

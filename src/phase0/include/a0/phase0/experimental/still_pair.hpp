@@ -32,12 +32,14 @@ struct VerifiedStillOriginal {
 // state (a notice it still held, a capture setting, readiness, focus): the camera answered and
 // the session closed. The last four are not: identity, transport, Close and the deadline or a
 // stop request say nothing certain about the body.
-enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop};
+// LiveViewOff (#426) stands after them only so that no value moved; it is the camera's own state too: the check of a capture on a Live
+// session that stays open found the body's Live View off. LiveViewOn is its opposite, for today's capture, which needs Live View off.
+enum class StillPreflightKind {None,Event,LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,OutOfFocus,Identity,Transport,Close,DeadlineStop,LiveViewOff};
 inline bool StillPreflightIsBodyState(StillPreflightKind kind){
     switch(kind){
     case StillPreflightKind::Event:case StillPreflightKind::LiveViewOn:case StillPreflightKind::Quality:case StillPreflightKind::Size:
     case StillPreflightKind::RecordingMedia:case StillPreflightKind::NotSettled:
-    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:return true;
+    case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:case StillPreflightKind::LiveViewOff:return true;
     default:return false;
     }
 }
@@ -55,6 +57,7 @@ inline const char* StillPreflightKindText(StillPreflightKind kind){
     case StillPreflightKind::Transport:return "transport";
     case StillPreflightKind::Close:return "close";
     case StillPreflightKind::DeadlineStop:return "deadline_stop";
+    case StillPreflightKind::LiveViewOff:return "live_view_off";
     default:return "none";
     }
 }
@@ -278,13 +281,14 @@ inline VerifiedStillPair CaptureStillPairShutterFirstOnce(const StillPairSteps& 
         original.sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
 }
 // Whether a one-camera capture may go on although the other (not exposed) body's preflight refused (#458). Only a state of that body
-// alone qualifies (not ready, out of focus, live view on, quality, size, recording media), and only when its session was confirmed
+// alone qualifies (not ready, out of focus, live view on or off, quality, size, recording media), and only when its session was confirmed
 // closed, its notices were read to the end, and it reported no object at the preflight and no image on the card. Notices, an unsettled
 // body, identity, transport, Close, the deadline and a stop request still stop the capture.
 [[nodiscard]] inline bool StillOneCameraOtherMayStay(const VerifiedStillPreflight& status){
     if(status.ready || !status.closed || !status.holds.notification_read_complete || status.holds.object_at_preflight || status.holds.card_image)return false;
     switch(status.kind){
     case StillPreflightKind::NotReady:case StillPreflightKind::OutOfFocus:case StillPreflightKind::LiveViewOn:
+    case StillPreflightKind::LiveViewOff:
     case StillPreflightKind::Quality:case StillPreflightKind::Size:case StillPreflightKind::RecordingMedia:return true;
     default:return false;
     }

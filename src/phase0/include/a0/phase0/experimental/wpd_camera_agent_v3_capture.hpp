@@ -59,6 +59,10 @@ struct WpdAgentStillPort {
     std::function<bool()> owns_session;
     std::function<bool()> close;
     std::function<bool()> may_continue;
+    // #426 (ADR-0044): the port sends through a Live View session that stays open and was lent to this capture, so the body's Live
+    // View is on for the whole capture. The channels of such a port expect it on. False is the port of before: a session that the
+    // capture opened for itself, with Live View off.
+    bool borrowed{};
 };
 
 // WpdAgentStillCaptureSetup is in wpd_camera_agent_v3_capture_job.hpp (a calibration shot keeps it).
@@ -90,6 +94,10 @@ struct WpdAgentStillCaptureBoundaries {
     std::function<bool()> settings_write_hold;
     std::function<void(const a0::m2::experimental::SavedFixedCompositeRegistration&)> verified_review;
     std::function<void(std::string_view)> log;
+    // #426 (ADR-0044): called once by the capture when its camera transaction is over (after the hold marks were settled, before
+    // anything is composed), and at the latest when the capture is left. The host gives back the sessions the capture borrowed. May
+    // be empty; a failure of it changes nothing of the capture.
+    std::function<void()> transaction_ended;
 };
 
 // #437: the operator app's pair capture declares that its live view takes a position corrected from the photos. A constant of the code.
@@ -126,10 +134,12 @@ inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
 }
 
 // The rows that the limit of the rows never drops (the same kinds as ResultRowRank of wpd_agent_recalibration_desk.hpp keeps, with the row of
-// the version and the warning of a capture whose settings were not approved: #458).
+// the version, the warning of a capture whose settings were not approved (#458) and the warning of a capture that was taken with Live View
+// stopped first (#426)).
 [[nodiscard]] inline bool IsKeptResultRowKind(std::string_view kind) noexcept {
     return kind == "result" || kind == "unconfirmed" || kind == "revision" || kind == "calibrationMark" || kind == "calibration" ||
-        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+        kind == "calibrationRevision" || kind == capture_stage_text::kSettingsUnapprovedRowKind ||
+        kind == capture_stage_text::kLiveClosedCaptureRowKind;
 }
 
 // The row that a full list of rows gives up to make room (#304): the newest row that is neither a notice of a hold nor of a kept kind
@@ -158,8 +168,9 @@ inline void AppendRows(WpdAgentV3Result& result, ResultReason reason) {
 //   - no composite: the reason 2, the rows of a refused check 2 (one per body), the row of the originals as shot 1; or the placement that no
 //     condition covers 2, the condition that could not be read 2, a coverage that is short 2, a save that failed 1: 5 at most.
 // With the notice (1 row) that is 16 at most, the limit kWpdAgentV3MaxRows itself, so the drop below does not happen today; it keeps the
-// notice when a row is added later. The rows that the session adds afterwards (settingsUnapproved, settingsWarning, handNotice, the row of
-// the kept start of Live, calibrationMark) each make room without dropping the notice, or are added only while there is room.
+// notice when a row is added later. The rows that the session adds afterwards (settingsUnapproved, liveClosedCapture, settingsWarning,
+// handNotice, the row of the kept start of Live, calibrationMark) each make room without dropping the notice, or are added only while
+// there is room.
 inline void AppendHoldNotice(WpdAgentV3Result& result) {
     for (auto& row : text::DescribeResult(ResultReason::HoldNotice)) {
         if (result.rows.size() >= kWpdAgentV3MaxRows) {
@@ -278,6 +289,59 @@ inline WpdAgentCaptureSettingsValues ReadSettings(WpdProductStillChannel& channe
     return values;
 }
 
+// #426: the control and the channels say "not read" with the same value.
+static_assert(kWpdAgentLiveSeenNotRead == kWpdStillLiveStatusNotRead);
+
+// #426: what a channel read last of the Live View state of its body, as a word of the capture's log.
+inline std::string_view LiveSeenWord(std::uint8_t seen) noexcept {
+    return seen == 1 ? "1" : seen == 0 ? "0" : seen == kWpdStillLiveStatusNotRead ? "unread" : "other";
+}
+
+// #426: when the step that owns a channel is left, on whatever way, what the channel read last of the Live View state of its body
+// goes to the capture's control; for a borrowed session the log says it with the readiness answer that was taken as "not busy".
+struct LiveSeenNote {
+    const WpdAgentStillCaptureBoundaries& io;
+    const WpdAgentStillCaptureControl& control;
+    int lane;
+    bool borrowed;
+    std::string_view step;
+    const WpdProductStillChannel* channel;
+    const WpdStillPreflightRecord* report;
+    ~LiveSeenNote() {
+        if (!channel) return;
+        const auto seen = channel->LiveStatusSeen();
+        control.live_seen[static_cast<std::size_t>(lane)].store(seen);
+        if (borrowed)
+            LogWpdCapture(io.log, {{"stage", "live_loan"}, {"step", step}, {"camera", CaptureCameraAlias(lane)},
+                {"live_seen", LiveSeenWord(seen)}, {"ready_a002", report && report->focus_answer_tolerated ? "1" : "0"}});
+    }
+};
+
+// #426: the end of the camera transaction of a capture, said once: the host is told (io.transaction_ended, which gives back every
+// session the capture borrowed; its failure changes nothing here) and the control then says that the worker sends nothing more to a
+// body. Said when the transaction is over, and at the latest when the capture is left on any way.
+class TransactionEnd final {
+public:
+    TransactionEnd(const WpdAgentStillCaptureBoundaries& io, const WpdAgentStillCaptureControl& control) noexcept
+        : io_(io), control_(control) {}
+    ~TransactionEnd() { Now(); }
+    TransactionEnd(const TransactionEnd&) = delete;
+    TransactionEnd& operator=(const TransactionEnd&) = delete;
+    void Now() noexcept {
+        if (said_) return;
+        said_ = true;
+        try {
+            if (io_.transaction_ended) io_.transaction_ended();
+        } catch (...) {}
+        control_.transaction_ended.store(true);
+    }
+
+private:
+    const WpdAgentStillCaptureBoundaries& io_;
+    const WpdAgentStillCaptureControl& control_;
+    bool said_{};
+};
+
 struct CaptureLane {
     WpdAgentStillPort port;
     std::unique_ptr<WpdProductStillChannel> channel;
@@ -344,6 +408,9 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         }
     };
     std::array<WpdStillPreflightRecord, 2> baseline_reports;
+    // #426: the read of a body's settings at the check refused the body's own state (Live View that went off on a lent session after
+    // the read before it). The body has its own refusal then, and the rule for the pair's settings is not asked over its unread settings.
+    std::array<bool, 2> settings_state_refused{};
     // Why the recheck right before the exposure refused each body (#458): only its kind and its notice code, for the result's rows.
     std::array<VerifiedStillPreflight, 2> recheck_status;
     std::array<bool, 2> recheck_refused{};
@@ -365,9 +432,18 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
                 return admission() && port.owns_session() && (!port.may_continue || port.may_continue());
             };
             channel.emplace(ProductCaptureSession::Preflight, port.exchange, active, port.owns_session,
-                std::span<const unsigned char>{}, &control.command_sent[static_cast<std::size_t>(i)]);
+                std::span<const unsigned char>{}, &control.command_sent[static_cast<std::size_t>(i)], port.borrowed);
+            // #426: what the channel read of the Live View state is kept when the reads below are left.
+            const LiveSeenNote live_seen{io, control, i, port.borrowed, "check", &*channel, &report};
             (void)ReadWpdStillPreflight(*channel, active, &report);
-            if (!other_body) baseline.bodies[i] = ReadSettings(*channel, report);
+            if (!other_body) {
+                try {
+                    baseline.bodies[i] = ReadSettings(*channel, report);
+                } catch (const WpdStillStateRefused&) {
+                    settings_state_refused[static_cast<std::size_t>(i)] = true;
+                    throw;
+                }
+            }
             result.ready = true;
         } catch (const std::exception& error) {
             const auto refusal = ClassifyWpdStillRefusal(error);
@@ -394,7 +470,8 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         if (recording_media_refused && !(other_body && StillOneCameraOtherMayStay(result))) failure = ResultReason::RecordingDestination;
         auto reason = std::string_view{StillPreflightKindText(result.kind)};
         if (!result.closed) reason = "close_unconfirmed";
-        if (!one_camera && i == 1 && result.ready && result.closed && !baseline_reports[0].recording_media.empty()) {
+        if (!one_camera && i == 1 && result.ready && result.closed && !baseline_reports[0].recording_media.empty() &&
+            !settings_state_refused[0]) {
             observed = baseline;
             if (!WpdAgentCaptureSettingsPairAllowed(baseline.bodies[0], baseline.bodies[1])) {
                 failure = ResultReason::SettingsMismatch;
@@ -432,11 +509,13 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         };
         lane.channel = std::make_unique<WpdProductStillChannel>(ProductCaptureSession::Capture,
             lane.port.exchange, active, lane.port.owns_session, baseline_reports[i].recording_media,
-            &control.command_sent[static_cast<std::size_t>(i)]);
+            &control.command_sent[static_cast<std::size_t>(i)], lane.port.borrowed);
         const auto alias = records::SafeName::Check(request.aliases[i]);
         if (!alias) return StillPairPrepared{false, {}};
         lane.acquisition = std::make_unique<WpdProductStillAcquisition>(*lane.channel, record, *alias, deadline, active);
         WpdStillPreflightRecord report;
+        // #426: what the channel read of the Live View state is kept when this step is left.
+        const LiveSeenNote live_seen{io, control, i, lane.port.borrowed, "recheck", lane.channel.get(), &report};
         WpdStillRefusal refusal;
         auto prepared = lane.acquisition->Prepare(&report, &refusal);
         if (!prepared.ready) {
@@ -454,6 +533,16 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
         bool settings_match{};
         try {
             settings_match = ReadSettings(*lane.channel, report) == baseline.bodies[i];
+        } catch (const WpdStillStateRefused& error) {
+            // #426: the body's own state, read with its settings (Live View that went off on a lent session): refused with its kind, as
+            // a refusal of the reads before it, so that the result names the body and says what to do in the same words.
+            const auto state = ClassifyWpdStillRefusal(error);
+            recheck_status[i].kind = state.kind;
+            recheck_status[i].event_code = state.event_code;
+            recheck_refused[i] = true;
+            LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "refused"}, {"camera", CaptureCameraAlias(i)},
+                {"reason", StillPreflightKindText(state.kind)}});
+            throw;
         } catch (...) {
             LogWpdCapture(io.log, {{"stage", "recheck"}, {"outcome", "failed"}, {"camera", CaptureCameraAlias(i)},
                 {"reason", "read_settings"}});
@@ -525,6 +614,11 @@ inline VerifiedStillPair CaptureStillTransaction(const WpdAgentStillCaptureReque
             // #466: an original that was not saved says where its collection stopped (the lanes are still alive here, and Finish ran in `close`).
             if (!pair.originals[i].published && lanes[i].acquisition)
                 LogOriginalDetail(io, CaptureCameraAlias(i), lanes[i].acquisition->Observation());
+            // #426: on a borrowed session the body may answer "out of focus" to a readiness question after the shutter and still
+            // deliver the image; the log says whether it did.
+            if (lanes[i].port.borrowed && lanes[i].acquisition)
+                LogWpdCapture(io.log, {{"stage", "live_loan"}, {"step", "collect"}, {"camera", CaptureCameraAlias(i)},
+                    {"focus_answer", lanes[i].acquisition->Observation().focus_answered_after_shutter ? "1" : "0"}});
         }
     }
     return pair;
@@ -1476,6 +1570,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     const WpdAgentStillCaptureRequest& request, const WpdAgentStillCaptureBoundaries& io,
     const record_store::TrustedRecordRoot& root, CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
     using namespace wpd_agent_still_capture_detail;
+    // #426: said at the end of the camera transaction below, and at the latest when this function is left.
+    TransactionEnd transaction_end{io, control};
     WpdAgentStillCaptureCompletion completion;
     completion.result = EmptyResult(request.id, ResultReason::StoppedBeforeCapture);
     if (IsOneCameraCapture(request.purpose) || request.one_camera_target != -1 ||
@@ -1486,6 +1582,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
     }
     LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "started"}});
     for (auto& sent : control.command_sent) sent.store(false);
+    for (auto& seen : control.live_seen) seen.store(kWpdAgentLiveSeenNotRead);
+    for (auto& fault : control.live_fault) fault.store(false);
     auto failure = ResultReason::StoppedBeforeCapture;
     // Whether the approval record matched the settings that the preflight read (#458). Read by the transaction only, never written.
     bool approval_matched = false;
@@ -1521,6 +1619,9 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCapture(
             core_threw = true;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
         }
+        // #426: the camera transaction is over and its hold marks are settled: what the capture borrowed goes back now, before the
+        // pictures are joined.
+        transaction_end.Now();
         bool hold_up = true;
         bool only_quiet_holds = false;
         bool quiet_rows_added = false;
@@ -1646,6 +1747,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     const WpdAgentStillCaptureRequest& request, const WpdAgentStillCaptureBoundaries& io,
     const record_store::TrustedRecordRoot& root, CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
     using namespace wpd_agent_still_capture_detail;
+    // #426: said at the end of the camera transaction below, and at the latest when this function is left.
+    TransactionEnd transaction_end{io, control};
     const int target = request.one_camera_target;
     const bool valid_target = target == 0 || target == 1;
     WpdAgentStillCaptureCompletion completion;
@@ -1667,6 +1770,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
     if (!other_present)
         LogWpdCapture(io.log, {{"stage", "one_camera"}, {"outcome", "other_absent"}, {"camera", CaptureCameraAlias(target == 0 ? 1 : 0)}});
     for (auto& sent : control.command_sent) sent.store(false);
+    for (auto& seen : control.live_seen) seen.store(kWpdAgentLiveSeenNotRead);
+    for (auto& fault : control.live_fault) fault.store(false);
     auto failure = ResultReason::StoppedBeforeCapture;
     try {
         CaptureApartment apartment;
@@ -1711,6 +1816,8 @@ inline WpdAgentStillCaptureCompletion RunWpdAgentStillCaptureOne(
             core_threw = true;
             LogWpdCapture(io.log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "held_capture_exception"}});
         }
+        // #426: the camera transaction is over and its hold marks are settled: what the capture borrowed goes back now.
+        transaction_end.Now();
         const auto& original = pair.originals[target];
         const bool shutter_sent = pair.shutter_dispatched[target];
         const bool uncertain = pair.holds[target].shutter_uncertain;

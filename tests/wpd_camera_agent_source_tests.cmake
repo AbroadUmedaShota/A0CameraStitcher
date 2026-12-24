@@ -56,8 +56,16 @@ cmake_minimum_required(VERSION 3.25)
 #        unit, and the words of the calibration's parts (recalibration_words) and its headers (recalibration_includes) are forbidden
 #        everywhere. In the build with the calibration (-DRECALIBRATION_ENABLED=ON) the unit of the option reads those headers and holds those
 #        words in them and in its own source only; the main, the product path and every other unit hold none of them.
+#
+#   The capture with Live View open  (#426 stage 4, ADR-0044) is one of two folders of src/phase0/agent_live_capture on the Agent's include
+#        path, each with one header of the same name, and no source and no definition. The main unit reads the header of the folder off, or
+#        with -DLIVE_OPEN_CAPTURE_ENABLED=ON (which needs -DLIVE_FOCUS_ENABLED=ON) the header of the folder on, and never both (the list of
+#        the headers of the main unit). Both headers are read as files in every build and each is its fixed text: an empty function in the
+#        folder off, one call of InstallWpdAgentLiveOpenCapture in the folder on. The main calls the function of the folder once and names
+#        neither the function behind it nor a boundary of the hold, so that no build gets the hold past its option.
 # -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED, -DRECALIBRATION_ENABLED: the four opt-in parts of the
 # dedicated Agent build
+# -DLIVE_OPEN_CAPTURE_ENABLED: the capture with Live View open, a fifth opt-in part that stands on the focus press
 # -DBINARY_ROOT=<the build folder> -DPRODUCT_PP=<file> -DCAMERA_HEADER=<file> -DWORK_DIR=<temporary folder>
 foreach(required SOURCE_ROOT AGENT_PP UNIT_PP_LIST UNIT_COUNT BINARY_ROOT PRODUCT_PP CAMERA_HEADER WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -348,6 +356,24 @@ endif()
 if(LIVE_AF_AREA_JOINED_ENABLED AND NOT LIVE_AF_AREA_ENABLED)
     message(FATAL_ERROR "wpd camera agent source check: LIVE_AF_AREA_JOINED_ENABLED needs LIVE_AF_AREA_ENABLED")
 endif()
+# The capture with Live View open (LIVE_OPEN_CAPTURE_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE; #426 stage 4, ADR-0044). It adds
+# no operation code, no send statement and no header of the product path: the cameras of the focus builds can lend their open session in
+# every focus build (wpd_product_live_loan.hpp), and the stage 3 session asks for the hold only when its four boundaries are installed. What
+# the option changes is the one header of its folder, whose two texts are fixed here (compared as a0_focus_canonical compares a body).
+if(NOT DEFINED LIVE_OPEN_CAPTURE_ENABLED)
+    set(LIVE_OPEN_CAPTURE_ENABLED OFF)
+endif()
+if(LIVE_OPEN_CAPTURE_ENABLED AND NOT LIVE_FOCUS_ENABLED)
+    message(FATAL_ERROR "wpd camera agent source check: LIVE_OPEN_CAPTURE_ENABLED needs LIVE_FOCUS_ENABLED")
+endif()
+set(capture_folder_header a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp)
+set(capture_off_text "template<class Boundaries> void InstallAgentLiveOpenCapture(Boundaries&){}")
+set(capture_on_text
+    "template<class Boundaries> void InstallAgentLiveOpenCapture(Boundaries& boundaries){ InstallWpdAgentLiveOpenCapture(boundaries); }")
+# The names with which the hold of the Live View sessions could be installed past the folder of the option: the function behind the folder,
+# the four boundaries of the stage 3 session and the three functions of the stage 2 session that they call.
+set(capture_hold_names InstallWpdAgentLiveOpenCapture capture_hold_begin capture_hold_cancel capture_loan_end capture_loan_abort
+    BeginStillHold EndStillLoan AbortStillLoan)
 set(af_build_signature "inline WpdValues BuildLiveAfAreaRequest(DWORD x, DWORD y) {")
 set(af_admit_signature "inline bool WpdProductLiveGate::AdmitAfArea(ProductLiveFocusTurn& turn, IPortableDeviceValues* request, Clock::time_point now) {")
 set(af_build_body [==[
@@ -1643,9 +1669,40 @@ set(stage2_parts
     src/phase0/include/a0/phase0/experimental/agent_stage2_hand.hpp
     src/phase0/include/a0/phase0/experimental/agent_stage2_level.hpp
     src/phase0/include/a0/phase0/experimental/wpd_camera_agent_v2_dispatcher.hpp)
+# The violations of the header of one folder of the capture with Live View open (`state`: off or on; `raw`: the text of the file): without
+# its comments, the whole file is the fixed text of that folder.
+function(a0_check_capture_folder state raw out)
+    set(violations "")
+    a0_strip_comments("${raw}" text)
+    a0_focus_canonical("${text}" seen)
+    a0_focus_canonical("${capture_${state}_text}" wanted)
+    if(NOT "${seen}" STREQUAL "${wanted}")
+        list(APPEND violations "the header of the folder ${state} of the capture with Live View open is not the fixed one (tests/wpd_camera_agent_source_tests.cmake capture_${state}_text)")
+    endif()
+    set(${out} "${violations}" PARENT_SCOPE)
+endfunction()
 # The violations of the main's text.
 function(a0_check_stage3_main text out)
     set(violations "")
+    # The capture with Live View open: the main installs it by one call of the function of the option's folder (an empty function in the
+    # folder off) and names that function nowhere else. It names neither the function behind the folder nor a boundary of the hold nor a
+    # function of the stage 2 session that a boundary calls: any of them in the main would give the hold to a build without the option.
+    a0_count("${text}" "${a0_name_boundary_start}InstallAgentLiveOpenCapture[ \t\n]*[(]" capture_installs)
+    a0_count("${text}" "${a0_name_boundary_start}InstallAgentLiveOpenCapture${a0_name_boundary_end}" capture_install_names)
+    if(NOT capture_installs EQUAL 1 OR NOT capture_install_names EQUAL 1)
+        list(APPEND violations "the main calls InstallAgentLiveOpenCapture ${capture_installs} times and names it ${capture_install_names} times (once, in that call)")
+    endif()
+    foreach(hold_name IN LISTS capture_hold_names)
+        a0_count("${text}" "${a0_name_boundary_start}${hold_name}${a0_name_boundary_end}" hold_hits)
+        if(hold_hits GREATER 0)
+            list(APPEND violations "the main names ${hold_name}: the hold of the Live View sessions is installed past the folder of its option")
+        endif()
+    endforeach()
+    a0_count("${text}" "agent_live_capture/" capture_folder_includes)
+    a0_count("${text}" "#[ \t]*include[ \t]*\"${capture_folder_header}\"" capture_folder_header_includes)
+    if(NOT capture_folder_includes EQUAL 1 OR NOT capture_folder_header_includes EQUAL 1)
+        list(APPEND violations "the main reads a file of the folder of the capture with Live View open ${capture_folder_includes} times (once, ${capture_folder_header} by its name alone)")
+    endif()
     a0_count("${text}" "WpdCameraAgentV3Dispatcher[ \t\n]*<" v3_dispatchers)
     a0_count("${text}" "WpdCameraAgentV3Session[ \t\n]*<" v3_sessions)
     a0_count("${text}" "WpdCameraAgent(V2)?Dispatcher[ \t\n]*<" old_dispatchers)
@@ -1892,11 +1949,14 @@ set(expected_main_headers
 if(LIVE_FOCUS_ENABLED)
     set(focus_folder on)
     list(REMOVE_ITEM expected_main_headers src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp)
+    # wpd_product_live_loan.hpp (#426 stage 4): the word with which a camera lends its open session to a still capture. The focus turn reads
+    # it, so every focus build has it, with or without the capture with Live View open; the standard build does not read it.
     list(APPEND expected_main_headers
         src/phase0/include/a0/phase0/experimental/live_focus_operation.hpp
         src/phase0/include/a0/phase0/experimental/wpd_product_live_focus.hpp
         src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_camera.hpp
-        src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_session.hpp)
+        src/phase0/include/a0/phase0/experimental/wpd_product_live_focus_session.hpp
+        src/phase0/include/a0/phase0/experimental/wpd_product_live_loan.hpp)
     # The move of the AF frame: its camera takes the place of the focus camera, and its own headers, the writer of its answer of the protocol
     # layer and its folder join the table. The standard build and the focus build read none of them.
     if(LIVE_AF_AREA_ENABLED)
@@ -1925,6 +1985,14 @@ endif()
 list(APPEND expected_main_headers
     src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp
     src/phase0/agent_live_focus/${focus_folder}/a0/phase0/agent_live_focus/wpd_agent_live_focus_scope.hpp)
+# The one header of the folder of the capture with Live View open: the folder on with its option, the folder off in every other build. The
+# header of the other folder is not on the list, so a unit that reads it (a second folder on the include path, or the wrong one) is refused.
+if(LIVE_OPEN_CAPTURE_ENABLED)
+    set(capture_folder on)
+else()
+    set(capture_folder off)
+endif()
+list(APPEND expected_main_headers src/phase0/agent_live_capture/${capture_folder}/${capture_folder_header})
 
 # The camera settings write: the data and the functions of its checks (both units, the words, the masks, the whole functions).
 include("${CMAKE_CURRENT_LIST_DIR}/wpd_camera_agent_settings_write_source.cmake")
@@ -2206,6 +2274,19 @@ a0_strip_comments("${main_raw}" main_text)
 a0_check_stage3_main("${main_text}" main_violations)
 foreach(violation IN LISTS main_violations)
     list(APPEND failures "[main] ${violation}")
+endforeach()
+# The two headers of the capture with Live View open, read as files in every build (the unit reads one of them; both stay in the tree).
+foreach(state off on)
+    set(capture_folder_file "${root_path}/src/phase0/agent_live_capture/${state}/${capture_folder_header}")
+    if(NOT EXISTS "${capture_folder_file}")
+        list(APPEND failures "[capture folder ${state}] the header of the folder is missing")
+        continue()
+    endif()
+    file(READ "${capture_folder_file}" capture_${state}_raw)
+    a0_check_capture_folder(${state} "${capture_${state}_raw}" capture_folder_violations)
+    foreach(violation IN LISTS capture_folder_violations)
+        list(APPEND failures "[capture folder ${state}] ${violation}")
+    endforeach()
 endforeach()
 # The source of the recalibration unit, read as a file in both builds: it gives its desk the compose that the main passes.
 file(READ "${root_path}/src/phase0/wpd_agent_recalibration.cpp" recalibration_unit_raw)
@@ -2971,7 +3052,25 @@ foreach(change
         "compose_not_last|ComposeDecidedCalibrationPair|ComposeDecidedCalibrationPair, WpdAgentRecalibrationCompose{}|does not give MakeWpdAgentRecalibration ComposeDecidedCalibrationPair as its last argument"
         "compose_named_again|return boundaries@SC@|(void)&ComposeDecidedCalibrationPair@SC@\n    return boundaries@SC@|names ComposeDecidedCalibrationPair 2 times"
         "recalibration_twice|boundaries.recalibration = MakeWpdAgentRecalibration(|boundaries.recalibration = MakeWpdAgentRecalibration(lease, root, start, parent_alive, nullptr, ComposeDecidedCalibrationPair)@SC@\n    boundaries.recalibration = MakeWpdAgentRecalibration(|calls MakeWpdAgentRecalibration 2 times"
-        "recalibration_dropped|MakeWpdAgentRecalibration(|MakeWpdAgentRecalibrationX(|calls MakeWpdAgentRecalibration 0 times")
+        "recalibration_dropped|MakeWpdAgentRecalibration(|MakeWpdAgentRecalibrationX(|calls MakeWpdAgentRecalibration 0 times"
+        "capture_install_dropped|InstallAgentLiveOpenCapture(boundaries)@SC@|(void)0@SC@|calls InstallAgentLiveOpenCapture 0 times"
+        "capture_install_twice|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    InstallAgentLiveOpenCapture(boundaries)@SC@|calls InstallAgentLiveOpenCapture 2 times"
+        "capture_install_on_the_live_boundaries|InstallAgentRigLayout(live_boundaries, boundaries.recalibration.rig_layout)@SC@|InstallAgentRigLayout(live_boundaries, boundaries.recalibration.rig_layout)@SC@\n    InstallAgentLiveOpenCapture(live_boundaries)@SC@|calls InstallAgentLiveOpenCapture 2 times"
+        "capture_install_named_again|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    (void)&InstallAgentLiveOpenCapture<int>@SC@|calls InstallAgentLiveOpenCapture 1 times and names it 2 times"
+        "capture_install_lookalike|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture2(boundaries)@SC@|calls InstallAgentLiveOpenCapture 0 times"
+        "capture_install_past_the_folder|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    InstallWpdAgentLiveOpenCapture(boundaries)@SC@|names InstallWpdAgentLiveOpenCapture: the hold"
+        "capture_install_in_place_of_the_folder|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    a0::phase0::experimental::InstallWpdAgentLiveOpenCapture(boundaries)@SC@|names InstallWpdAgentLiveOpenCapture: the hold"
+        "capture_hold_by_hand|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    boundaries.capture_hold_begin = nullptr@SC@|names capture_hold_begin: the hold"
+        "capture_hold_cancel_by_hand|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    boundaries.capture_hold_cancel = nullptr@SC@|names capture_hold_cancel: the hold"
+        "capture_loan_end_by_hand|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    boundaries.capture_loan_end = nullptr@SC@|names capture_loan_end: the hold"
+        "capture_loan_abort_by_hand|InstallAgentLiveOpenCapture(boundaries)@SC@|InstallAgentLiveOpenCapture(boundaries)@SC@\n    boundaries.capture_loan_abort = nullptr@SC@|names capture_loan_abort: the hold"
+        "capture_hold_asked_by_the_main|return boundaries@SC@|(void)&ProductLiveSession::BeginStillHold@SC@\n    return boundaries@SC@|names BeginStillHold: the hold"
+        "capture_loan_ended_by_the_main|return boundaries@SC@|(void)&ProductLiveSession::EndStillLoan@SC@\n    return boundaries@SC@|names EndStillLoan: the hold"
+        "capture_loan_aborted_by_the_main|return boundaries@SC@|(void)&ProductLiveSession::AbortStillLoan@SC@\n    return boundaries@SC@|names AbortStillLoan: the hold"
+        "capture_folder_header_twice|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"\n#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|of the capture with Live View open 2 times"
+        "capture_folder_header_dropped|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|#include \"a0/phase0/experimental/other.hpp\"|of the capture with Live View open 0 times"
+        "capture_folder_named_by_its_state|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|#include \"../agent_live_capture/on/a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|of the capture with Live View open 2 times"
+        "capture_folder_other_header|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"|#include \"a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"\n#include \"a0/phase0/agent_live_capture/other.hpp\"|of the capture with Live View open 2 times")
     string(REPLACE "|" ";" fields "${change}")
     list(GET fields 0 name)
     list(GET fields 1 from)
@@ -2987,6 +3086,36 @@ foreach(change
     a0_check_stage3_main("${changed}" changed_violations)
     a0_expect("main: ${name}" changed_violations "${expected}")
 endforeach()
+# The headers of the two folders of the capture with Live View open with one change made on purpose. The folder off with the call of the
+# folder on (the text of the other folder, and the call added behind the empty function), the folder on without its call, a boundary given
+# by hand in either, and a second function are each reported; a comment and other white space are not.
+foreach(state off on)
+    if(NOT DEFINED capture_${state}_raw)
+        list(APPEND failures "the header of the folder ${state} of the capture with Live View open was not read: its copies are not exercised")
+    endif()
+endforeach()
+a0_check_capture_folder(off "// a comment\n${capture_off_text}\n/* InstallWpdAgentLiveOpenCapture(boundaries); */\n" capture_copy_violations)
+if(capture_copy_violations)
+    list(APPEND failures "the check of the folder off reports its fixed text with comments (${capture_copy_violations})")
+endif()
+a0_check_capture_folder(on "template<class Boundaries>\nvoid InstallAgentLiveOpenCapture(Boundaries& boundaries) {\n    InstallWpdAgentLiveOpenCapture(boundaries);\n}\n" capture_copy_violations)
+if(capture_copy_violations)
+    list(APPEND failures "the check of the folder on reports its fixed text with other white space (${capture_copy_violations})")
+endif()
+a0_check_capture_folder(off "${capture_on_raw}" capture_copy_violations)
+a0_expect("capture folder: the header of the folder on in the folder off" capture_copy_violations "folder off of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(on "${capture_off_raw}" capture_copy_violations)
+a0_expect("capture folder: the header of the folder off in the folder on" capture_copy_violations "folder on of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(off "${capture_off_raw}\ntemplate<class Boundaries>\nvoid InstallAgentLiveOpenCaptureToo(Boundaries& boundaries){ InstallWpdAgentLiveOpenCapture(boundaries); }\n" capture_copy_violations)
+a0_expect("capture folder: a second function that installs, in the folder off" capture_copy_violations "folder off of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(off "template<class Boundaries>\nvoid InstallAgentLiveOpenCapture(Boundaries& boundaries){ boundaries.capture_hold_begin = [](auto& stage) { return stage.BeginStillHold(); }; }\n" capture_copy_violations)
+a0_expect("capture folder: a boundary given by hand in the folder off" capture_copy_violations "folder off of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(off "#include \"../../../../on/a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp\"\n" capture_copy_violations)
+a0_expect("capture folder: the folder off reads the header of the folder on" capture_copy_violations "folder off of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(on "template<class Boundaries>\nvoid InstallAgentLiveOpenCapture(Boundaries& boundaries){ InstallWpdAgentLiveOpenCapture(boundaries); boundaries.capture_closed = nullptr; }\n" capture_copy_violations)
+a0_expect("capture folder: a second statement in the folder on" capture_copy_violations "folder on of the capture with Live View open is not the fixed one")
+a0_check_capture_folder(on "" capture_copy_violations)
+a0_expect("capture folder: an empty header in the folder on" capture_copy_violations "folder on of the capture with Live View open is not the fixed one")
 # The source of the recalibration unit with one change made on purpose: the desk is not given the compose, is given another, or is given it twice.
 foreach(change
         "compose_unassigned|boundaries.compose_pair = std::move(compose_pair)@SC@|(void)0@SC@|gives its desk the compose it was given 0 times"

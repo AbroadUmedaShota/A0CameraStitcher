@@ -1061,6 +1061,104 @@ void TestSinkFileCanBeReadWhileTheSinkRuns() {
     Check(!writer.Opened() && writer.Error() == ERROR_SHARING_VIOLATION, "the file of the sink cannot be opened for writing");
 }
 
+// #426 (ADR-0044): the lines of a capture that borrows the open Live View sessions, as read from the sources of the camera agent (read
+// from them, not run: no agent was started). Each has the head `capture_pair` and the shape of a fixed line, so the diagnostic file keeps
+// it: the wait for the hold with its time in milliseconds (0 to 999999), the way the capture took and why it took the way with closed
+// sessions, the end of the loan, the mark that sends every later capture the closed way, what each channel read of the Live View state
+// and the answer to a readiness question after the shutter, and what the host of the sessions did. The words are fixed words, the two
+// aliases and counts: no identifier, path or measured value.
+void TestLiveOpenCaptureLinesAreKept() {
+    const std::vector<std::string> kept{
+        // The stage 3 session: the hold, the way and the end of the loan.
+        "capture_pair stage=live_hold outcome=requested",
+        "capture_pair stage=live_hold outcome=held hold_ms=0",
+        "capture_pair stage=live_hold outcome=held hold_ms=999999",
+        "capture_pair stage=live_hold outcome=withdrawn hold_ms=120",
+        "capture_pair stage=live_hold outcome=live_ended",
+        "capture_pair stage=live_hold outcome=aborted",
+        "capture_pair stage=live_loan way=borrowed hold_ms=120 d1a2_before=1",
+        "capture_pair stage=live_loan way=closed_fallback reason=process_fallback",
+        "capture_pair stage=live_loan way=closed_fallback reason=no_loan",
+        "capture_pair stage=live_loan way=closed_fallback reason=hold_refused",
+        "capture_pair stage=live_loan way=closed_fallback reason=not_lent hold_ms=120 d1a2_before=1",
+        "capture_pair stage=live_loan way=closed_fallback reason=not_held hold_ms=3000",
+        "capture_pair stage=live_loan outcome=closing reason=transaction_ended",
+        "capture_pair stage=live_loan outcome=closing reason=worker_ended",
+        "capture_pair stage=live_loan outcome=fallback_set reason=fault",
+        "capture_pair stage=live_loan outcome=fallback_set reason=live_ended",
+        "capture_pair stage=live_loan outcome=fallback_set reason=close_unconfirmed",
+        "capture_pair stage=live_loan outcome=fallback_set reason=aborted",
+        "capture_pair stage=live_close_after outcome=confirmed",
+        "capture_pair stage=live_close_after outcome=live_ended",
+        "capture_pair stage=live_close_after outcome=timeout",
+        "capture_pair stage=live_close_after outcome=failed",
+        "capture_pair stage=finish camera_side=complete result=composite close_unconfirmed=1",
+        // The host of the sessions: the lend and the return.
+        "capture_pair stage=live_loan outcome=lent",
+        "capture_pair stage=live_loan outcome=not_lent",
+        "capture_pair stage=live_loan outcome=returned",
+        // The capture core, for a borrowed session only.
+        "capture_pair stage=live_loan step=check camera=CAM-A live_seen=1 ready_a002=0",
+        "capture_pair stage=live_loan step=check camera=CAM-B live_seen=0 ready_a002=0",
+        "capture_pair stage=live_loan step=check camera=CAM-A live_seen=unread ready_a002=0",
+        "capture_pair stage=live_loan step=check camera=CAM-B live_seen=other ready_a002=1",
+        "capture_pair stage=live_loan step=recheck camera=CAM-A live_seen=1 ready_a002=1",
+        "capture_pair stage=live_loan step=collect camera=CAM-A focus_answer=0",
+        "capture_pair stage=live_loan step=collect camera=CAM-B focus_answer=1",
+    };
+    for (const auto& line : kept) {
+        Check(IsDiagnosticLine(line), "a line of the capture with Live View open has the shape: " + line);
+        Check(IsKeptDiagnosticLine(line), "a line of the capture with Live View open is kept: " + line);
+    }
+    // The lines of the stage 2 session about the hold are lines of the lanes, as its other lines are (their first word is `C`): they go to
+    // the agent's own log and are not lines of the diagnostic file.
+    for (const char* line : {"C agent_still_hold result=live_ending quality_accepted=0",
+             "C agent_still_hold result=closed_path part=workers quality_accepted=0",
+             "C agent_still_hold result=closed_path part=live_off quality_accepted=0"})
+        Check(!IsKeptDiagnosticLine(line), std::string("a line of the lanes about the hold is not a line of the file: ") + line);
+    // A time of the hold beyond its cap, a body named another way and a state that is not one of the fixed words are refused by the shape.
+    for (const char* line : {"capture_pair stage=live_hold outcome=held hold_ms=1000000",
+             "capture_pair stage=live_loan step=check camera=cam-a live_seen=1 ready_a002=0",
+             "capture_pair stage=live_loan step=check camera=CAM-A live_seen=0x1 ready_a002=0",
+             "capture_pair stage=live_loan way=borrowed hold_ms=-1 d1a2_before=1"})
+        Check(!IsKeptDiagnosticLine(line), std::string("a line of another shape is not kept: ") + line);
+    {
+        // Written and read back through the file, in order, as the lines of one borrowed capture are.
+        const Fixture fixture;
+        fixture.MakeRoot();
+        const std::vector<std::string> capture{
+            "capture_pair stage=request outcome=accepted",
+            "capture_pair stage=live_hold outcome=requested",
+            "capture_pair stage=live_hold outcome=held hold_ms=85",
+            "capture_pair stage=live_loan outcome=lent",
+            "capture_pair stage=live_loan way=borrowed hold_ms=85 d1a2_before=1",
+            "capture_pair stage=live_loan step=check camera=CAM-A live_seen=1 ready_a002=0",
+            "capture_pair stage=live_loan step=check camera=CAM-B live_seen=1 ready_a002=0",
+            "capture_pair stage=live_loan step=recheck camera=CAM-A live_seen=1 ready_a002=0",
+            "capture_pair stage=live_loan step=recheck camera=CAM-B live_seen=1 ready_a002=0",
+            "capture_pair stage=live_loan step=collect camera=CAM-A focus_answer=0",
+            "capture_pair stage=live_loan step=collect camera=CAM-B focus_answer=0",
+            "capture_pair stage=live_loan outcome=returned",
+            "capture_pair stage=live_loan outcome=closing reason=transaction_ended",
+            "capture_pair stage=live_close_after outcome=confirmed",
+        };
+        {
+            DiagnosticFile file(fixture.Root());
+            int second = 0;
+            for (const auto& line : capture) Check(file.Append(line, At(second++)), "a line of a borrowed capture is written: " + line);
+        }
+        const auto files = OwnFiles(fixture.Diagnostics());
+        Check(files.size() == 1, "the lines of a borrowed capture are in one file");
+        if (files.size() != 1) return;
+        const auto lines = ReadLines(files.front());
+        std::size_t found = 0;
+        for (const auto& line : lines) {
+            if (found < capture.size() && line.ends_with(" " + capture[found])) ++found;
+        }
+        Check(found == capture.size(), "every line of a borrowed capture is read back, in its order");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1069,6 +1167,7 @@ int main() {
         TestShapeAccepted();
         TestShapeRefused();
         TestKeptHeads();
+        TestLiveOpenCaptureLinesAreKept();
         TestAppendWritesLines();
         TestRefusedLinesAreNotWritten();
         TestRotationStopsAtTheCapAndRemovesNothing();

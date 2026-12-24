@@ -19,8 +19,14 @@
 // The same reservation also carries the move of the AF frame (ReserveAfArea, RunAfAreaReservation, WpdProductLiveGate::AdmitAfArea). Those
 // three are declared here and defined in wpd_product_live_af_area.hpp, which only the build with that move reads. RunReserved never runs
 // a reservation of that kind; the worker of that build runs it first, between two frames (AfAreaBetweenFrames).
+//
+// The shared worker step below is also where a worker holds for a still capture that borrows the camera's open session
+// (wpd_product_live_loan.hpp): a worker that has LiveLoanHold is asked right after it took the turn for the next frame, before that
+// frame's BEGIN. That header is read here so that every unit that reads a camera with the loan has it at file scope; nothing else in
+// this file uses it.
 #include "a0/phase0/experimental/live_focus_operation.hpp"
 #include "a0/phase0/experimental/wpd_product_live_gate.hpp"
+#include "a0/phase0/experimental/wpd_product_live_loan.hpp"
 #include <concepts>
 #include <mutex>
 #include <optional>
@@ -276,6 +282,10 @@ concept ProductLiveFocusWorker = requires(Worker& worker, WpdValues request, Wpd
 // The whole work of a camera between two frames: a press that was reserved runs, then the worker takes the turn for the next frame
 // before its BEGIN. A press reserved after the run and before the frame runs first (the frame waits). The loop ends when the frame was
 // taken, when the pair stops, or when the turn was retired. It is bounded: a press can only be reserved while the last frame is fresh.
+// A worker that can lend its open session to a still capture (LiveLoanHold) is asked once the turn is taken. That is the frame boundary:
+// every reserved press has run, no frame is in transfer, and the turn, which stays with the worker, keeps a new press from running
+// before the frame after the hold has ended. Without a hold request the call is one atomic load. The step returns true after it as
+// for any frame; a worker that was held until the pair stopped sees the stop in its own loop and ends there.
 template<ProductLiveFocusWorker Worker>
 bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
     for (;;) {
@@ -289,7 +299,10 @@ bool ProductLiveFocusBetweenFrames(ProductLiveFocusTurn& turn, Worker& worker) {
             },
             [&] { worker.FocusStopPair(); });
         if (worker.FocusStopping() || turn.Retired()) return false;
-        if (turn.BeginFrame()) return true;
+        if (turn.BeginFrame()) {
+            if constexpr (requires { worker.LiveLoanHold(); }) worker.LiveLoanHold();
+            return true;
+        }
     }
 }
 

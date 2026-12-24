@@ -13,6 +13,10 @@ internal static partial class WpdCaptureStageContracts
     private const string LiveWaitIdle = "ライブは止まっています。［ライブを始める］で始まります";
     private const string LiveWaitDrawingSwap = "図面を入れ替えた時は、手を離してから［自動調整］を押し、それから撮影してください";
 
+    // The progress sentence of a capture that keeps the Live View open while it prepares (#426), from the same table. The screen holds no
+    // copy of it: it says the Agent's progress row as it comes.
+    private const string LiveKeptOpenProgress = "映像を一時止めて、撮影の準備をしています";
+
     // The row kind of the sentence about the size of one pixel of the live picture against the shot (#456). One constant, so that a rename
     // on the Agent's side is one change here. The text is placeholder data: what is compared is that the row is shown as it came.
     // ※仮定: the kind is livePixelScale.
@@ -31,6 +35,7 @@ internal static partial class WpdCaptureStageContracts
         await LiveWaitRowsStayInTheCaptureRowsOfTheViewOfEachCameraAsync();
         await LiveWaitRowsChangeNothingForOtherStatesAsync();
         await LiveWaitRowsOfTheSharedSamplesAsync();
+        await LivePanesSayTheProgressOfACaptureThatKeepsLiveOpenAsync();
         LiveWaitRowsSources();
     }
 
@@ -389,6 +394,141 @@ internal static partial class WpdCaptureStageContracts
         Console.WriteLine("  wpd-live-wait-rows a capture that runs keeps saying its progress row and the screen sent nothing");
     }
 
+    // A capture that keeps the Live View open (#426): the Agent still says that the cameras are live, but no picture comes until the capture
+    // has ended. Once the newest frame of a camera is no longer recent, its pane says the Agent's progress row, the row that the place of the
+    // joined picture says, under the screen's own word for the state of the capture, and not that it waits for a picture; it shows no picture
+    // from before and asks for none. A camera with a recent picture, a camera that the Agent says is not live, and every camera while no
+    // capture is in progress are shown as before. Nothing here touches a camera or opens a window, and the screen sends nothing.
+    private static async Task LivePanesSayTheProgressOfACaptureThatKeepsLiveOpenAsync()
+    {
+        var client = new FakeClient();
+        client.AcceptHello();
+        var asked = new List<string>();
+        var frames = AfFrames();
+        client.FrameFor = alias =>
+        {
+            asked.Add(alias);
+            return frames(alias);
+        };
+        var root = Directory.CreateTempSubdirectory("a0-wpd-live-wait-rows-");
+        var stage = new WpdCaptureStageViewModel(client, root.FullName, PictureOf, new WpdLiveStageOptions { RunPollLoop = false });
+        stage.SetScreenAllowsActions(true);
+        stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+        try
+        {
+            // No capture: each camera is Live with its picture, as before.
+            var ready = State("state-live-ready");
+            await OnePollAsync(client, stage, ready);
+            Check.Equal(2, stage.Panes.Count);
+            Check.True(stage.Panes.All(pane => pane.IsLive && pane.IsImageVisible && pane.BadgeText == WpdLiveStageText.LiveBadge),
+                "With no capture each camera is Live with its picture.");
+            Check.Equal(2, asked.Count);
+
+            // The capture has begun and the Live View is kept open: the cameras are still said to be live, their newest frame only grows older.
+            var stopping = State("state-capture-stopping-live");
+            Check.True(stopping.Cameras.All(camera => camera.State == WpdCameraState.Live && camera.FrameCount > 0),
+                "The sample says both cameras are live while the capture begins.");
+            WpdV3StateResult KeptOpen(WpdV3CaptureStatus status, int ageMs, params WpdV3Row[] rows) => stopping with
+            {
+                Cameras = [.. stopping.Cameras.Select(camera => camera with { FrameAgeMs = ageMs })],
+                Capture = stopping.Capture with { Status = status, Rows = rows },
+            };
+            void SaysProgress(string named, string sentence)
+            {
+                foreach (var pane in stage.Panes)
+                {
+                    Check.True(pane.State == WpdLivePaneState.Waiting && !pane.IsLive, $"{named}: {pane.Alias} is not shown as Live.");
+                    Check.True(!pane.IsImageVisible && pane.IsPlaceholderVisible, $"{named}: {pane.Alias} shows no picture from before the capture.");
+                    Check.Equal(sentence, pane.PlaceholderText);
+                    Check.Equal(stage.OverallStateText, pane.BadgeText);
+                    Check.Equal($"{pane.Alias} {sentence}", pane.AccessibleName);
+                    Check.False(pane.PlaceholderText == WpdLiveStageText.WaitingPlaceholder || pane.BadgeText == WpdLiveStageText.WaitingBadge ||
+                                pane.AccessibleName.Contains(WpdLiveStageText.WaitingPlaceholder, StringComparison.Ordinal),
+                        $"{named}: {pane.Alias} does not say that it waits for a picture.");
+                    Check.True(pane.FooterText.Length == 0 && pane.DetailText.Length == 0, $"{named}: {pane.Alias} says no time of a picture and no failure.");
+                }
+
+                Check.Equal(2, asked.Count);
+            }
+
+            // While the newest frame of each camera is still recent, the panes are what they were: Live with the picture, and nothing is asked.
+            await OnePollAsync(client, stage, stopping);
+            Check.True(stage.Panes.All(pane => pane.IsLive && pane.IsImageVisible && pane.BadgeText == WpdLiveStageText.LiveBadge),
+                "A camera with a recent picture is Live as before while the capture begins.");
+            Check.Equal(2, asked.Count);
+
+            // No picture comes any more: the newest frame is older than the pane takes as recent.
+            var longAfterTheLastFrame = (int)WpdLivePaneViewModel.FrameStaleAfter.TotalMilliseconds + 2200;
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.StoppingLive, longAfterTheLastFrame, LiveWaitRow("progress", LiveKeptOpenProgress)));
+            Check.Equal(LiveKeptOpenProgress, stage.CaptureRows.Single(row => row.Kind == "progress").Text);
+            Check.True(stage.OverallStateText.Length > 0 && stage.OverallStateText != WpdLiveStageText.WaitingBadge, "The screen has its word for a capture in progress.");
+            SaysProgress("the Live View is kept open and the capture prepares", LiveKeptOpenProgress);
+
+            // The Agent's row of the next read replaces the sentence.
+            var stoppingProgress = stopping.Capture.Rows.First(row => row.Kind == "progress").Text;
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.StoppingLive, longAfterTheLastFrame + 500, LiveWaitRow("progress", stoppingProgress)));
+            SaysProgress("the Agent says another row", stoppingProgress);
+
+            // The shutters are sent and the composite is made on the same open Live View: the sentence follows the Agent's row of each read, and
+            // the word follows the state of the capture.
+            var capturingProgress = State("state-capture-capturing").Capture.Rows.First(row => row.Kind == "progress").Text;
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.Capturing, longAfterTheLastFrame + 4000, LiveWaitRow("progress", capturingProgress)));
+            var capturingWord = stage.OverallStateText;
+            SaysProgress("the shutters are sent", capturingProgress);
+            var composingProgress = State("state-capture-composing").Capture.Rows.First(row => row.Kind == "progress").Text;
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.Composing, longAfterTheLastFrame + 9000, LiveWaitRow("progress", composingProgress)));
+            SaysProgress("the composite is made", composingProgress);
+            Check.False(stage.OverallStateText == capturingWord, "The word of the composing differs from the word of the capturing.");
+
+            // An Agent that gives no progress row: the screen's existing word for the state, as the place of the joined picture says then.
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.Capturing, longAfterTheLastFrame));
+            SaysProgress("the Agent gives no progress row", stage.OverallStateText);
+
+            // A camera that the Agent says is stopped is said to be stopped, as before, also during a capture.
+            await OnePollAsync(client, stage, State("state-capture-capturing"));
+            Check.True(stage.Panes.All(pane => pane.State == WpdLivePaneState.Stopped && pane.BadgeText == WpdLiveStageText.StoppedBadge &&
+                                               pane.PlaceholderText == WpdLiveStageText.StoppedPlaceholder),
+                "A camera that the Agent says is stopped says so during a capture.");
+            Check.Equal(2, asked.Count);
+
+            // The joined view, when the Agent gives no joined picture: its place says the same row (the fake refuses the read of the picture).
+            stage.SelectedViewMode = WpdCompositeViewMode.Joined;
+            await OnePollAsync(client, stage, KeptOpen(WpdV3CaptureStatus.StoppingLive, longAfterTheLastFrame, LiveWaitRow("progress", LiveKeptOpenProgress)));
+            Check.Equal(LiveKeptOpenProgress, stage.LivePlaceholderText);
+            Check.Equal(LiveKeptOpenProgress, stage.LivePlaceholderAnnounceKey);
+            Check.Equal(2, asked.Count);
+            stage.SelectedViewMode = WpdCompositeViewMode.PerCamera;
+
+            // The capture is over and the Live View runs: the pictures are asked for again and the panes are Live, as before.
+            await OnePollAsync(client, stage, ready);
+            Check.True(stage.Panes.All(pane => pane.IsLive && pane.IsImageVisible && pane.BadgeText == WpdLiveStageText.LiveBadge),
+                "After the capture each camera is Live with its picture again.");
+            Check.Equal(4, asked.Count);
+
+            // With no capture a camera whose newest frame is old waits for a picture, in the screen's own words, as before.
+            await OnePollAsync(client, stage, ready with
+            {
+                Cameras = [.. ready.Cameras.Select(camera => camera with { FrameAgeMs = longAfterTheLastFrame })],
+            });
+            foreach (var pane in stage.Panes)
+            {
+                Check.True(pane.State == WpdLivePaneState.Waiting && !pane.IsLive, $"With no capture {pane.Alias} waits for a picture.");
+                Check.Equal(WpdLiveStageText.WaitingBadge, pane.BadgeText);
+                Check.Equal(WpdLiveStageText.WaitingPlaceholder, pane.PlaceholderText);
+                Check.Equal($"{pane.Alias} {WpdLiveStageText.WaitingPlaceholder}", pane.AccessibleName);
+            }
+
+            Check.Equal(0, client.Calls.Count);
+        }
+        finally
+        {
+            stage.Close();
+            root.Delete(recursive: true);
+        }
+
+        Console.WriteLine("  wpd-live-wait-rows a capture that keeps the Live View open is said by its progress row in each camera's pane, not as waiting for a picture");
+    }
+
     // The screen holds none of the three sentences and no second counter: the sentences are the Agent's. The read-out of the place of the picture
     // follows the key that the view model gives.
     private static void LiveWaitRowsSources()
@@ -400,6 +540,14 @@ internal static partial class WpdCaptureStageContracts
             Check.False(model.Contains(fragment, StringComparison.Ordinal) || window.Contains(fragment, StringComparison.Ordinal),
                 $"The screen holds no copy of the Agent's sentence \"{fragment}\".");
         }
+
+        // The progress sentence of a capture that keeps the Live View open (#426) is the Agent's too: the model, the pane and the window hold no copy.
+        var pane = File.ReadAllText(RepositoryFile("src", "m3", "OperatorShell", "ViewModels", "WpdLivePaneViewModel.cs"));
+        const string KeptOpenFragment = "映像を一時止めて";
+        Check.True(LiveKeptOpenProgress.Contains(KeptOpenFragment, StringComparison.Ordinal), "The fragment is of the sentence that is checked.");
+        Check.False(model.Contains(KeptOpenFragment, StringComparison.Ordinal) || pane.Contains(KeptOpenFragment, StringComparison.Ordinal) ||
+                    window.Contains(KeptOpenFragment, StringComparison.Ordinal),
+            $"The screen holds no copy of the Agent's sentence \"{KeptOpenFragment}\".");
 
         Check.True(window.Contains("controls:LiveRegion.AnnounceKey=\"{Binding LivePlaceholderAnnounceKey}\"", StringComparison.Ordinal),
             "The place of the picture is read out by the key of its row.");

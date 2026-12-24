@@ -30,6 +30,13 @@
 //    as without the refused presses; the close of a capture and the start that follows it are not refused.
 //    The wait is not "the cameras are open": while it holds, stage 1 has closed its session, and LiveSessionsClosed (what v3 reads as "closed") is
 //    true with no camera work under way, equal to the row of StartLive when nothing waits, and never true while a worker, starter or close is on.
+//  - the capture that borrows the open sessions (#426, ADR-0044), on a session of cameras that carry the hand-over word and run the
+//    product's hold step in their workers: the hold is answered only when every worker parked with Live View on, and then no frame is
+//    asked for; each parked session is lent once and given back; the end of the loan is the close of before, with one end for each
+//    worker and no frame in between; a worker is never ended while its session is lent; a worker that does not park within three
+//    seconds, or Live View found off at the frame boundary, takes the close of before in the same press; a hold can be withdrawn or
+//    aborted, and the next start is taken; Live that ends by itself during the hold is waited for and nothing is closed by the capture;
+//    and a session of cameras without the word never holds.
 // Argument 1 is the repository root, argument 2 the shared rig profile v2 fixture folder.
 //
 // The host (the fake world, the stand-in encoder, the settings folders, the exchanges) is tests/agent_stage2_harness.hpp, shared with the
@@ -38,6 +45,7 @@
 
 #include "a0/phase0/experimental/agent_stage2_jpeg.hpp"
 #include "a0/phase0/experimental/wpd_agent_log_line.hpp"
+#include "a0/phase0/experimental/wpd_product_live_loan.hpp"
 #include "a0/phase0/experimental/wpd_window_rig_read.hpp"
 
 namespace {
@@ -2495,6 +2503,405 @@ void Sources(const fs::path& root) {
 }
 
 
+// ---------------------------------------------------------------------------------------------------------------------
+// #426 (ADR-0044): the hold and the loan of the open sessions, on the real stage 2 session. The cameras of these scenes carry the
+// hand-over word as the focus cameras of the product do, and their workers run the same hold step (ProductLiveLoanHold) at each
+// frame boundary. What a worker reads as the Live View state there is the scene's.
+// ---------------------------------------------------------------------------------------------------------------------
+struct LoanWorld {
+    // What a worker reads as the Live View state at its frame boundary, and how often the workers read it.
+    std::atomic<unsigned long> live_status{1};
+    std::atomic<int> status_reads{0};
+    // The frames published, the workers that went on with a frame after a hold, the workers that ended, and the ends that found the
+    // worker's session lent (never one: a worker waits for the return).
+    std::atomic<int> frames{0}, released{0}, ended{0}, ended_while_lent{0};
+    void Reset() {
+        live_status = 1;
+        status_reads = 0;
+        frames = 0;
+        released = 0;
+        ended = 0;
+        ended_while_lent = 0;
+    }
+};
+LoanWorld loan_world;
+
+struct LoanCamera : FakeCamera {
+    using FakeCamera::FakeCamera;
+    ProductLiveLoan& Loan() { return loan_; }
+    ProductLiveLoanBefore LoanBefore() const { return loan_before_.load(); }
+    void Run() {
+        opened = true;
+        start_attempted = true;
+        while (!stopping) {
+            // CAM-B can be kept from its frame boundary (world.hold_b), as a worker that is inside a long call.
+            if (alias == "CAM-B" && world.hold_b && frames > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            // The frame boundary.
+            const auto end = ProductLiveLoanHold(loan_, loan_before_, [this] { return stopping.load(); }, [] {
+                ++loan_world.status_reads;
+                return loan_world.live_status.load();
+            });
+            if (end == ProductLiveLoanHoldEnd::Released) ++loan_world.released;
+            if (end == ProductLiveLoanHoldEnd::Retired) break;
+            {
+                std::lock_guard lock(mutex);
+                std::lock_guard world_lock(world.mutex);
+                const auto now = Clock::now();
+                if (!frames) first = now;
+                last = now;
+                ++frames;
+                pixels = alias == "CAM-A" ? world.a : world.b;
+                level = alias == "CAM-A" ? world.level_a : world.level_b;
+                if (level) level_history.Add(now, *level);
+                else level_history.Clear();
+                jpeg = DecodedJpeg{{0xff, 0xd8, static_cast<unsigned char>(alias == "CAM-A" ? 0xA1 : 0xB2), static_cast<unsigned char>(frames & 0xFF),
+                                       0xff, 0xd9},
+                    frames, kFrameWidth, kFrameHeight};
+            }
+            ++loan_world.frames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        // The worker's own end (its one stop and one close).
+        if (!loan_.RetireUnlessLent()) ++loan_world.ended_while_lent;
+        stopped = true;
+        closed = true;
+        done = true;
+        ++loan_world.ended;
+    }
+
+private:
+    ProductLiveLoan loan_;
+    std::atomic<ProductLiveLoanBefore> loan_before_{ProductLiveLoanBefore::Unread};
+};
+
+using LoanSession = WpdCameraAgentV2Session<LoanCamera, FakeBackend>;
+static_assert(LoanSession::kStillLoan, "a session of cameras that carry the hand-over word can hold them");
+static_assert(!Session::kStillLoan, "a session of cameras without the hand-over word cannot");
+
+struct LoanAgent {
+    LoanSession session;
+    WpdCameraAgentV2Dispatcher<LoanSession> dispatcher;
+    explicit LoanAgent(WpdAgentStage2Boundaries boundaries)
+        : session(std::move(boundaries)), dispatcher(session, 4242, [] { return true; }, [](std::string_view line) { Log(std::string(line)); }) {}
+    ~LoanAgent() { (void)dispatcher.Shutdown(); }
+};
+
+// The result code of a StartLive or StopLive press on the lending session, through its dispatcher (as Press of the harness).
+std::string LoanPress(LoanAgent& agent, WpdAgentV2Press press) {
+    WpdAgentV2Request request;
+    request.request_id = NextId();
+    request.operation = WpdAgentV2Operation::Press;
+    request.press = press;
+    request.press_id = NextPressId();
+    request.direction = WpdAgentV2Direction::Left;
+    request.size = WpdAgentV2StepSize::Coarse;
+    request.seen_serial = 0;
+    WpdAgentV2PressPayload sent;
+    sent.press = press;
+    sent.press_id = request.press_id;
+    sent.camera_alias = request.camera_alias;
+    sent.direction = request.direction;
+    sent.size = request.size;
+    sent.seen_serial = request.seen_serial;
+    const auto raw = agent.dispatcher.Handle(BuildWpdAgentV2Request(request));
+    answers_seen.push_back(raw);
+    auto parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForPress(request.request_id, sent));
+    if (!parse.ok) parse = ParseWpdAgentV2Response(raw, WpdAgentV2ResponseExpectation::ForRefusal(request.request_id));
+    Expect(parse.ok, "a press answer of the lending session is read by the client's reader");
+    return parse.response.result_code;
+}
+template <class Predicate>
+bool LoanPumpUntil(LoanAgent& agent, Predicate&& predicate, int timeout_ms = 60000) {
+    const auto limit = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (Clock::now() < limit) {
+        agent.dispatcher.Tick();
+        if (predicate()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+// Starts Live on the lending cameras and waits until the pair is drawn (a pair capture could freeze its view).
+bool StartLoanLive(LoanAgent& agent) {
+    Expect(LoanPress(agent, WpdAgentV2Press::StartLive) == "PressAccepted", "StartLive is accepted on the lending cameras");
+    const bool drawn = LoanPumpUntil(agent, [&] {
+        (void)agent.session.CompositeFrame();
+        return agent.session.CanFreezeStillView();
+    });
+    Expect(drawn, "the pair is drawn on the lending cameras");
+    return drawn;
+}
+LoanSession::StillHoldProgress WaitForHold(LoanAgent& agent, int timeout_ms = 30000) {
+    auto hold = LoanSession::StillHoldProgress::waiting;
+    (void)LoanPumpUntil(agent, [&] {
+        hold = agent.session.PollStillHold();
+        return hold != LoanSession::StillHoldProgress::waiting;
+    }, timeout_ms);
+    return hold;
+}
+LoanSession::StillCloseProgress WaitForStillClose(LoanAgent& agent, int timeout_ms = 30000) {
+    auto close = LoanSession::StillCloseProgress::waiting;
+    (void)LoanPumpUntil(agent, [&] {
+        close = agent.session.PollStillClose();
+        return close != LoanSession::StillCloseProgress::waiting;
+    }, timeout_ms);
+    return close;
+}
+// Live is stopped and closed and nothing of the session before is left to wait for: a StartLive would be taken.
+bool WaitUntilLiveCanStart(LoanAgent& agent) {
+    return LoanPumpUntil(agent, [&] { return agent.session.LiveSessionsClosed() && !agent.session.LiveStartWaitsForSessionEnd(); }, 30000);
+}
+// The sessions a scene borrowed. They go back at the latest when the scene is left: a worker never ends while its session is lent,
+// so a scene that failed half way would otherwise never end. Declared after the agent, so that it goes first.
+struct TakenLoans {
+    struct One {
+        ProductLiveLoan* word{};
+        ProductLiveLoan::Token token{};
+    };
+    std::array<One, 2> taken;
+    ~TakenLoans() { (void)ReturnAll(); }
+    bool Take(LoanAgent& agent) {
+        return agent.session.TakeStillLoan([&](std::size_t index, LoanCamera& camera, ProductLiveLoan::Token token) {
+            if (index >= taken.size() || taken[index].word) return false;
+            taken[index] = One{&camera.Loan(), token};
+            return true;
+        });
+    }
+    bool BothLent() const {
+        return taken[0].word && taken[1].word && taken[0].word != taken[1].word && taken[0].word->IsLentTo(taken[0].token) &&
+            taken[1].word->IsLentTo(taken[1].token);
+    }
+    // True when two sessions were lent and both went back with their tokens.
+    bool ReturnAll() {
+        int returned = 0;
+        for (auto& one : taken) {
+            if (one.word && one.word->Return(one.token)) ++returned;
+            one = One{};
+        }
+        return returned == 2;
+    }
+};
+
+// The hold is answered, the sessions are lent and given back, and the loan ends by the close of before.
+void StillHoldLendsAndCloses(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    // Nothing is held yet: nothing to wait for, to lend or to end.
+    CHECK(!agent.session.StillHoldActive() && agent.session.PollStillHold() == Hold::closed_path);
+    CHECK(!loans.Take(agent));
+    CHECK(!agent.session.EndStillLoan());
+    CHECK(agent.session.BeginStillHold());
+    CHECK(agent.session.StillHoldActive());
+    CHECK(!agent.session.BeginStillHold());    // a hold does not stack
+    CHECK(!agent.session.BeginStillClose());   // and the close of before does not begin under it
+    CHECK(WaitForHold(agent) == Hold::held);
+    CHECK(agent.session.PollStillHold() == Hold::held && agent.session.StillHoldActive());
+    // Each worker read the Live View state once, at its frame boundary, and parked: the lanes are ended, the sessions stay open and no
+    // frame is asked for.
+    CHECK(loan_world.status_reads == 2);
+    CHECK(!agent.session.LanesRunning() && !agent.session.LiveSessionsClosed());
+    const int frames = loan_world.frames;
+    (void)LoanPumpUntil(agent, [] { return false; }, 200);
+    CHECK(loan_world.frames == frames);
+    // The loan: each parked session is lent once.
+    CHECK(loans.Take(agent));
+    CHECK(loans.BothLent());
+    TakenLoans second;
+    CHECK(!second.Take(agent));
+    CHECK(loans.BothLent());   // the refused second take changed nothing
+    // The camera transaction is over: the borrower gives the sessions back, then the host ends the loan by the close of before.
+    CHECK(loans.ReturnAll());
+    CHECK(agent.session.EndStillLoan());
+    CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // Each worker ended once, by its own end, with no frame after the hold; and Live can be started again.
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0 && loan_world.frames == frames);
+    CHECK(WaitUntilLiveCanStart(agent));
+    CHECK(!LogHas("C agent_still_hold"));
+}
+
+// The close begins while the sessions are still lent: the stop reaches the workers, and none of them ends before its session is back.
+void StillLoanIsNotEndedUnderItsBorrower(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    CHECK(agent.session.BeginStillHold());
+    CHECK(WaitForHold(agent) == Hold::held);
+    CHECK(loans.Take(agent) && loans.BothLent());
+    CHECK(agent.session.EndStillLoan());
+    for (int poll = 0; poll < 15; ++poll) {
+        agent.dispatcher.Tick();
+        CHECK(agent.session.PollStillClose() == Close::waiting);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(loan_world.ended == 0 && loans.BothLent());
+    CHECK(loans.ReturnAll());
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A worker that does not come to its frame boundary within three seconds: the hold is given up, the workers get their sessions back
+// and the close of before begins in the same press. The limit is for the workers only.
+void StillHoldGivesUpOnAWorker(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    world.hold_b = true;
+    (void)LoanPumpUntil(agent, [] { return false; }, 200);   // CAM-B has seen the switch: it no longer comes to a frame boundary
+    const auto begun = Clock::now();
+    CHECK(agent.session.BeginStillHold());
+    const auto hold = WaitForHold(agent, 15000);
+    const auto waited = Clock::now() - begun;
+    world.hold_b = false;
+    CHECK(hold == Hold::closed_path);
+    CHECK(waited >= std::chrono::seconds{3} && waited < std::chrono::seconds{10});
+    CHECK(LogHas("C agent_still_hold result=closed_path part=workers"));
+    CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(!loans.Take(agent));   // nothing is lent on this way
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // Only the worker that came to its frame boundary read the state (it was given its session back, and the stop of the close ended
+    // it as it ends any worker).
+    CHECK(loan_world.status_reads == 1);
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// Live View found off at the frame boundary: the workers stay parked, nothing is lent and the close of before begins in the same press.
+void StillHoldFindsLiveViewOff(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    TakenLoans loans;
+    if (!StartLoanLive(agent)) return;
+    loan_world.live_status = 0;
+    const auto begun = Clock::now();
+    CHECK(agent.session.BeginStillHold());
+    CHECK(WaitForHold(agent) == Hold::closed_path);
+    CHECK(Clock::now() - begun < std::chrono::seconds{3});   // decided when both had parked, not by the limit
+    CHECK(LogHas("C agent_still_hold result=closed_path part=live_off") && !LogHas("part=workers"));
+    CHECK(!agent.session.StillHoldActive() && !loans.Take(agent));
+    const int frames = loan_world.frames;
+    CHECK(loan_world.status_reads == 2 && loan_world.released == 0);
+    CHECK(WaitForStillClose(agent) == Close::closed);
+    agent.session.EndStillClose();
+    // No worker was let go for a frame between its hold and its end.
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0 && loan_world.frames == frames);
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A hold that is withdrawn ends by the close of before; a hold that is aborted ends by the stop of Live with no close of a still
+// under way; and a capture that ends with its hold still open ends it by the stop. After each of them the next start is taken.
+void StillHoldIsWithdrawnOrAborted(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    ClearLog();
+    loan_world.Reset();
+    {
+        LoanAgent agent(Boundaries(folder));
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(agent.session.EndStillLoan());   // withdrawn at once, whether or not a worker has answered
+        CHECK(!agent.session.StillHoldActive());
+        CHECK(WaitForStillClose(agent) == Close::closed);
+        agent.session.EndStillClose();
+        CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+        CHECK(WaitUntilLiveCanStart(agent));
+    }
+    loan_world.Reset();
+    {
+        LoanAgent agent(Boundaries(folder));
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(WaitForHold(agent) == Hold::held);
+        agent.session.AbortStillLoan();
+        CHECK(!agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+        CHECK(agent.session.PollStillClose() == Close::failed);   // no close of a still was begun
+        CHECK(WaitUntilLiveCanStart(agent));
+        CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+        agent.session.AbortStillLoan();   // nothing is open: nothing happens
+        CHECK(agent.session.LiveSessionsClosed());
+        // The next session holds again, and a capture that ends with the hold still open ends it.
+        if (!StartLoanLive(agent)) return;
+        CHECK(agent.session.BeginStillHold());
+        CHECK(WaitForHold(agent) == Hold::held);
+        agent.session.EndStillClose();
+        CHECK(!agent.session.StillHoldActive());
+        CHECK(WaitUntilLiveCanStart(agent));
+        CHECK(loan_world.ended == 4 && loan_world.ended_while_lent == 0 && loan_world.released == 0);
+    }
+}
+
+// Live is stopped from outside while the hold waits: the capture closes nothing, and the end of Live by itself is what is waited for.
+void LiveEndsByItselfDuringTheHold(const fs::path& folder) {
+    using Hold = LoanSession::StillHoldProgress;
+    using Close = LoanSession::StillCloseProgress;
+    using LiveEnd = LoanSession::LiveEndProgress;
+    ClearLog();
+    loan_world.Reset();
+    LoanAgent agent(Boundaries(folder));
+    if (!StartLoanLive(agent)) return;
+    CHECK(agent.session.BeginStillHold());
+    CHECK(LoanPress(agent, WpdAgentV2Press::StopLive) == "PressAccepted");
+    CHECK(agent.session.PollStillHold() == Hold::live_ending);
+    CHECK(!agent.session.StillHoldActive() && agent.session.StillLiveEnding());
+    CHECK(agent.session.PollStillHold() == Hold::live_ending);
+    CHECK(LogHas("C agent_still_hold result=live_ending"));
+    CHECK(agent.session.PollStillClose() == Close::failed);   // the capture has no close of its own
+    auto end = LiveEnd::waiting;
+    CHECK(LoanPumpUntil(agent, [&] {
+        end = agent.session.PollLiveEnd();
+        return end != LiveEnd::waiting;
+    }, 30000));
+    CHECK(end == LiveEnd::closed);
+    CHECK(loan_world.ended == 2 && loan_world.ended_while_lent == 0);
+    agent.session.EndStillClose();
+    CHECK(!agent.session.StillLiveEnding());
+    CHECK(WaitUntilLiveCanStart(agent));
+}
+
+// A session whose cameras carry no hand-over word never holds: every function of the hold says "not possible" and touches nothing,
+// and the close of before works as it did.
+void NoHoldWithoutTheHandOverWord(const fs::path& folder) {
+    Agent agent(Boundaries(folder));
+    CHECK(StartAndDraw(agent).has_value());
+    CHECK(!agent.session.BeginStillHold() && !agent.session.StillHoldActive() && !agent.session.StillLiveEnding());
+    CHECK(agent.session.PollStillHold() == Session::StillHoldProgress::closed_path);
+    CHECK(!agent.session.TakeStillLoan([](std::size_t, FakeCamera&, std::uint64_t) { return true; }));
+    CHECK(!agent.session.EndStillLoan());
+    agent.session.AbortStillLoan();
+    CHECK(agent.session.PollLiveEnd() == Session::LiveEndProgress::closed);
+    CHECK(agent.session.CanFreezeStillViewOneCamera());   // Live still runs
+    CHECK(agent.session.BeginStillClose());
+    auto closed = Session::StillCloseProgress::waiting;
+    CHECK(PumpUntil(agent, [&] {
+        closed = agent.session.PollStillClose();
+        return closed != Session::StillCloseProgress::waiting;
+    }, 30000));
+    CHECK(closed == Session::StillCloseProgress::closed);
+    agent.session.EndStillClose();
+}
+
 // The map of this executable (the lanes, the dispatcher and the session as the Agent holds them, linked with the Agent's libraries): no entrance
 // of an estimate is linked.
 void MapOfThisExecutable(const char* argv0) {
@@ -2632,6 +3039,21 @@ int main(int argc, char* argv[]) {
         RealEncoder(normal);
         step("presses send nothing to a body");
         PressesSendNothingToABody(normal);
+        // The capture that borrows the open sessions (#426).
+        step("a hold lends the open sessions and closes them");
+        StillHoldLendsAndCloses(normal);
+        step("a lent session is not ended under its borrower");
+        StillLoanIsNotEndedUnderItsBorrower(normal);
+        step("a hold gives up on a worker that does not park");
+        StillHoldGivesUpOnAWorker(normal);
+        step("a hold finds Live View off");
+        StillHoldFindsLiveViewOff(normal);
+        step("a hold is withdrawn or aborted");
+        StillHoldIsWithdrawnOrAborted(normal);
+        step("Live ends by itself during a hold");
+        LiveEndsByItselfDuringTheHold(normal);
+        step("no hold without the hand-over word");
+        NoHoldWithoutTheHandOverWord(normal);
         step("level");
         LevelMarks();
         LevelRows(normal);

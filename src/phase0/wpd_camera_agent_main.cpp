@@ -328,6 +328,8 @@ using Microsoft::WRL::ComPtr;
 #include "a0/phase0/agent_live_focus/wpd_agent_live_focus_camera.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_session.hpp"
 #include "a0/phase0/experimental/wpd_camera_agent_v2_session.hpp"
+// The capture with Live View open (#426, ADR-0044): an empty function unless the build has A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE.
+#include "a0/phase0/agent_live_capture/wpd_agent_live_open_capture.hpp"
 
 static_assert(WpdAgentStage2Camera<ProductLiveCamera>, "the product camera gives the stage 2 session its pixels and its level");
 
@@ -421,6 +423,9 @@ int Serve(const AgentArguments& arguments, HANDLE parent, const HardwareProcessL
     // process holds for its whole life; wmain does not reach Serve with a lease taken over from an abandoned owner, so this is true here
     // (the invariant of HeldByThisProcess, not a lookup at the time of the press).
     InstallAgentLiveFocus(boundaries, [&lease] { return lease.HeldByThisProcess(); });
+    // The capture with Live View open (nothing without its option): the boundaries with which a capture asks the stage 2 session for the
+    // hold of its Live View sessions and ends it. Without them the session stops and closes Live View before every capture.
+    InstallAgentLiveOpenCapture(boundaries);
     // The placement of the two cameras (#463): the reader and the writer of its record and the maker of the condition of a placement that is not
     // the condition's own come with the boundary of the calibration, which holds the settings root (nothing in the standard build: no record is
     // read or written there, and only the condition's own placement is drawn). The stage 2 session writes the record only when a person

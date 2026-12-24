@@ -25,7 +25,11 @@
 #        - a body that Live View did not find (#460): the engine skips only a body that is not present and is not the target, and calls no step
 #          at all when the target is not present, reading `present` in those two places only (OC-11); the one-camera function refuses an absent
 #          target before the run folder, marks and returns the facts of the present bodies only, the pair function holds no `present`, and the
-#          product still takes `present` from the frozen view alone and never opens an absent body (OC-12)
+#          product still takes `present` from the frozen view alone and never opens an absent body, nor adopts the Live View session of
+#          one (#426): the open and the adopt stand once each, in the one function that makes the port, behind the refusal of an absent
+#          body (OC-12)
+#   Lent session  (#426 stage 4, ADR-0044) A capture sends through a Live View session that was lent to it in one place only: the preprocessed
+#        main unit holds the definition of Adopt and one call of it (LO-1).
 #   AF frame  In a build without the AF frame (the standard build and the build with the focus press only) the Agent has the shared declarations of
 #        the AF frame and nothing else: the gate's AdmitAfArea stands once, as a declaration, in every translation unit that reads the gate, the
 #        turn's two functions stand once, as declarations, only where the focus turn is read, and the names of the AF frame's own headers stand
@@ -179,6 +183,13 @@ function(a0_strict_one_camera_agent agent out)
     math(EXPR by_hand "${not_equal_before}+${not_equal_after}+${equal_one_before}+${equal_one_after}")
     if(by_hand GREATER 0)
         list(APPEND violations "OC-9: ${by_hand} comparisons read 'not pair' or 'one_camera' by hand (ask IsCalibrationCapture or IsOneCameraCapture)")
+    endif()
+    # #426 (the capture with Live View open): a session that a Live worker lent is adopted in one place, the port maker of the product
+    # still. The unit holds the definition of Adopt and that one call; a second call is a second way to send through a lent session.
+    a0_count("${agent}" "${a0_name_boundary_start}Adopt[ \t\n]*[(]" adopt_named)
+    a0_count("${agent}" "(->|[.])[ \t\n]*Adopt[ \t\n]*[(]" adopt_called)
+    if(NOT adopt_named EQUAL 2 OR NOT adopt_called EQUAL 1)
+        list(APPEND violations "LO-1: Adopt is called ${adopt_called} times and written ${adopt_named} times (1 call and its definition make 2)")
     endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
@@ -380,6 +391,22 @@ function(a0_strict_one_camera_files cap pair product_still job main one out)
     if(NOT still_present_copies EQUAL 1 OR NOT still_present_assignments EQUAL 1 OR NOT still_pair_guards EQUAL 1 OR at_open_guard LESS 0
             OR at_port_open LESS 0 OR NOT at_open_guard LESS at_port_open)
         list(APPEND violations "OC-12: the product still does not take present from the frozen view alone, does not refuse a pair that lacks a body, or can open a body that was not present (${still_present_copies} copies, ${still_present_assignments} assignments, ${still_pair_guards} pair guards)")
+    endif()
+    # #426 (the capture with Live View open): a body is sent to through a session that its Live worker lent (port->Adopt) or through a
+    # session opened here (port->Open). Each stands once in the file, both in the one function that makes the port (io.open), and the
+    # refusal of a body that was not present stands before both there: such a body is neither opened nor adopted. Adopt is written twice
+    # in the file, its definition and that call, so that no call of it goes through another name.
+    a0_count("${product_still}" "port->Open[ \t\n]*[(]" still_port_opens)
+    a0_count("${product_still}" "port->Adopt[ \t\n]*[(]" still_port_adopts)
+    a0_count("${product_still}" "${a0_name_boundary_start}Adopt[ \t\n]*[(]" still_adopt_named)
+    a0_strict_body("${product_still}" "io[.]open[ \t\n]*=[ \t\n]*[[]&[]][ \t\n]*[(][^(){}]*[)][ \t\n]*[{]" still_open_body)
+    a0_position("${still_open_body}" "if[ \t\n]*[(][ \t\n]*![ \t\n]*request[.]present[[]index[]][ \t\n]*[)][ \t\n]*throw" at_body_guard)
+    a0_position("${still_open_body}" "port->Open[ \t\n]*[(]" at_body_open)
+    a0_position("${still_open_body}" "port->Adopt[ \t\n]*[(]" at_body_adopt)
+    if(NOT still_port_opens EQUAL 1 OR NOT still_port_adopts EQUAL 1 OR NOT still_adopt_named EQUAL 2
+            OR at_body_guard LESS 0 OR at_body_open LESS 0 OR at_body_adopt LESS 0
+            OR NOT at_body_guard LESS at_body_open OR NOT at_body_guard LESS at_body_adopt)
+        list(APPEND violations "OC-12: the product still can open or adopt the session of a body that was not present, or opens or adopts in a second place (${still_port_opens} opens, ${still_port_adopts} adopts, Adopt written ${still_adopt_named} times: its definition and its one call make 2)")
     endif()
     set(${out} "${violations}" PARENT_SCOPE)
 endfunction()
@@ -726,6 +753,31 @@ a0_expect("B15b: present is not taken from the frozen view" strict_copy "OC-12: 
 a0_strict_replaced("B15c" "${strict_product_still}" "if (!IsOneCameraCapture(purpose) && !(view->present[0] && view->present[1])) {" "if (false) {" strict_b15c)
 a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15c}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
 a0_expect("B15c: a pair that lacks a body is not refused" strict_copy "OC-12: the product still")
+# #426: the refusal of an absent body stands before the adopt of a lent session as well as before the open. The copies move the refusal
+# behind the adopt (it still stands before the open), move it out of the function that makes the port, add a second adopt or a second open
+# there, and adopt in another function, by the port's name and by another name.
+set(strict_still_guard "if (!request.present[index]) throw std::runtime_error(\"camera was not present\");")
+set(strict_still_open "port->Open(ids[index], hashes[index]);")
+set(strict_still_adopt "port->Adopt(loan_slot, index, hashes[index], fault);")
+set(strict_still_expected "OC-12: the product still can open or adopt")
+a0_strict_replaced("B15d" "${strict_b15}" "${strict_still_open}" "${strict_still_guard}\n                ${strict_still_open}" strict_b15d)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15d}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15d: a body that was not present can be adopted (the refusal stands before the open only)" strict_copy "${strict_still_expected}")
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "void injected(){ ${strict_still_guard} }\n${strict_b15}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15e: the refusal stands outside the function that makes the port" strict_copy "${strict_still_expected}")
+a0_strict_replaced("B15f" "${strict_product_still}" "${strict_still_adopt}" "${strict_still_adopt}\n                    ${strict_still_adopt}" strict_b15f)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15f}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15f: a second adopt" strict_copy "${strict_still_expected}")
+a0_strict_replaced("B15g" "${strict_product_still}" "${strict_still_open}" "${strict_still_open}\n                ${strict_still_open}" strict_b15g)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15g}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15g: a second open" strict_copy "${strict_still_expected}")
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_still}\nvoid injected(NativeStillPort* port){ port->Adopt(nullptr, 0, {}, nullptr); }\n" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15h: an adopt outside the function that makes the port" strict_copy "${strict_still_expected}")
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_product_still}\nvoid injected(NativeStillPort& other){ other.Adopt(nullptr, 0, {}, nullptr); }\n" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15i: an adopt through another name" strict_copy "${strict_still_expected}")
+a0_strict_replaced("B15j" "${strict_product_still}" "${strict_still_adopt}" "" strict_b15j)
+a0_strict_one_camera_files("${strict_cap}" "${strict_pair}" "${strict_b15j}" "${strict_job}" "${strict_main}" "${strict_one}" strict_copy)
+a0_expect("B15j: no adopt at all (the check of its place is not exercised by a file without it)" strict_copy "${strict_still_expected}")
 
 # One shot, in the preprocessed main unit.
 a0_strict_one_camera_agent("${agent_all}\nvoid injected(){auto held = RunHeldPairCapture(h, l, a, d, f);}\n" strict_copy)
@@ -736,6 +788,13 @@ a0_strict_one_camera_agent("${agent_all}\nbool injected(WpdAgentCapturePurpose p
 a0_expect("B12: a hand-written 'not pair'" strict_copy "OC-9: 1 comparisons")
 a0_strict_one_camera_agent("${agent_all}\nbool injected(WpdAgentCapturePurpose purpose){return purpose == WpdAgentCapturePurpose::one_camera;}\n" strict_copy)
 a0_expect("B12b: a hand-written 'one_camera'" strict_copy "OC-9: 1 comparisons")
+# A lent session, in the preprocessed main unit: a second call of Adopt, and a second function of that name.
+a0_strict_one_camera_agent("${agent_all}\nvoid injected(NativeStillPort* other){other->Adopt(loan, 0, identity, fault);}\n" strict_copy)
+a0_expect("B16: a second place that adopts a lent session" strict_copy "LO-1: Adopt is called 2 times")
+a0_strict_one_camera_agent("${agent_all}\nvoid injected(NativeStillPort& other){other.Adopt(loan, 0, identity, fault);}\n" strict_copy)
+a0_expect("B16b: a second place that adopts a lent session, through a reference" strict_copy "LO-1: Adopt is called 2 times")
+a0_strict_one_camera_agent("${agent_all}\nvoid Adopt(int);\n" strict_copy)
+a0_expect("B16c: a second function named Adopt" strict_copy "LO-1: Adopt is called 1 times and written 3 times")
 
 # AF frame, in a build without it. The copies are made on a base text: the Agent's own text in a build without the move, and in the build with the
 # move (where the Agent holds the move's names and the first two checks below are not run on it) the three shared declarations alone, which is the

@@ -114,9 +114,10 @@ struct WpdAgentRecalibrationBoundary {
     // refuse it before). A shot that the flow asks for is begun through `begin_shot` before the step is taken.
     std::function<WpdAgentRecalibrationPressEnd(const WpdAgentV3Request&, const WpdAgentRecalibrationSessionFacts&,
         const WpdAgentRecalibrationBeginShot& begin_shot)> press;
-    // The end of a calibration shot (the session's TakeCalibrationShot), with the rows that say why a failed shot failed (empty for a shot that
-    // did not fail). True: Live is started once.
-    std::function<bool(WpdAgentCalibrationShot, std::vector<WpdAgentV3Row> failure_rows, const WpdAgentRecalibrationSessionFacts&)> shot_ended;
+    // The end of a calibration shot (the session's TakeCalibrationShot), with the rows of that shot: the rows that say why a failed shot
+    // failed, and for any shot the warning of how it was taken (#426: with Live View stopped and closed first). Empty for a shot that has
+    // nothing to say. True: Live is started once.
+    std::function<bool(WpdAgentCalibrationShot, std::vector<WpdAgentV3Row> shot_rows, const WpdAgentRecalibrationSessionFacts&)> shot_ended;
     // True while the flow waits for the drawing or for its worker (the job, the commit, the composite): `advance` has something to look at.
     std::function<bool()> advancing;
     std::function<WpdAgentRecalibrationAdvance(const WpdAgentRecalibrationSessionFacts&)> advance;

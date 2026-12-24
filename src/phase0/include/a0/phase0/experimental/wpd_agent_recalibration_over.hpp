@@ -185,10 +185,11 @@ public:
         return {std::nullopt, desk_.Adopt(step, facts)};
     }
 
-    // The end of a calibration shot, with the rows that say why a failed shot failed (the desk puts them at the head of its rows).
-    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> failure_rows,
+    // The end of a calibration shot, with the rows that say why a failed shot failed and the warnings of how a shot was taken (the desk
+    // puts them at the head of its rows).
+    [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> shot_rows,
         const WpdAgentRecalibrationSessionFacts& session) {
-        return desk_.ShotEnded(std::move(shot), Facts(session), std::move(failure_rows));
+        return desk_.ShotEnded(std::move(shot), Facts(session), std::move(shot_rows));
     }
 
     // The flow waits for the drawing or for its worker.
@@ -295,9 +296,9 @@ private:
     boundary.state = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->State(session); };
     boundary.press = [over](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& session,
                          const WpdAgentRecalibrationBeginShot& begin_shot) { return over->Press(request, session, begin_shot); };
-    boundary.shot_ended = [over](WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> failure_rows,
+    boundary.shot_ended = [over](WpdAgentCalibrationShot shot, std::vector<WpdAgentV3Row> shot_rows,
                               const WpdAgentRecalibrationSessionFacts& session) {
-        return over->ShotEnded(std::move(shot), std::move(failure_rows), session);
+        return over->ShotEnded(std::move(shot), std::move(shot_rows), session);
     };
     boundary.advancing = [over] { return over->Advancing(); };
     boundary.advance = [over](const WpdAgentRecalibrationSessionFacts& session) { return over->Advance(session); };

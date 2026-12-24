@@ -306,6 +306,22 @@ public:
         std::optional<AgentUndrawableGeometry> no_picture;
     };
     enum class StillCloseProgress { waiting, closed, failed };
+    // #426 (ADR-0044): a still capture may borrow the open sessions of the cameras instead of closing them and opening its own. The
+    // workers of the cameras park at a frame boundary (the hold), the capture borrows the parked sessions (the loan) and gives them
+    // back, and the sessions are then stopped and closed as a capture of today closes them. All of it is there only when the cameras
+    // of this session carry the hand-over word (camera.Loan()): with any other camera every function below answers "not possible" and
+    // touches nothing, so the capture closes the sessions first, as before. Host thread, under the host lock.
+    static constexpr bool kStillLoan=requires(Camera& camera){camera.Loan();};
+    //   waiting      the workers have not all parked, or the lanes and the check of a hand step have not ended
+    //   held         every worker is parked with Live View on, and the lanes are ended: the sessions may be lent (TakeStillLoan)
+    //   closed_path  the hold is over without a loan (a worker did not park in time, or Live View was off at the frame boundary) and
+    //                the close of today has begun in its place: the caller goes on with PollStillClose, and the capture is taken
+    //                with closed sessions
+    //   live_ending  Live ends by itself (a failure, or a stop): nothing is closed by the capture; the caller polls PollLiveEnd
+    enum class StillHoldProgress { waiting, held, closed_path, live_ending };
+    enum class LiveEndProgress { waiting, closed, blocked };
+    // How long the workers get to park. The lanes and the check of a hand step keep the wait of a close of today (the caller's).
+    static constexpr std::chrono::seconds kStillHoldAckLimit{3};
 
     // Stage 3's future host calls these under its host lock. The displayed
     // plan and frame times are read from one composite publication.
@@ -387,10 +403,12 @@ public:
         return view;
     }
 
+    // Not while a hold of the workers is open (#426): a hold ends by EndStillLoan or AbortStillLoan, which begin the close or the stop.
     [[nodiscard]] bool BeginStillClose(){
-        if(still_closing_ || !base_.LiveRunning())return false;
+        if(still_closing_ || still_holding_ || !base_.LiveRunning())return false;
         still_closing_=true;
         still_stop_sent_=false;
+        still_live_ending_=false;
         if(lane_)lane_->RequestStop();
         return true;
     }
@@ -419,7 +437,156 @@ public:
         return closed?StillCloseProgress::closed:StillCloseProgress::waiting;
     }
 
-    void EndStillClose() noexcept {still_closing_=false;still_stop_sent_=false;}
+    // The end of a capture's still. A hold or a loan that is still open here (the capture ended on a way that did not end it) is ended
+    // by the stop of Live, so that no worker stays parked after the capture.
+    void EndStillClose() noexcept {AbortStillLoan();still_closing_=false;still_stop_sent_=false;still_live_ending_=false;}
+
+    // Asks the worker of every camera of the running session to park at its next frame boundary, and the lanes to stop as a close does.
+    // False: nothing is asked (the cameras carry no hand-over word, a close or a hold is under way, Live does not run, or a camera did not
+    // take the request); what was asked is withdrawn and the caller takes the close of today.
+    [[nodiscard]] bool BeginStillHold(){
+        if constexpr(kStillLoan){
+            if(still_closing_ || still_holding_ || !base_.LiveRunning())return false;
+            bool asked=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t,Camera& camera){
+                if(asked && !camera.Loan().RequestHold())asked=false;
+            });
+            if(!running || !asked){
+                ReleaseStillHold();
+                return false;
+            }
+            still_holding_=true;
+            still_held_=false;
+            still_lent_=false;
+            still_live_ending_=false;
+            still_hold_limit_=Clock::now()+kStillHoldAckLimit;
+            if(lane_)lane_->RequestStop();
+            return true;
+        }else return false;
+    }
+
+    // The wait for the hold. Sends nothing to a camera. A worker that parked has read the Live View state of its body at the frame
+    // boundary; only "on" for every camera lets the sessions be lent. A hold that ends here without a loan begins the close of today.
+    [[nodiscard]] StillHoldProgress PollStillHold(){
+        if constexpr(kStillLoan){
+            if(!still_holding_)return still_live_ending_?StillHoldProgress::live_ending:StillHoldProgress::closed_path;
+            if(still_held_)return StillHoldProgress::held;
+            bool ended=false,parked=true,live_on=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t,Camera& camera){
+                using Word=decltype(camera.Loan().State());
+                using Before=decltype(camera.LoanBefore());
+                if(camera.done.load() || camera.failed.load())ended=true;
+                if(camera.Loan().State()!=Word::Held)parked=false;
+                else if(camera.LoanBefore()!=Before::On)live_on=false;
+            });
+            if(!running || ended){
+                // Live ends by itself. Nothing is given back: a worker that is asked or parked ends by the stop of its pair.
+                still_holding_=false;
+                still_live_ending_=true;
+                LaneLog("C agent_still_hold result=live_ending quality_accepted=0");
+                return StillHoldProgress::live_ending;
+            }
+            if(!parked){
+                if(Clock::now()<still_hold_limit_)return StillHoldProgress::waiting;
+                ReleaseStillHold();
+                LaneLog("C agent_still_hold result=closed_path part=workers quality_accepted=0");
+                return StillHoldToClose();
+            }
+            if(!live_on){
+                // The workers stay parked: the stop of the close that follows ends them, and no frame is asked for in between.
+                LaneLog("C agent_still_hold result=closed_path part=live_off quality_accepted=0");
+                return StillHoldToClose();
+            }
+            if(lane_ && !lane_->Quiescent())return StillHoldProgress::waiting;
+            if(hand_->future.valid() &&
+                hand_->future.wait_for(std::chrono::seconds{0})!=std::future_status::ready)
+                return StillHoldProgress::waiting;
+            if(lane_)lane_->Join();
+            hand_->Advance();
+            still_held_=true;
+            return StillHoldProgress::held;
+        }else return StillHoldProgress::closed_path;
+    }
+
+    // Lends every parked session of the running session, after PollStillHold answered held. `visit(index, camera, token)` is called for
+    // each camera with the token of its lend, with the mutex of the Live session held: true says that the visitor keeps the token and
+    // gives the session back with it (camera.Loan().Return(token)); false, or an exception, gives that session back here at once. False:
+    // not every session was lent and kept; the hold stays, the caller gives back what its visitor kept and ends the hold (EndStillLoan).
+    template<class Visit>
+    [[nodiscard]] bool TakeStillLoan(Visit&& visit){
+        if constexpr(kStillLoan){
+            if(!still_holding_ || !still_held_ || still_lent_)return false;
+            bool lent=true;
+            const bool running=base_.VisitRunningCameras([&](std::size_t index,Camera& camera){
+                if(!lent)return;
+                const auto token=camera.Loan().Lend();
+                if(!token){lent=false;return;}
+                bool kept=false;
+                try{kept=visit(index,camera,*token);}catch(...){}
+                if(!kept){
+                    (void)camera.Loan().Return(*token);
+                    lent=false;
+                }
+            });
+            if(!running || !lent)return false;
+            still_lent_=true;
+            return true;
+        }else{
+            (void)visit;
+            return false;
+        }
+    }
+
+    // The end of a hold or of a loan by the close of today: the lanes are ended (or ending), the stop of Live is sent by PollStillClose
+    // and the workers stop and close their sessions. It also withdraws a hold that was not answered yet. A session that is still lent
+    // is not stopped under its borrower: its worker waits for the return. True: the close has begun (PollStillClose, EndStillClose).
+    // False: there was no hold, or Live is ending by itself (PollLiveEnd).
+    bool EndStillLoan() noexcept {
+        if constexpr(kStillLoan){
+            if(!still_holding_)return false;
+            still_holding_=false;
+            still_held_=false;
+            still_lent_=false;
+            try{
+                if(BeginStillClose())return true;
+            }catch(...){}
+            still_live_ending_=true;
+            return false;
+        }else return false;
+    }
+
+    // The end of a hold or of a loan when the capture cannot go on (a failure of the host, the ending of the process): the stop of Live
+    // is asked at once, as a press of the stop does, and no close of a still is under way afterwards. Nothing when no hold is open.
+    void AbortStillLoan() noexcept {
+        if constexpr(kStillLoan){
+            if(!still_holding_)return;
+            still_holding_=false;
+            still_held_=false;
+            still_lent_=false;
+            bool stop_taken=false;
+            try{stop_taken=RequestLiveStop();}catch(...){}
+            try{if(lane_)lane_->RequestStop();}catch(...){}
+            if(stop_taken)return;
+            // The stop was not taken. When Live ends by itself the workers end with it; when it still runs they are given their sessions
+            // back, so that none stays parked.
+            bool running=false;
+            try{running=base_.LiveRunning();}catch(...){}
+            if(running)ReleaseStillHold();
+        }
+    }
+
+    // Whether Live has ended by itself: no stop is sent by this call.
+    [[nodiscard]] LiveEndProgress PollLiveEnd(){
+        if constexpr(kStillLoan){
+            if(base_.LiveBlocked())return LiveEndProgress::blocked;
+            return base_.LiveWorkersIdle()?LiveEndProgress::closed:LiveEndProgress::waiting;
+        }else return LiveEndProgress::closed;
+    }
+
+    // A hold was asked and is neither ended nor found over (PollStillHold decides).
+    [[nodiscard]] bool StillHoldActive() const noexcept {return still_holding_;}
+    // The hold found Live ending by itself, or the close of a hold could not begin because Live no longer runs (PollLiveEnd decides).
+    [[nodiscard]] bool StillLiveEnding() const noexcept {return still_live_ending_;}
 
     // "自動に戻す" from the pipe (stage 3). False: not allowed now (no runtime or no lanes, or Live is not running); nothing was changed. True: taken, and what it
     // came to is said in the handNotice row (AgentHandReturnPress: the development preview's sentences, a stale picture judged as a hand step's is).
@@ -591,6 +758,25 @@ public:
 
 private:
     bool RequestLiveStop(){return !base_.Press(WpdAgentPress::StopLive);}
+
+    // The hold is over without a loan: the close of today begins in the same press. When Live stopped running in between there is
+    // nothing to close, and its own end is polled.
+    StillHoldProgress StillHoldToClose(){
+        still_holding_=false;
+        if(BeginStillClose())return StillHoldProgress::closed_path;
+        still_live_ending_=true;
+        return StillHoldProgress::live_ending;
+    }
+
+    // Gives every session of the present Live session back to its worker: a parked worker goes on with its next frame, and a request
+    // that was not answered is withdrawn. A session that is lent is left as it is.
+    void ReleaseStillHold() noexcept {
+        if constexpr(kStillLoan){
+            try{
+                (void)base_.VisitPresentCameras([](std::size_t,Camera& camera){(void)camera.Loan().Release();});
+            }catch(...){}
+        }
+    }
 
     std::optional<std::array<std::wstring,2>> StillTargets(){
         std::array<std::wstring,2> ids;
@@ -1035,5 +1221,9 @@ private:
     // Written by the host lock's thread, read by the worker of the estimate (ReadFrameTimes).
     std::atomic<bool> estimate_frames_held_{false};
     bool still_closing_{false},still_stop_sent_{false};
+    // #426: a hold was asked (still_holding_), it was answered and the lanes are ended (still_held_), the sessions are lent
+    // (still_lent_); Live was found ending by itself while a hold was open (still_live_ending_).
+    bool still_holding_{false},still_held_{false},still_lent_{false},still_live_ending_{false};
+    Clock::time_point still_hold_limit_{};
     bool placement_source_logged_{false};
 };

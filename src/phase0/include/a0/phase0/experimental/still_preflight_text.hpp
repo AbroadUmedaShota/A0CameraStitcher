@@ -39,6 +39,7 @@ inline std::string RefusalSentence(const VerifiedStillPreflight& status){
     case StillPreflightKind::Size:return "画像サイズが L になっていません。";
     case StillPreflightKind::RecordingMedia:return {};
     case StillPreflightKind::LiveViewOn:return "ライブビューが止まり切っていませんでした。";
+    case StillPreflightKind::LiveViewOff:return std::string(capture_stage_text::kLiveViewOffSentenceDraft);
     case StillPreflightKind::NotReady:return "本体が 10 秒たっても準備中のままでした。";
     case StillPreflightKind::OutOfFocus:return "ピントが合っていないと本体が答えました。";
     case StillPreflightKind::Identity:return "登録済みのカメラとして確かめられませんでした。";
@@ -72,6 +73,7 @@ inline std::string RefusalActionDraft(const VerifiedStillPreflight& status,std::
     case StillPreflightKind::Size:return "カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません";
     case StillPreflightKind::RecordingMedia:return {};
     case StillPreflightKind::LiveViewOn:return "カメラ本体でライブビューが入っていないか確かめ、入っていれば止めてから、もう一度［撮影］を押してください";
+    case StillPreflightKind::LiveViewOff:return std::string(capture_stage_text::kLiveViewOffActionDraft);
     case StillPreflightKind::NotReady:return "カメラ本体の処理が終わるのを待ってから、もう一度［撮影］を押してください。続く時は、カメラの電源を入れ直してください";
     case StillPreflightKind::OutOfFocus:return AfButtonDraft(camera_word)+"でピントを合わせてから、もう一度［撮影］を押してください";
     case StillPreflightKind::Identity:return "カメラの USB をつなぎ直し、ライブを止めて、ライブを始め直してから、"+std::string(capture_stage_text::kPressCaptureDraft);

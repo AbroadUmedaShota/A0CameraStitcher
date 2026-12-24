@@ -6097,6 +6097,1247 @@ void TestRigLayoutIsNotRefusedForAnEstimateOnlyKept() {
     }
 }
 
+namespace {
+// ---- #426 (ADR-0044): the capture that borrows the Live View sessions that stay open, in the session of the Camera Agent ----
+//
+// At the press of a capture the stage 3 session asks stage 2 to pause its Live View workers (capture_hold_begin) and stops nothing. Once
+// stage 2 answers that they are paused with Live View on (capture_closed: Held), the sessions are lent to the job (take_loan) and its
+// worker is launched. The worker gives the sessions back when its camera transaction is over and says so; the loan is ended then by the
+// stop and close of Live View (capture_loan_end, then capture_closed until Closed), while the worker may still compose. A capture that
+// cannot borrow is taken the way of before in the same press, and its result says so. An Agent without the boundaries does what it did.
+//
+// Nothing here uses a camera: stage 2, the job and the worker are scripts of this file. The script of stage 2 keeps the made-up Live as
+// the product's stage 2 keeps its cameras: a stop that it begins leaves them stopping until the test lets the close finish.
+
+enum class LoanWay { pair, one_camera, mat, drawing };
+constexpr std::array<LoanWay, 4> kLoanWays{LoanWay::pair, LoanWay::one_camera, LoanWay::mat, LoanWay::drawing};
+
+std::string LoanWayName(LoanWay way) {
+    switch (way) {
+    case LoanWay::pair: return "a pair capture";
+    case LoanWay::one_camera: return "a one-camera capture";
+    case LoanWay::mat: return "a calibration shot of the mat";
+    case LoanWay::drawing: return "a calibration shot of the drawing";
+    }
+    return "a capture";
+}
+
+bool IsCalibrationWay(LoanWay way) { return way == LoanWay::mat || way == LoanWay::drawing; }
+
+// The sentence of the row "liveClosedCapture" as each kind of capture says it, byte for byte (tests/capture_stage_text_tests.cpp holds
+// the text module to the same three sentences).
+const std::string kClosedWayTextPair =
+    "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば［撮り直す］を押し、映像が戻ってから AF を押して、もう一度［撮影］を押してください。";
+const std::string kClosedWayTextOneCamera =
+    "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば［撮り直す］を押し、映像が戻ってから AF を押して、もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください。";
+const std::string kClosedWayTextCalibration =
+    "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば、「ライブを始める」で映像を出してから AF を押して、校正の画面に戻って、もう一度撮影してください。";
+
+const std::string& ClosedWayText(LoanWay way) {
+    return way == LoanWay::pair ? kClosedWayTextPair : way == LoanWay::one_camera ? kClosedWayTextOneCamera : kClosedWayTextCalibration;
+}
+
+// One line of the capture log against what is expected of it. The expected line is written without its head "capture_pair ". A '#' in
+// it stands for a number of one to six digits (the milliseconds of the hold), a '*' for any text; one of them at most.
+bool LogLineIs(const std::string& line, std::string_view expected) {
+    const std::string full = "capture_pair " + std::string(expected);
+    const auto mark = full.find_first_of("#*");
+    if (mark == std::string::npos) return line == full;
+    const auto head = std::string_view(full).substr(0, mark);
+    const auto tail = std::string_view(full).substr(mark + 1);
+    if (line.size() < head.size() + tail.size() || !line.starts_with(head) || !line.ends_with(tail)) return false;
+    if (full[mark] == '*') return true;
+    const auto middle = std::string_view(line).substr(head.size(), line.size() - head.size() - tail.size());
+    return !middle.empty() && middle.size() <= 6U && std::ranges::all_of(middle, [](char c) { return c >= '0' && c <= '9'; });
+}
+
+bool HasLogLine(const std::vector<std::string>& lines, std::string_view expected) {
+    return std::ranges::any_of(lines, [expected](const std::string& line) { return LogLineIs(line, expected); });
+}
+
+// The whole capture log of one capture, line for line. The message of a failure holds the lines that were written (fixed words only).
+// #426: every line about the hold, the loan and the close of Live View that the session really wrote must also be a line that the
+// diagnostic file keeps (its shape and its head); tests/agent_diagnostics_tests.cpp holds the same lines written by hand.
+void CheckLogLines(const std::vector<std::string>& lines, const std::vector<std::string_view>& expected, const std::string& what) {
+    for (const auto& line : lines) {
+        if (!line.starts_with("capture_pair stage=live_")) continue;
+        if (!records::IsDiagnosticLine(line) || !records::IsKeptDiagnosticLine(line))
+            throw std::runtime_error(what + ": the diagnostic file would not keep this line of the capture log: [" + line + "]");
+    }
+    bool same = lines.size() == expected.size();
+    for (std::size_t index = 0; same && index < lines.size(); ++index) same = LogLineIs(lines[index], expected[index]);
+    if (same) return;
+    std::string message = what + ": the capture log is not the one expected:";
+    for (const auto& line : lines) message += " [" + line + "]";
+    throw std::runtime_error(message);
+}
+
+// The last line of a pair capture and of a one-camera capture. A calibration shot ends in the calibration and writes no such line.
+constexpr std::string_view kLoanFinishConfirmed = "stage=finish camera_side=* close_unconfirmed=0";
+constexpr std::string_view kLoanFinishUnconfirmed = "stage=finish camera_side=* close_unconfirmed=1";
+
+std::vector<std::string_view> WithFinish(std::vector<std::string_view> lines, LoanWay way, std::string_view finish = kLoanFinishConfirmed) {
+    if (!IsCalibrationWay(way)) lines.push_back(finish);
+    return lines;
+}
+
+// The worker of a capture as the job holds it. Its copy can be made to fail: the session copies the worker of the job when it launches
+// it, so a copy that throws is a worker that cannot be launched.
+class LoanWorkerCall {
+public:
+    LoanWorkerCall(const bool* copy_fails, std::function<WpdAgentStillCaptureCompletion(WpdAgentStillCaptureControl&)> work)
+        : copy_fails_(copy_fails), work_(std::move(work)) {}
+    LoanWorkerCall(const LoanWorkerCall& other) : copy_fails_(other.copy_fails_), work_(other.work_) {
+        if (*copy_fails_) throw std::runtime_error("the worker cannot be launched");
+    }
+    LoanWorkerCall(LoanWorkerCall&&) = default;
+    WpdAgentStillCaptureCompletion operator()(CameraHoldSession&, WpdAgentStillCaptureControl& control) const { return work_(control); }
+
+private:
+    const bool* copy_fails_;
+    std::function<WpdAgentStillCaptureCompletion(WpdAgentStillCaptureControl&)> work_;
+};
+
+struct LoanRigOptions {
+    // Which of the five boundaries of the borrowed capture are installed. An Agent borrows only with all five.
+    bool hold_begin{true};
+    bool hold_cancel{true};
+    bool loan_end{true};
+    bool loan_abort{true};
+    bool closed{true};
+    // Whether the job that the freeze gives can take a loan.
+    bool job_lends{true};
+    // Whether the session has the recalibration (the two calibration shots need it).
+    bool calibration{false};
+};
+
+LoanRigOptions LoanOptionsFor(LoanWay way) {
+    LoanRigOptions options;
+    options.calibration = IsCalibrationWay(way);
+    return options;
+}
+
+// What the script of stage 2 answers while the hold is waited for: the workers are paused with Live View on; not yet; the hold ended
+// without a loan and stage 2 began the stop and close of before in its place (a worker did not pause in time, or Live View was off on a
+// body); Live View ended by itself.
+enum class HoldAnswer { held, waiting, gives_up, live_ends };
+
+class LoanRig {
+    // The storage and its root come first, so that they outlive the session that uses them.
+    Sandbox sandbox_;
+    records::TrustedRecordRoot root_;
+    enum class Phase { none, holding, lent, closing };
+    LoanRigOptions options_;
+    Phase phase_{Phase::none};
+    bool launch_refused_{false};
+
+public:
+    explicit LoanRig(LoanRigOptions options = {}) : root_(records::TrustedRecordRoot::ForKnownFolder()), options_(options) {
+        live.capture_transitions = true;
+        WpdAgentStage3Boundaries<FakeStage2> boundaries{root_, [] { return kRegistration; }};
+        boundaries.capture_log = [this](std::string_view line) { lines.emplace_back(line); };
+        boundaries.settings_write_hold = [] { return SettingsWriteHoldsCapture(std::nullopt, true); };
+        boundaries.capture_ready = [](FakeStage2&) { return true; };
+        boundaries.capture_ready_one_camera = [](FakeStage2&) { return true; };
+        boundaries.capture_lifetime_permits = [] { return true; };
+        boundaries.freeze_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t) { return std::optional{Job(id.Str(), LoanWay::pair)}; };
+        boundaries.freeze_one_camera = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&, std::string_view,
+            WpdAgentStillClock::time_point, std::uint32_t, int) { return std::optional{Job(id.Str(), LoanWay::one_camera)}; };
+        if (options.calibration) {
+            boundaries.freeze_calibration_capture = [this](FakeStage2&, const records::RunId& id, const std::vector<std::string>&,
+                std::string_view, WpdAgentStillClock::time_point, std::uint32_t, WpdAgentCapturePurpose purpose) {
+                return std::optional{Job(id.Str(), purpose == WpdAgentCapturePurpose::calibration_mat ? LoanWay::mat : LoanWay::drawing)};
+            };
+            // The made-up calibration of the tests above, which also begins the shot of the drawing here.
+            auto boundary = probe.Boundary();
+            auto press_of_probe = boundary.press;
+            boundary.press = [this, press_of_probe](const WpdAgentV3Request& request, const WpdAgentRecalibrationSessionFacts& facts,
+                                 const WpdAgentRecalibrationBeginShot& begin_shot) {
+                if (request.recalibration_action != WpdAgentV3RecalibrationAction::ShootDrawing)
+                    return press_of_probe(request, facts, begin_shot);
+                probe.actions.push_back(request.recalibration_action);
+                probe.shot_refusal = begin_shot(WpdAgentCapturePurpose::calibration_drawing);
+                WpdAgentRecalibrationPressEnd end;
+                end.refusal = probe.shot_refusal;
+                return end;
+            };
+            boundaries.recalibration = std::move(boundary);
+        }
+        boundaries.before_capture_restart = [this] { ++restarts; };
+        if (options.hold_begin) {
+            boundaries.capture_hold_begin = [this](FakeStage2&) -> bool {
+                ++begins;
+                if (begin_throws) throw std::runtime_error("do-not-return-this-path");
+                if (!begin_possible) return false;
+                phase_ = Phase::holding;
+                return true;
+            };
+        }
+        if (options.hold_cancel) {
+            boundaries.capture_hold_cancel = [this](FakeStage2&) {
+                ++cancels;
+                phase_ = Phase::closing;
+                BeginStop();
+            };
+        }
+        if (options.loan_end) {
+            boundaries.capture_loan_end = [this](FakeStage2&, bool resume) -> bool {
+                ++loan_ends;
+                resume_words.push_back(resume);
+                if (lent.load()) ++loan_ends_while_lent;
+                if (loan_end_throws) throw std::runtime_error("do-not-return-this-path");
+                phase_ = Phase::closing;
+                BeginStop();
+                return false;
+            };
+        }
+        if (options.loan_abort) {
+            boundaries.capture_loan_abort = [this](FakeStage2&) {
+                ++aborts;
+                if (abort_throws) throw std::runtime_error("do-not-return-this-path");
+                phase_ = Phase::none;
+                BeginStop();
+            };
+        }
+        if (options.closed) boundaries.capture_closed = [this](FakeStage2&) { return Closed(); };
+        session.emplace(boundaries, live);
+        dispatcher.emplace(*session, 1, [] { return true; });
+        const auto initial = State(*dispatcher);
+        Check(SendPress(*dispatcher, Press::ReleaseCameraHold, initial.holds.front().hold_serial, ++sequence).success,
+            "the synthetic root is acknowledged before the capture");
+        live.camera = WpdAgentCameraState::Live;
+        live.start_allowed = false;
+    }
+    // A worker that still waits at a gate is let go before the session is destroyed.
+    ~LoanRig() {
+        transaction_gate.store(true);
+        compose_gate.store(true);
+    }
+    LoanRig(const LoanRig&) = delete;
+    LoanRig& operator=(const LoanRig&) = delete;
+
+    // The press of a capture of this way, from a Live View that runs; the answer of the press. The log starts anew with it.
+    WpdAgentV3Response Begin(LoanWay way) {
+        if (IsCalibrationWay(way)) {
+            if (!probe.open) {
+                Check(SendRecalibrationPress(*dispatcher, WpdAgentV3RecalibrationAction::Open, 0, ++sequence).success,
+                    "the calibration opens");
+            }
+            probe.ended.reset();
+            probe.ended_rows.clear();
+        }
+        lines.clear();
+        worker_composing.store(false);
+        switch (way) {
+        case LoanWay::pair: return SendPress(*dispatcher, Press::CapturePair, 0, ++sequence);
+        case LoanWay::one_camera: return SendPress(*dispatcher, Press::CaptureOne, 0, ++sequence, kAliases.front());
+        case LoanWay::mat: return SendRecalibrationPress(*dispatcher, WpdAgentV3RecalibrationAction::ShootMat, 8, ++sequence);
+        case LoanWay::drawing: return SendRecalibrationPress(*dispatcher, WpdAgentV3RecalibrationAction::ShootDrawing, 8, ++sequence);
+        }
+        throw std::logic_error("unknown way of a capture");
+    }
+
+    void Tick() { dispatcher->Tick(); }
+
+    void TickUntil(const std::function<bool()>& done, const std::string& what) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; WpdAgentStillClock::now() < end;) {
+            dispatcher->Tick();
+            if (done()) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error(what + ": it did not come");
+    }
+
+    // The tick of the session itself, with no dispatcher around it: a throw that leaves it fails the test.
+    void TickSessionUntil(const std::function<bool()>& done, const std::string& what) {
+        for (const auto end = WpdAgentStillClock::now() + std::chrono::seconds{5}; WpdAgentStillClock::now() < end;) {
+            bool threw = false;
+            try { session->Tick(); } catch (...) { threw = true; }
+            Check(!threw, what + ": a throw left the tick of the session");
+            if (done()) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        throw std::runtime_error(what + ": it did not come");
+    }
+
+    // Whether the capture of this way has ended: its result is shown, or (a calibration shot) its end has reached the calibration.
+    bool Ended(LoanWay way) {
+        if (IsCalibrationWay(way)) return probe.ended.has_value();
+        return State(*dispatcher).capture.status == WpdAgentV3CaptureStatus::Ended;
+    }
+
+    // Lets the close of Live View finish and ticks until the capture has ended. The capture of the state then.
+    WpdAgentV3Capture Settle(LoanWay way, const std::string& what) {
+        live.finish_live_close = true;
+        TickUntil([&] { return Ended(way); }, what + ": the capture ends");
+        return State(*dispatcher).capture;
+    }
+
+    std::vector<WpdAgentV3Row> ResultRows() {
+        const auto capture = State(*dispatcher).capture;
+        Check(capture.status == WpdAgentV3CaptureStatus::Ended && capture.result.has_value(), "the capture shows its result");
+        return capture.result->rows;
+    }
+
+    // A stop of the capture that arrives while the session is inside a boundary (the wait or the lend): the press of the session itself,
+    // which only marks the capture. Whether it was taken is kept for the test (a check that throws here would be swallowed).
+    void StopFromInside() {
+        WpdAgentV3Request request;
+        request.request_id = "test-press";
+        request.operation = WpdAgentV3Operation::Press;
+        request.press = Press::StopLive;
+        inside_stop_taken = !session->Press(request).has_value();
+    }
+
+    // Live View runs again: by the start after the capture, or else by a press of StartLive that must be taken (no close is left
+    // unconfirmed and no worker is left paused).
+    void MakeLive(const std::string& what) {
+        if (live.camera == WpdAgentCameraState::Live) return;
+        Check(SendPress(*dispatcher, Press::StartLive, 0, ++sequence).success && live.camera == WpdAgentCameraState::Live,
+            what + ": Live View can be started again by hand");
+    }
+
+    // ---- what a test sets ----
+    FakeLive live;
+    RecalibrationProbe probe;
+    HoldAnswer answer{HoldAnswer::held};
+    bool begin_possible{true};
+    bool take_lends{true};
+    bool begin_throws{false}, closed_throws{false}, take_throws{false}, loan_end_throws{false}, abort_throws{false};
+    // The close after a hold or a loan is answered as failed, or as a Live View that had ended by itself.
+    bool close_fails{false};
+    bool close_live_ended{false};
+    // The worker cannot be launched after the lend.
+    bool launch_fails{false};
+    // The worker marks a fault of a borrowed session; it does not say that its camera transaction is over.
+    bool worker_fault{false};
+    bool says_transaction_ended{true};
+    // The worker waits here before its camera transaction is over, and before it ends (where a pair capture composes).
+    std::atomic<bool> transaction_gate{true};
+    std::atomic<bool> compose_gate{true};
+    // How long the worker still takes to end after its second gate (a worker that is told to end does not end at once).
+    std::chrono::milliseconds end_delay{0};
+    // Called once, inside the wait right before it answers Held, and inside the lend right before it answers true.
+    std::function<void()> on_held;
+    std::function<void()> on_take;
+    // The completion of the worker for the run; without it, a capture of the way that handed its shutters over.
+    std::function<WpdAgentStillCaptureCompletion(const std::string&)> script;
+
+    // ---- what a test reads ----
+    unsigned begins{}, cancels{}, loan_ends{}, aborts{}, takes{}, returns{}, finishes{}, restarts{};
+    unsigned closed_polls{}, polls_while_lent{}, loan_ends_while_lent{};
+    std::vector<bool> resume_words;
+    std::atomic<unsigned> workers{}, workers_done{};
+    std::atomic<bool> lent{false};
+    std::atomic<bool> worker_composing{false};
+    // What the last worker saw when it started: whether the sessions were lent, the state of the made-up cameras, a stop of the capture.
+    std::atomic<int> worker_saw_lent{-1};
+    std::atomic<int> worker_saw_live{-1};
+    std::atomic<bool> worker_saw_stop{false};
+    bool inside_stop_taken{false};
+    std::vector<std::string> lines;
+    unsigned sequence{100};
+
+    std::optional<Session> session;
+    std::optional<Dispatcher> dispatcher;
+
+    // A capture of the way that handed its shutters over and saved what it took.
+    static WpdAgentStillCaptureCompletion Sent(const std::string& run, LoanWay way) {
+        if (way == LoanWay::one_camera) return OneCameraCompletionOf(OneCameraEnd{})(run);
+        auto completion = PairCompletionOf(run);
+        if (IsCalibrationWay(way)) {
+            completion.calibration.emplace();
+            completion.calibration->purpose =
+                way == LoanWay::mat ? WpdAgentCapturePurpose::calibration_mat : WpdAgentCapturePurpose::calibration_drawing;
+            completion.calibration->end = WpdAgentCalibrationShotEnd::complete;
+        }
+        return completion;
+    }
+
+    // A capture of the way that handed no shutter over.
+    static WpdAgentStillCaptureCompletion NotSent(const std::string& run, LoanWay way) {
+        WpdAgentStillCaptureCompletion completion;
+        completion.result.run_id = run;
+        completion.result.choices = {WpdAgentV3Choice::Retake};
+        completion.result.rows = RowsOf(capture_stage_text::DescribeResult(capture_stage_text::ResultReason::StoppedBeforeCapture));
+        if (way == LoanWay::one_camera) completion.one_camera = WpdAgentOneCameraShot{0, WpdAgentOneCameraEnd::not_captured};
+        completion.may_restart = true;
+        return completion;
+    }
+
+private:
+    // The stop of Live View as stage 2 begins it: the cameras stop, and the close is over once the test lets it finish.
+    void BeginStop() {
+        if (live.camera != WpdAgentCameraState::Live) return;
+        ++live.stop_count;
+        live.camera = WpdAgentCameraState::Stopping;
+        live.start_allowed = false;
+    }
+
+    WpdAgentCaptureCloseProgress Closed() {
+        using Progress = WpdAgentCaptureCloseProgress;
+        ++closed_polls;
+        if (closed_throws) throw std::runtime_error("do-not-return-this-path");
+        if (phase_ == Phase::holding) {
+            if (answer == HoldAnswer::waiting) return Progress::Waiting;
+            if (answer == HoldAnswer::held) {
+                if (on_held) {
+                    const auto hook = std::move(on_held);
+                    on_held = nullptr;
+                    hook();
+                }
+                return Progress::Held;
+            }
+            if (answer == HoldAnswer::live_ends) {
+                phase_ = Phase::none;
+                live.camera = WpdAgentCameraState::Stopped;
+                live.start_allowed = true;
+                return Progress::LiveEnded;
+            }
+            phase_ = Phase::closing;
+            BeginStop();
+        }
+        if (phase_ == Phase::lent) {
+            // Between the lend and the end of the loan stage 2 still answers the hold.
+            ++polls_while_lent;
+            return Progress::Held;
+        }
+        if (close_fails) return Progress::Failed;
+        if (close_live_ended) return Progress::LiveEnded;
+        return live.camera == WpdAgentCameraState::Stopped ? Progress::Closed : Progress::Waiting;
+    }
+
+    static void WaitAt(const std::atomic<bool>& gate, const WpdAgentStillCaptureControl& control) {
+        const auto limit = WpdAgentStillClock::now() + std::chrono::seconds{10};
+        while (!gate.load() && !control.ending.load() && WpdAgentStillClock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    // The worker of a capture. It notes what it starts with, runs its camera transaction (the first gate), gives the sessions back and
+    // says so, and ends after the second gate.
+    WpdAgentStillCaptureCompletion Work(const std::string& run, LoanWay way, WpdAgentStillCaptureControl& control) {
+        worker_saw_lent.store(lent.load() ? 1 : 0);
+        worker_saw_live.store(static_cast<int>(live.camera));
+        const bool stopped = control.stop_requested.load() || control.ending.load();
+        worker_saw_stop.store(stopped);
+        ++workers;
+        if (worker_fault) control.live_fault[0].store(true);
+        WaitAt(transaction_gate, control);
+        if (lent.exchange(false) && says_transaction_ended) control.transaction_ended.store(true);
+        if (way == LoanWay::pair) control.stage.store(WpdAgentV3CaptureStatus::Composing);
+        worker_composing.store(true);
+        WaitAt(compose_gate, control);
+        if (end_delay.count() > 0) std::this_thread::sleep_for(end_delay);
+        auto completion = stopped ? NotSent(run, way) : script ? script(run) : Sent(run, way);
+        ++workers_done;
+        return completion;
+    }
+
+    WpdAgentStillCaptureJob Job(std::string run, LoanWay way) {
+        WpdAgentStillCaptureJob job;
+        job.run = LoanWorkerCall{&launch_refused_,
+            [this, run, way](WpdAgentStillCaptureControl& control) { return Work(run, way, control); }};
+        job.finish = [this](const WpdAgentStillCaptureCompletion&) { ++finishes; };
+        if (options_.job_lends) {
+            job.take_loan = [this]() -> bool {
+                ++takes;
+                if (take_throws) throw std::runtime_error("do-not-return-this-path");
+                if (!take_lends) return false;
+                lent.store(true);
+                phase_ = Phase::lent;
+                launch_refused_ = launch_fails;
+                if (on_take) {
+                    const auto hook = std::move(on_take);
+                    on_take = nullptr;
+                    hook();
+                }
+                return true;
+            };
+            job.return_loan = [this] {
+                ++returns;
+                lent.store(false);
+                launch_refused_ = false;
+            };
+        }
+        return job;
+    }
+};
+
+// The rows that say that the capture was taken with Live View stopped first, where the session leaves them for the way: in the result
+// of a pair capture or of a one-camera capture, and in the rows that it hands to the calibration with the end of a shot.
+void CheckClosedWayRow(LoanRig& rig, LoanWay way, bool expected, const std::string& what) {
+    const auto rows = IsCalibrationWay(way) ? rig.probe.ended_rows : rig.ResultRows();
+    const auto count = RowsOfKind(rows, "liveClosedCapture");
+    if (!expected) {
+        Check(count == 0U, what + ": no row says that Live View was stopped first");
+        return;
+    }
+    const auto place = PlaceOfKind(rows, "liveClosedCapture");
+    Check(count == 1U && place >= 0 && rows[static_cast<std::size_t>(place)].text == ClosedWayText(way),
+        what + ": the result says once, in the sentence of its kind of capture, that Live View was stopped first");
+}
+
+// The next press after what a test looked at is taken and borrows the sessions: no hold was left open, nothing is latched, and the
+// process did not fall back to the way of before.
+void CheckNextCaptureBorrows(LoanRig& rig, LoanWay way, const std::string& what) {
+    rig.answer = HoldAnswer::held;
+    rig.begin_possible = true;
+    rig.take_lends = true;
+    rig.launch_fails = false;
+    rig.says_transaction_ended = true;
+    rig.on_held = nullptr;
+    rig.on_take = nullptr;
+    rig.script = nullptr;
+    rig.MakeLive(what);
+    const auto takes = rig.takes;
+    const auto workers = rig.workers.load();
+    Check(rig.Begin(way).success, what + ": the next press is taken");
+    rig.Settle(way, what + ", the next capture");
+    Check(rig.takes == takes + 1 && rig.workers.load() == workers + 1 && rig.worker_saw_lent.load() == 1 &&
+        HasLogLine(rig.lines, "stage=live_loan way=borrowed hold_ms=# d1a2_before=1"),
+        what + ": the next capture borrows the sessions");
+    CheckClosedWayRow(rig, way, false, what + ", the next capture");
+}
+
+// F01/F02 of the borrowed way and T6 in its stage 1 form, for every kind of capture: the press stops nothing; the sessions are lent
+// only when the workers are paused; nothing is asked of stage 2 while the camera transaction runs; the stop and close of Live View
+// begins when the transaction is over, while the worker still composes; the capture ends when both the worker and that close are over,
+// and then has the tail of every capture.
+void BorrowedCapture(LoanWay way) {
+    const auto what = LoanWayName(way) + " that borrows the sessions";
+    LoanRig rig(LoanOptionsFor(way));
+    rig.answer = HoldAnswer::waiting;
+    rig.transaction_gate.store(false);
+    rig.compose_gate.store(false);
+    Check(rig.Begin(way).success, what + ": the press is taken");
+    Check(rig.begins == 1 && rig.takes == 0 && rig.live.stop_count == 0 && rig.live.camera == WpdAgentCameraState::Live,
+        what + ": the press asks the workers to pause and stops nothing");
+    {
+        const auto capture = State(*rig.dispatcher).capture;
+        Check(capture.status == WpdAgentV3CaptureStatus::StoppingLive && capture.rows.size() == 1 &&
+            capture.rows.front().kind == "progress" && capture.rows.front().text == "映像を一時止めて、撮影の準備をしています",
+            what + ": while the hold is waited for, the status is the one of before and the row says the hold");
+    }
+    for (int tick = 0; tick < 3; ++tick) rig.Tick();
+    Check(rig.takes == 0 && rig.workers.load() == 0 && rig.live.stop_count == 0 && rig.closed_polls >= 3,
+        what + ": nothing is lent and no worker runs before the workers are paused");
+    if (way == LoanWay::pair) Refused(SendPress(*rig.dispatcher, Press::CapturePair, 0, ++rig.sequence), Code::CaptureRunning);
+
+    rig.answer = HoldAnswer::held;
+    rig.Tick();
+    Check(rig.takes == 1 && rig.live.stop_count == 0 && rig.live.camera == WpdAgentCameraState::Live,
+        what + ": the sessions are lent with Live View on, and nothing is stopped");
+    rig.TickUntil([&] { return rig.workers.load() == 1; }, what + ": the worker starts");
+    Check(rig.worker_saw_lent.load() == 1 && rig.worker_saw_live.load() == static_cast<int>(WpdAgentCameraState::Live),
+        what + ": the worker starts with the sessions lent and Live View on");
+    for (int tick = 0; tick < 3; ++tick) rig.Tick();
+    Check(rig.loan_ends == 0 && rig.polls_while_lent == 0 && rig.live.stop_count == 0,
+        what + ": while the camera transaction runs, the loan is not ended and stage 2 is not asked");
+    {
+        const auto capture = State(*rig.dispatcher).capture;
+        Check(capture.status == WpdAgentV3CaptureStatus::Capturing && capture.rows.size() == 1 &&
+            capture.rows.front().text == (way == LoanWay::one_camera ? "1 台に撮影を送っています" : "2 台に撮影を送っています"),
+            what + ": while the worker has the sessions, the capture says what it says on the way of before");
+    }
+
+    rig.transaction_gate.store(true);
+    rig.TickUntil([&] { return rig.loan_ends == 1 && rig.worker_composing.load(); }, what + ": the loan is ended after the transaction");
+    Check(rig.workers_done.load() == 0 && rig.finishes == 0 && rig.live.stop_count == 1 && rig.resume_words == std::vector<bool>{false} &&
+        rig.loan_ends_while_lent == 0,
+        what + ": the stop and close begins once, with no resume, when the sessions are back and while the worker still runs");
+    rig.live.finish_live_close = true;
+    for (int tick = 0; tick < 3; ++tick) rig.Tick();
+    Check(HasLogLine(rig.lines, "stage=live_close_after outcome=confirmed") && rig.finishes == 0 && rig.live.start_count == 0 &&
+        !rig.Ended(way),
+        what + ": a close that is confirmed while the worker still runs neither ends the capture nor starts Live View");
+
+    rig.compose_gate.store(true);
+    rig.TickUntil([&] { return rig.Ended(way); }, what + ": the capture ends");
+    CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+        "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+        "stage=live_loan outcome=closing reason=transaction_ended", "stage=live_close_after outcome=confirmed"}, way), what);
+    Check(rig.finishes == 1 && rig.workers.load() == 1 && rig.loan_ends == 1 && rig.live.stop_count == 1 && rig.cancels == 0 &&
+        rig.aborts == 0 && rig.returns == 0 && rig.polls_while_lent == 0,
+        what + ": one worker, one end of the loan, one stop; no hold is withdrawn or aborted, and the host gives nothing back itself");
+    if (IsCalibrationWay(way)) {
+        Check(rig.probe.ended->end == WpdAgentCalibrationShotEnd::complete && rig.restarts == 0 && rig.live.start_count == 0,
+            what + ": the shot reaches the calibration as it ended, and Live View is started only on the calibration's word");
+    } else {
+        Check(rig.restarts == 1 && rig.live.start_count == 1, what + ": Live View is started once after the capture, as after every capture");
+    }
+    CheckClosedWayRow(rig, way, false, what);
+}
+
+void TestBorrowedCaptureOfEveryKind() {
+    for (const auto way : kLoanWays) BorrowedCapture(way);
+}
+
+// A worker that ends before the close after its loan is confirmed: the loan is ended because the worker ended, the capture waits for
+// the close and says that Live View is being stopped, and only then shows its result and starts Live View.
+void TestLoanCloseIsWaitedForAfterTheWorker() {
+    const std::string what = "a borrowed capture whose worker ends before the close";
+    LoanRig rig;
+    rig.says_transaction_ended = false;
+    Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+    rig.TickUntil([&] { return rig.workers_done.load() == 1 && rig.loan_ends == 1; }, what + ": the loan is ended when the worker has ended");
+    for (int tick = 0; tick < 3; ++tick) rig.Tick();
+    const auto waiting = State(*rig.dispatcher).capture;
+    Check(waiting.status != WpdAgentV3CaptureStatus::Ended && !waiting.result && waiting.rows.size() == 1 &&
+        waiting.rows.front().text == "ライブを止めています" && rig.finishes == 0 && rig.live.start_count == 0 && rig.live.stop_count == 1,
+        what + ": the result waits for the close, and the row says that Live View is being stopped");
+    const auto capture = rig.Settle(LoanWay::pair, what);
+    CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested", "stage=live_hold outcome=held hold_ms=#",
+        "stage=live_loan way=borrowed hold_ms=# d1a2_before=1", "stage=live_loan outcome=closing reason=worker_ended",
+        "stage=live_close_after outcome=confirmed", kLoanFinishConfirmed}, what);
+    Check(capture.result && capture.result->images.size() == 2 && rig.finishes == 1 && rig.restarts == 1 && rig.live.start_count == 1 &&
+        rig.loan_ends == 1,
+        what + ": the result of the worker is kept and Live View is started once");
+}
+
+// A stop that is pressed when the worker has ended and only the close after the loan is waited for has nothing left to stop: the press
+// is not offered and is refused, and the capture ends exactly as it does without the press, the start of Live View after it included.
+// (A one-camera capture: its worker never says that it composes, so only the ended worker can refuse the stop.)
+void TestStopIsRefusedWhileOnlyTheLoanCloseIsWaitedFor() {
+    const std::string what = "a stop while only the close after the loan is waited for";
+    LoanRig rig;
+    rig.says_transaction_ended = false;
+    Check(rig.Begin(LoanWay::one_camera).success, what + ": the press is taken");
+    rig.TickUntil([&] { return rig.workers_done.load() == 1 && rig.loan_ends == 1; }, what + ": the loan is ended when the worker has ended");
+    for (int tick = 0; tick < 3; ++tick) rig.Tick();
+    {
+        const auto state = State(*rig.dispatcher);
+        const auto stop = std::ranges::find(state.presses, Press::StopLive, &WpdAgentV3PressStatus::press);
+        Check(state.capture.status != WpdAgentV3CaptureStatus::Ended && !state.capture.result && rig.finishes == 0 &&
+            stop != state.presses.end() && !stop->allowed,
+            what + ": the capture waits for the close and does not offer the stop");
+    }
+    Refused(SendPress(*rig.dispatcher, Press::StopLive, 0, ++rig.sequence), Code::LiveNotRunning);
+    const auto capture = rig.Settle(LoanWay::one_camera, what);
+    CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested", "stage=live_hold outcome=held hold_ms=#",
+        "stage=live_loan way=borrowed hold_ms=# d1a2_before=1", "stage=live_loan outcome=closing reason=worker_ended",
+        "stage=live_close_after outcome=confirmed", kLoanFinishConfirmed}, what);
+    Check(capture.result && rig.finishes == 1 && rig.restarts == 1 && rig.live.start_count == 1 && rig.live.stop_count == 1 &&
+        rig.loan_ends == 1 && rig.cancels == 0 && rig.aborts == 0,
+        what + ": the result of the worker is kept and Live View is started once, as without the press");
+}
+
+// T6 in its stage 1 form: however a capture that borrowed ends, its loan is ended once by the stop and close of Live View (never by a
+// resume), and after that the capture has the tail of every capture. A fault of a borrowed session, a close that is not confirmed and a
+// Live View that had ended by itself make every later capture of the process stop Live View first; only the close that is not
+// confirmed latches, and it keeps the result.
+void TestLoanEndsByStopAndCloseOnEveryEnd() {
+    const std::string finish_complete = "stage=finish camera_side=" + std::string(WpdAgentV3CameraSideName(WpdAgentV3CameraSide::Complete)) +
+        " result=" + std::string(WpdAgentV3ResultKindName(WpdAgentV3ResultKind::OriginalsOnly)) + " close_unconfirmed=";
+    {
+        const std::string what = "a borrowed capture whose end does not permit a start of Live View";
+        LoanRig rig;
+        rig.script = [](const std::string& run) {
+            auto completion = PairCompletionOf(run);
+            completion.may_restart = false;
+            return completion;
+        };
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        const auto capture = rig.Settle(LoanWay::pair, what);
+        Check(HasLogLine(rig.lines, "stage=live_close_after outcome=confirmed") && rig.loan_ends == 1 && rig.live.stop_count == 1 &&
+            rig.resume_words == std::vector<bool>{false} && rig.aborts == 0 && rig.cancels == 0,
+            what + ": the loan is ended once by the stop and close");
+        Check(capture.result && capture.result->images.size() == 2 && rig.restarts == 0 && rig.live.start_count == 0,
+            what + ": the result is the worker's, and Live View is not started after a capture that does not permit it");
+        CheckNextCaptureBorrows(rig, LoanWay::pair, what);
+    }
+    {
+        const std::string what = "a borrowed capture that sent no shutter";
+        LoanRig rig;
+        rig.script = [](const std::string& run) { return LoanRig::NotSent(run, LoanWay::pair); };
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        const auto capture = rig.Settle(LoanWay::pair, what);
+        Check(HasLogLine(rig.lines, "stage=live_close_after outcome=confirmed") && rig.loan_ends == 1 && rig.live.stop_count == 1 &&
+            rig.resume_words == std::vector<bool>{false},
+            what + ": the loan is ended once by the stop and close, also when no shutter was sent");
+        Check(capture.result && capture.result->camera_side == WpdAgentV3CameraSide::NotSent && rig.restarts == 1 && rig.live.start_count == 1,
+            what + ": Live View is started once after it, as after every capture that permits it");
+        CheckClosedWayRow(rig, LoanWay::pair, false, what);
+    }
+    {
+        const std::string what = "a borrowed capture with a fault on a borrowed session";
+        LoanRig rig;
+        rig.worker_fault = true;
+        rig.says_transaction_ended = false;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        const auto capture = rig.Settle(LoanWay::pair, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=fallback_set reason=fault", "stage=live_loan outcome=closing reason=worker_ended",
+            "stage=live_close_after outcome=confirmed", kLoanFinishConfirmed}, what);
+        Check(capture.result && capture.result->images.size() == 2 && rig.loan_ends == 1 && rig.live.stop_count == 1 && rig.restarts == 1,
+            what + ": the result is kept, the loan is ended by the stop and close, and Live View is started");
+        // From here the process takes every capture with Live View stopped first, and says so.
+        rig.worker_fault = false;
+        const auto begins = rig.begins;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the next press is taken");
+        rig.Settle(LoanWay::pair, what + ", the next capture");
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_loan way=closed_fallback reason=process_fallback",
+            "stage=live_stop outcome=requested", "stage=live_close outcome=confirmed", kLoanFinishConfirmed},
+            what + ", the next capture");
+        Check(rig.begins == begins && rig.takes == 1, what + ": after the fault no hold is asked for again");
+        CheckClosedWayRow(rig, LoanWay::pair, true, what + ", the next capture");
+    }
+    {
+        const std::string what = "a borrowed capture whose close is not confirmed";
+        LoanRig rig;
+        rig.close_fails = true;
+        rig.says_transaction_ended = false;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        const auto capture = rig.Settle(LoanWay::pair, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=worker_ended", "stage=live_loan outcome=fallback_set reason=close_unconfirmed",
+            "stage=live_close_after outcome=failed", kLoanFinishUnconfirmed}, what);
+        Check(rig.lines.back() == "capture_pair " + finish_complete + "1" && capture.result &&
+            capture.result->camera_side == WpdAgentV3CameraSide::Complete && capture.result->images.size() == 2,
+            what + ": the result of the worker is kept");
+        Check(rig.restarts == 0 && rig.live.start_count == 0 &&
+            SendPress(*rig.dispatcher, Press::StartLive, 0, ++rig.sequence).result_code == "AgentFailure" && !rig.dispatcher->Shutdown(),
+            what + ": Live View is not started, by itself or by hand, and the shutdown is reported as unsafe");
+    }
+    {
+        const std::string what = "a borrowed capture after which Live View had ended by itself";
+        LoanRig rig;
+        rig.close_live_ended = true;
+        rig.says_transaction_ended = false;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        const auto capture = rig.Settle(LoanWay::pair, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=worker_ended", "stage=live_loan outcome=fallback_set reason=live_ended",
+            "stage=live_close_after outcome=live_ended", kLoanFinishConfirmed}, what);
+        Check(capture.result && capture.result->images.size() == 2 && rig.restarts == 0 && rig.live.start_count == 0,
+            what + ": the result is kept and Live View is not started by the capture");
+        // Nothing is latched: Live View can be started by hand, and the next capture stops it first.
+        rig.close_live_ended = false;
+        rig.Tick();
+        rig.MakeLive(what);
+        Check(rig.Begin(LoanWay::pair).success, what + ": the next press is taken");
+        rig.Settle(LoanWay::pair, what + ", the next capture");
+        Check(HasLogLine(rig.lines, "stage=live_loan way=closed_fallback reason=process_fallback") && rig.begins == 1,
+            what + ": the next capture is taken with Live View stopped first");
+    }
+}
+
+// T7: a capture that cannot borrow is taken with Live View stopped and closed first, in the same press, and says so in its result.
+enum class ClosedReason { not_held, not_lent, hold_refused, no_loan, process_fallback };
+
+void ClosedWayCapture(LoanWay way, ClosedReason reason) {
+    const char* word = reason == ClosedReason::not_held ? "not_held" : reason == ClosedReason::not_lent ? "not_lent" :
+        reason == ClosedReason::hold_refused ? "hold_refused" : reason == ClosedReason::no_loan ? "no_loan" : "process_fallback";
+    const auto what = LoanWayName(way) + " taken with Live View closed (" + word + ")";
+    auto options = LoanOptionsFor(way);
+    if (reason == ClosedReason::no_loan) options.job_lends = false;
+    LoanRig rig(options);
+    switch (reason) {
+    case ClosedReason::not_held: rig.answer = HoldAnswer::gives_up; break;
+    case ClosedReason::not_lent: rig.take_lends = false; break;
+    case ClosedReason::hold_refused: rig.begin_possible = false; break;
+    case ClosedReason::no_loan: break;
+    case ClosedReason::process_fallback:
+        // A capture before, of the same kind, on which a borrowed session had a fault.
+        rig.worker_fault = true;
+        Check(rig.Begin(way).success, what + ": the press of the capture before is taken");
+        rig.Settle(way, what + ", the capture before");
+        Check(HasLogLine(rig.lines, "stage=live_loan outcome=fallback_set reason=fault"), what + ": the capture before sets the fallback");
+        rig.worker_fault = false;
+        rig.MakeLive(what);
+        break;
+    }
+    const auto begins = rig.begins;
+    const auto takes = rig.takes;
+    const auto loan_ends = rig.loan_ends;
+    const auto stops = rig.live.stop_count;
+    const auto workers = rig.workers.load();
+    Check(rig.Begin(way).success, what + ": the press is taken, never refused");
+    rig.Settle(way, what);
+    switch (reason) {
+    case ClosedReason::not_held:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_loan way=closed_fallback reason=not_held hold_ms=#", "stage=live_close outcome=confirmed"}, way), what);
+        Check(rig.begins == begins + 1 && rig.takes == takes && rig.loan_ends == loan_ends,
+            what + ": the hold was asked, nothing was lent, and stage 2 began the stop itself");
+        break;
+    case ClosedReason::not_lent:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=closed_fallback reason=not_lent hold_ms=# d1a2_before=1",
+            "stage=live_close outcome=confirmed"}, way), what);
+        Check(rig.begins == begins + 1 && rig.takes == takes + 1 && rig.loan_ends == loan_ends + 1 && rig.loan_ends_while_lent == 0,
+            what + ": the hold was answered, the lend was refused, and the hold was ended by the stop and close");
+        break;
+    case ClosedReason::hold_refused:
+    case ClosedReason::no_loan:
+    case ClosedReason::process_fallback: {
+        const std::string fallback = std::string("stage=live_loan way=closed_fallback reason=") + word;
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", fallback, "stage=live_stop outcome=requested",
+            "stage=live_close outcome=confirmed"}, way), what);
+        Check(rig.begins == begins + (reason == ClosedReason::hold_refused ? 1U : 0U) && rig.takes == takes && rig.loan_ends == loan_ends,
+            what + ": nothing was lent, and the press stopped Live View as before");
+        break;
+    }
+    }
+    Check(rig.workers.load() == workers + 1 && rig.worker_saw_lent.load() == 0 &&
+        rig.worker_saw_live.load() == static_cast<int>(WpdAgentCameraState::Stopped) && rig.live.stop_count == stops + 1 &&
+        rig.cancels == 0 && rig.aborts == 0 && !rig.lent.load(),
+        what + ": Live View was stopped once, and the worker started with nothing lent after the close was confirmed");
+    CheckClosedWayRow(rig, way, true, what);
+    if (!IsCalibrationWay(way)) {
+        Check(rig.live.camera == WpdAgentCameraState::Live && rig.live.start_count >= 1,
+            what + ": Live View is started after the capture, as after every capture (nothing is latched)");
+    }
+    // A process that fell back stays so, and a job that cannot lend cannot lend the next time either.
+    if (reason == ClosedReason::process_fallback || reason == ClosedReason::no_loan) return;
+    // The way of before in one press is no fallback of the process: the next capture borrows again.
+    CheckNextCaptureBorrows(rig, way, what);
+}
+
+void TestClosedWayInTheSamePress() {
+    for (const auto way : kLoanWays) {
+        for (const auto reason : {ClosedReason::not_held, ClosedReason::not_lent, ClosedReason::hold_refused, ClosedReason::no_loan,
+                 ClosedReason::process_fallback})
+            ClosedWayCapture(way, reason);
+    }
+    {
+        // The row is for a capture that handed a shutter over: one that sent nothing says nothing of the way it was taken.
+        const std::string what = "a capture on the way of before that sent no shutter";
+        LoanRig rig;
+        rig.begin_possible = false;
+        rig.script = [](const std::string& run) { return LoanRig::NotSent(run, LoanWay::pair); };
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.Settle(LoanWay::pair, what);
+        Check(HasLogLine(rig.lines, "stage=live_loan way=closed_fallback reason=hold_refused"), what + ": it was taken the way of before");
+        CheckClosedWayRow(rig, LoanWay::pair, false, what);
+    }
+    {
+        // A borrowed capture, then one that cannot borrow, then a borrowed one again: each press decides for itself.
+        const std::string what = "a capture that cannot borrow between two that can";
+        LoanRig rig;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the first press is taken");
+        rig.Settle(LoanWay::pair, what + ", the first capture");
+        Check(rig.takes == 1 && HasLogLine(rig.lines, "stage=live_loan way=borrowed hold_ms=# d1a2_before=1"),
+            what + ": the first capture borrows");
+        CheckClosedWayRow(rig, LoanWay::pair, false, what + ", the first capture");
+        rig.answer = HoldAnswer::gives_up;
+        rig.MakeLive(what);
+        Check(rig.Begin(LoanWay::pair).success, what + ": the second press is taken");
+        rig.Settle(LoanWay::pair, what + ", the second capture");
+        Check(rig.takes == 1 && rig.worker_saw_lent.load() == 0 &&
+            HasLogLine(rig.lines, "stage=live_loan way=closed_fallback reason=not_held hold_ms=#"),
+            what + ": the second capture is taken with Live View closed and nothing lent");
+        CheckClosedWayRow(rig, LoanWay::pair, true, what + ", the second capture");
+        CheckNextCaptureBorrows(rig, LoanWay::pair, what);
+        Check(rig.begins == 3 && rig.takes == 2 && rig.loan_ends == 2 && rig.live.stop_count == 3 && rig.restarts == 3,
+            what + ": three holds asked, two loans, one stop and one start for each capture");
+    }
+}
+
+// The row of a capture taken with Live View stopped first obeys the limit of the rows as the warning of unapproved settings does: it
+// stands once, right after the leading rows that are never dropped; a full list gives up its last row that may be dropped, never the
+// notice of the hold; a capture that borrowed keeps its rows as the worker gave them.
+void TestClosedWayRowObeysTheRowLimit() {
+    const std::string_view kind = "liveClosedCapture";
+    Check(capture_stage_text::kLiveClosedCaptureRowKind == kind, "the kind of the row is the one of the screen");
+    const auto fillers = [](std::size_t count) {
+        std::vector<WpdAgentV3Row> rows{{"result", "原画像を保存しました"}};
+        for (std::size_t index = 0; index < count; ++index)
+            rows.push_back({"reason", "補足の行です（" + std::to_string(index + 1) + "）"});
+        rows.push_back({"holdNotice", "撮影の後、カメラの知らせを最後まで読めませんでした。"});
+        return rows;
+    };
+    const auto full = fillers(kWpdAgentV3MaxRows - 2);
+    Check(full.size() == kWpdAgentV3MaxRows, "the list of rows of the case is full");
+    const auto script = [&full](const std::string& run) {
+        auto completion = SavedPairCompletion(run, full);
+        completion.may_restart = true;
+        return completion;
+    };
+    {
+        const std::string what = "a full result of a capture taken with Live View closed";
+        LoanRig rig;
+        rig.begin_possible = false;
+        rig.script = script;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.Settle(LoanWay::pair, what);
+        const auto rows = rig.ResultRows();
+        Check(rows.size() == kWpdAgentV3MaxRows && rows[0].kind == "result" && rows[1].kind == kind && rows[1].text == kClosedWayTextPair &&
+            RowsOfKind(rows, kind) == 1U,
+            what + ": the list stays at the limit and the row stands once, right after the result row");
+        Check(RowsOfKind(rows, "holdNotice") == 1U && rows.back().kind == "holdNotice" &&
+            RowsOfKind(rows, "reason") == kWpdAgentV3MaxRows - 3 &&
+            std::ranges::none_of(rows, [](const WpdAgentV3Row& row) { return row.text == "補足の行です（14）"; }),
+            what + ": the last row that may be dropped gives way, and only it; the notice of the hold stays");
+    }
+    {
+        const std::string what = "a full result of a capture that borrowed";
+        LoanRig rig;
+        rig.script = script;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.Settle(LoanWay::pair, what);
+        const auto rows = rig.ResultRows();
+        Check(RowsOfKind(rows, kind) == 0U && rows.size() == kWpdAgentV3MaxRows &&
+            std::ranges::equal(rows, full, [](const WpdAgentV3Row& a, const WpdAgentV3Row& b) { return a.kind == b.kind && a.text == b.text; }),
+            what + ": it has no such row and keeps its rows");
+    }
+
+    // The helpers of the session alone.
+    namespace detail = wpd_agent_v3_session_detail;
+    const std::pair<WpdAgentCapturePurpose, const std::string*> forms[] = {
+        {WpdAgentCapturePurpose::pair, &kClosedWayTextPair}, {WpdAgentCapturePurpose::one_camera, &kClosedWayTextOneCamera},
+        {WpdAgentCapturePurpose::calibration_mat, &kClosedWayTextCalibration},
+        {WpdAgentCapturePurpose::calibration_drawing, &kClosedWayTextCalibration}};
+    for (const auto& [purpose, sentence] : forms) {
+        const auto row = detail::LiveClosedCaptureRow(purpose);
+        Check(row.kind == kind && row.text == *sentence, "the row has its kind and the sentence of its kind of capture");
+        WpdAgentV3Result result;
+        result.rows = {{"result", "原画像を保存しました"}, {"unconfirmed", "未確認"}, {"reason", "補足の行です"}, {"holdNotice", "知らせ"}};
+        detail::AddLiveClosedCaptureRow(result, purpose);
+        detail::AddLiveClosedCaptureRow(result, purpose);
+        Check(result.rows.size() == 5U && RowsOfKind(result.rows, kind) == 1U && result.rows[2].kind == kind && result.rows[2].text == *sentence &&
+            result.rows[3].kind == "reason" && result.rows[4].kind == "holdNotice",
+            "the row is added once, after the leading rows that are never dropped and before every other row");
+    }
+    WpdAgentV3Result kept_only;
+    kept_only.rows.assign(kWpdAgentV3MaxRows, WpdAgentV3Row{"calibration", "校正の行"});
+    kept_only.rows[0] = {"result", "原画像を保存しました"};
+    kept_only.rows.back() = {"holdNotice", "知らせ"};
+    const auto before = kept_only.rows.size();
+    detail::AddLiveClosedCaptureRow(kept_only, WpdAgentCapturePurpose::pair);
+    Check(kept_only.rows.size() == before && RowsOfKind(kept_only.rows, kind) == 0U,
+        "a full list with nothing that may be dropped gets no row and loses nothing");
+
+    // A version of the composite remade from the saved photos carries the row over, once and unchanged: the photographs are the same.
+    Check(detail::IsCarriedCaptureRowKind(kind), "the row is carried to a version remade from the saved photos");
+    WpdAgentV3Result shown;
+    shown.rows = {{"result", "つないだ画像を保存しました"}, {std::string(kind), kClosedWayTextPair}, {"reason", "補足の行です"}};
+    WpdAgentV3Result remade;
+    remade.rows = {{"result", "つないだ画像を保存しました"}, {"revision", "2 版"}, {"reason", "作り直しの行です"}};
+    detail::CarryCaptureRows(shown, remade);
+    detail::CarryCaptureRows(shown, remade);
+    Check(remade.rows.size() == 4U && RowsOfKind(remade.rows, kind) == 1U && remade.rows[2].kind == kind &&
+        remade.rows[2].text == kClosedWayTextPair && remade.rows[3].kind == "reason",
+        "the remade version says the row once, after its leading rows, in the same sentence");
+}
+
+// What one capture of an Agent that does not borrow left: its log, the rows it showed and the starts of Live View after it.
+struct CaptureOfBeforeSeen {
+    std::vector<std::string> lines;
+    std::vector<WpdAgentV3Row> rows;
+    unsigned restarts{};
+};
+
+// T9: an Agent that does not install the five boundaries takes every capture as before: the press stops Live View, the log has the
+// lines of before and no other, no hold is asked for, a job that could lend is not asked, and the result has no row of the way. The
+// same when any one of the five is missing.
+void TestNoBoundaryIsTheCaptureOfBefore() {
+    const auto all_missing = [](LoanWay way) {
+        auto options = LoanOptionsFor(way);
+        options.hold_begin = options.hold_cancel = options.loan_end = options.loan_abort = options.closed = false;
+        return options;
+    };
+    const auto capture_of_before = [](LoanRigOptions options, LoanWay way, const std::string& what) {
+        LoanRig rig(options);
+        Check(rig.Begin(way).success, what + ": the press is taken");
+        const auto pressed = State(*rig.dispatcher).capture;
+        Check(rig.live.stop_count == 1 && rig.live.camera == WpdAgentCameraState::Stopping &&
+            pressed.status == WpdAgentV3CaptureStatus::StoppingLive && pressed.rows.size() == 1 &&
+            pressed.rows.front().text == "ライブを止めています",
+            what + ": the press stops Live View and says so");
+        rig.Tick();
+        Check(rig.workers.load() == 0, what + ": the worker waits for the closed sessions");
+        rig.Settle(way, what);
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_stop outcome=requested",
+            "stage=live_close outcome=confirmed"}, way), what);
+        Check(rig.begins == 0 && rig.cancels == 0 && rig.loan_ends == 0 && rig.aborts == 0 && rig.takes == 0 && rig.returns == 0 &&
+            rig.polls_while_lent == 0 && !rig.lent.load(),
+            what + ": no hold is asked for, and the job is not asked to take a loan");
+        Check(rig.workers.load() == 1 && rig.worker_saw_lent.load() == 0 &&
+            rig.worker_saw_live.load() == static_cast<int>(WpdAgentCameraState::Stopped) && rig.live.stop_count == 1 && rig.finishes == 1,
+            what + ": one worker, started after the close was confirmed, and one stop");
+        CheckClosedWayRow(rig, way, false, what);
+        return CaptureOfBeforeSeen{rig.lines, IsCalibrationWay(way) ? rig.probe.ended_rows : rig.ResultRows(), rig.restarts};
+    };
+    for (const auto way : kLoanWays) {
+        const auto name = LoanWayName(way) + " without the boundaries";
+        // The reference: no boundary, and a job that cannot lend (the Agent of before).
+        auto reference_options = all_missing(way);
+        reference_options.job_lends = false;
+        const auto reference = capture_of_before(reference_options, way, name);
+        Check(reference.restarts == (IsCalibrationWay(way) ? 0U : 1U), name + ": Live View is started after the capture as before");
+        const auto same = [&](const LoanRigOptions& options, const std::string& what) {
+            const auto seen = capture_of_before(options, way, what);
+            Check(seen.lines == reference.lines && SameRows(seen.rows, reference.rows) && seen.restarts == reference.restarts,
+                what + ": the log, the rows and the start of Live View are the ones of the Agent of before");
+        };
+        same(all_missing(way), name + ", with a job that could lend");
+        if (way != LoanWay::pair) continue;
+        for (int missing = 0; missing < 5; ++missing) {
+            auto options = LoanOptionsFor(way);
+            (missing == 0 ? options.hold_begin : missing == 1 ? options.hold_cancel : missing == 2 ? options.loan_end :
+                missing == 3 ? options.loan_abort : options.closed) = false;
+            same(options, name + ", with one of the five boundaries missing (" + std::to_string(missing) + ")");
+        }
+    }
+}
+
+// T11: a stop that comes while the hold is waited for, at the answer Held, or right after the lend and before the worker, and a worker
+// that cannot be launched after the lend. Each ends the hold or the loan by the stop and close of Live View (one stop, polled to its
+// end), leaves nothing latched and no worker paused, and the next press is taken and borrows again. No shutter is handed over.
+enum class StopCase { during_wait, at_held, after_lend, launch_failure };
+
+void StoppedBorrowedCapture(LoanWay way, StopCase stop) {
+    const char* word = stop == StopCase::during_wait ? "a stop while the hold is waited for" : stop == StopCase::at_held
+        ? "a stop at the answer of the hold" : stop == StopCase::after_lend ? "a stop right after the lend" : "a worker that cannot be launched";
+    const auto what = LoanWayName(way) + ", " + word;
+    LoanRig rig(LoanOptionsFor(way));
+    switch (stop) {
+    case StopCase::during_wait: rig.answer = HoldAnswer::waiting; break;
+    case StopCase::at_held: rig.on_held = [&rig] { rig.StopFromInside(); }; break;
+    case StopCase::after_lend:
+        rig.on_take = [&rig] { rig.StopFromInside(); };
+        rig.says_transaction_ended = false;
+        break;
+    case StopCase::launch_failure: rig.launch_fails = true; break;
+    }
+    Check(rig.Begin(way).success, what + ": the press is taken");
+    if (stop == StopCase::during_wait) {
+        rig.Tick();
+        Check(SendPress(*rig.dispatcher, Press::StopLive, 0, ++rig.sequence).success && rig.cancels == 0,
+            what + ": the stop is taken while the hold is waited for");
+    }
+    rig.Settle(way, what);
+    if (stop == StopCase::at_held || stop == StopCase::after_lend)
+        Check(rig.inside_stop_taken, what + ": the stop is taken");
+    switch (stop) {
+    case StopCase::during_wait:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=withdrawn hold_ms=#", "stage=live_close outcome=confirmed",
+            "stage=worker outcome=skipped reason=stop_or_deadline"}, way), what);
+        break;
+    case StopCase::at_held:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_hold outcome=withdrawn hold_ms=#", "stage=live_close outcome=confirmed",
+            "stage=worker outcome=skipped reason=stop_or_deadline"}, way), what);
+        break;
+    case StopCase::after_lend:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=worker_ended", "stage=live_close_after outcome=confirmed"}, way), what);
+        break;
+    case StopCase::launch_failure:
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=worker outcome=failed reason=launch", "stage=live_loan outcome=closing reason=worker_ended",
+            "stage=live_close_after outcome=confirmed"}, way), what);
+        break;
+    }
+    const bool withdrawn = stop == StopCase::during_wait || stop == StopCase::at_held;
+    Check(rig.cancels == (withdrawn ? 1U : 0U) && rig.loan_ends == (withdrawn ? 0U : 1U) && rig.takes == (withdrawn ? 0U : 1U) &&
+        rig.aborts == 0 && rig.live.stop_count == 1 && rig.loan_ends_while_lent == 0 && rig.polls_while_lent == 0 && !rig.lent.load(),
+        what + ": the hold or the loan is ended once by the stop and close, and nothing stays lent");
+    Check(rig.workers.load() == (stop == StopCase::after_lend ? 1U : 0U) && rig.returns == (stop == StopCase::launch_failure ? 1U : 0U),
+        what + ": a worker runs only when it was launched, and the host gives the sessions back only for a worker that was not");
+    if (stop == StopCase::after_lend)
+        Check(rig.worker_saw_stop.load() && rig.worker_saw_lent.load() == 1, what + ": the worker that was launched starts with the stop");
+    Check(rig.restarts == 0 && rig.live.start_count == 0 && rig.finishes == 1,
+        what + ": the frozen view is released once, and Live View is not started by a capture that was stopped or had no worker");
+    if (IsCalibrationWay(way)) {
+        Check(rig.probe.ended->end == WpdAgentCalibrationShotEnd::failed, what + ": the shot reaches the calibration as failed");
+    } else {
+        const auto capture = State(*rig.dispatcher).capture;
+        Check(capture.result && capture.result->camera_side == WpdAgentV3CameraSide::NotSent && capture.result->images.empty(),
+            what + ": the result is the one of a capture that sent no shutter");
+    }
+    CheckClosedWayRow(rig, way, false, what);
+    CheckNextCaptureBorrows(rig, way, what);
+}
+
+void TestStopsOfABorrowedCapture() {
+    for (const auto way : kLoanWays) {
+        for (const auto stop : {StopCase::during_wait, StopCase::at_held, StopCase::after_lend, StopCase::launch_failure})
+            StoppedBorrowedCapture(way, stop);
+    }
+}
+
+// T13: Live View that ends by itself while the hold is waited for. The capture stopped nothing and sent nothing: it ends as one that
+// was stopped before its shutter, no close is left unconfirmed, nothing is withdrawn or aborted, and the process does not fall back.
+void TestLiveEndingDuringTheHold() {
+    for (const auto way : kLoanWays) {
+        const auto what = LoanWayName(way) + " whose Live View ends during the hold";
+        LoanRig rig(LoanOptionsFor(way));
+        rig.answer = HoldAnswer::live_ends;
+        Check(rig.Begin(way).success, what + ": the press is taken");
+        rig.Settle(way, what);
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=live_ended"}, way), what);
+        Check(rig.cancels == 0 && rig.aborts == 0 && rig.loan_ends == 0 && rig.takes == 0 && rig.workers.load() == 0 &&
+            rig.live.stop_count == 0 && rig.restarts == 0 && rig.finishes == 1,
+            what + ": the capture stops nothing, lends nothing and runs no worker");
+        if (IsCalibrationWay(way)) {
+            Check(rig.probe.ended->end == WpdAgentCalibrationShotEnd::failed, what + ": the shot reaches the calibration as failed");
+        } else {
+            const auto capture = State(*rig.dispatcher).capture;
+            Check(capture.result && capture.result->camera_side == WpdAgentV3CameraSide::NotSent,
+                what + ": the result is the one of a capture that sent no shutter");
+        }
+        CheckClosedWayRow(rig, way, false, what);
+        // StartLive is taken (nothing is latched), and the next capture asks for the hold again.
+        CheckNextCaptureBorrows(rig, way, what);
+        Check(rig.begins == 2, what + ": the next capture asks for the hold again");
+    }
+}
+
+// T14: a boundary of the borrowed capture that throws. A throw never leaves the tick of the session; a hold that could not be asked
+// or lent turns into the way of before; a wait that throws while the workers are paused ends the hold by the stop at once; a throw
+// around the end of a loan keeps the result of the worker and leaves the close unconfirmed.
+void TestThrowingLoanBoundaries() {
+    {
+        const std::string what = "a request of the hold that throws";
+        LoanRig rig;
+        rig.begin_throws = true;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.live.finish_live_close = true;
+        rig.TickSessionUntil([&] { return rig.Ended(LoanWay::pair); }, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_loan way=closed_fallback reason=hold_refused",
+            "stage=live_stop outcome=requested", "stage=live_close outcome=confirmed", kLoanFinishConfirmed}, what);
+        CheckClosedWayRow(rig, LoanWay::pair, true, what);
+    }
+    {
+        const std::string what = "a lend that throws";
+        LoanRig rig;
+        rig.take_throws = true;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.live.finish_live_close = true;
+        rig.TickSessionUntil([&] { return rig.Ended(LoanWay::pair); }, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=closed_fallback reason=not_lent hold_ms=# d1a2_before=1",
+            "stage=live_close outcome=confirmed", kLoanFinishConfirmed}, what);
+        Check(rig.loan_ends == 1 && rig.live.stop_count == 1 && rig.worker_saw_lent.load() == 0 && rig.restarts == 1,
+            what + ": the hold is ended by the stop and close and the capture is taken with nothing lent");
+        CheckClosedWayRow(rig, LoanWay::pair, true, what);
+    }
+    for (const bool abort_throws : {false, true}) {
+        const std::string what = abort_throws ? "a wait for the hold that throws, with an abort that throws" : "a wait for the hold that throws";
+        LoanRig rig;
+        rig.answer = HoldAnswer::waiting;
+        rig.abort_throws = abort_throws;
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.Tick();
+        rig.closed_throws = true;
+        rig.TickSessionUntil([&] { return rig.Ended(LoanWay::pair); }, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested", "stage=live_close outcome=failed",
+            "stage=live_hold outcome=aborted", kLoanFinishUnconfirmed}, what);
+        Check(rig.aborts == 1 && rig.cancels == 0 && rig.takes == 0 && rig.workers.load() == 0 && rig.restarts == 0,
+            what + ": the hold is ended by the stop at once, so that no worker stays paused, and nothing is lent");
+        const auto capture = State(*rig.dispatcher).capture;
+        Check(capture.result && capture.result->camera_side == WpdAgentV3CameraSide::NotSent,
+            what + ": the result is the one of a capture that sent no shutter");
+        Check(SendPress(*rig.dispatcher, Press::StartLive, 0, ++rig.sequence).result_code == "AgentFailure" && !rig.dispatcher->Shutdown(),
+            what + ": the close is left unconfirmed");
+    }
+    for (const bool at_the_end : {true, false}) {
+        // The end of the loan throws, or the wait after it does (the sessions are back with stage 2, whose workers are still paused).
+        const std::string what = at_the_end ? "an end of the loan that throws" : "a wait after the loan that throws";
+        LoanRig rig;
+        rig.says_transaction_ended = false;
+        if (at_the_end) rig.loan_end_throws = true;
+        else rig.on_take = [&rig] { rig.closed_throws = true; };
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.live.finish_live_close = true;
+        rig.TickSessionUntil([&] { return rig.Ended(LoanWay::pair); }, what);
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=worker_ended", "stage=live_loan outcome=fallback_set reason=close_unconfirmed",
+            "stage=live_close_after outcome=failed", kLoanFinishUnconfirmed}, what);
+        const auto capture = State(*rig.dispatcher).capture;
+        Check(capture.result && capture.result->camera_side == WpdAgentV3CameraSide::Complete && capture.result->images.size() == 2 &&
+            rig.loan_ends == 1 && rig.finishes == 1 && rig.restarts == 0,
+            what + ": the result of the worker is kept, the loan is ended once, and Live View is not started");
+        if (!at_the_end) Check(rig.live.stop_count == 1, what + ": the stop of Live View was begun once");
+        Check(SendPress(*rig.dispatcher, Press::StartLive, 0, ++rig.sequence).result_code == "AgentFailure" && !rig.dispatcher->Shutdown(),
+            what + ": the close is left unconfirmed");
+    }
+}
+
+// T15: the ending of the process. A hold that is waited for and a loan whose worker still has the sessions are ended by the stop of
+// Live View at once, before the worker is waited for. During the composing of a capture that borrowed, the stop was begun when the
+// camera transaction was over, so the shutdown has nothing to abort and does not wait for the composing to stop the cameras.
+void TestShutdownOfABorrowedCapture() {
+    for (const auto way : kLoanWays) {
+        const auto what = LoanWayName(way) + ", the shutdown while the hold is waited for";
+        LoanRig rig(LoanOptionsFor(way));
+        rig.answer = HoldAnswer::waiting;
+        Check(rig.Begin(way).success, what + ": the press is taken");
+        rig.Tick();
+        Check(rig.dispatcher->Shutdown(), what + ": the shutdown closes");
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=shutdown outcome=stopping", "stage=live_hold outcome=aborted"}, way), what);
+        Check(rig.aborts == 1 && rig.cancels == 0 && rig.takes == 0 && rig.workers.load() == 0 && rig.live.stop_count == 1 &&
+            rig.finishes == 1 && rig.restarts == 0,
+            what + ": the hold is ended by the stop at once and no worker runs");
+    }
+    for (const auto way : kLoanWays) {
+        const auto what = LoanWayName(way) + ", the shutdown while the worker has the sessions";
+        LoanRig rig(LoanOptionsFor(way));
+        rig.transaction_gate.store(false);
+        Check(rig.Begin(way).success, what + ": the press is taken");
+        rig.TickUntil([&] { return rig.workers.load() == 1; }, what + ": the worker starts");
+        Check(rig.dispatcher->Shutdown(), what + ": the shutdown closes");
+        CheckLogLines(rig.lines, WithFinish({"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=shutdown outcome=stopping", "stage=live_loan outcome=fallback_set reason=aborted",
+            "stage=live_hold outcome=aborted"}, way), what);
+        Check(rig.aborts == 1 && rig.loan_ends == 0 && rig.returns == 0 && rig.workers_done.load() == 1 && !rig.lent.load() &&
+            rig.live.stop_count == 1 && rig.finishes == 1 && rig.restarts == 0,
+            what + ": the loan is ended by the stop at once, the worker is waited for and gives the sessions back itself");
+    }
+    {
+        const std::string what = "the shutdown while a capture that borrowed composes";
+        LoanRig rig;
+        rig.compose_gate.store(false);
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.TickUntil([&] { return rig.loan_ends == 1 && rig.worker_composing.load(); }, what + ": the loan is ended after the transaction");
+        Check(rig.live.stop_count == 1 && rig.workers_done.load() == 0,
+            what + ": the stop of Live View was begun before the shutdown, while the worker composes");
+        Check(rig.dispatcher->Shutdown(), what + ": the shutdown closes");
+        const std::string finish = "stage=finish camera_side=" + std::string(WpdAgentV3CameraSideName(WpdAgentV3CameraSide::Complete)) +
+            " result=" + std::string(WpdAgentV3ResultKindName(WpdAgentV3ResultKind::OriginalsOnly)) + " close_unconfirmed=0";
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=transaction_ended", "stage=shutdown outcome=stopping", finish}, what);
+        Check(rig.aborts == 0 && rig.cancels == 0 && rig.loan_ends == 1 && rig.live.stop_count == 1 && rig.workers_done.load() == 1 &&
+            rig.finishes == 1 && rig.restarts == 0,
+            what + ": nothing is aborted, no second stop is sent, and the result of the worker is kept");
+    }
+    {
+        // The close after the loan was not confirmed while the worker still composes. That says nothing about the worker: the shutdown
+        // waits for it within its budget all the same and keeps its result. Only the close makes the shutdown unsafe.
+        const std::string what = "the shutdown while a capture whose close after the loan was not confirmed composes";
+        LoanRig rig;
+        rig.close_fails = true;
+        rig.compose_gate.store(false);
+        rig.end_delay = std::chrono::milliseconds{50};
+        Check(rig.Begin(LoanWay::pair).success, what + ": the press is taken");
+        rig.TickUntil([&] { return rig.worker_composing.load() && HasLogLine(rig.lines, "stage=live_close_after outcome=failed"); },
+            what + ": the close after the loan is not confirmed while the worker composes");
+        Check(rig.workers_done.load() == 0 && rig.finishes == 0, what + ": the worker still composes");
+        Check(!rig.dispatcher->Shutdown(), what + ": the shutdown is reported as unsafe, for the close that was not confirmed");
+        CheckLogLines(rig.lines, {"stage=request outcome=accepted", "stage=live_hold outcome=requested",
+            "stage=live_hold outcome=held hold_ms=#", "stage=live_loan way=borrowed hold_ms=# d1a2_before=1",
+            "stage=live_loan outcome=closing reason=transaction_ended", "stage=live_loan outcome=fallback_set reason=close_unconfirmed",
+            "stage=live_close_after outcome=failed", "stage=shutdown outcome=stopping", kLoanFinishUnconfirmed}, what);
+        Check(rig.workers_done.load() == 1 && rig.finishes == 1 && rig.aborts == 0 && rig.cancels == 0 && rig.loan_ends == 1 &&
+            rig.live.stop_count == 1 && rig.restarts == 0,
+            what + ": the worker is waited for and its result is kept; the shutdown does not time out on a worker that still ends");
+    }
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 2, "expected the source folder");
@@ -6158,6 +7399,17 @@ int main(int argc, char** argv) {
         TestRigLayoutSaysHowToGoBackWhenTheJoinedPictureCannotBeMade();
         TestOneCameraResultSaysTheOriginalStandsAsShot();
         TestRigLayoutIsNotRefusedForAnEstimateOnlyKept();
+        TestBorrowedCaptureOfEveryKind();
+        TestLoanCloseIsWaitedForAfterTheWorker();
+        TestLoanEndsByStopAndCloseOnEveryEnd();
+        TestClosedWayInTheSamePress();
+        TestClosedWayRowObeysTheRowLimit();
+        TestNoBoundaryIsTheCaptureOfBefore();
+        TestStopsOfABorrowedCapture();
+        TestLiveEndingDuringTheHold();
+        TestThrowingLoanBoundaries();
+        TestShutdownOfABorrowedCapture();
+        TestStopIsRefusedWhileOnlyTheLoanCloseIsWaitedFor();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Stage 3 session contracts: " << error.what() << '\n';

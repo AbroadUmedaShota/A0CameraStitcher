@@ -2,13 +2,16 @@
 #include "a0/phase0/experimental/wpd_still_persist.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <map>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -243,7 +246,9 @@ struct StateRefusalRun {
     bool profile_fails{};                                // every property read fails
     bool stopped{};                                      // the admission has ended
     bool with_record{true};
+    bool live_expected{};                                // #426: the channel is told that Live View stays on for the capture
 
+    std::uint8_t live_seen{kWpdStillLiveStatusNotRead};  // what the channel says it last read as the Live View state
     int event_reads{};
     WpdStillPreflightRecord record;
     Thrown thrown{Thrown::None};
@@ -273,7 +278,7 @@ struct StateRefusalRun {
                 return {S_OK, reply};
             }
             return body.Emulate(request);
-        }, admitted, admitted);
+        }, admitted, admitted, std::span<const unsigned char>{}, nullptr, live_expected);
         const auto may_continue = [this] { return !stopped; };
         try {
             ReadWpdStillPreflight(channel, may_continue, with_record ? &record : nullptr);
@@ -288,6 +293,7 @@ struct StateRefusalRun {
             thrown = Thrown::Other;
             what = error.what();
         }
+        live_seen = channel.LiveStatusSeen();
     }
 };
 
@@ -780,6 +786,424 @@ void CollectLeavesItsTrail() {
     }
 }
 
+// ---- #426: a capture on a session whose Live View stays on ----
+// The product channel is told so by its last constructor argument (`live_expected_on`). The capture core asks the channel and then
+//  - requires the Live View state 1 where today's capture requires 0, and refuses the other value as the body's own state;
+//  - takes the answer "out of focus" (0xA002) to a readiness query as "not busy" while no shutter was handed to the transport;
+//  - after the shutter keeps that answer as a fact and goes on to the wait for the image.
+// Nothing more and nothing else is sent, and a channel that is not told so (every scene above) is today's channel in every respect.
+
+const std::string kShutterCommand = "-:90c0(ffffffff)";
+const std::string kInfoCommand = "-:1008(0000007b)";
+const std::string kObjectCommand = "-:1009(0000007b)";
+
+// The check of the Live View state follows what the channel expects; the commands are the ones of today's check, in the same order.
+void TheCheckFollowsTheLiveViewThatTheChannelExpects() {
+    const Trace passing{kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand, kEventsCommand, kMediaCommand};
+    const Trace refused_at_live{kReadyCommand, kLiveCommand, kEventsCommand, kEventsCommand};
+    {
+        // Live View on where it is expected on: the check passes.
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.body.live_on = true;
+        run.Run();
+        Check(run.thrown == Thrown::None && run.trace == passing && run.live_seen == 1 && !run.record.focus_answer_tolerated &&
+            run.record.holds.notification_read_complete && run.record.recording_media == std::vector<unsigned char>{1} &&
+            run.body.shutters == 0, "Live View on did not pass the check of a channel that expects it on");
+    }
+    {
+        // Live View off where it is expected on: refused as the body's own state, after the two reads of the notices of every state refusal.
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.Run();
+        Check(run.thrown == Thrown::State && run.reason == WpdStillStateRefusal::LiveViewOff && run.what == "capture requires Live View on" &&
+            run.trace == refused_at_live && run.live_seen == 0 && run.event_reads == 2 && run.record.holds.notification_read_complete &&
+            run.body.shutters == 0 && OnlyReadOnlyPreflightCommands(run.trace),
+            "Live View off was not refused as live view off by a channel that expects it on");
+        const WpdStillStateRefused thrown(run.reason, run.what.c_str());
+        Check(ClassifyWpdStillRefusal(thrown).kind == StillPreflightKind::LiveViewOff &&
+            std::string(StillPreflightKindText(StillPreflightKind::LiveViewOff)) == "live_view_off",
+            "the refusal of Live View off has no kind of its own");
+    }
+    {
+        // Today's channel reads the same two bodies the other way round, as it did, and says what it read.
+        StateRefusalRun off;
+        off.Run();
+        Check(off.thrown == Thrown::None && off.trace == passing && off.live_seen == 0, "today's check no longer passes with Live View off");
+        StateRefusalRun on;
+        on.body.live_on = true;
+        on.Run();
+        Check(on.thrown == Thrown::State && on.reason == WpdStillStateRefusal::LiveViewOn && on.what == "capture requires Live View off" &&
+            on.trace == refused_at_live && on.live_seen == 1, "today's check no longer refuses Live View on as live view on");
+    }
+    {
+        // A read of the state that failed leaves nothing read; the failure is the untyped one of every failed property read.
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.profile_fails = true;
+        run.Run();
+        Check(run.thrown == Thrown::Other && run.live_seen == kWpdStillLiveStatusNotRead && run.event_reads == 0 &&
+            !run.record.holds.notification_read_complete, "a failed read of the Live View state was taken for a state");
+    }
+    // T16, before the shutter: a notice that the live state changed (0xC10C) makes the check read the profile once more, whichever Live
+    // View the channel expects; the commands and the record are the ones of a refresh (0x4004 above).
+    for (const bool live_expected : {false, true}) {
+        StateRefusalRun run;
+        run.live_expected = live_expected;
+        run.body.live_on = live_expected;
+        run.arrives[0] = Notices({{0xc10c, 0}});
+        run.Run();
+        Check(run.thrown == Thrown::None && run.event_reads == 4 && run.record.polls == 4 && run.record.refresh &&
+            run.record.codes.Describe() == "0xc10c:1" && run.record.holds.notification_read_complete &&
+            run.trace == Trace{kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand, kEventsCommand,
+                kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand, kEventsCommand, kMediaCommand},
+            "a live-state notice before the shutter did not refresh the profile once");
+    }
+    // The same notice twice (before the first read and after the refresh) is a state that did not settle, as it is today.
+    for (const bool live_expected : {false, true}) {
+        StateRefusalRun run;
+        run.live_expected = live_expected;
+        run.body.live_on = live_expected;
+        run.arrives[0] = Notices({{0xc10c, 0}});
+        run.arrives[2] = Notices({{0xc10c, 0}});
+        run.Run();
+        Check(run.thrown == Thrown::State && run.reason == WpdStillStateRefusal::NotSettled && run.body.shutters == 0,
+            "a live state that keeps changing before the shutter was not refused as not settled");
+    }
+}
+
+// The values that the capture hands to its settings and approval records (ReadCaptureSetting, one per property of the table) are the same
+// bytes whichever way the capture is taken: the Live View slot is the byte 0 for both. What the body really answered is LiveStatusSeen.
+void TheSettingsValuesAreTheSameBytesBothWays() {
+    const auto setting = [](DWORD code) -> std::vector<unsigned char> {
+        switch (code) {
+        case 0x500e: return {1, 0};
+        case 0xd054: return {0};
+        case 0x500f: return {0x64, 0};
+        case 0x500d: return {0x0a, 0, 0, 0};
+        case 0x5007: return {0x20, 0x03};
+        case 0x5005: return {4, 0};
+        case 0x500b: return {2, 0};
+        default: throw std::runtime_error("synthetic body was asked for a property outside the table");
+        }
+    };
+    struct Read {
+        std::vector<std::vector<unsigned char>> values;
+        std::uint8_t seen{kWpdStillLiveStatusNotRead};
+    };
+    const auto read_all = [&](bool live_expected, bool live_on) {
+        Fake body;
+        body.live_on = live_on;
+        body.capture_setting = setting;
+        WpdProductStillChannel channel(Session::Preflight, [&](auto* request) { return body.Emulate(request); }, admitted, admitted,
+            std::span<const unsigned char>{}, nullptr, live_expected);
+        Check(channel.LiveViewExpectedOn() == live_expected && channel.LiveStatusSeen() == kWpdStillLiveStatusNotRead,
+            "a new channel does not say what it expects, or says that it read the Live View state");
+        Read read;
+        for (const auto& property : kProductCaptureProperties) read.values.push_back(channel.ReadCaptureSetting(property.code));
+        read.seen = channel.LiveStatusSeen();
+        Check(body.shutters == 0 && !channel.ConsequentialCommandSent() && !channel.CaptureAttempted(),
+            "reading the capture settings sent more than property reads");
+        return read;
+    };
+    const auto closed = read_all(false, false);
+    const auto borrowed = read_all(true, true);
+    Check(closed.values.size() == kProductCaptureProperties.size() && closed.values == borrowed.values,
+        "the settings values differ between a capture with Live View off and one with Live View on");
+    for (std::size_t i = 0; i < kProductCaptureProperties.size(); ++i) {
+        if (kProductCaptureProperties[i].code != 0xd1a2u) continue;
+        Check(closed.values[i] == std::vector<unsigned char>{0} && borrowed.values[i] == std::vector<unsigned char>{0},
+            "the Live View slot of the settings values is not the byte 0");
+    }
+    Check(closed.seen == 0 && borrowed.seen == 1, "the channel does not say what the body answered as its Live View state");
+
+    // Each way refuses the other state, with the text of every refused setting value, and still says what it read.
+    for (const bool live_expected : {false, true}) {
+        Fake body;
+        body.live_on = !live_expected;
+        WpdProductStillChannel channel(Session::Preflight, [&](auto* request) { return body.Emulate(request); }, admitted, admitted,
+            std::span<const unsigned char>{}, nullptr, live_expected);
+        std::string what;
+        try { (void)channel.ReadCaptureSetting(0xd1a2u); }
+        catch (const std::exception& error) { what = error.what(); }
+        Check(what == "capture setting value refused" && channel.LiveStatusSeen() == (live_expected ? 0 : 1),
+            "a Live View state that the capture does not accept was handed to the settings record");
+    }
+}
+
+// One body through the product channel on a capture session: the recheck, the one shutter, Collect, and the observation before the close,
+// as the camera agent's acquisition runs them.
+struct LiveRun {
+    Fake body;
+    Trace trace;
+    WpdStillPreflightRecord record;
+    WpdStillCaptureObservation observation;
+    std::vector<unsigned char> transferred, jpeg;
+    bool preflight_threw{}, shutter_threw{}, collect_threw{}, collect_threw_focus{};
+    std::string collect_error;
+
+    void Run(bool live_expected) {
+        const std::vector<unsigned char> media{1};
+        body.trace = &trace;
+        body.live_on = live_expected;
+        WpdProductStillChannel channel(Session::Capture, [&](auto* request) { return body.Emulate(request); }, admitted, admitted, media,
+            nullptr, live_expected);
+        WpdStillCaptureRunCore run(channel, admitted,
+            [&](auto bytes) { transferred.insert(transferred.end(), bytes.begin(), bytes.end()); }, &observation, short_wait);
+        try { run.Preflight(&record); }
+        catch (const std::exception&) { preflight_threw = true; return; }
+        try { run.Shutter(); }
+        catch (const std::exception&) { shutter_threw = true; }
+        if (!shutter_threw) {
+            try { jpeg = run.Collect().jpeg; }
+            catch (const WpdStillOutOfFocus&) { collect_threw = collect_threw_focus = true; }
+            catch (const std::exception& error) { collect_threw = true; collect_error = error.what(); }
+        }
+        run.ObserveCompletionBeforeClose();
+    }
+};
+
+// The facts of a body that a hold decision reads, compared between two runs.
+bool SameHoldFacts(const CaptureHoldSignals& left, const CaptureHoldSignals& right) {
+    return left.shutter_not_sent == right.shutter_not_sent && left.original_published_and_verified == right.original_published_and_verified &&
+        left.notification_read_complete == right.notification_read_complete &&
+        left.authorized_import_incomplete == right.authorized_import_incomplete && left.shutter_uncertain == right.shutter_uncertain &&
+        left.object_after_failure == right.object_after_failure &&
+        left.additional_unattributed_object == right.additional_unattributed_object && left.object_at_preflight == right.object_at_preflight &&
+        left.card_image == right.card_image && left.no_photograph == right.no_photograph &&
+        left.completion_notice_at_preflight == right.completion_notice_at_preflight &&
+        left.unclassified_notice_code == right.unclassified_notice_code;
+}
+
+// Only the commands of a capture: the read-only ones of the check, the one shutter with its fixed argument, and the two reads of the image.
+bool OnlyCaptureCommands(const Trace& trace) {
+    return std::ranges::all_of(trace, [](const std::string& entry) {
+        return entry == kReadyCommand || entry == kLiveCommand || entry == kQualityCommand || entry == kSizeCommand ||
+            entry == kMediaCommand || entry == kEventsCommand || entry == kShutterCommand || entry == kInfoCommand || entry == kObjectCommand;
+    }) && std::ranges::count(trace, kShutterCommand) <= 1;
+}
+
+// T4, T8: the capture of one body with Live View on, beside today's capture of the same body.
+void ACaptureWithLiveViewOnSendsTheSameCommands() {
+    LiveRun closed;
+    closed.Run(false);
+    LiveRun live;
+    live.Run(true);
+    for (const LiveRun* run : {&closed, &live}) {
+        Check(!run->preflight_threw && !run->shutter_threw && !run->collect_threw && run->jpeg == run->body.jpeg &&
+            run->transferred == run->body.jpeg && run->body.shutters == 1 && run->body.object_reads == 1,
+            "a capture of a body in the state that its channel expects did not save its image");
+        Check(run->observation.collect_step == WpdStillCollectStep::Done && run->observation.ready_refusal.kind == WpdStillReadyRefusalKind::None &&
+            !run->observation.focus_answered_after_shutter && !run->record.focus_answer_tolerated &&
+            run->observation.holds.no_photograph == CaptureNoPhotograph::none && run->observation.holds.notification_read_complete,
+            "a capture without any focus answer left one");
+        Check(OnlyCaptureCommands(run->trace) && std::ranges::count(run->trace, kShutterCommand) == 1,
+            "a capture sent a command outside its list, or not exactly one shutter");
+    }
+    Check(closed.trace == live.trace && SameHoldFacts(closed.observation.holds, live.observation.holds),
+        "the capture with Live View on sent other commands or left other facts than today's capture");
+}
+
+// T8: the answer "out of focus" (0xA002) to a readiness query.
+void TheFocusAnswerOnASessionWithLiveViewOn() {
+    LiveRun plain;
+    plain.Run(true);
+    Check(!plain.collect_threw && plain.body.shutters == 1, "the capture that the scenes below are compared with did not run");
+
+    // Before the shutter, at the check: taken as "not busy" only where Live View is expected on; today's channel throws it, as it did.
+    {
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.body.live_on = true;
+        run.not_ready_response = 0xa002;
+        run.Run();
+        Check(run.thrown == Thrown::None && run.record.focus_answer_tolerated && run.record.holds.notification_read_complete &&
+            run.trace == Trace{kReadyCommand, kLiveCommand, kQualityCommand, kSizeCommand, kEventsCommand, kEventsCommand, kMediaCommand},
+            "the focus answer before any shutter stopped the check of a session whose Live View is on");
+        Check(DescribeWpdStillPreflightEvents("check", run.record, nullptr) ==
+            "preflight_events stage=check polls=2 codes=none refresh=0 result=ready refused_code=none kind=none ready_a002=1",
+            "a tolerated focus answer is not written to the line of the check");
+    }
+    {
+        // The same without a record to fill: the same commands, nothing to note.
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.body.live_on = true;
+        run.not_ready_response = 0xa002;
+        run.with_record = false;
+        run.Run();
+        Check(run.thrown == Thrown::None && run.event_reads == 2 && !run.record.focus_answer_tolerated,
+            "the focus answer before any shutter stopped a check that keeps no record");
+    }
+    {
+        StateRefusalRun run;
+        run.not_ready_response = 0xa002;
+        run.Run();
+        Check(run.thrown == Thrown::Focus && run.what == "camera reports OutOfFocus; no automatic AF or shutter retry" &&
+            !run.record.focus_answer_tolerated && run.trace == Trace{kReadyCommand, kEventsCommand, kEventsCommand} &&
+            DescribeWpdStillPreflightEvents("check", run.record, nullptr).find("ready_a002") == std::string::npos,
+            "today's check no longer refuses the focus answer");
+    }
+    {
+        // Only that answer is taken so: any other rejection of the readiness query stays the failure it was.
+        StateRefusalRun run;
+        run.live_expected = true;
+        run.body.live_on = true;
+        run.not_ready_response = 0x2002;
+        run.Run();
+        Check(run.thrown == Thrown::Other && run.what == "still camera not ready" && run.event_reads == 0 && !run.record.focus_answer_tolerated,
+            "another rejection of the readiness query was taken as ready");
+    }
+    {
+        // Before the shutter, at the recheck of the capture session: the capture goes on, with the commands of a capture without the answer.
+        LiveRun live;
+        live.body.out_of_focus_before_shutter = true;
+        live.Run(true);
+        Check(!live.preflight_threw && live.record.focus_answer_tolerated && !live.shutter_threw && !live.collect_threw &&
+            live.jpeg == live.body.jpeg && live.body.shutters == 1 && !live.observation.focus_answered_after_shutter &&
+            live.observation.holds.no_photograph == CaptureNoPhotograph::none && live.trace == plain.trace,
+            "the focus answer before the shutter stopped a capture on a session whose Live View is on, or changed what it sent");
+        LiveRun closed;
+        closed.body.out_of_focus_before_shutter = true;
+        closed.Run(false);
+        Check(closed.preflight_threw && closed.body.shutters == 0 && !closed.record.focus_answer_tolerated,
+            "today's capture no longer stops at the focus answer before the shutter");
+    }
+    {
+        // After the shutter, with an image: the image is read and handed over; the answer is kept as a fact and names no missing photograph.
+        LiveRun live;
+        live.body.out_of_focus_after_shutter = true;
+        live.Run(true);
+        const auto& seen = live.observation;
+        Check(!live.collect_threw && live.jpeg == live.body.jpeg && live.transferred == live.body.jpeg && live.body.object_reads == 1 &&
+            live.body.shutters == 1 && live.trace == plain.trace, "an image that followed the focus answer was not read once, as every image is");
+        Check(seen.focus_answered_after_shutter && seen.collect_step == WpdStillCollectStep::Done && seen.complete_event &&
+            seen.ready_refusal.kind == WpdStillReadyRefusalKind::MtpRejected && seen.ready_refusal.mtp_response == 0xa002 &&
+            seen.holds.no_photograph == CaptureNoPhotograph::none && seen.holds.notification_read_complete &&
+            !seen.holds.object_after_failure && !seen.holds.shutter_uncertain,
+            "the focus answer of a capture that was read to its end is not kept as a fact, or left a hold fact");
+        Check(!WpdStillOutOfFocusAfterShutter(seen, true) && WpdStillOutOfFocusAfterShutter(seen, false),
+            "a saved original is worded as out of focus, or an original that was not published is not");
+    }
+    {
+        // Today's channel: the same answer ends Collect at once, as it did; the new fact is never set and the wording is the #466 one.
+        LiveRun closed;
+        closed.body.out_of_focus_after_shutter = true;
+        closed.Run(false);
+        const auto& seen = closed.observation;
+        Check(closed.collect_threw && closed.collect_threw_focus && closed.body.object_reads == 0 && closed.jpeg.empty() &&
+            !seen.focus_answered_after_shutter && seen.collect_step == WpdStillCollectStep::ReadyAfterShutter &&
+            seen.ready_refusal.mtp_response == 0xa002 && WpdStillOutOfFocusAfterShutter(seen, false) && WpdStillOutOfFocusAfterShutter(seen, true),
+            "today's Collect no longer ends at the focus answer after the shutter");
+    }
+    {
+        // After the shutter, with no image: the wait for the image runs to its end, and the run states out of focus with the same hold
+        // facts as today's capture of the same body, which ends at once. This scene takes the whole wait for the image notice.
+        LiveRun closed;
+        closed.body.out_of_focus_after_shutter = true;
+        closed.body.use_script = true;
+        closed.Run(false);
+        LiveRun live;
+        live.body.out_of_focus_after_shutter = true;
+        live.body.use_script = true;
+        live.Run(true);
+        const auto& seen = live.observation;
+        Check(live.collect_threw && !live.collect_threw_focus && live.collect_error == "fresh SDRAM capture event timeout" &&
+            live.body.object_reads == 0 && live.jpeg.empty() && live.body.shutters == 1 && OnlyCaptureCommands(live.trace),
+            "a capture with the focus answer and no image did not end at the end of the wait for the image");
+        Check(seen.focus_answered_after_shutter && seen.collect_step == WpdStillCollectStep::ImageWait &&
+            seen.failure.result == WpdStillFailureObservationResult::TimedOut && seen.holds.no_photograph == CaptureNoPhotograph::out_of_focus &&
+            seen.holds.notification_read_complete && !seen.holds.shutter_not_sent && !seen.holds.shutter_uncertain,
+            "the focus answer with no image was not stated as out of focus");
+        Check(closed.observation.holds.no_photograph == CaptureNoPhotograph::out_of_focus &&
+            SameHoldFacts(closed.observation.holds, seen.holds) && WpdStillOutOfFocusAfterShutter(closed.observation, false) &&
+            WpdStillOutOfFocusAfterShutter(seen, false),
+            "the capture with Live View on states a missing photograph otherwise than today's capture");
+    }
+    {
+        // Another rejection of the readiness query after the shutter ends Collect on either channel and is not a focus answer.
+        for (const bool live_expected : {false, true}) {
+            LiveRun run;
+            run.body.ready_response_after_shutter = 0xa003;
+            run.Run(live_expected);
+            Check(run.collect_threw && !run.collect_threw_focus && run.collect_error == "still camera not ready" &&
+                !run.observation.focus_answered_after_shutter && run.observation.collect_step == WpdStillCollectStep::ReadyAfterShutter &&
+                run.observation.ready_refusal.mtp_response == 0xa003 && run.observation.holds.no_photograph == CaptureNoPhotograph::none &&
+                !WpdStillOutOfFocusAfterShutter(run.observation, false), "another rejection after the shutter was taken as a focus answer");
+        }
+    }
+    {
+        // The reply to the shutter itself is rejected: an uncertain shutter on either channel, never an out-of-focus result.
+        std::array<LiveRun, 2> runs;
+        for (std::size_t i = 0; i < runs.size(); ++i) {
+            runs[i].body.reject_shutter = true;
+            runs[i].Run(i == 1);
+            const auto& holds = runs[i].observation.holds;
+            Check(runs[i].shutter_threw && runs[i].body.shutters == 1 && runs[i].body.object_reads == 0 && holds.shutter_uncertain &&
+                !holds.shutter_not_sent && !holds.notification_read_complete && holds.no_photograph == CaptureNoPhotograph::none &&
+                !runs[i].observation.focus_answered_after_shutter && !WpdStillOutOfFocusAfterShutter(runs[i].observation, false),
+                "a rejected shutter reply is not an uncertain shutter");
+        }
+        Check(SameHoldFacts(runs[0].observation.holds, runs[1].observation.holds),
+            "a rejected shutter reply leaves other facts with Live View on than today");
+    }
+    {
+        // The wording of a result, from the observation alone.
+        WpdStillCaptureObservation none;
+        Check(!WpdStillOutOfFocusAfterShutter(none, false) && !WpdStillOutOfFocusAfterShutter(none, true), "an empty observation is worded as out of focus");
+        WpdStillCaptureObservation other;
+        other.collect_step = WpdStillCollectStep::ReadyAfterShutter;
+        other.ready_refusal = {WpdStillReadyRefusalKind::MtpRejected, 0xa003};
+        Check(!WpdStillOutOfFocusAfterShutter(other, false), "another rejection is worded as out of focus");
+        WpdStillCaptureObservation waited;
+        waited.collect_step = WpdStillCollectStep::ImageWait;
+        waited.ready_refusal = {WpdStillReadyRefusalKind::MtpRejected, 0xa002};
+        Check(!WpdStillOutOfFocusAfterShutter(waited, false), "a wait for the image without the fact of the focus answer is worded as out of focus");
+        waited.focus_answered_after_shutter = true;
+        Check(WpdStillOutOfFocusAfterShutter(waited, false) && !WpdStillOutOfFocusAfterShutter(waited, true),
+            "the fact of the focus answer does not word a result without an original, or words one with an original");
+    }
+}
+
+// T16, after the shutter: a notice that the live state changed (0xC10C) stays terminal, whichever Live View the channel expects. After the
+// image notice and the read of the image it ends Collect with the import marked incomplete; in the batch of the image notice it ends the
+// wait and nothing is read. Neither is stated as a missing photograph.
+void ALiveStateNoticeAfterTheShutterStaysTerminal() {
+    const std::string refused = "camera storage/metadata/live state changed during capture code=0xc10c phase=after_shutter";
+    std::array<LiveRun, 2> after_image;
+    for (std::size_t i = 0; i < after_image.size(); ++i) {
+        auto& run = after_image[i];
+        run.body.use_script = true;
+        run.body.post_script = {Notices({{0xc101, run.body.handle}}), Notices({{0xc10c, 0}})};
+        run.Run(i == 1);
+        const auto& seen = run.observation;
+        Check(run.collect_threw && !run.collect_threw_focus && run.collect_error == refused && run.jpeg.empty() && run.body.object_reads == 1 &&
+            run.body.shutters == 1, "a live-state notice after the image was read did not end Collect");
+        Check(seen.collect_step == WpdStillCollectStep::AfterRead && seen.collect_rejected_code == 0xc10c &&
+            seen.holds.authorized_import_incomplete && !seen.holds.notification_read_complete &&
+            seen.holds.no_photograph == CaptureNoPhotograph::none && !seen.focus_answered_after_shutter,
+            "a live-state notice after the image was read did not leave the facts of an incomplete import");
+    }
+    // (The traces are not compared: the number of reads of the bounded observation before the close depends on the clock.)
+    Check(SameHoldFacts(after_image[0].observation.holds, after_image[1].observation.holds) &&
+        OnlyCaptureCommands(after_image[0].trace) && OnlyCaptureCommands(after_image[1].trace),
+        "a live-state notice after the shutter is handled otherwise with Live View on than today");
+
+    std::array<LiveRun, 2> with_image;
+    for (std::size_t i = 0; i < with_image.size(); ++i) {
+        auto& run = with_image[i];
+        run.body.use_script = true;
+        run.body.post_script = {Notices({{0xc101, run.body.handle}, {0xc10c, 0}})};
+        run.Run(i == 1);
+        const auto& seen = run.observation;
+        Check(run.collect_threw && run.collect_error == refused && run.body.object_reads == 0 && seen.collect_step == WpdStillCollectStep::ImageWait &&
+            seen.collect_rejected_code == 0xc10c && !seen.holds.notification_read_complete &&
+            seen.holds.no_photograph == CaptureNoPhotograph::none, "a live-state notice beside the image notice did not end the wait");
+    }
+    Check(SameHoldFacts(with_image[0].observation.holds, with_image[1].observation.holds),
+        "a live-state notice beside the image notice leaves other facts with Live View on than today");
+}
+
 int main() {
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized)) return EXIT_FAILURE;
@@ -794,6 +1218,11 @@ int main() {
         NoPhotographIsStatedOnlyWhenTheStoryIsQuiet();
         ARunThatSentNothingHasNothingUnread();
         CollectLeavesItsTrail();
+        TheCheckFollowsTheLiveViewThatTheChannelExpects();
+        TheSettingsValuesAreTheSameBytesBothWays();
+        ACaptureWithLiveViewOnSendsTheSameCommands();
+        TheFocusAnswerOnASessionWithLiveViewOn();
+        ALiveStateNoticeAfterTheShutterStaysTerminal();
     } catch (const std::exception& error) {
         std::cerr << "Still capture core: " << error.what() << '\n';
         status = EXIT_FAILURE;

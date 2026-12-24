@@ -547,9 +547,11 @@ public:
 
     // The end of a shot (TakeCalibrationShot). Feeds capture_finished; keeps the shot as the mat pair or gives it to the job. A failed shot
     // puts its rows at the head of `rows` (warning rows: the calibration's sentence that the shot could not be taken, then the sentences of the
-    // reasons that the capture's failed result gave, `failure_rows`), until flowSerial moves or the next press is taken.
+    // reasons that the capture's failed result gave, `shot_rows`), until flowSerial moves or the next press is taken. A shot that did not
+    // fail can come with rows too (#426: the warning that it was taken with Live View stopped and closed first, so the focus may have
+    // moved): they are put at the head the same way, as warning rows, without the sentence of a failed shot. The flow goes on as always.
     [[nodiscard]] bool ShotEnded(WpdAgentCalibrationShot shot, const WpdAgentRecalibrationFacts& facts,
-        std::vector<WpdAgentV3Row> failure_rows = {}) {
+        std::vector<WpdAgentV3Row> shot_rows = {}) {
         const bool expected = (state_.phase == RecalibrationPhase::capturing_mat && shot.purpose == WpdAgentCapturePurpose::calibration_mat) ||
             (state_.phase == RecalibrationPhase::capturing_drawing && shot.purpose == WpdAgentCapturePurpose::calibration_drawing);
         if (!expected) {
@@ -572,9 +574,15 @@ public:
             HeadRows rows;
             rows.flow_serial = state_.flow_serial;
             wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, RecalibrationShotFailedText());
-            for (auto& row : failure_rows)
+            for (auto& row : shot_rows)
                 wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, std::move(row.text));
             failure_rows_ = std::move(rows);
+        } else if (!shot_rows.empty()) {
+            HeadRows rows;
+            rows.flow_serial = state_.flow_serial;
+            for (auto& row : shot_rows)
+                wpd_agent_recalibration_desk_detail::AddRow(rows.rows, RecalibrationRowKind::warning, std::move(row.text));
+            if (!rows.rows.empty()) failure_rows_ = std::move(rows);
         }
         return resume;
     }
@@ -1076,7 +1084,7 @@ private:
         return false;
     }
 
-    // The refusal row, then the rows of a failed shot, then `rows`. Only those made at the flowSerial that stands are shown. The limit of the
+    // The refusal row, then the rows of a shot (a failed one, or the warnings of one that did not fail), then `rows`. Only those made at the flowSerial that stands are shown. The limit of the
     // rows drops the rows at the end, never the ones at the head.
     std::vector<WpdAgentV3Row> WithHeadRows(std::vector<WpdAgentV3Row> rows) const {
         std::vector<WpdAgentV3Row> head;
@@ -1240,6 +1248,7 @@ private:
         std::vector<WpdAgentV3Row> rows;
     };
     std::optional<HeadRows> refusal_rows_;
+    // The rows of the shot that ended last: those of a failed shot, or the warnings of a shot that did not fail.
     std::optional<HeadRows> failure_rows_;
     std::shared_ptr<wpd_agent_recalibration_desk_detail::JobProgress> progress_;
     std::stop_source stop_;

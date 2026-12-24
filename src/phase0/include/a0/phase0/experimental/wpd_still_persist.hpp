@@ -56,6 +56,17 @@ inline VerifiedStillOriginal PersistVerifiedWpdStill(const record_store::RecordR
     return VerifiedWpdStillOriginal(frame);
 }
 
+// Whether a body's result is worded as "the body answered out of focus after its shutter" (VerifiedStillOriginal::out_of_focus_after_shutter;
+// it words the result and decides no hold). #466: the answer (0xA002) to the readiness query right after the shutter ended Collect there.
+// #426: on a session whose Live View stays on, the same answer does not end Collect (the wait for the image runs), so the run states it as
+// a fact of its own, and it counts only when no original was published: with an original the capture was saved and nothing is said.
+// Today's capture never has that fact, so its answer is the #466 one alone, as before.
+inline bool WpdStillOutOfFocusAfterShutter(const WpdStillCaptureObservation& observation,bool original_published){
+    const bool ended_collect=observation.collect_step==WpdStillCollectStep::ReadyAfterShutter &&
+        observation.ready_refusal.kind==WpdStillReadyRefusalKind::MtpRejected && observation.ready_refusal.mtp_response==0xa002;
+    return ended_collect || (observation.focus_answered_after_shutter && !original_published);
+}
+
 // The caller binds and owns the camera session. This acquisition owns only
 // the camera's event ledger and the private stream under the reserved run.
 class WpdProductStillAcquisition final {
@@ -94,8 +105,7 @@ public:
         original.holds.authorized_import_incomplete=
             original.holds.authorized_import_incomplete && !original.published;
         original.late_object_event=observation_.failure.late_object_event;
-        original.out_of_focus_after_shutter=observation_.collect_step==WpdStillCollectStep::ReadyAfterShutter &&
-            observation_.ready_refusal.kind==WpdStillReadyRefusalKind::MtpRejected && observation_.ready_refusal.mtp_response==0xa002;
+        original.out_of_focus_after_shutter=WpdStillOutOfFocusAfterShutter(observation_,original.published);
     }
 
 private:

@@ -2483,11 +2483,15 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
         }
     }
 
-    internal string OverallStateText => IsResultPanelVisible ? "結果確認" : _state?.Capture.Status switch
+    internal string OverallStateText => IsResultPanelVisible ? "結果確認" : CaptureInProgressWord(_state?.Capture.Status) ?? "撮影の準備";
+
+    // The screen's word for a capture that the Agent says is in progress; null for a status that is not one. The one place of the two words:
+    // the overall state above and the badge of a camera's pane during a capture (ReadCameraPanesAsync) both ask here.
+    private static string? CaptureInProgressWord(WpdV3CaptureStatus? status) => status switch
     {
         WpdV3CaptureStatus.StoppingLive or WpdV3CaptureStatus.Capturing => "撮影処理中",
         WpdV3CaptureStatus.Composing => "合成処理中",
-        _ => "撮影の準備",
+        _ => null,
     };
 
     internal string? CaptureBlocker => WpdStage3CaptureControls.CaptureBlocker(_state);
@@ -2968,13 +2972,24 @@ public sealed partial class WpdCaptureStageViewModel : ObservableObject, IWpdCam
             ApplyOneCameraToPanes();
             ApplyRigLayoutToPanes();
         }
+        // A capture that the Agent says is in progress (#426): the Live View may be kept open for it, so that the Agent still says a camera is
+        // live although it sends no picture until the capture has ended. Each pane is given the Agent's progress row (the row that the place of
+        // the joined picture says, or the screen's existing word when the Agent gives none) and the screen's word for the state: a pane
+        // without a recent picture of a live camera says them in place of waiting for a picture, and that old picture is not asked for
+        // again meanwhile. A camera with a recent picture is shown as before. With no capture in progress both are empty and the panes are
+        // what they were. The state that was just read is asked, not the one that is held.
+        var captureWord = CaptureInProgressWord(state.Capture.Status) ?? string.Empty;
+        var captureRow = state.Capture.Rows.FirstOrDefault(row => row.Kind == "progress")?.Text;
+        var captureProgress = captureWord.Length == 0 ? string.Empty : string.IsNullOrEmpty(captureRow) ? captureWord : captureRow;
         foreach (var pane in _panes)
         {
             if (!IsPerCameraView || !IsPreparationVisible || _closing)
                 break;
             var camera = state.Cameras.Single(status => status.Alias == pane.Alias);
+            pane.ApplyCaptureProgress(captureProgress, captureWord);
             pane.ApplyStatus(camera);
-            if (camera.State != WpdCameraState.Live || camera.FrameCount == 0 || camera.FrameCount == pane.LastFrameNumber)
+            if (camera.State != WpdCameraState.Live || camera.FrameCount == 0 || camera.FrameCount == pane.LastFrameNumber ||
+                (captureWord.Length > 0 && !pane.HasRecentFrame))
                 continue;
             var frame = (await client.GetFrameAsync(camera.Alias, token).ConfigureAwait(true)).Value;
             if (frame is null || !IsPerCameraView || !IsPreparationVisible || _closing)

@@ -1054,6 +1054,38 @@ void TestEntryRowsAgainstSamples() {
     }
 }
 
+// #426: a shot that did not fail can come with rows too: the warning that it was taken with Live View stopped and closed first (the focus
+// may have moved). The desk puts them at the head of its rows as warnings, in the sentence it was given, until the next press is taken. A
+// shot without rows adds nothing, and the flow goes on the same either way.
+void TestWarningRowsOfAShotThatDidNotFail() {
+    std::vector<capture_stage_text::Row> made{capture_stage_text::DescribeLiveClosedCapture()};
+    capture_stage_text::AdaptRowsToCalibrationShotDraft(made);
+    const std::string sentence = made.front().text;
+    Check(!sentence.empty() && sentence.find("［撮り直す］") == std::string::npos && sentence.find("［撮影］") == std::string::npos,
+        "the warning of a calibration shot names no button of the capture screen");
+    DeskRig plain, warned;
+    Check(plain.Open() && plain.Shoot(RecalibrationShot::mat) && plain.EndMatShot(), "the mat shot without rows ends");
+    Check(warned.Open() && warned.Shoot(RecalibrationShot::mat), "the mat shot that ends with a warning is taken");
+    const bool resumed = warned.desk->ShotEnded(FakeShot(WpdAgentCapturePurpose::calibration_mat, warned.facts), warned.facts,
+        {WpdAgentV3Row{std::string(capture_stage_text::kLiveClosedCaptureRowKind), sentence}});
+    Check(resumed, "a shot with a warning asks for Live as a shot without one");
+    Check(warned.desk->Phase() == plain.desk->Phase() && warned.Serial() == plain.Serial(), "the flow goes on the same with the warning");
+    const auto plain_rows = plain.desk->StateOf(plain.facts).rows;
+    const auto rows = warned.desk->StateOf(warned.facts).rows;
+    Check(rows.size() == plain_rows.size() + 1, "the warning is one row more than the rows of a shot without it");
+    Check(!rows.empty() && rows.front().kind == RecalibrationRowKindCode(RecalibrationRowKind::warning) && rows.front().text == sentence,
+        "the warning is the first row, of the kind warning, in the sentence the capture gave");
+    bool rest_alike = rows.size() == plain_rows.size() + 1;
+    for (std::size_t i = 0; rest_alike && i < plain_rows.size(); ++i)
+        rest_alike = rows[i + 1].kind == plain_rows[i].kind && rows[i + 1].text == plain_rows[i].text;
+    Check(rest_alike, "the rows after the warning are the rows of a shot without it");
+    Check(warned.desk->StateOf(warned.facts).rows.size() == rows.size(), "the warning stays while nothing is pressed");
+    Check(warned.Shoot(RecalibrationShot::drawing), "the next press is taken");
+    const auto after = warned.desk->StateOf(warned.facts).rows;
+    Check(std::none_of(after.begin(), after.end(), [&](const WpdAgentV3Row& row) { return row.text == sentence; }),
+        "the warning goes when the next press is taken");
+}
+
 // #464 H-3: a placement whose bodies are turned one by an odd and one by an even count of quarter turns is calibrated like any other (the wide
 // search cuts two windows of one size from the two pictures), so the way in warns of nothing for it: its rows are the rows of the samples, byte for
 // byte, as for a placement whose turns are alike and for a desk that is not told the placement. The way in stays open and the shot of the mat is taken.
@@ -3518,6 +3550,7 @@ int main(int argc, char* argv[]) {
     Run("TestDeskSentencesAgainstSamples", TestDeskSentencesAgainstSamples);
     Run("TestEntryRowsAgainstSamples", TestEntryRowsAgainstSamples);
     Run("TestEntryRowsOfTurnsThatDiffer", TestEntryRowsOfTurnsThatDiffer);
+    Run("TestWarningRowsOfAShotThatDidNotFail", TestWarningRowsOfAShotThatDidNotFail);
     Run("TestComposedOnUncheckedRowIsShared", TestComposedOnUncheckedRowIsShared);
     Run("TestDecidedPairPositionAndRevisionLine", TestDecidedPairPositionAndRevisionLine);
     Run("TestShotEndIsJudgedAlike", TestShotEndIsJudgedAlike);

@@ -855,6 +855,67 @@ void CheckLiveStateRows() {
         "the liveIdle row has the sentence of another Live View row");
 }
 
+// #426: the texts of the capture that borrows the Live View sessions that stay open. The progress row while the Live View workers are asked
+// to pause is a sentence of its own with the kind of every progress row, and the row of a capture that stops Live View says what it said
+// before. The row "liveClosedCapture" (a capture taken with Live View stopped first, because the open sessions could not be borrowed) has
+// the kind and the sentence that were agreed, byte for byte. The sentence holds the press of the capture once, so a calibration shot and a
+// capture of one camera say it with their own press, and each form is still a displayed sentence of the pipe.
+void CheckLiveOpenCaptureText() {
+    const auto check_row = [](const text::Row& actual, std::string_view expected_kind, std::string_view expected_text) {
+        Require(actual.kind == expected_kind, "a row of the capture with Live View open has another kind");
+        CheckText(actual.text, expected_text);
+        Require(IsWpdAgentV3DisplayText(actual.text), "a row of the capture with Live View open is not a displayed sentence of the pipe");
+        Require(actual.text.find("CAM-") == std::string::npos && actual.text.find("run-") == std::string::npos,
+            "a row of the capture with Live View open names a camera or a run");
+    };
+    const auto holding = text::DescribeProgress(text::Progress::HoldingLive);
+    check_row(holding, "progress", "映像を一時止めて、撮影の準備をしています");
+    check_row(text::DescribeProgress(text::Progress::StoppingLive), "progress", "ライブを止めています");
+    for (const auto other : {text::Progress::StoppingLive, text::Progress::Capturing, text::Progress::Composing, text::Progress::CapturingOne})
+        Require(holding.text != text::DescribeProgress(other).text, "the progress of the hold is the sentence of another progress");
+
+    Require(text::kLiveClosedCaptureRowKind == "liveClosedCapture", "the kind of the row of a capture taken with Live View stopped changed");
+    const auto row = text::DescribeLiveClosedCapture();
+    check_row(row, "liveClosedCapture",
+        "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば［撮り直す］を押し、映像が戻ってから AF を押して、もう一度［撮影］を押してください。");
+    Require(row.kind == text::kLiveClosedCaptureRowKind && row.text == text::kLiveClosedCaptureRowText,
+        "the row of a capture taken with Live View stopped is not made from its kind and its sentence");
+    // A row kind of the pipe is 1 to 32 ASCII letters.
+    const auto kind = text::kLiveClosedCaptureRowKind;
+    Require(!kind.empty() && kind.size() <= 32U &&
+            std::all_of(kind.begin(), kind.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }),
+        "the liveClosedCapture kind is not the shape of a row kind of the pipe");
+    const std::string_view other_kinds[] = {text::kLiveHeldRowKind, text::kLiveStoppedRowKind, text::kNoCompositeRowKind,
+        text::kSettingsUnapprovedRowKind, text::kLiveStartingRowKind, text::kLiveIdleRowKind, text::kDrawingSwapRowKind,
+        text::kCameraMissingRowKind, holding.kind, "result", "settingsWarning", "holdNotice", "handNotice"};
+    for (const auto other : other_kinds) Require(kind != other, "the liveClosedCapture row has the kind of another row");
+    Require(row.text != text::kLiveHeldRowText && row.text != text::kLiveStoppedRowText,
+        "the liveClosedCapture row has the sentence of another Live View row");
+
+    // The press of the capture stands once in the sentence, and each adapter turns exactly that place.
+    const auto press = row.text.find(text::kPressCaptureDraft);
+    Require(press != std::string::npos && row.text.find(text::kPressCaptureDraft, press + 1) == std::string::npos,
+        "the liveClosedCapture sentence does not hold the press of the capture once");
+    std::vector<text::Row> in_calibration{row};
+    text::AdaptRowsToCalibrationShotDraft(in_calibration);
+    check_row(in_calibration[0], "liveClosedCapture",
+        "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば、「ライブを始める」で映像を出してから AF を押して、校正の画面に戻って、もう一度撮影してください。");
+    // The calibration screen has no ［撮り直す］: its form names the button that starts Live View, and the sentence of the capture screen
+    // still holds the phrase that is turned (so that a change of that sentence cannot leave the button in the calibration form).
+    Require(row.text.find(text::kRetakeThenLiveDraft) != std::string::npos && in_calibration[0].text.find("［撮り直す］") == std::string::npos &&
+            in_calibration[0].text.find("「ライブを始める」") != std::string::npos,
+        "the calibration form of the liveClosedCapture sentence names a button that the calibration screen does not have");
+    std::vector<text::Row> one_camera{row};
+    text::AdaptRowsToOneCameraShotDraft(one_camera);
+    check_row(one_camera[0], "liveClosedCapture",
+        "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば［撮り直す］を押し、映像が戻ってから AF を押して、もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください。");
+    Require(in_calibration[0].text.find(text::kPressCaptureDraft) == std::string::npos &&
+            one_camera[0].text.find(text::kPressCaptureDraft) == std::string::npos,
+        "a form of the liveClosedCapture sentence still names the press of the capture screen");
+    Require(in_calibration[0].text.size() <= kWpdAgentMaxTextBytes && one_camera[0].text.size() <= kWpdAgentMaxTextBytes,
+        "a form of the liveClosedCapture sentence is longer than a text of the pipe");
+}
+
 // The sentences of the one-camera capture (T15): the progress row, the three result reasons of its own with their "no composite" row, the
 // reasons it shares with the pair capture, and the text of its two buttons.
 void CheckOneCameraText() {
@@ -1140,6 +1201,9 @@ void CheckPreflightRefusalText() {
             "カメラ本体で画像サイズを L にしてから、もう一度［撮影］を押してください。このアプリはカメラの設定を変えません"},
         {status(StillPreflightKind::LiveViewOn), "ライブビューが止まり切っていませんでした。",
             "カメラ本体でライブビューが入っていないか確かめ、入っていれば止めてから、もう一度［撮影］を押してください"},
+        // #426: the check of a capture that is taken on the Live session that stays open found the body's Live View off.
+        {status(StillPreflightKind::LiveViewOff), "カメラのライブビューが止まっていたため、撮影しませんでした。",
+            "［撮り直す］で映像に戻してから、もう一度［撮影］を押してください。"},
         {status(StillPreflightKind::NotReady), "本体が 10 秒たっても準備中のままでした。",
             "カメラ本体の処理が終わるのを待ってから、もう一度［撮影］を押してください。続く時は、カメラの電源を入れ直してください"},
         {status(StillPreflightKind::OutOfFocus), "ピントが合っていないと本体が答えました。",
@@ -1161,6 +1225,36 @@ void CheckPreflightRefusalText() {
     }
     Require(pre::RefusalSentence(status(StillPreflightKind::RecordingMedia)).empty(),
         "the recording destination has no shared sentence: each screen says it its own way");
+    // #426: the two parts of the refusal `live_view_off` are, together, the one sentence that was agreed for it, byte for byte; the part
+    // that says what to do holds the one press of kPressCaptureDraft (so the rows of a calibration shot and of a capture of one camera
+    // can turn it, checked for every row below); and it is not the sentence of Live View found on, which is today's refusal.
+    {
+        const auto off = status(StillPreflightKind::LiveViewOff);
+        const auto whole = pre::RefusalSentence(off) + pre::RefusalActionDraft(off, pre::kBodyWords[0]);
+        Require(whole == "カメラのライブビューが止まっていたため、撮影しませんでした。［撮り直す］で映像に戻してから、もう一度［撮影］を押してください。",
+            "the sentence of a capture refused because Live View was off changed");
+        Require(whole == std::string(text::kLiveViewOffSentenceDraft) + std::string(text::kLiveViewOffActionDraft),
+            "the refusal of Live View off is not made of its two shared parts");
+        {
+            // #426: the calibration screen has no ［撮り直す］. The calibration form of this refusal names the button that starts Live View.
+            std::vector<text::Row> in_calibration{{"result", whole}};
+            text::AdaptRowsToCalibrationShotDraft(in_calibration);
+            Require(in_calibration[0].text ==
+                    "カメラのライブビューが止まっていたため、撮影しませんでした。「ライブを始める」で映像に戻してから、校正の画面に戻って、もう一度撮影してください。",
+                "the calibration form of the refusal of a lent session with Live View off changed");
+            Require(text::kLiveViewOffActionDraft.find(text::kRetakeBackToLiveDraft) != std::string_view::npos &&
+                    in_calibration[0].text.find("［撮り直す］") == std::string::npos && IsWpdAgentV3DisplayText(in_calibration[0].text) &&
+                    in_calibration[0].text.size() <= kWpdAgentMaxTextBytes,
+                "the calibration form of the refusal names a button that the calibration screen does not have, or is not a displayed sentence");
+        }
+        Require(text::kLiveViewOffActionDraft.find(text::kPressCaptureDraft) != std::string_view::npos,
+            "the refusal of Live View off does not name the capture button by the shared press");
+        Require(pre::RefusalActionDraft(off, pre::kBodyWords[0]) == pre::RefusalActionDraft(off, pre::kBodyWords[1]),
+            "the refusal of Live View off names a side");
+        Require(pre::RefusalSentence(off) != pre::RefusalSentence(status(StillPreflightKind::LiveViewOn)) && pre::HasRowOfItsOwn(off),
+            "the refusal of Live View off has no sentence or row of its own");
+        ++checked_texts;
+    }
 
     // The rows of the camera agent: one row per refused body, in the order of the bodies, naming the body by its place and never by its alias.
     // Every sentence of the table, for either body, passes the pipe's rule for a displayed sentence and the C# reader's limits (512 bytes, no
@@ -1309,6 +1403,7 @@ int main(int argc, char** argv) {
         CheckLiveHeldRow();
         CheckLiveStoppedRow();
         CheckLiveStateRows();
+        CheckLiveOpenCaptureText();
         CheckPreflightRefusalText();
         CheckSettingsApprovalText();
         std::size_t state_fixtures = 0;

@@ -375,9 +375,12 @@ inline WpdAgentV3PhotoTilt PhotoTiltOf(const a0::m2::experimental::grid_sheet_ti
 // solved when the version changes.
 // The row "uncalibratedLayout" (a composite made with a condition that was not calibrated for the placement, #304) is one of them: it is added
 // after the composite too, and the version remade says it as the version shown does.
+// The row "liveClosedCapture" (#426) is one of them as well: the photographs of a version remade are the ones that were taken with Live View
+// stopped first, so the warning stays with them.
 [[nodiscard]] inline bool IsCarriedCaptureRowKind(std::string_view kind) noexcept {
     return kind == "calibrationMark" || kind == "holdNotice" || kind == "handNotice" || kind == "settingsWarning" ||
-        kind == "uncalibratedLayout" || kind == capture_stage_text::kSettingsUnapprovedRowKind;
+        kind == "uncalibratedLayout" || kind == capture_stage_text::kSettingsUnapprovedRowKind ||
+        kind == capture_stage_text::kLiveClosedCaptureRowKind;
 }
 
 // #458: adds the row of the kind "settingsUnapproved" to the result of a pair capture whose shutters were sent while the approval record did
@@ -398,6 +401,35 @@ inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
     result.rows.insert(place, WpdAgentV3Row{std::string(row.kind), std::move(row.text)});
 }
 
+// #426: the row of the kind "liveClosedCapture", for a capture that handed a shutter over with Live View stopped and closed first although
+// this Agent borrows the open Live View sessions for a capture (the focus may have moved at the stop). The sentence names the press of a pair
+// capture; a calibration shot and a one-camera capture get it through the adapters that say that press their own way.
+[[nodiscard]] inline WpdAgentV3Row LiveClosedCaptureRow(WpdAgentCapturePurpose purpose) {
+    auto described = capture_stage_text::DescribeLiveClosedCapture();
+    std::vector<WpdAgentV3Row> rows;
+    rows.push_back({std::string(described.kind), std::move(described.text)});
+    if (IsCalibrationCapture(purpose)) capture_stage_text::AdaptRowsToCalibrationShotDraft(rows);
+    else if (IsOneCameraCapture(purpose)) capture_stage_text::AdaptRowsToOneCameraShotDraft(rows);
+    return std::move(rows.front());
+}
+
+// Adds that row to the result of a pair capture or of a one-camera capture, once, in the way of AddSettingsUnapprovedRow: right after the
+// leading rows that the limit never drops, and a full list gives up its last row that may be dropped, other than the notice of the hold
+// (RowToGiveUp); when there is none, the row is not added.
+inline void AddLiveClosedCaptureRow(WpdAgentV3Result& result, WpdAgentCapturePurpose purpose) {
+    const auto kind = capture_stage_text::kLiveClosedCaptureRowKind;
+    if (std::ranges::any_of(result.rows, [kind](const WpdAgentV3Row& row) { return row.kind == kind; })) return;
+    auto row = LiveClosedCaptureRow(purpose);
+    if (result.rows.size() >= kWpdAgentV3MaxRows) {
+        const auto give_up = wpd_agent_still_capture_detail::RowToGiveUp(result.rows, false);
+        if (!give_up) return;
+        result.rows.erase(result.rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
+    }
+    const auto place = std::ranges::find_if(result.rows,
+        [](const WpdAgentV3Row& other) { return !wpd_agent_still_capture_detail::IsKeptResultRowKind(other.kind); });
+    result.rows.insert(place, std::move(row));
+}
+
 // Carries the rows of the kinds above from the version shown to the version remade, in their order. calibrationMark goes right after the row
 // of the version (the row of the version stays right after the unconfirmed row) and settingsUnapproved right after the leading rows that are
 // never dropped; the others go at the end while there is room. A row of the same kind and text that the remade result already has is not
@@ -415,6 +447,8 @@ inline void AddSettingsUnapprovedRow(WpdAgentV3Result& result) {
 // settingsUnapproved (any other pair capture, FinishCapture) never come together, so 15 at most with the mark, and the notice makes 16 = the
 // limit. With the row "uncalibratedLayout" that is 17, so the newest of the version's own notes gives way to it. A placement that is
 // calibrated has no such row, and nothing is dropped.
+// The row "liveClosedCapture" (#426) is carried as settingsUnapproved is, to the same place and with the same room made for it. It stands
+// only after a capture that could not borrow the Live View sessions, and then it is one row more in the counts above.
 inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& remade) {
     auto rows = remade.rows;
     const auto has = [&rows](const WpdAgentV3Row& row) {
@@ -424,7 +458,9 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
     std::vector<WpdAgentV3Row> others;
     for (const auto& row : shown.rows) {
         if (!IsCarriedCaptureRowKind(row.kind)) continue;
-        (row.kind == "calibrationMark" || row.kind == capture_stage_text::kSettingsUnapprovedRowKind ? marks : others).push_back(row);
+        const bool mark = row.kind == "calibrationMark" || row.kind == capture_stage_text::kSettingsUnapprovedRowKind ||
+            row.kind == capture_stage_text::kLiveClosedCaptureRowKind;
+        (mark ? marks : others).push_back(row);
     }
     for (auto& mark : marks) {
         if (has(mark)) continue;
@@ -433,7 +469,8 @@ inline void CarryCaptureRows(const WpdAgentV3Result& shown, WpdAgentV3Result& re
             if (!give_up) continue;
             rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(*give_up));
         }
-        if (mark.kind == capture_stage_text::kSettingsUnapprovedRowKind) {
+        if (mark.kind == capture_stage_text::kSettingsUnapprovedRowKind ||
+            mark.kind == capture_stage_text::kLiveClosedCaptureRowKind) {
             const auto place = std::ranges::find_if(rows,
                 [](const WpdAgentV3Row& row) { return !wpd_agent_still_capture_detail::IsKeptResultRowKind(row.kind); });
             rows.insert(place, std::move(mark));
@@ -589,6 +626,20 @@ struct WpdAgentStage3Boundaries {
     bool hold_live_for_result{false};
     // The clock of the Agent for the seconds of the row "liveStarting" (#453). Empty: WpdAgentStillClock::now(). A test gives its own.
     std::function<WpdAgentStillClock::time_point()> clock;
+    // The capture that borrows the open Live View sessions (#426, ADR-0044). All four empty, as in an Agent built without it: a capture
+    // stops and closes Live View first, exactly as before. Installed (InstallWpdAgentLiveOpenCapture of wpd_agent_product_still.hpp),
+    // together with capture_closed: a capture asks the Live View workers to pause between two frames, borrows their open sessions for its
+    // camera transaction (the job's take_loan) and stops and closes Live View only afterwards, so that nothing ends Live View between the
+    // press and the shutter. When the sessions cannot be borrowed, the same press is taken the way of before, and its result says so.
+    //   capture_hold_begin   asks the workers to pause; false: not possible now
+    //   capture_hold_cancel  ends a hold that was asked or answered, by the stop and close of before (capture_closed is polled after it)
+    //   capture_loan_end     ends the loan after the camera transaction the same way (capture_closed is polled after it); the answer
+    //                        says whether Live View went on without a close, which the session does not use
+    //   capture_loan_abort   ends a hold or a loan by the stop of Live View at once, when the capture cannot go on; nothing is polled
+    std::function<bool(Stage2Session&)> capture_hold_begin;
+    std::function<void(Stage2Session&)> capture_hold_cancel;
+    std::function<bool(Stage2Session&, bool)> capture_loan_end;
+    std::function<void(Stage2Session&)> capture_loan_abort;
 };
 
 template<class Stage2Session>
@@ -676,14 +727,24 @@ public:
         if (capture_) {
             capture_->control->ending.store(true);
             LogWpdCapture(boundaries_.capture_log, {{"stage", "shutdown"}, {"outcome", "stopping"}});
-            auto completion = StopCompletion(capture_->id);
+            // #426: a hold or a loan of the Live View sessions that is still open is ended by the stop of Live View before the worker is
+            // waited for. A worker that had ended while the close after its loan was waited for keeps the completion it made.
+            AbortOpenCaptureHold(*capture_);
+            auto completion = capture_->finished ? std::move(*capture_->finished) : StopCompletion(capture_->id);
+            capture_->finished.reset();
             if (capture_->worker.valid()) {
-                const auto wait = capture_close_unconfirmed_?std::chrono::seconds{0}:kWpdAgentStillCloseBudget;
+                // Only a worker that was already found late is not waited for again. A close of the cameras that was not confirmed
+                // says nothing about the worker (#426: after a loan it may still compose), so it keeps the whole budget.
+                const auto wait = capture_worker_overdue_ ? std::chrono::seconds{0} : kWpdAgentStillCloseBudget;
                 if (capture_->worker.wait_for(wait) != std::future_status::ready) {
                     // The host exits retaining its process lease. The future
                     // and its session stay alive until that exit.
                     capture_close_unconfirmed_ = true;
+                    capture_worker_overdue_ = true;
                     LogWpdCapture(boundaries_.capture_log, {{"stage", "shutdown"}, {"outcome", "timeout"}});
+                    // #426: a worker that borrowed the sessions and gave them back still runs (it composes): the cameras are asked
+                    // to stop and close before the host is told, so that no body is left in Live View.
+                    if (capture_->lent && capture_->control->transaction_ended.load()) CloseLiveAfterLoanTimeout();
                     throw std::runtime_error("capture worker did not close");
                 }
                 try { completion = capture_->worker.get(); }
@@ -762,8 +823,13 @@ public:
         bool result_shown = false;
         if (capture_) {
             state.capture.status = capture_->control->stage.load();
-            const auto progress = state.capture.status == WpdAgentV3CaptureStatus::StoppingLive
-                ? text::Progress::StoppingLive : state.capture.status == WpdAgentV3CaptureStatus::Composing
+            // #426: while the Live View workers are asked to pause for a capture that borrows their sessions, nothing is stopped, and the
+            // row says that instead of the stop (the status is the same). A worker that has ended while the stop and close after its loan
+            // is still waited for says the stop.
+            const auto progress = capture_->finished ? text::Progress::StoppingLive
+                : state.capture.status == WpdAgentV3CaptureStatus::StoppingLive
+                ? (capture_->holding ? text::Progress::HoldingLive : text::Progress::StoppingLive)
+                : state.capture.status == WpdAgentV3CaptureStatus::Composing
                 ? text::Progress::Composing : IsOneCameraCapture(capture_->purpose)
                 ? text::Progress::CapturingOne : text::Progress::Capturing;
             auto row = text::DescribeProgress(progress);
@@ -1647,6 +1713,27 @@ private:
         // not find it (#460). Taken from the session's own word at the press, because the cameras are stopped, and no camera is said to be
         // missing, by the time the capture ends. False for every other purpose.
         bool had_absent_camera{false};
+        // #426, the capture that borrows the open Live View sessions. Everything below stays as it starts in an Agent without the four
+        // boundaries of it.
+        // holding: the hold was asked and its answer is waited for (the wait of AdvanceCapture is then the wait for the paused workers).
+        // hold_open: a hold or a loan is open in stage 2 and this capture has not begun its end; FinishCapture ends what is still open.
+        // lent: the sessions were lent to the job (its take_loan answered true). worker_started: the worker of the job was launched.
+        // closed_fallback: the capture is taken with Live View stopped and closed first although the boundaries are installed.
+        bool holding{false};
+        bool hold_open{false};
+        bool lent{false};
+        bool worker_started{false};
+        bool closed_fallback{false};
+        WpdAgentStillClock::time_point hold_began{};
+        // The stop and close of Live View after a loan: begun when the worker says that its camera transaction is over or when the worker
+        // has ended, whichever is seen first, then polled until it is decided (AdvanceLoanClose). The capture ends only when the worker
+        // has ended and this is decided.
+        enum class LoanEnd { None, Closing, Confirmed, Unconfirmed, LiveEnded };
+        LoanEnd loan_end{LoanEnd::None};
+        WpdAgentStillClock::time_point loan_close_deadline{};
+        // The completion of a capture that lent while the close after its loan is not decided yet, and whether a worker made it.
+        std::optional<WpdAgentStillCaptureCompletion> finished;
+        bool finished_ran{false};
     };
     struct SettingsRead {
         WpdAgentV3SettingsStatus status{WpdAgentV3SettingsStatus::Unread};
@@ -2662,8 +2749,9 @@ private:
         return refusal || connected ? refusal : std::optional{Code::CompositeNotReady};
     }
 
+    // #426: a capture whose worker has ended and that only waits for the close after its loan has nothing left to stop.
     bool CanStopCapture() const {
-        return capture_ && !capture_->control->stop_requested.load() &&
+        return capture_ && !capture_->finished && !capture_->control->stop_requested.load() &&
             capture_->control->stage.load() != WpdAgentV3CaptureStatus::Composing;
     }
 
@@ -2807,6 +2895,9 @@ private:
             // A capture of any kind takes off the mark of a result that was put away (#453); a pair capture moves the machine's revision too.
             ClearPlacementResultClosed();
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "accepted"}});
+            // #426: an Agent that borrows the open Live View sessions asks their workers to pause, and nothing is sent that stops Live
+            // View. Without it, or when the hold cannot be asked now, the capture stops and closes Live View first, as before.
+            if (BeginCaptureHold(*capture_)) return std::nullopt;
             LogWpdCapture(boundaries_.capture_log, {{"stage", "live_stop"}, {"outcome", "requested"}});
         } catch (...) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "request"}, {"outcome", "failed"}, {"reason", "begin_failed"}});
@@ -2847,20 +2938,54 @@ private:
                     WpdAgentStillClock::now() >= active.deadline + kWpdAgentStillCloseBudget) {
                     active.control->ending.store(true);
                     capture_close_unconfirmed_ = true;
+                    capture_worker_overdue_ = true;
                     LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "timeout"}});
                     throw std::runtime_error("capture worker exceeded its shutdown budget");
                 }
+                // #426: a worker that borrowed the Live View sessions gives them back when its camera transaction is over, before it
+                // composes: the stop and close of Live View begins then and is polled while the worker goes on.
+                if (active.lent) (void)AdvanceLoanClose(active, false);
                 return;
             }
             auto completion = StopCompletion(active.id);
             try { completion = active.worker.get(); }
             catch (...) { LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}}); }
-            FinishCapture(std::move(completion), true);
+            if (!active.lent) {
+                FinishCapture(std::move(completion), true);
+                return;
+            }
+            active.finished = std::move(completion);
+            active.finished_ran = true;
+        }
+        if (active.finished) {
+            // The capture lent the sessions and its worker has ended (or was never launched): it ends once the stop and close after the
+            // loan is decided. Live View is started again, as after every capture, only when a worker ran and that close was confirmed.
+            if (!AdvanceLoanClose(active, true)) return;
+            auto completion = std::move(*active.finished);
+            active.finished.reset();
+            FinishCapture(std::move(completion), active.finished_ran && active.loan_end == ActiveCapture::LoanEnd::Confirmed);
             return;
         }
+        // #426: a stop, the ending of the process or the deadline while the answer to the hold is waited for withdraws the hold; the stop
+        // and close of before then ends the capture below, with no shutter.
+        if (active.holding && CaptureMustNotStart(active)) WithdrawCaptureHold(active);
         auto closed = WpdAgentCaptureCloseProgress::Failed;
         try { closed = CaptureClosed(); } catch (...) {}
         if (closed == WpdAgentCaptureCloseProgress::Waiting && WpdAgentStillClock::now() < active.live_close_deadline) return;
+        if (closed == WpdAgentCaptureCloseProgress::Held && active.holding) {
+            // The workers are paused with Live View on: the sessions are lent and the worker is launched, with nothing stopped or closed.
+            TakeCaptureLoan(active);
+            return;
+        }
+        if (closed == WpdAgentCaptureCloseProgress::LiveEnded && CaptureHoldConnected()) {
+            // Live View ended by itself while the capture waited (a failure of a camera, or a stop): the capture closed nothing and sent
+            // nothing to a camera. It ends as a capture that was stopped before its shutter, and no close is left unconfirmed by it.
+            active.holding = false;
+            active.hold_open = false;
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_hold"}, {"outcome", "live_ended"}});
+            FinishCapture(StopCompletion(active.id), false);
+            return;
+        }
         if (closed != WpdAgentCaptureCloseProgress::Closed) {
             capture_close_unconfirmed_ = true;
             LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close"},
@@ -2868,30 +2993,36 @@ private:
             FinishCapture(StopCompletion(active.id), false);
             return;
         }
+        if (active.holding) {
+            // #426: the hold ended without a loan inside stage 2 (a worker did not pause in time, or Live View was off on a body), and
+            // the stop and close of before was begun in its place: the capture is taken with Live View closed, in the same press.
+            active.holding = false;
+            active.hold_open = false;
+            active.closed_fallback = true;
+            const auto hold_ms = HoldMsText(active);
+            LogWpdCapture(boundaries_.capture_log,
+                {{"stage", "live_loan"}, {"way", "closed_fallback"}, {"reason", "not_held"}, {"hold_ms", hold_ms}});
+        }
         LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close"}, {"outcome", "confirmed"}});
         if (active.control->stop_requested.load() || active.control->ending.load() || WpdAgentStillClock::now() >= active.deadline) {
             LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "skipped"}, {"reason", "stop_or_deadline"}});
             FinishCapture(StopCompletion(active.id), false);
             return;
         }
-        try {
-            auto frozen = active.job.run;
-            auto control = active.control;
-            control->stage.store(WpdAgentV3CaptureStatus::Capturing);
-            active.worker = std::async(std::launch::async, [this, frozen=std::move(frozen), control=std::move(control)] {
-                return frozen(holds_, *control);
-            });
-        } catch (...) {
-            LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "launch"}});
-            FinishCapture(StopCompletion(active.id), false);
-        }
+        if (!StartCaptureWorker(active)) FinishCapture(StopCompletion(active.id), false);
     }
 
     void FinishCapture(WpdAgentStillCaptureCompletion completion, bool permit_restart) {
+        // #426: no hold and no loan of the Live View sessions stays open past the end of a capture (a throw or the ending of the process
+        // may come here with one; every other way has ended it before).
+        AbortOpenCaptureHold(*capture_);
         const auto id = capture_->id;
         const bool stopped = capture_->control->stop_requested.load() || capture_->control->ending.load();
         capture_close_unconfirmed_ = capture_close_unconfirmed_ || capture_->control->close_unconfirmed.load();
         if (completion.result.run_id != id.Str()) completion = StopCompletion(id);
+        // #426: a capture that handed a shutter over with Live View stopped and closed first, in an Agent that borrows the open sessions
+        // for a capture, says so (the focus may have moved at the stop). The row never stops the capture, its composite or its output.
+        const bool closed_way_warning = capture_->closed_fallback && ShutterHandedOver(completion);
         try { capture_->job.finish(completion); }
         catch (...) { permit_restart = false; }
         // #458: the approval of the settings never stopped this capture. A pair capture whose shutters were sent while the approval record did
@@ -2938,6 +3069,11 @@ private:
                     if (row.kind != "settingsWarning" && row.kind != capture_stage_text::kSettingsUnapprovedRowKind)
                         calibration_shot_rows_.push_back(std::move(row));
             }
+            // #426: the warning of a shot taken with Live View stopped first goes to the calibration's rows whatever the end of the shot.
+            if (closed_way_warning) {
+                try { calibration_shot_rows_.push_back(wpd_agent_v3_session_detail::LiveClosedCaptureRow(purpose)); }
+                catch (...) {}
+            }
             ClearCaptureResult();
             seam_view_.reset();
             calibration_shot_ = std::move(shot);
@@ -2947,6 +3083,10 @@ private:
         // A one-camera capture shows its own result: made from how it ended, with no composite, no output and nothing to calibrate.
         if (IsOneCameraCapture(purpose))
             completion.result = OneCameraResultOf(completion, capture_->one_camera_target, capture_->camera_word, capture_->placement);
+        if (closed_way_warning) {
+            try { wpd_agent_v3_session_detail::AddLiveClosedCaptureRow(completion.result, purpose); }
+            catch (...) {}
+        }
         capture_result_ = std::move(completion.result);
         seam_view_ = std::move(completion.seam_view);
         result_purpose_ = purpose;
@@ -2967,6 +3107,198 @@ private:
             return;
         }
         (void)RestartLiveAfterCapture();
+    }
+
+    // ---- #426: the capture that borrows the open Live View sessions (ADR-0044) ----
+    // The press asks the Live View workers to pause (BeginCaptureHold). Once they are paused with Live View on, the sessions are lent to
+    // the job and its worker is launched (TakeCaptureLoan); the worker gives them back when its camera transaction is over, and Live View
+    // is stopped and closed then (AdvanceLoanClose). A capture that cannot borrow is taken the way of before in the same press and says
+    // so in its result; it is never refused for that. Nothing here sends to a camera: stage 2 and the job do.
+
+    // Whether this Agent borrows the open Live View sessions for a capture: the four boundaries and the wait are installed.
+    bool CaptureHoldConnected() const noexcept {
+        return boundaries_.capture_hold_begin && boundaries_.capture_hold_cancel && boundaries_.capture_loan_end &&
+            boundaries_.capture_loan_abort && boundaries_.capture_closed;
+    }
+
+    // The press of a capture. True: the workers were asked to pause, and nothing was sent that stops Live View. False: the capture goes
+    // on by the stop and close of Live View; in an Agent that borrows, that is a capture taken the way of before (closed_fallback), for
+    // one of three reasons: an earlier loan of this process ended badly (live_open_fallback_), the job cannot take a loan, or the hold
+    // cannot be asked now. An Agent without the boundaries writes nothing here and changes nothing.
+    bool BeginCaptureHold(ActiveCapture& active) noexcept {
+        if (!CaptureHoldConnected()) return false;
+        std::string_view reason = "hold_refused";
+        if (live_open_fallback_) {
+            reason = "process_fallback";
+        } else if (!active.job.take_loan) {
+            reason = "no_loan";
+        } else {
+            bool asked = false;
+            try { asked = boundaries_.capture_hold_begin(stage2_); } catch (...) {}
+            if (asked) {
+                active.holding = true;
+                active.hold_open = true;
+                active.hold_began = WpdAgentStillClock::now();
+                LogWpdCapture(boundaries_.capture_log, {{"stage", "live_hold"}, {"outcome", "requested"}});
+                return true;
+            }
+        }
+        active.closed_fallback = true;
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_loan"}, {"way", "closed_fallback"}, {"reason", reason}});
+        return false;
+    }
+
+    // A capture whose worker must not be launched any more: it was asked to stop, the process ends, or its deadline has passed.
+    static bool CaptureMustNotStart(const ActiveCapture& active) noexcept {
+        return active.control->stop_requested.load() || active.control->ending.load() || WpdAgentStillClock::now() >= active.deadline;
+    }
+
+    // The milliseconds since the hold was asked, as a number of the diagnostics (six digits at most).
+    static std::string HoldMsText(const ActiveCapture& active) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(WpdAgentStillClock::now() - active.hold_began).count();
+        return std::to_string(std::clamp<long long>(elapsed, 0, 999999));
+    }
+
+    // A hold that was asked or answered is ended with no capture, by the stop and close of before; the wait of AdvanceCapture polls it
+    // with a close budget of its own.
+    void WithdrawCaptureHold(ActiveCapture& active) {
+        active.holding = false;
+        active.hold_open = false;
+        try { boundaries_.capture_hold_cancel(stage2_); } catch (...) {}
+        active.live_close_deadline = WpdAgentStillClock::now() + kWpdAgentStillCloseBudget;
+        const auto hold_ms = HoldMsText(active);
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_hold"}, {"outcome", "withdrawn"}, {"hold_ms", hold_ms}});
+    }
+
+    // The loan is ended by the stop and close of before; capture_closed is polled after it. Never throws.
+    void EndCaptureLoan() noexcept {
+        try { (void)boundaries_.capture_loan_end(stage2_, false); } catch (...) {}
+    }
+
+    // Launches the worker of the capture. False: it was not launched (the log says so) and nothing was sent to a camera.
+    bool StartCaptureWorker(ActiveCapture& active) {
+        try {
+            auto frozen = active.job.run;
+            auto control = active.control;
+            control->stage.store(WpdAgentV3CaptureStatus::Capturing);
+            active.worker = std::async(std::launch::async, [this, frozen=std::move(frozen), control=std::move(control)] {
+                return frozen(holds_, *control);
+            });
+            active.worker_started = true;
+            return true;
+        } catch (...) {
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "worker"}, {"outcome", "failed"}, {"reason", "launch"}});
+            return false;
+        }
+    }
+
+    // The workers are paused, and each read its body's Live View as on before it paused (stage 2 answers Held only then, which is the
+    // 1 that the log says). A stop, the ending or the deadline that came meanwhile withdraws the hold. Otherwise the sessions are lent to
+    // the job and its worker is launched. Sessions that cannot be lent: the hold is ended by the stop and close of before, and the capture
+    // is taken with Live View closed in the same press. A worker that cannot be launched after the lend: the sessions go back and the
+    // capture ends, as one that was stopped before its shutter, once the stop and close after the loan is decided.
+    void TakeCaptureLoan(ActiveCapture& active) {
+        active.holding = false;
+        const auto hold_ms = HoldMsText(active);
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_hold"}, {"outcome", "held"}, {"hold_ms", hold_ms}});
+        if (CaptureMustNotStart(active)) {
+            WithdrawCaptureHold(active);
+            return;
+        }
+        bool lent = false;
+        try { lent = active.job.take_loan && active.job.take_loan(); } catch (...) {}
+        if (!lent) {
+            active.closed_fallback = true;
+            active.hold_open = false;
+            EndCaptureLoan();
+            active.live_close_deadline = WpdAgentStillClock::now() + kWpdAgentStillCloseBudget;
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_loan"}, {"way", "closed_fallback"}, {"reason", "not_lent"},
+                {"hold_ms", hold_ms}, {"d1a2_before", "1"}});
+            return;
+        }
+        active.lent = true;
+        LogWpdCapture(boundaries_.capture_log,
+            {{"stage", "live_loan"}, {"way", "borrowed"}, {"hold_ms", hold_ms}, {"d1a2_before", "1"}});
+        if (StartCaptureWorker(active)) return;
+        try { if (active.job.return_loan) active.job.return_loan(); } catch (...) {}
+        active.finished = StopCompletion(active.id);
+        active.finished_ran = false;
+    }
+
+    // The stop and close of Live View after a loan. It begins when the worker says that its camera transaction is over (the sessions are
+    // back with their workers) or when the worker has ended, whichever is seen first, and it is polled as the close before a capture is,
+    // with a close budget of its own. True once it is decided. A close that is not confirmed sets the latch of every unconfirmed close.
+    // A fault on a borrowed session, a close that is not confirmed and a Live View that had ended by itself each make every later
+    // capture of this process stop and close Live View first (SetLiveOpenFallback). capture_closed is not asked between the lend and the
+    // begin of this close: stage 2 would still answer the hold.
+    bool AdvanceLoanClose(ActiveCapture& active, bool worker_ended) noexcept {
+        using LoanEnd = typename ActiveCapture::LoanEnd;
+        if (active.loan_end == LoanEnd::None) {
+            if (!worker_ended && !active.control->transaction_ended.load()) return false;
+            active.loan_end = LoanEnd::Closing;
+            active.hold_open = false;
+            active.loan_close_deadline = WpdAgentStillClock::now() + kWpdAgentStillCloseBudget;
+            if (active.control->live_fault[0].load() || active.control->live_fault[1].load()) SetLiveOpenFallback("fault");
+            EndCaptureLoan();
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_loan"}, {"outcome", "closing"},
+                {"reason", worker_ended ? "worker_ended" : "transaction_ended"}});
+        }
+        if (active.loan_end != LoanEnd::Closing) return true;
+        auto closed = WpdAgentCaptureCloseProgress::Failed;
+        try { closed = CaptureClosed(); } catch (...) {}
+        if (closed == WpdAgentCaptureCloseProgress::Waiting && WpdAgentStillClock::now() < active.loan_close_deadline) return false;
+        if (closed == WpdAgentCaptureCloseProgress::Closed) {
+            active.loan_end = LoanEnd::Confirmed;
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close_after"}, {"outcome", "confirmed"}});
+        } else if (closed == WpdAgentCaptureCloseProgress::LiveEnded) {
+            // Live View had ended by itself when the loan was over: nothing is left to close, and nothing is left unconfirmed.
+            active.loan_end = LoanEnd::LiveEnded;
+            SetLiveOpenFallback("live_ended");
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close_after"}, {"outcome", "live_ended"}});
+        } else {
+            active.loan_end = LoanEnd::Unconfirmed;
+            capture_close_unconfirmed_ = true;
+            SetLiveOpenFallback("close_unconfirmed");
+            LogWpdCapture(boundaries_.capture_log, {{"stage", "live_close_after"},
+                {"outcome", closed == WpdAgentCaptureCloseProgress::Waiting ? "timeout" : "failed"}});
+        }
+        return true;
+    }
+
+    // The backstop: a hold or a loan that is still open when the capture ends on a way that did not end it (a throw, the ending of the
+    // process) is ended by the stop of Live View at once, so that no worker stays paused. Sessions that were lent and never used go back
+    // first. Nothing in a capture that asked for no hold, and nothing once the end of its hold or of its loan has begun.
+    void AbortOpenCaptureHold(ActiveCapture& active) noexcept {
+        if (!active.hold_open) return;
+        active.hold_open = false;
+        active.holding = false;
+        if (active.lent && !active.worker_started) {
+            try { if (active.job.return_loan) active.job.return_loan(); } catch (...) {}
+        }
+        try { if (boundaries_.capture_loan_abort) boundaries_.capture_loan_abort(stage2_); } catch (...) {}
+        if (active.lent) SetLiveOpenFallback("aborted");
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_hold"}, {"outcome", "aborted"}});
+    }
+
+    // From here every capture of this process stops and closes Live View first, and says so in its result. One way: nothing takes it
+    // back while the process lives.
+    void SetLiveOpenFallback(std::string_view reason) noexcept {
+        if (live_open_fallback_) return;
+        live_open_fallback_ = true;
+        LogWpdCapture(boundaries_.capture_log, {{"stage", "live_loan"}, {"outcome", "fallback_set"}, {"reason", reason}});
+    }
+
+    // Whether the capture that ended this way handed a shutter to a camera, as the end of each purpose tells it.
+    static bool ShutterHandedOver(const WpdAgentStillCaptureCompletion& completion) noexcept {
+        if (completion.result.camera_side != WpdAgentV3CameraSide::NotSent) return true;
+        if (completion.one_camera && completion.one_camera->end != WpdAgentOneCameraEnd::not_captured) return true;
+        return completion.calibration && completion.calibration->end != WpdAgentCalibrationShotEnd::failed;
+    }
+
+    // The ending of the process: the worker of a capture that borrowed did not end in time, and its camera transaction is over (the
+    // sessions are back with their workers), so the cameras are still asked to stop and close before the host is told. Never throws.
+    void CloseLiveAfterLoanTimeout() noexcept {
+        try { stage2_.StopAndClose(); } catch (...) {}
     }
 
     // Live View is kept stopped for the result that is shown now: the part is on and the result offers a retake, so that a person can put it
@@ -3954,6 +4286,11 @@ private:
     // The answer to seamView for the composite of capture_result_ (the last capture's), made by the capture; empty for any other result.
     std::optional<WpdAgentV3SeamView> seam_view_;
     bool capture_close_unconfirmed_{false};
+    // The capture worker did not end within its shutdown budget: the stop of the session does not wait for it a second time.
+    bool capture_worker_overdue_{false};
+    // #426: a loan of the Live View sessions ended with a fault, with a close that was not confirmed, with Live View ended by itself, or by
+    // the backstop: every later capture of this process stops and closes Live View first (SetLiveOpenFallback). Memory only.
+    bool live_open_fallback_{false};
     bool preparation_attempted_{};
     // The note under the placement when the last change could not be kept (a draft sentence); empty otherwise.
     std::string rig_record_note_;

@@ -22,6 +22,7 @@
 # -DMAP=<A0CameraStitcher.WpdCameraAgent.map> -DAGENT_PP=<the preprocessed main unit> -DWORK_DIR=<temporary folder>
 # -DRECORDING_DESTINATION_ENABLED, -DLIVE_FOCUS_ENABLED, -DSETTINGS_WRITE_ENABLED: the three opt-in parts of the dedicated Agent build (all OFF
 # in the standard build).
+# -DLIVE_OPEN_CAPTURE_ENABLED: the capture with Live View open, which stands on the focus press (OFF in the standard build; see below).
 # The camera settings write (#351, #416): the standard build links the disabled object of it and no symbol of its words (WpdSettings...,
 # D810SettingsWrite...); the opt-in build links the enabled object, and every symbol that names one of those words comes from that object
 # alone, like the estimate from the main object. The factory is the anchor of both: it is seen, and from the object of the option.
@@ -48,6 +49,17 @@ if(NOT DEFINED LIVE_AF_AREA_JOINED_ENABLED)
 endif()
 if(LIVE_AF_AREA_JOINED_ENABLED AND NOT LIVE_AF_AREA_ENABLED)
     message(FATAL_ERROR "wpd camera agent map check: LIVE_AF_AREA_JOINED_ENABLED needs LIVE_AF_AREA_ENABLED")
+endif()
+# The capture with Live View open (-DLIVE_OPEN_CAPTURE_ENABLED, from A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE; #426 stage 4, ADR-0044; it needs
+# the focus press). The function that installs the hold of the Live View sessions (InstallWpdAgentLiveOpenCapture) and the stage 2 session's
+# request of the hold (BeginStillHold) are templates that only the header of the option's folder on reaches, so a build with the option is not
+# asked to show them, and a build without it must link neither. The loan of a session itself (wpd_product_live_loan.hpp) comes with the
+# cameras of the focus builds: the standard build links none of it.
+if(NOT DEFINED LIVE_OPEN_CAPTURE_ENABLED)
+    set(LIVE_OPEN_CAPTURE_ENABLED OFF)
+endif()
+if(LIVE_OPEN_CAPTURE_ENABLED AND NOT LIVE_FOCUS_ENABLED)
+    message(FATAL_ERROR "wpd camera agent map check: LIVE_OPEN_CAPTURE_ENABLED needs LIVE_FOCUS_ENABLED")
 endif()
 foreach(required MAP AGENT_PP WORK_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -218,6 +230,14 @@ function(a0_check_map text engaged out)
     # The AF frame is not in the standard build either: the gate declares its entrance and nothing defines it.
     if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "AdmitAfArea|ReserveAfArea|RunAfAreaReservation|AfAreaBetweenFrames|BuildLiveAfAreaRequest|RunLiveAfArea|ReserveProductLiveAfArea|FollowAfAreaWithFocus|ProductLiveAfAreaMarksOf|ProductLiveAfAreaFocusMarkOf|BuildProductLiveAfAreaMarksAnswer|WpdAgentV3AfAreaMarks")
         list(APPEND violations "the standard build links the AF frame")
+    endif()
+    # The capture with Live View open (#426 stage 4) is linked only in the build of its option: without it nothing reaches the function that
+    # installs the hold or the stage 2 session's request of the hold. The loan of a session is not in the standard build at all.
+    if(NOT LIVE_OPEN_CAPTURE_ENABLED AND "${text}" MATCHES "InstallWpdAgentLiveOpenCapture|BeginStillHold")
+        list(APPEND violations "a build without the capture with Live View open links the request of the hold of the Live View sessions")
+    endif()
+    if(NOT LIVE_FOCUS_ENABLED AND "${text}" MATCHES "ProductLiveLoan|LiveLoanHold")
+        list(APPEND violations "the standard build links the loan of a Live View session")
     endif()
     # The merged picture (#442) is linked only in the build of its option; the second press of a double click on it is linked in no build.
     if(NOT LIVE_AF_AREA_JOINED_ENABLED AND "${text}" MATCHES "ProductLiveAfAreaJoined|WpdAgentV3AfAreaJoined|WpdAgentV3AfClick")
@@ -467,6 +487,27 @@ if(NOT LIVE_FOCUS_ENABLED)
             "${base}
  0001:00000000       ${a0_af_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
 " "links the AF frame")
+    endforeach()
+endif()
+# The capture with Live View open (#426 stage 4): a symbol of the install or of the request of the hold, added to a build without the option,
+# is reported (in the build with the option the same symbols are allowed, so no copy is made there); so is a symbol of the loan added to
+# the standard build.
+if(NOT LIVE_OPEN_CAPTURE_ENABLED)
+    foreach(a0_capture_symbol
+            "??$InstallWpdAgentLiveOpenCapture@V?$WpdCameraAgentV2Session@VProductLiveCamera@@@experimental@phase0@a0@@@experimental@phase0@a0@@YAXXZ"
+            "?BeginStillHold@?$WpdCameraAgentV2Session@VProductLiveCamera@@@experimental@phase0@a0@@QEAA_NXZ")
+        a0_expect_blind("a symbol of the capture with Live View open added to a build without it"
+            "${base}
+ 0001:00000000       ${a0_capture_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "without the capture with Live View open links the request of the hold")
+    endforeach()
+endif()
+if(NOT LIVE_FOCUS_ENABLED)
+    foreach(a0_loan_symbol "?RequestHold@ProductLiveLoan@experimental@phase0@a0@@QEAA_NXZ" "?LiveLoanHold@ProductLiveCamera@@QEAAXXZ")
+        a0_expect_blind("a symbol of the loan added to the standard build"
+            "${base}
+ 0001:00000000       ${a0_loan_symbol} 0000000140000000 f   wpd_camera_agent_main.obj
+" "the standard build links the loan of a Live View session")
     endforeach()
 endif()
 # The merged picture (#442): a symbol of it, added to a build without the option, is reported (in the build with the option the same symbols

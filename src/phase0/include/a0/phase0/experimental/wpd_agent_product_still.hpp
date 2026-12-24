@@ -42,6 +42,111 @@ inline WpdValues NativeClient() {
     return client;
 }
 
+// The open sessions that a capture borrows from the Live workers (#426, ADR-0044), one place for each registered body. The job of a
+// capture holds the only slot of that capture. The host fills it while the workers are parked (Put for each body, then Activate), the
+// ports of the capture send through the borrowed devices (Borrow), and ReturnAll gives every session back to its worker. A session
+// is lent by the camera's hand-over word; the slot holds the two calls that ask the word and return to it with the token of this lend,
+// so that nothing here names the camera.
+class ProductStillLoan final {
+public:
+    struct Borrowed {
+        Microsoft::WRL::ComPtr<IPortableDevice> device;
+        std::string identity;
+    };
+    ProductStillLoan() = default;
+    ~ProductStillLoan() { (void)ReturnAll(); }
+    ProductStillLoan(const ProductStillLoan&) = delete;
+    ProductStillLoan& operator=(const ProductStillLoan&) = delete;
+
+    // Host thread, from the visit of the lend. `lent_now` says whether the session is lent to this capture now, and `give_back`
+    // returns it; `identity` is the identity the Live worker read when it opened the session. False: nothing was kept, and the caller
+    // returns the session itself.
+    [[nodiscard]] bool Put(std::size_t index, Microsoft::WRL::ComPtr<IPortableDevice> device, std::function<bool()> lent_now,
+        std::function<void()> give_back, std::string identity) noexcept {
+        try {
+            std::lock_guard lock(mutex_);
+            if (active_ || index >= bodies_.size() || bodies_[index].give_back || !device || !lent_now || !give_back || identity.empty())
+                return false;
+            auto& body = bodies_[index];
+            body.device = std::move(device);
+            body.lent_now = std::move(lent_now);
+            body.give_back = std::move(give_back);
+            body.identity = std::move(identity);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    [[nodiscard]] bool Holds(std::size_t index) const noexcept {
+        try {
+            std::lock_guard lock(mutex_);
+            return index < bodies_.size() && static_cast<bool>(bodies_[index].give_back);
+        } catch (...) {
+            return false;
+        }
+    }
+    // From here the capture sends through the lent sessions and opens none.
+    void Activate() {
+        std::lock_guard lock(mutex_);
+        active_ = true;
+    }
+    [[nodiscard]] bool Active() const {
+        std::lock_guard lock(mutex_);
+        return active_;
+    }
+    // True only while the session of the body is lent to this capture.
+    [[nodiscard]] bool LentNow(std::size_t index) const noexcept {
+        try {
+            std::lock_guard lock(mutex_);
+            return active_ && index < bodies_.size() && bodies_[index].lent_now && bodies_[index].lent_now();
+        } catch (...) {
+            return false;
+        }
+    }
+    // The device and the identity of a body whose session is lent to this capture now; empty for any other body.
+    [[nodiscard]] std::optional<Borrowed> Borrow(std::size_t index) const {
+        std::lock_guard lock(mutex_);
+        if (!active_ || index >= bodies_.size()) return std::nullopt;
+        const auto& body = bodies_[index];
+        if (!body.device || !body.lent_now || !body.lent_now()) return std::nullopt;
+        return Borrowed{body.device, body.identity};
+    }
+    // Gives every session back to its worker: for each body the reference to its device is dropped first, then the session is
+    // returned with the token of its lend, and the two calls are dropped. After the first call the slot holds nothing of a camera, so
+    // a second call does nothing. True when a session was given back by this call.
+    bool ReturnAll() noexcept {
+        bool returned = false;
+        try {
+            std::lock_guard lock(mutex_);
+            active_ = false;
+            for (auto& body : bodies_) {
+                body.device.Reset();
+                if (body.give_back) {
+                    try {
+                        body.give_back();
+                        returned = true;
+                    } catch (...) {}
+                }
+                body.give_back = nullptr;
+                body.lent_now = nullptr;
+                body.identity.clear();
+            }
+        } catch (...) {}
+        return returned;
+    }
+
+private:
+    struct Body {
+        Microsoft::WRL::ComPtr<IPortableDevice> device;
+        std::function<bool()> lent_now;
+        std::function<void()> give_back;
+        std::string identity;
+    };
+    mutable std::mutex mutex_;
+    std::array<Body, 2> bodies_;
+    bool active_{};
+};
+
 class NativeStillPort final {
 public:
     NativeStillPort(WpdAgentStillCaptureControl& control, WpdAgentStillClock::time_point deadline,
@@ -70,7 +175,30 @@ public:
             throw std::runtime_error("camera identity was not confirmed");
     }
 
-    [[nodiscard]] bool Owns() const noexcept { return opened_ && !closed_; }
+    // #426: sends through a session that a Live worker opened and lent to this capture, in place of Open. Nothing is created, no
+    // device is opened and no identity is read here: the identity is the one the worker read when it opened the session, and it has to
+    // be the one registered for the body. Refused unless the session is lent to this capture now. The watchdog of the port starts.
+    void Adopt(std::shared_ptr<ProductStillLoan> loan, std::size_t index, std::string_view expected_identity,
+        std::atomic<bool>* live_fault) {
+        if (!CanSend() || control_.stop_requested.load() || !loan || expected_identity.empty())
+            throw std::runtime_error("camera binding or capture admission unavailable");
+        auto borrowed = loan->Borrow(index);
+        if (!borrowed || !borrowed->device) throw std::runtime_error("camera session was not lent to this capture");
+        if (borrowed->identity.empty() || borrowed->identity != expected_identity)
+            throw std::runtime_error("camera binding changed");
+        adopted_ = true;
+        loan_ = std::move(loan);
+        loan_index_ = index;
+        live_fault_ = live_fault;
+        device_ = std::move(borrowed->device);
+        watchdog_ = std::jthread([this](std::stop_token stop) { Watch(stop); });
+    }
+
+    // An adopted port owns its session only while the session is lent to its capture.
+    [[nodiscard]] bool Owns() const noexcept {
+        if (adopted_) return !closed_ && loan_ && loan_->LentNow(loan_index_);
+        return opened_ && !closed_;
+    }
 
     [[nodiscard]] bool CanSend() const noexcept {
         try {
@@ -100,6 +228,15 @@ public:
     bool Close() noexcept {
         if (closed_) return close_confirmed_;
         closed_ = true;
+        if (adopted_) {
+            // A borrowed session is not closed by its borrower: the port ends its watchdog and drops its reference to the device.
+            // The Live worker stops and closes the session after it was given back, so nothing is left unconfirmed here.
+            watchdog_.request_stop();
+            if (watchdog_.joinable()) watchdog_.join();
+            device_.Reset();
+            close_confirmed_ = true;
+            return true;
+        }
         if (open_attempted_) {
             try {
                 Busy call(*this, true);
@@ -142,11 +279,14 @@ private:
                 std::lock_guard lock(mutex_);
                 if (started_ && !cancelled_current_) {
                     const auto now = WpdAgentStillClock::now();
+                    // A call on a borrowed session is cancelled only when it stalls: the ending, the deadline and the end of the
+                    // lease refuse new sends (CanSend) and let the call in flight finish, so that the session goes back whole.
                     if (now - *started_ >= std::chrono::seconds{12} ||
-                        (!cleanup_ && (control_.ending.load() || now >= deadline_ || now >= host_.expires))) {
+                        (!adopted_ && !cleanup_ && (control_.ending.load() || now >= deadline_ || now >= host_.expires))) {
                         cancelled_current_ = true;
                         cancel_in_progress_ = true;
                         cancelled_.store(true);
+                        if (adopted_ && live_fault_) live_fault_->store(true);
                         device = device_;
                     }
                 }
@@ -174,8 +314,86 @@ private:
     bool cleanup_{}, cancelled_current_{}, cancel_in_progress_{};
     std::atomic<bool> cancelled_{false};
     bool open_attempted_{}, opened_{}, closed_{}, close_confirmed_{};
+    // #426: set by Adopt before the watchdog starts and not changed afterwards.
+    bool adopted_{};
+    std::shared_ptr<ProductStillLoan> loan_;
+    std::size_t loan_index_{};
+    std::atomic<bool>* live_fault_{};
     std::jthread watchdog_;
 };
+
+// Whether the stage 2 session can lend the open sessions of its cameras to a capture (#426): only a session whose cameras carry the
+// hand-over word says so. A session without the member (a test's) and the session of the standard cameras say no.
+template<class Stage2Session>
+inline constexpr bool kStageLendsLiveSessions = requires { requires Stage2Session::kStillLoan; };
+
+// #426: whether the answer to a command that went through a borrowed session says that the session itself failed: the command was not
+// dispatched, it came back with no results or with no status of its own, or the driver says that it failed. An answer of the body,
+// a refusal by its response code included, is not a fault of the session. A fault makes every later capture of the process stop and
+// close Live View first (the stage 3 session reads the mark when the loan ends); it never refuses a capture.
+[[nodiscard]] inline bool BorrowedSessionFaulted(const WpdLiveViewExchange& reply) {
+    switch (InspectWpdLiveViewCommand(reply.status, reply.results.Get(), false).error) {
+    case WpdLiveViewResultError::DispatchFailed:
+    case WpdLiveViewResultError::MissingResults:
+    case WpdLiveViewResultError::MissingCommandStatus:
+    case WpdLiveViewResultError::CommandFailed:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The lend of the product (the job's take_loan), for a stage 2 session that can lend. Each session is kept in the slot only when the
+// identity its worker read at the open is the one registered for the body; every body of `lendable` (the bodies the frozen view found)
+// has to be kept, or everything goes back and the answer is false. On true the slot is active. Never throws.
+template<class Stage2Session, class Identities, class Present>
+[[nodiscard]] inline bool TakeProductStillLoan(Stage2Session& stage, ProductStillLoan& slot, const Identities& registered,
+    const Present& lendable) noexcept {
+    bool lent = false;
+    try {
+        lent = stage.TakeStillLoan([&](std::size_t index, auto& camera, auto token) {
+            if (index >= registered.size() || registered[index].empty() || camera.OpenedIdentity() != registered[index]) return false;
+            auto* word = &camera.Loan();
+            return slot.Put(index, camera.LoanDevice(), [word, token] { return word->IsLentTo(token); },
+                [word, token] { (void)word->Return(token); }, registered[index]);
+        });
+        for (std::size_t index = 0; lent && index < lendable.size(); ++index) {
+            if (lendable[index] && !slot.Holds(index)) lent = false;
+        }
+        if (lent) slot.Activate();
+    } catch (...) {
+        lent = false;
+    }
+    if (!lent) (void)slot.ReturnAll();
+    return lent;
+}
+
+// What the stage 3 session's wait on the stage 2 session answers (the boundary capture_closed).
+// #426: while a hold is open the wait is the wait for the parked workers. Held says that the sessions may be lent. A hold that is over
+// without a loan has begun the close of today, which is polled below; Live that ends by itself is waited for and said as LiveEnded,
+// with nothing closed by the capture.
+template<class Stage2Session>
+[[nodiscard]] inline WpdAgentCaptureCloseProgress ProductCaptureClosed(Stage2Session& stage) {
+    using Progress = typename Stage2Session::StillCloseProgress;
+    if constexpr (kStageLendsLiveSessions<Stage2Session>) {
+        if (stage.StillHoldActive()) {
+            using Hold = typename Stage2Session::StillHoldProgress;
+            const auto hold = stage.PollStillHold();
+            if (hold == Hold::waiting) return WpdAgentCaptureCloseProgress::Waiting;
+            if (hold == Hold::held) return WpdAgentCaptureCloseProgress::Held;
+        }
+        if (stage.StillLiveEnding()) {
+            using LiveEnd = typename Stage2Session::LiveEndProgress;
+            return stage.PollLiveEnd() == LiveEnd::waiting ? WpdAgentCaptureCloseProgress::Waiting
+                                                           : WpdAgentCaptureCloseProgress::LiveEnded;
+        }
+    }
+    switch (stage.PollStillClose()) {
+    case Progress::waiting: return WpdAgentCaptureCloseProgress::Waiting;
+    case Progress::closed: return WpdAgentCaptureCloseProgress::Closed;
+    default: return WpdAgentCaptureCloseProgress::Failed;
+    }
+}
 
 // What the capture is given: the same conversion as the development preview's window (live_capture_handoff.hpp).
 inline a0::m2::experimental::ConfirmedPosition Confirmed(const LivePlacementGrant& grant) {
@@ -375,10 +593,23 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
         using Review = a0::m2::experimental::SavedFixedCompositeRegistration;
         auto verified_review = std::make_shared<std::optional<Review>>();
         WpdAgentStillCaptureJob job;
+        // #426: the sessions this capture borrows from the Live workers, when the host lends them (job.take_loan). Only the job holds
+        // the slot. `lendable` is the frozen view's word on which bodies the session found: each of them has to be lent, or none is.
+        auto loan_slot = std::make_shared<ProductStillLoan>();
+        [[maybe_unused]] const auto lendable = request.present;
         job.run = [request=std::move(request), ids=std::move(view->ids), hashes=registered->identities,
             unentered=view->unentered_presses, root, host, map_digest, estimate_not_decided, estimate_reasons=std::move(estimate_reasons),
-            verified_review](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+            verified_review, loan_slot](CameraHoldSession& holds, WpdAgentStillCaptureControl& control) {
+            // Whatever way the capture leaves, every borrowed session is back with its worker before the run of the job ends.
+            struct LoanEnd {
+                ProductStillLoan& slot;
+                ~LoanEnd() { (void)slot.ReturnAll(); }
+            } loan_end{*loan_slot};
             WpdAgentStillCaptureBoundaries io;
+            // The camera transaction is over: the borrowed sessions go back before anything is composed.
+            io.transaction_ended = [&] {
+                if (loan_slot->ReturnAll()) LogWpdCapture(host.log, {{"stage", "live_loan"}, {"outcome", "returned"}});
+            };
             io.current_registration_digest = map_digest;
             io.settings_write_hold = [] { return wpd_agent_v3_session_detail::ReadKnownSettingsWriteHold().BlocksCapture(); };
             io.log = host.log;
@@ -396,6 +627,18 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
                 // A body that Live View did not find is never opened (#460). Nothing here decides that from a failed open.
                 if (!request.present[index]) throw std::runtime_error("camera was not present");
                 auto port = std::make_shared<NativeStillPort>(control, request.deadline, host);
+                // #426: with sessions lent to this capture, every body is sent to through its lent session and none is opened (a body
+                // that was not lent refuses in Adopt). Without a loan every body is opened, as before. Never one of each.
+                if (loan_slot->Active()) {
+                    auto* fault = &control.live_fault[index];
+                    port->Adopt(loan_slot, index, hashes[index], fault);
+                    return WpdAgentStillPort{[port, fault](IPortableDeviceValues* values) {
+                            auto reply = port->Exchange(values);
+                            if (BorrowedSessionFaulted(reply)) fault->store(true);
+                            return reply;
+                        },
+                        [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }, true};
+                }
                 port->Open(ids[index], hashes[index]);
                 return WpdAgentStillPort{[port](auto* values) { return port->Exchange(values); },
                     [port] { return port->Owns(); }, [port] { return port->Close(); }, [port] { return port->CanSend(); }};
@@ -410,6 +653,18 @@ template<class Stage2Session, class FreezeView, class ReadRegistration, class Ma
         job.finish = [&stage, frozen_runtime, verified_review, purpose](const WpdAgentStillCaptureCompletion&) {
             FinishProductCapture(stage, frozen_runtime, *verified_review, purpose);
         };
+        // #426: the lend, for a stage 2 session that can lend. The host calls it once the workers are parked (the wait answered Held),
+        // right before it starts the run. Each session is kept only when the identity its worker read at the open is the one registered
+        // for the body; every body the frozen view found has to be lent, or everything goes back and the answer is false (the capture
+        // is then taken with closed sessions, never refused for it). TakeProductStillLoan is that lend.
+        if constexpr (kStageLendsLiveSessions<Stage2Session>) {
+            job.take_loan = [&stage, loan_slot, registered_now = registered->identities, lendable, log = host.log] {
+                const bool lent = TakeProductStillLoan(stage, *loan_slot, registered_now, lendable);
+                LogWpdCapture(log, {{"stage", "live_loan"}, {"outcome", lent ? "lent" : "not_lent"}});
+                return lent;
+            };
+            job.return_loan = [loan_slot] { (void)loan_slot->ReturnAll(); };
+        }
         return job;
     } catch (...) {
         if (frozen_runtime) frozen_runtime->EndCapture();
@@ -472,14 +727,7 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     // "自動調整" (#437): the stage 2 session's button, which estimates only when the main gave it the entrance of the estimate.
     boundaries.auto_adjust_available = [](Stage2Session& stage) { return stage.EstimateAvailable(); };
     boundaries.auto_adjust = [](Stage2Session& stage, std::uint32_t seen_serial) { return stage.AskEstimate(seen_serial); };
-    boundaries.capture_closed = [](Stage2Session& stage) {
-        using Progress = typename Stage2Session::StillCloseProgress;
-        switch (stage.PollStillClose()) {
-        case Progress::waiting: return WpdAgentCaptureCloseProgress::Waiting;
-        case Progress::closed: return WpdAgentCaptureCloseProgress::Closed;
-        default: return WpdAgentCaptureCloseProgress::Failed;
-        }
-    };
+    boundaries.capture_closed = [](Stage2Session& stage) { return ProductCaptureClosed(stage); };
     boundaries.freeze_capture = [root, host, read_registration, map_digest](Stage2Session& stage, const record_store::RunId& id,
         const std::vector<std::string>& aliases, std::string_view digest, WpdAgentStillClock::time_point deadline,
         std::uint32_t seen_serial) -> std::optional<WpdAgentStillCaptureJob> {
@@ -522,6 +770,28 @@ WpdAgentStage3Boundaries<Stage2Session> MakeWpdAgentProductStillBoundaries(
     boundaries.hold_live_for_result = true;
     AddMatTiltBoundaries(boundaries, host.log);
     return boundaries;
+}
+
+// The capture that borrows the open Live View sessions (#426, ADR-0044): the four boundaries of the stage 3 session that ask the stage 2
+// session for the hold and end it. Installed only by the build that has the capture with Live View open; without them the session
+// stops and closes Live View before every capture, as before. A stage 2 session that cannot lend does not compile here: a build
+// that has the option and installs nothing would take every capture with closed sessions and say nothing of it.
+//   capture_hold_begin   asks the workers to park; false: not possible now, the session takes the close of before
+//   capture_hold_cancel  ends a hold that was asked or answered, by the close of before (capture_closed is polled afterwards)
+//   capture_loan_end     ends the loan after the camera transaction, by the close of before (capture_closed is polled afterwards);
+//                        the answer says whether Live View went on without a close, which this build never does
+//   capture_loan_abort   ends a hold or a loan by the stop of Live View at once, when the capture cannot go on; nothing is polled
+template<class Stage2Session>
+void InstallWpdAgentLiveOpenCapture(WpdAgentStage3Boundaries<Stage2Session>& boundaries) {
+    static_assert(wpd_agent_product_still_detail::kStageLendsLiveSessions<Stage2Session>,
+        "the capture with Live View open needs a stage 2 session whose cameras can lend their open sessions");
+    boundaries.capture_hold_begin = [](Stage2Session& stage) { return stage.BeginStillHold(); };
+    boundaries.capture_hold_cancel = [](Stage2Session& stage) { (void)stage.EndStillLoan(); };
+    boundaries.capture_loan_end = [](Stage2Session& stage, bool) {
+        (void)stage.EndStillLoan();
+        return false;
+    };
+    boundaries.capture_loan_abort = [](Stage2Session& stage) { stage.AbortStillLoan(); };
 }
 
 // How the worker of the live registration (the estimate and the bake of the live C) runs in the camera agent: at the priority of the one place that

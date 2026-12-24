@@ -71,8 +71,13 @@ struct WpdStillPreflightRecord {
     unsigned polls{};WpdStillEventCounts codes;bool refresh{};
     std::vector<unsigned char> recording_media;
     CaptureHoldSignals holds{.notification_read_complete=true};
+    // #426: a readiness query of this preflight was answered "out of focus" (0xA002) and taken as "not busy". That happens only on a channel
+    // whose Live View is expected on, before any shutter (WpdStillFocusAnswerIsNotBusy). Kept for the log (`ready_a002=1`); no decision reads it.
+    bool focus_answer_tolerated{};
 };
-enum class WpdStillStateRefusal {LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady};
+// LiveViewOn: Live View was on where the capture needs it off (today's capture, which closes Live first). LiveViewOff (#426, added last so
+// that no value moved): Live View was off where the capture needs it on (a capture on a session whose Live View stays on).
+enum class WpdStillStateRefusal {LiveViewOn,Quality,Size,RecordingMedia,NotSettled,NotReady,LiveViewOff};
 // A preflight refusal that is the camera's own answer (capture setting, readiness, an unsettled
 // state), as opposed to a transport failure or an expired deadline. The text is the one the
 // untyped exception carried before.
@@ -247,9 +252,15 @@ struct WpdStillCaptureObservation {
     // everything that a decision reads, so that running out of memory there loses only this member.
     WpdStillCollectStep collect_step{};
     // The camera's last refusal of a readiness query of Collect that ended it (the answer after the shutter or before the read).
+    // #426: on a channel whose Live View is expected on, the answer "out of focus" is kept here as well although Collect went on, so a
+    // Collect that returned (`collect_step` done) can carry it; `focus_answered_after_shutter` below says that this happened.
     WpdStillReadyRefusal ready_refusal;
     // Code of the notice that the ledger refused during Collect, 0 when none.
     std::uint16_t collect_rejected_code{};
+    // #426: on a channel whose Live View is expected on, the body answered "out of focus" (0xA002) to a readiness query of Collect and
+    // Collect went on (to the wait for the image, or to the read of the image). Always false on today's channel, where that answer ends
+    // Collect at once and is told by `collect_step` and `ready_refusal` as before.
+    bool focus_answered_after_shutter{};
     WpdStillEventCounts collect_codes;
 };
 // One line for the development window's log (#466): fixed words, codes and counts only. The agent writes its own, narrower form
@@ -288,8 +299,27 @@ inline void RecordGateHoldEvents(const Channel& channel,CaptureHoldSignals& fact
         facts.additional_unattributed_object=facts.additional_unattributed_object || channel.AdditionalObjectReported();
     }
 }
+// #426: whether this capture runs on a session whose Live View stays on (the camera agent's capture on a Live session it was lent). The core
+// asks the channel; nothing is threaded through the steps. A channel that cannot say is today's channel: Live View is off for the capture.
+template<class Channel>
+inline bool WpdStillLiveExpectedOn(const Channel& channel){
+    if constexpr(requires{channel.LiveViewExpectedOn();})return channel.LiveViewExpectedOn();
+    else return false;
+}
+// #426: whether the answer "out of focus" (0xA002) to a readiness query only says that the body is not busy: Live View is expected on and
+// this channel has handed no shutter to the transport. With Live View on the body reports its own focus judgement at any time, and before
+// the exposure that says nothing about a photograph. After the shutter it is the body's answer about the exposure, as it always was.
+// A channel that cannot say both things (today's channels) keeps today's rule: the answer is thrown as out of focus.
+template<class Channel>
+inline bool WpdStillFocusAnswerIsNotBusy(const Channel& channel){
+    if constexpr(requires{channel.LiveViewExpectedOn();channel.CaptureAttempted();})
+        return channel.LiveViewExpectedOn() && !channel.CaptureAttempted();
+    else return false;
+}
 // `refusal` (#466), when given, is set only when the query is refused (out of focus, the busy answer that outlasted its 10 s, any other answer
 // or failure): the camera's MTP response for a rejection, or a failed exchange. It changes nothing that is thrown or sent.
+// #426: the answer "out of focus" is noted in `refusal` as before; when WpdStillFocusAnswerIsNotBusy says so the query then returns as ready
+// instead of throwing, so a caller that sees the note after a return knows that the answer was tolerated. Never so on today's channel.
 template<class Channel>
 inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_continue,WpdStillReadyRefusal* refusal=nullptr){
     if(!may_continue)throw std::invalid_argument("missing still admission");
@@ -297,7 +327,7 @@ inline void WaitWpdStillReady(Channel& channel,const std::function<bool()>& may_
         for(;;){if(!may_continue())throw std::runtime_error("still transaction deadline/stop");const auto r=channel.Ready();if(r.Ok())return;
             const bool rejected=r.error==WpdLiveViewResultError::MtpRejected;
             const auto note=[&]{if(refusal)*refusal={rejected?WpdStillReadyRefusalKind::MtpRejected:WpdStillReadyRefusalKind::Transport,rejected?static_cast<std::uint32_t>(r.mtp_response):0u};};
-            if(rejected && r.mtp_response==0xa002){note();throw WpdStillOutOfFocus();}
+            if(rejected && r.mtp_response==0xa002){note();if(WpdStillFocusAnswerIsNotBusy(channel))return;throw WpdStillOutOfFocus();}
             const bool busy=rejected && r.mtp_response==0x2019;
             if(busy && std::chrono::steady_clock::now()>=until){note();throw WpdStillStateRefused(WpdStillStateRefusal::NotReady,"still camera not ready");}
             if(!busy){note();throw std::runtime_error("still camera not ready");}
@@ -312,11 +342,21 @@ template<class Channel>
 inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::function<bool()>& may_continue,WpdStillPreflightRecord* record=nullptr){
     if(!may_continue)throw std::invalid_argument("missing still preflight admission");
     auto active=[&]{if(!may_continue())throw std::runtime_error("still transaction deadline/stop");};
-    auto ready=[&]{WaitWpdStillReady(channel,may_continue);};
+    // #426: the query is given a place for its note. A return with the focus answer noted means that the answer was taken as "not busy"
+    // (only on a channel whose Live View is expected on); the record keeps that for the log. Nothing that is thrown or sent changes.
+    auto ready=[&]{
+        WpdStillReadyRefusal answer;
+        WaitWpdStillReady(channel,may_continue,&answer);
+        if(record && answer.kind==WpdStillReadyRefusalKind::MtpRejected && answer.mtp_response==0xa002)record->focus_answer_tolerated=true;
+    };
     auto validate_profile=[&]{
+    // #426: the one Live View state that this capture accepts is off (0) for today's capture and on (1) when the channel says that the
+    // session's Live View stays on. Any other single byte is the body's own state and is refused with its kind.
+    const bool live_expected=WpdStillLiveExpectedOn(channel);
+    const char* const live_text=live_expected?"capture requires Live View on":"capture requires Live View off";
     auto live=channel.Read(WpdStillOperation::LiveStatus,16);
-    if(live.size()!=1)throw std::runtime_error("capture requires Live View off");
-    if(live[0]!=0)throw WpdStillStateRefused(WpdStillStateRefusal::LiveViewOn,"capture requires Live View off");
+    if(live.size()!=1)throw std::runtime_error(live_text);
+    if(live[0]!=(live_expected?1:0))throw WpdStillStateRefused(live_expected?WpdStillStateRefusal::LiveViewOff:WpdStillStateRefusal::LiveViewOn,live_text);
     auto quality=channel.Read(WpdStillOperation::ImageQuality,16);
     if(quality.size()!=1 && quality.size()!=2)throw std::runtime_error("capture requires JPEG Fine only; camera settings unchanged");
     if(StillLittleEndian(quality,0,quality.size())!=2)throw WpdStillStateRefused(WpdStillStateRefusal::Quality,"capture requires JPEG Fine only; camera settings unchanged");
@@ -366,7 +406,7 @@ inline WpdStillEventLedger ReadWpdStillPreflight(Channel& channel,const std::fun
         std::this_thread::sleep_for(std::chrono::milliseconds(100));active();
         poll(baseline);
     };
-    // A refusal by the body's own state (not ready, Live View on, a capture setting, focus, a state that
+    // A refusal by the body's own state (not ready, Live View on or off, a capture setting, focus, a state that
     // did not settle) is the camera's answer, not a failed read, and it is thrown before any shutter. The
     // notices are read to their end once first (the same two reads as the baseline, 0x90C7 only), so that
     // a refusal that sent no shutter does not leave the notification stream marked unread and the camera
@@ -472,8 +512,17 @@ public:
         // Observe its final readiness/focus result before waiting for an image.
         // #466: the body's own answer right after the shutter (out of focus) and the end of the bounded wait for the image notice are kept
         // as facts of this run, so that a capture that made no photograph can say why. Nothing else changes: both still throw as before.
+        // #426: on a session whose Live View stays on, that answer does not end Collect. The exposure may have been made all the same, so
+        // an image may follow: the answer is kept as a fact and the wait for the image runs. With an image it is imported as usual, so
+        // nothing stays in the body; without one the bounded wait ends and the run states out of focus as before.
+        // Today's channel takes neither branch: it throws at the first query, and its second query is not watched, exactly as before.
+        const bool live_expected=WpdStillLiveExpectedOn(channel_);
         try{Ready();}
-        catch(const WpdStillOutOfFocus&){focus_refused_=true;throw;}
+        catch(const WpdStillOutOfFocus&){
+            focus_refused_=true;
+            if(!live_expected)throw;
+            focus_answered_after_shutter_=true;
+        }
         collect_step_=WpdStillCollectStep::ImageWait;
         const auto event_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         while(!ledger_.Handle()){
@@ -486,7 +535,10 @@ public:
         collect_step_=WpdStillCollectStep::Authorize;
         channel_.AuthorizeObject(ledger_);object_authorized_=true;
         collect_step_=WpdStillCollectStep::ReadyBeforeRead;
-        Ready();
+        if(live_expected){
+            try{Ready();}
+            catch(const WpdStillOutOfFocus&){focus_refused_=true;focus_answered_after_shutter_=true;}
+        }else Ready();
         collect_step_=WpdStillCollectStep::ObjectInfo;
         const auto info=ParseWpdStillObjectInfo(channel_.Read(WpdStillOperation::ObjectInfo,4096));
         collect_step_=WpdStillCollectStep::ObjectRead;
@@ -537,6 +589,7 @@ private:
             observation_->complete_event_code=ledger_.CompletionCode();
             observation_->completion_wait=wait_result_;observation_->completion_wait_ms=wait_ms_;
             observation_->collect_step=collect_step_;observation_->ready_refusal=ready_refusal_;observation_->collect_rejected_code=collect_rejected_code_;
+            observation_->focus_answered_after_shutter=focus_answered_after_shutter_;
             observation_->failure=failure_;
             observation_->holds=signals_;
             RecordGateHoldEvents(channel_,observation_->holds);
@@ -663,6 +716,8 @@ private:
     CaptureHoldSignals signals_{.notification_read_complete=true};
     bool notification_failed_{},object_authorized_{},saw_object_{};
     bool focus_refused_{},photo_wait_timed_out_{};
+    // #426: see WpdStillCaptureObservation::focus_answered_after_shutter. Set only on a channel whose Live View is expected on.
+    bool focus_answered_after_shutter_{};
     bool preflighted_{};
     WpdStillCompletionWaitResult wait_result_{};long long wait_ms_{};
     WpdStillFailureObservation failure_;

@@ -221,6 +221,11 @@ std::vector<RegisteredCamera> DiscoverRegisteredPresent(const std::filesystem::p
         throw;
     }
 }
+// A read of one property that the body itself answered with a response code other than "OK", with nothing else wrong on the way (the
+// command was dispatched and the driver reported no failure of its own). It is a std::runtime_error with the same text as every other
+// failed read, so a caller that does not name this type sees no difference. #426 stage 4: the hold for a still capture takes it as
+// "Live View is not on" and not as a failure of the camera.
+struct PreviewPropertyRejected final:std::runtime_error {using std::runtime_error::runtime_error;};
 // What the bodies of one pair share. The host builds it from its own variables, so every camera of the pair reads the same stop flags.
 struct LivePairShared {
     std::atomic<bool>& stopping;
@@ -241,6 +246,9 @@ struct LiveCameraCore:WpdLiveViewCommandChannel {
     std::uint64_t level_frames{},level_missing{};
     std::wstring failure_status{L"映像取得・制御に失敗しました"};
     DWORD focus_mode{0xffffffff}; // the focus mode word read before the start (read only); guarded by `mutex`
+    // The identity that was read from this session when it was opened, kept once it matched the registered alias; guarded by `mutex`.
+    // It is compared with the registered identity only and is never written to a log. The development preview does not read it.
+    std::string opened_identity;
     Clock::time_point first{},last{},busy_since{};std::atomic<bool> done{},failed{};
     Clock::time_point send_deadline{Clock::time_point::max()};
     bool admission_cancelled{},frame_dispatched{};
@@ -317,6 +325,20 @@ struct LiveCameraCore:WpdLiveViewCommandChannel {
             std::ostringstream detail;detail<<"Live View diagnostic read failed: "<<static_cast<int>(result.error);
             if(result.command_failure)detail<<" dispatch=0x"<<std::hex<<static_cast<unsigned long>(result.command_failure->dispatch_status)<<" command=0x"<<static_cast<unsigned long>(result.command_failure->command_status)<<" mtp=0x"<<result.command_failure->mtp_response;
             if(result.end_result)detail<<" end_mtp=0x"<<std::hex<<result.end_result->mtp_response;
+            // The body's own "no": the begin or the END carries a response code that is not "OK" (as PreviewCameraEnded reads the end of
+            // Live View from a frame), and no command of the transfer failed on the way to the body (a dispatch that failed, a reply
+            // without a status, a failure that the driver reports) or was cut short (a stop, a limit, an END that was not let through).
+            const auto answered=[](const std::optional<WpdLiveViewCommandResult>& part){
+                return part && part->error==WpdLiveViewResultError::MtpRejected && part->dispatch_status==S_OK && part->command_status==S_OK;};
+            const auto carried=[](const std::optional<WpdLiveViewCommandResult>& part){
+                return !part || (part->error!=WpdLiveViewResultError::DispatchFailed && part->error!=WpdLiveViewResultError::MissingResults &&
+                    part->error!=WpdLiveViewResultError::MissingCommandStatus && part->error!=WpdLiveViewResultError::CommandFailed);};
+            const bool by_body=(result.error==WpdLiveViewTransferError::BeginRejected || result.error==WpdLiveViewTransferError::EmptyPayload ||
+                    result.error==WpdLiveViewTransferError::EndRejected) &&
+                (result.end_error==WpdLiveViewTransferError::None || result.end_error==WpdLiveViewTransferError::EndRejected) &&
+                carried(result.command_failure) && carried(result.end_result) &&
+                (answered(result.command_failure) || (result.end_attempted && answered(result.end_result)));
+            if(by_body)throw PreviewPropertyRejected(detail.str());
             throw std::runtime_error(detail.str());
         }
         if(result.payload.size()!=D810PreviewPropertyBytes(property))throw std::runtime_error("diagnostic size mismatch");
@@ -338,8 +360,10 @@ struct LiveCameraCore:WpdLiveViewCommandChannel {
                 {std::lock_guard lock(mutex);device=local;opened=true;}
                 // Revalidate registered identity after opening the actual session.
                 IdentityMap map(Self().IdentityMapPath());
-                const auto actual_alias=map.FindAlias(Identity(local.Get()));
+                auto identity=Identity(local.Get());
+                const auto actual_alias=map.FindAlias(identity);
                 if(!actual_alias || *actual_alias!=alias)throw std::runtime_error("current camera identity does not match registered alias");
+                {std::lock_guard lock(mutex);opened_identity=std::move(identity);}
                 }
                 if(stopping)throw std::runtime_error("stopped before start");
                 if(!Self().RunCleanupOnly()){

@@ -365,7 +365,10 @@ enum class PreparationBlock { Running, CloseUnconfirmed };
 
 // CapturingOne is the progress row of a capture of one camera (the one-camera capture of a registered pair): it follows StoppingLive and
 // never Composing, because nothing is composed.
-enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, CapturingOne };
+// HoldingLive (#426) is the progress row of a capture that borrows the Live View sessions that stay open: it stands in the place of
+// StoppingLive while the Live View workers are asked to pause between two frames, when nothing is stopped or closed. The status of the
+// capture on the pipe is the same for both rows.
+enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, CapturingOne, HoldingLive };
 
 [[nodiscard]] inline Row DescribeProgress(Progress progress) {
     switch (progress) {
@@ -374,6 +377,7 @@ enum class Progress { StoppingLive, Capturing, Composing, HoldRecordUnreadable, 
     case Progress::Composing: return {"progress", "つないだ画像を作っています"};
     case Progress::HoldRecordUnreadable: return {"holdUnreadable", "撮影を止める記録が読めません。このアプリでは止めを解けません"};
     case Progress::CapturingOne: return {"progress", "1 台に撮影を送っています"};
+    case Progress::HoldingLive: return {"progress", "映像を一時止めて、撮影の準備をしています"};
     }
     return {};
 }
@@ -447,23 +451,45 @@ inline constexpr std::string_view kNoPhotographUnknownDraft =
 inline constexpr std::string_view kPressCaptureDraft = "もう一度［撮影］を押してください";
 inline constexpr std::string_view kPressCaptureInCalibrationDraft = "校正の画面に戻って、もう一度撮影してください";
 inline constexpr std::string_view kPressCaptureOneCameraDraft = "もう一度、同じカメラの［だけ撮影・保存］のボタンを押してください";
+// #426: two sentences of a capture on the Live View sessions that stay open say how the picture is brought back with ［撮り直す］, the
+// button of the result on the capture screen (kLiveViewOffActionDraft and kLiveClosedCaptureRowText hold one of the two phrases each).
+// A calibration shot shows no result and its screen has no such button: the picture is brought back with the button that starts
+// Live View, named as the calibration's own sentences name it (recalibration_text.hpp). The capture of one camera keeps the phrases:
+// its result has the button.
+inline constexpr std::string_view kRetakeBackToLiveDraft = "［撮り直す］で映像に戻してから";
+inline constexpr std::string_view kRetakeBackToLiveInCalibrationDraft = "「ライブを始める」で映像に戻してから";
+inline constexpr std::string_view kRetakeThenLiveDraft = "［撮り直す］を押し、映像が戻ってから";
+inline constexpr std::string_view kRetakeThenLiveInCalibrationDraft = "、「ライブを始める」で映像を出してから";
 template <class Rows>
-inline void ReplacePressInRowsDraft(Rows& rows, std::string_view replacement) {
+inline void ReplaceInRowsDraft(Rows& rows, std::string_view phrase, std::string_view replacement) {
     for (auto& row : rows) {
-        for (auto at = row.text.find(kPressCaptureDraft); at != std::string::npos; at = row.text.find(kPressCaptureDraft, at)) {
-            row.text.replace(at, kPressCaptureDraft.size(), replacement);
+        for (auto at = row.text.find(phrase); at != std::string::npos; at = row.text.find(phrase, at)) {
+            row.text.replace(at, phrase.size(), replacement);
             at += replacement.size();
         }
     }
 }
 template <class Rows>
+inline void ReplacePressInRowsDraft(Rows& rows, std::string_view replacement) {
+    ReplaceInRowsDraft(rows, kPressCaptureDraft, replacement);
+}
+template <class Rows>
 inline void AdaptRowsToCalibrationShotDraft(Rows& rows) {
     ReplacePressInRowsDraft(rows, kPressCaptureInCalibrationDraft);
+    ReplaceInRowsDraft(rows, kRetakeBackToLiveDraft, kRetakeBackToLiveInCalibrationDraft);
+    ReplaceInRowsDraft(rows, kRetakeThenLiveDraft, kRetakeThenLiveInCalibrationDraft);
 }
 template <class Rows>
 inline void AdaptRowsToOneCameraShotDraft(Rows& rows) {
     ReplacePressInRowsDraft(rows, kPressCaptureOneCameraDraft);
 }
+
+// #426: the refusal `live_view_off`. A capture that is taken on the Live session that stays open requires the body's Live View to be on;
+// the check found it off, so no shutter was sent. The two parts are what happened and what to do next; the row of the camera agent is the
+// word of the body, then the two parts (still_preflight_text.hpp RefusalSentence and RefusalActionDraft). The second part holds
+// kPressCaptureDraft, so a calibration shot and a capture of one camera turn it like every other refusal row.
+inline constexpr std::string_view kLiveViewOffSentenceDraft = "カメラのライブビューが止まっていたため、撮影しませんでした。";
+inline constexpr std::string_view kLiveViewOffActionDraft = "［撮り直す］で映像に戻してから、もう一度［撮影］を押してください。";
 
 // Why a body whose shutter was acknowledged made no photograph, as the capture core states it (CaptureNoPhotograph).
 enum class NoPhotographReason { OutOfFocus, NoPhotographNotice };
@@ -588,6 +614,19 @@ inline constexpr std::string_view kLiveHeldRowText = "確認の間はカメラ�
 // the row as it is and draws no sentence of its own for it.
 inline constexpr std::string_view kLiveStoppedRowKind = "liveStopped";
 inline constexpr std::string_view kLiveStoppedRowText = "この結果では、［撮り直す］を押しても映像は戻りません。映像に戻すには［ライブを始める］を押してください。";
+
+// The row of the kind "liveClosedCapture" (#426): the camera agent can take a capture on the Live View sessions that stay open, so that
+// the press of the capture does not move the focus, and this capture was taken the way of before all the same: Live View was stopped and
+// closed first, because the open sessions could not be borrowed this time. It is a warning only; the capture, its composite and its
+// output go on as always. The row is made only for a capture that handed a shutter over, and it is a row of the result itself (kept
+// with the result, unlike the two rows above, which stand in the state only). The sentence holds kPressCaptureDraft, so a
+// calibration shot and a capture of one camera turn it as they turn the rows of a failed capture. The screen shows the row as it is.
+inline constexpr std::string_view kLiveClosedCaptureRowKind = "liveClosedCapture";
+inline constexpr std::string_view kLiveClosedCaptureRowText =
+    "今回はライブを止めてから撮影しました。ピントが動いた可能性があります。写真を確かめ、ぼけていれば［撮り直す］を押し、映像が戻ってから AF を押して、もう一度［撮影］を押してください。";
+[[nodiscard]] inline Row DescribeLiveClosedCapture() {
+    return {kLiveClosedCaptureRowKind, std::string(kLiveClosedCaptureRowText)};
+}
 
 // The row of the kind "liveStarting" (#453, M-18): the camera agent has sent the start of Live View and a camera is still starting. The
 // sentence carries the seconds since the start was sent, counted by the clock of the camera agent (the agent knows when it sent the start,

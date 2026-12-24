@@ -77,6 +77,17 @@ else()
     set(A0_WPD_CAMERA_AGENT_CAMERA_HEADER src/phase0/include/a0/phase0/experimental/wpd_product_live_camera.hpp)
 endif()
 set(A0_WPD_CAMERA_AGENT_LIVE_FOCUS_INCLUDE "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_FOCUS_FOLDER}")
+# The capture with Live View open (A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE; #426 stage 4, ADR-0044). Delivered as the focus press is: no
+# source and no definition, one of two folders of src/phase0/agent_live_capture on the Agent's include path, and the main reads its one
+# header (an empty function in the folder off; in the folder on, the function that gives the stage 3 session the boundaries of the hold of the
+# Live View sessions). The option needs the focus press (the top CMakeLists.txt stops a build that has it alone), so the folder on is
+# picked only with both. Step 9 below checks that the Agent has exactly the folder of its options.
+if(A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE AND A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS)
+    set(A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_FOLDER src/phase0/agent_live_capture/on)
+else()
+    set(A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_FOLDER src/phase0/agent_live_capture/off)
+endif()
+set(A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_INCLUDE "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_FOLDER}")
 set(A0_WPD_CAMERA_AGENT_ALLOWED_SOURCES
     src/phase0/wpd_camera_agent_main.cpp
     src/phase0/hardware_process_lease.cpp
@@ -453,6 +464,37 @@ function(a0_wpd_camera_agent_assert_isolated target)
     string(TOLOWER "${a0_expected_focus_folder}" a0_expected_focus_folder)
     if(NOT "${a0_focus_folders}" STREQUAL "${a0_expected_focus_folder}")
         message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must have exactly the focus folder of A0_BUILD_WPD_CAMERA_AGENT_LIVE_FOCUS on its include path.")
+    endif()
+
+    # 9. The capture with Live View open: the same rule as step 8 for the folders of src/phase0/agent_live_capture. The Agent's own include
+    #    directories name exactly one of them, the one of its options, and nothing it reaches names either. The two folders hold a header
+    #    of the same name, so a second folder or the wrong one would change what a capture does to Live View without changing a source.
+    #    Checked after step 8, so that a build that has neither family of folders is stopped by step 8.
+    set(a0_capture_folders "")
+    foreach(a0_current IN LISTS a0_seen)
+        foreach(a0_property INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+            get_target_property(a0_entries "${a0_current}" ${a0_property})
+            if("${a0_entries}" STREQUAL "" OR "${a0_entries}" MATCHES "NOTFOUND$")
+                continue()
+            endif()
+            foreach(a0_entry IN LISTS a0_entries)
+                file(TO_CMAKE_PATH "${a0_entry}" a0_entry)
+                string(TOLOWER "${a0_entry}" a0_entry)
+                if(a0_entry MATCHES "agent_live_capture")
+                    if(NOT "${a0_current}" STREQUAL "${target}" OR NOT a0_property STREQUAL "INCLUDE_DIRECTORIES")
+                        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent reaches a folder of the capture with Live View open other than through its "
+                            "own include directories (${a0_property} of ${a0_current}).")
+                    endif()
+                    list(APPEND a0_capture_folders "${a0_entry}")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/${A0_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE_FOLDER}" a0_expected_capture_folder)
+    string(TOLOWER "${a0_expected_capture_folder}" a0_expected_capture_folder)
+    if(NOT "${a0_capture_folders}" STREQUAL "${a0_expected_capture_folder}")
+        message(FATAL_ERROR "A0CameraStitcher.WpdCameraAgent must have exactly the folder of the capture with Live View open of "
+            "A0_BUILD_WPD_CAMERA_AGENT_LIVE_OPEN_CAPTURE on its include path.")
     endif()
 
     # 7. The product review uses the pinned existing-folder reservation and the system record root.

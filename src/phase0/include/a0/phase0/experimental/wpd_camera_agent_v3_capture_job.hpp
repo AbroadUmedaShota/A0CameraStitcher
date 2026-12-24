@@ -96,6 +96,10 @@ inline std::string WpdAgentCaptureApprovalRecord(std::string_view digest,
     return record;
 }
 
+// What `live_seen` holds for a body whose Live View status was not read in this capture. The capture core holds this equal to the
+// value its channels answer for "not read" (wpd_camera_agent_v3_capture.hpp).
+inline constexpr std::uint8_t kWpdAgentLiveSeenNotRead{0xff};
+
 struct WpdAgentStillCaptureControl {
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> ending{false};
@@ -107,9 +111,24 @@ struct WpdAgentStillCaptureControl {
     // sent nothing. The capture clears both at its start.
     // `mutable`: the capture transaction takes the control by const reference and its channels need the address of these flags.
     mutable std::array<std::atomic<bool>, 2> command_sent{};
+    // #426 (ADR-0044), a capture that borrows the open Live View sessions. For each registered body: the Live View status its channel
+    // read last in this capture (kWpdAgentLiveSeenNotRead while none was read), and whether an exchange on the borrowed session failed
+    // or stalled. The capture clears both at its start; the host reads them when it decides how the capture ended.
+    mutable std::array<std::atomic<std::uint8_t>, 2> live_seen{{{kWpdAgentLiveSeenNotRead}, {kWpdAgentLiveSeenNotRead}}};
+    mutable std::array<std::atomic<bool>, 2> live_fault{};
+    // Set by the worker once the camera transaction of the capture is over and every borrowed session was given back: from here the
+    // worker sends nothing more to a body, and the host may end the Live View sessions while the worker still composes.
+    mutable std::atomic<bool> transaction_ended{false};
 };
 
-enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed };
+// What the host is told while it waits for the cameras before and after a capture.
+//   Waiting   - not there yet.
+//   Closed    - both Live View sessions are closed: a capture may open its own sessions (the way before #426), or the close that
+//               follows a capture is over.
+//   Failed    - the close failed.
+//   Held      - (#426) both Live View workers are parked at a frame boundary with Live View still on: the sessions may be lent.
+//   LiveEnded - (#426) Live View ended by itself while the capture waited for it: there is nothing to capture with and nothing to close.
+enum class WpdAgentCaptureCloseProgress { Waiting, Closed, Failed, Held, LiveEnded };
 
 struct WpdAgentStillSettingsObservation {
     std::string digest;
@@ -433,6 +452,14 @@ struct WpdAgentStillCaptureCompletion {
 struct WpdAgentStillCaptureJob {
     std::function<WpdAgentStillCaptureCompletion(CameraHoldSession&, WpdAgentStillCaptureControl&)> run;
     std::function<void(const WpdAgentStillCaptureCompletion&)> finish;
+    // #426 (ADR-0044). Both are empty when the build cannot lend its Live View sessions.
+    // take_loan: called by the host, on its own thread, after the wait answered Held and right before `run` is started. It lends the
+    // two parked sessions to this capture. False means that nothing is lent: the host then ends the hold and waits for the closed
+    // sessions as before (the capture is never refused for this reason).
+    // return_loan: gives back whatever is still lent. `run` does this itself on every way out; the host calls it only when `run` was
+    // never started.
+    std::function<bool()> take_loan;
+    std::function<void()> return_loan;
 };
 
 } // namespace a0::phase0::experimental
