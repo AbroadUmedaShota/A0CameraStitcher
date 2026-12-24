@@ -380,4 +380,27 @@ OverlapSimilarityEstimate EstimateOverlapSimilarity(const render::BgrImage& a, c
     }
     return result;
 }
+std::vector<OverlapSimilarityEstimate> EstimateOverlapSimilarityAttempts(const render::BgrImage& a, const render::BgrImage& b, int prior_x, int prior_y) {
+    if (a.width != b.width || a.height != b.height) throw std::invalid_argument("similarity estimate: frame dimensions differ");
+    (void)render::PixelCount(a.width,a.height);
+    for (const auto* image : {&a,&b})
+        if (image->bgr.size() != static_cast<std::size_t>(image->width)*image->height*3)
+            throw std::invalid_argument("similarity estimate: BGR buffer differs from dimensions");
+    const int width = static_cast<int>(a.width), height = static_cast<int>(a.height);
+    if (prior_x <= 0 || prior_x >= width || prior_y <= -height || prior_y >= height) throw std::invalid_argument("similarity estimate: prior outside frame");
+    // The same starts in the same order as EstimateOverlapSimilarity; each attempt that gave an estimate is kept.
+    std::vector<OverlapSimilarityEstimate> attempts;
+    auto first = Attempt(a,b,prior_x,prior_y);
+    if (first.status == OverlapEstimateStatus::estimated_not_judged) attempts.push_back(std::move(first));
+    std::vector<std::array<int,2>> tried{{prior_x,prior_y}};
+    for (const auto& start : WideStarts(a,b)) {
+        if (start[0] <= 0 || start[0] >= width || std::abs(start[1]) >= height || std::find(tried.begin(),tried.end(),start) != tried.end()) continue;
+        tried.push_back(start);
+        auto next = Attempt(a,b,start[0],start[1]);
+        if (next.status != OverlapEstimateStatus::estimated_not_judged) continue;
+        next.wide_search = true;
+        attempts.push_back(std::move(next));
+    }
+    return attempts;
+}
 } // namespace a0::m2::experimental

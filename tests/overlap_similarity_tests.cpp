@@ -65,6 +65,14 @@ int main(){
         check(std::memcmp(&again.similarity,&near.similarity,sizeof(SimilarityFit))==0 && again.agreed==near.agreed && again.translation_x==near.translation_x && again.wide_search==near.wide_search,"deterministic");
         // A prior beyond the search radius: the wide search gives the start.
         const auto far=EstimateOverlapSimilarity(sa,sb,925-300,12);close(far,t3,"wide start");check(far.wide_search,"wide start used");
+        // Every attempt (#468): the one that is chosen is among them, the prior's attempt comes first, and every one of them is an estimate.
+        const auto attempts=EstimateOverlapSimilarityAttempts(sa,sb,925-300,12);
+        const auto same=[](const OverlapSimilarityEstimate& p,const OverlapSimilarityEstimate& q){
+            return std::memcmp(&p.similarity,&q.similarity,sizeof(SimilarityFit))==0 && p.agreed==q.agreed && p.wide_search==q.wide_search;};
+        check(!attempts.empty() && std::any_of(attempts.begin(),attempts.end(),[&](const auto& x){return same(x,far);}),"the chosen attempt is among every attempt");
+        check(std::all_of(attempts.begin(),attempts.end(),[](const auto& x){return x.status==OverlapEstimateStatus::estimated_not_judged;}),"every attempt kept is an estimate");
+        const auto near_attempts=EstimateOverlapSimilarityAttempts(sa,sb,925,12);
+        check(!near_attempts.empty() && !near_attempts.front().wide_search && same(near_attempts.front(),near),"the prior's attempt comes first");
         // A band of B from another depth moves by 30 px; the consensus drops it.
         auto depth=sb;const auto shifted=scene::ViewB(small,sw,sh,t3.x+30,t3.y,t3.degrees,t3.scale,1.0);
         std::copy(shifted.bgr.begin()+static_cast<ptrdiff_t>(sw)*1000*3,shifted.bgr.end(),depth.bgr.begin()+static_cast<ptrdiff_t>(sw)*1000*3);

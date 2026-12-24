@@ -398,8 +398,12 @@ render::BgrImage CropImage(const render::BgrImage& image,unsigned x,unsigned y,u
 
 WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
     const render::CameraProjection& camera_b,int prior_x,int prior_y);
+std::vector<WideStart> WideStartsFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
+    const render::CameraProjection& camera_b,int prior_x,int prior_y,bool every_attempt);
 
-WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& parent){
+// `every_attempt` false: the one start that the rough search chose (one element, WideStartOn). True: every start that the search tried and that gave an
+// estimate, each fitted the same way, in the order tried; none of them is chosen here (the path of the mat asks the grid, MatAgreedStart).
+std::vector<WideStart> WideStartsOn(const Inputs& in,const render::DocumentRenderParameters& parent,bool every_attempt){
     WideStart out;
     const auto& a=*in.camera_a;const auto& b=*in.camera_b;
     // The overlap estimator takes upright frames (the reference left, the target right). Each side's picture is stored in the
@@ -419,11 +423,11 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
                 const long long y=static_cast<long long>(height/2)+sign*static_cast<long long>(d);
                 if(y>=0 && y<static_cast<long long>(height) && rows[static_cast<std::size_t>(y)].first<rows[static_cast<std::size_t>(y)].end){at=static_cast<std::size_t>(y);break;}
             }
-        if(!at){out.reason="prior-rejected";return out;}
+        if(!at){out.reason="prior-rejected";return {out};}
         const auto& row=rows[*at];
         const double x=(static_cast<double>(row.first)+static_cast<double>(row.end)-1)/2,y=static_cast<double>(*at);
         Point raw_a{},raw_b{};
-        if(!input.camera_a({x,y},raw_a) || !input.camera_b({x,y},raw_b)){out.reason="prior-rejected";return out;}
+        if(!input.camera_a({x,y},raw_a) || !input.camera_b({x,y},raw_b)){out.reason="prior-rejected";return {out};}
         // The translation of the target to the reference in the upright frames. With one count on both sides it is that count's turn of
         // the stored difference (for 2 exactly the negation it always was); with two counts each point is turned with its own side's.
         Point d{raw_a.x-raw_b.x,raw_a.y-raw_b.y};
@@ -434,14 +438,19 @@ WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& p
         }
         prior_x=static_cast<int>(std::lround(d.x));prior_y=static_cast<int>(std::lround(d.y));
     }
-    return WideStartFromPrior(a,b,turns,parent.camera_a,parent.camera_b,prior_x,prior_y);
+    return WideStartsFromPrior(a,b,turns,parent.camera_a,parent.camera_b,prior_x,prior_y,every_attempt);
 }
+WideStart WideStartOn(const Inputs& in,const render::DocumentRenderParameters& parent){return WideStartsOn(in,parent,false).front();}
 
 // R1 after the prior: the two stored pictures are turned upright, matched, and the matched points are carried back to the stored order and
 // fitted. `camera_a` and `camera_b` are the cameras whose document points the matches are read against; the pose is measured on camera_b.
 WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
     const render::CameraProjection& camera_b,int prior_x,int prior_y){
-    WideStart out;
+    return WideStartsFromPrior(a,b,turns,camera_a,camera_b,prior_x,prior_y,false).front();
+}
+std::vector<WideStart> WideStartsFromPrior(const render::BgrImage& a,const render::BgrImage& b,SideTurns turns,const render::CameraProjection& camera_a,
+    const render::CameraProjection& camera_b,int prior_x,int prior_y,bool every_attempt){
+    WideStart refused;
     std::optional<render::BgrImage> turned_a,turned_b;
     if(turns.left.Count()!=0)turned_a=TurnImage(a,turns.left);
     if(turns.right.Count()!=0)turned_b=TurnImage(b,turns.right);
@@ -456,7 +465,7 @@ WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b
     int estimate_prior_x=prior_x,estimate_prior_y=prior_y;
     if(upright_a->width!=upright_b->width || upright_a->height!=upright_b->height){
         windows=CommonShapeWindowsOf({upright_a->width,upright_a->height},{upright_b->width,upright_b->height},prior_x,prior_y);
-        if(!windows){out.reason="prior-rejected";return out;}
+        if(!windows){refused.reason="prior-rejected";return {refused};}
         window_a=CropImage(*upright_a,windows->a_x,windows->a_y,windows->width,windows->height);
         window_b=CropImage(*upright_b,windows->b_x,windows->b_y,windows->width,windows->height);
         // The turned pictures are not used again, and upright_a and upright_b may point into them: they are pointed at the windows first.
@@ -464,9 +473,15 @@ WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b
         turned_a.reset();turned_b.reset();
         estimate_prior_x=windows->prior_x;estimate_prior_y=windows->prior_y;
     }
-    OverlapSimilarityEstimate estimate;
-    try{estimate=EstimateOverlapSimilarity(*upright_a,*upright_b,estimate_prior_x,estimate_prior_y);}
-    catch(const std::invalid_argument&){out.reason="prior-rejected";return out;}
+    std::vector<OverlapSimilarityEstimate> estimates;
+    try{
+        if(every_attempt)estimates=EstimateOverlapSimilarityAttempts(*upright_a,*upright_b,estimate_prior_x,estimate_prior_y);
+        else estimates.push_back(EstimateOverlapSimilarity(*upright_a,*upright_b,estimate_prior_x,estimate_prior_y));
+    }
+    catch(const std::invalid_argument&){refused.reason="prior-rejected";return {refused};}
+    // One estimate of the search to the start that it gives: the agreed tiles as document points, and the shift of the paper plane fitted to them.
+    const auto start_of=[&](const OverlapSimilarityEstimate& estimate){
+    WideStart out;
     out.tiles_agreed=estimate.agreed;
     if(estimate.status!=OverlapEstimateStatus::estimated_not_judged){out.reason=std::string(SimilarityUndeterminedReasonCode(estimate.reason));return out;}
 
@@ -497,6 +512,11 @@ WideStart WideStartFromPrior(const render::BgrImage& a,const render::BgrImage& b
     out.pose=pose;out.residual_rms_mm=std::sqrt(sum/static_cast<double>(pairs.size()));out.residual_max_mm=maximum;
     out.determined=true;
     return out;
+    };
+    std::vector<WideStart> starts;
+    for(const auto& estimate:estimates)starts.push_back(start_of(estimate));
+    if(starts.empty()){refused.reason="no-correspondence";starts.push_back(refused);}   // every attempt asked for, and none gave an estimate
+    return starts;
 }
 }
 
@@ -1981,6 +2001,26 @@ void JudgeMatCheck(Proposal& proposal,const PaperShift& shift,const content_regi
     if(!shortage_only)proposal.candidate.reset();
 }
 
+// The start that the grid of the mat agrees with, among every start that the rough search tried (#468). The search chooses the start with the most agreeing
+// tiles, and on a paper with repeating content a wrong start can win. The grid is a witness that the content cannot fool: only a pose that puts camera B
+// within a small part of a cell of what both cameras read of the grid can be numbered. A start is taken when the grid numbers its pose and every other
+// start that the grid numbers gives the same numbering; two starts numbered differently leave no witness, and nothing is taken.
+std::optional<std::pair<WideStart,mat::NumberingResult>> MatAgreedStart(const Inputs& in,const render::DocumentRenderParameters& parent,const MatCandidateInputs& mi){
+    std::optional<std::pair<WideStart,mat::NumberingResult>> found;
+    for(auto& start:WideStartsOn(in,parent,true)){
+        if(!start.determined)continue;
+        auto numbering=PaperNumberingOf(in,mi,start.pose);
+        if(!numbering.decided)continue;
+        if(found){
+            const auto& x=found->second.candidates[0].choice;const auto& y=numbering.candidates[0].choice;
+            if(x.turns!=y.turns || x.shift_x!=y.shift_x || x.shift_y!=y.shift_y)return std::nullopt;
+            continue;
+        }
+        found.emplace(std::move(start),std::move(numbering));
+    }
+    return found;
+}
+
 Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridReading,2>& readings,const std::array<std::string,2>& mat_original_sha256,std::int64_t root_bottom_um){
     ValidateInputs(in,true);
     for(const auto& sha:mat_original_sha256)
@@ -1996,14 +2036,19 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     out.wide_performed=true;
     out.wide=WideStartOn(in,parent.parameters);
     if(Stopped(in)){Refuse(out,Refusal::stopped,"stopped after the wide search");return out;}
-    if(!out.wide.determined){Refuse(out,Refusal::no_overlap,"wide search: "+out.wide.reason,out.wide.reason);return out;}
 
     // The numbering from R1's pose; what the current calibration alone would say is judged by the stage (choice_from_paper), and is kept in the record.
     auto samples=MatSamplesOf(in.active,parent);
     mi.stage.numbering_band=std::move(samples.numbering_band);
     mi.stage.frame_samples=std::move(samples.frame_samples);
     mi.stage.nominal_cell_mm=0;
-    const auto numbering=PaperNumberingOf(in,mi,out.wide.pose);
+    auto numbering=out.wide.determined?PaperNumberingOf(in,mi,out.wide.pose):mat::NumberingResult{};
+    if(!numbering.decided){
+        // The start that the search chose is not one that the grid of the mat can number (or the search chose none): the other starts that it tried are asked.
+        if(auto agreed=MatAgreedStart(in,parent.parameters,mi)){out.wide=std::move(agreed->first);numbering=std::move(agreed->second);}
+        if(Stopped(in)){Refuse(out,Refusal::stopped,"stopped after the wide search");return out;}
+    }
+    if(!out.wide.determined){Refuse(out,Refusal::no_overlap,"wide search: "+out.wide.reason,out.wide.reason);return out;}
     if(!numbering.decided){
         std::vector<mat::Finding> findings=numbering.findings;
         if(findings.empty())findings.push_back({mat::Refusal::invalid_input,-1});
