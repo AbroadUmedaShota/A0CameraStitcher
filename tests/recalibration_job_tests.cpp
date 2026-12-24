@@ -1713,6 +1713,12 @@ void RefusedBeforeThePlan(const Pair& pair) {
     const auto before = Snapshot(settings);
     auto r = Request(settings, pair, "staging-outside", FakeComputation(Fake::outside_sheet));
     const auto o = RunRecalibrationJob(r);
+    {   // What the real pieces answer to this pose, for the log of the run.
+        std::string codes;
+        for (const auto& f : o.findings) codes += (codes.empty() ? "" : " ") + f.code;
+        std::cerr << "refused before the plan: ready " << o.ready << ", candidate " << o.candidate.has_value() << ", verdict " << RecalibrationVerdictCode(o.verdict)
+                  << ", findings " << codes << '\n';
+    }
     CHECK(!o.ready && !o.candidate && HasCode(o, "raster-outside-sheet") && o.verdict == RecalibrationVerdict::unusable);
     CHECK(!o.facts.display.has_new && o.facts.display.has_motion);
     CHECK(!HasLine(o.screen_lines, "継ぎ目の位置") && !HasLine(o.screen_lines, "合成の画像の大きさ") && !HasLine(o.screen_lines, "画素") && HasLine(o.screen_lines, "A に対する B の位置の変化"));
