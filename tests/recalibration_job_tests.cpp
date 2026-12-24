@@ -173,7 +173,8 @@ RecalibrationComputation FakeComputation(Fake mode, std::vector<std::string>* st
         if (mode == Fake::throws) throw std::runtime_error("a failure inside the computation (C:\\secret\\path\\x.jpg)");
         if (mode == Fake::throws_memory) throw std::bad_alloc();
         const auto parent = RigProfileV2::Parse(in.profile_bytes).ValidateCalibrationForEvaluation(in.active.raster, render::Resampling::bilinear);
-        // outside_sheet: B far enough along the sheet that the new raster leaves the profile's sheet (the real pieces refuse it).
+        // outside_sheet: B far enough along the sheet that the new raster would leave the profile's sheet. The real pieces hold the range inside
+        // the sheet (#468) and then refuse it, because no band of overlap is left on it.
         const auto pose = PoseForShift(parent.camera_b, mode == Fake::outside_sheet ? 500.0 : 30.0);
         const rc::ProfileFit fit{0.1, 0.3, 50};
         rc::Proposal p;
@@ -1706,8 +1707,9 @@ void StopAfterTheComputation(const Pair& pair) {
     }
 }
 
-// A refusal that comes before the new plan is whole (the new raster leaves the sheet) must not put the "after" side on the screen, in the
-// report or on the command line: the width is known, the seam and the height are not.
+// A refusal that comes before the new plan is whole must not put the "after" side on the screen, in the report or on the command line: the
+// width is known, the seam and the height are not. The pose puts B far beyond the sheet: the range is held inside the sheet and nothing is
+// refused for the sheet (#468); what is left has no band of overlap, and that is the refusal.
 void RefusedBeforeThePlan(const Pair& pair) {
     const auto settings = MakeSettings("settings-outside");
     const auto before = Snapshot(settings);
@@ -1719,7 +1721,7 @@ void RefusedBeforeThePlan(const Pair& pair) {
         std::cerr << "refused before the plan: ready " << o.ready << ", candidate " << o.candidate.has_value() << ", verdict " << RecalibrationVerdictCode(o.verdict)
                   << ", findings " << codes << '\n';
     }
-    CHECK(!o.ready && !o.candidate && HasCode(o, "raster-outside-sheet") && o.verdict == RecalibrationVerdict::unusable);
+    CHECK(!o.ready && !o.candidate && HasCode(o, "band-uncovered") && !HasCode(o, "raster-outside-sheet") && o.verdict == RecalibrationVerdict::unusable);
     CHECK(!o.facts.display.has_new && o.facts.display.has_motion);
     CHECK(!HasLine(o.screen_lines, "継ぎ目の位置") && !HasLine(o.screen_lines, "合成の画像の大きさ") && !HasLine(o.screen_lines, "画素") && HasLine(o.screen_lines, "A に対する B の位置の変化"));
     const auto report = Tree(ReadAll(r.staging_folder / "recalibration-report.json"));
@@ -1733,7 +1735,7 @@ void RefusedBeforeThePlan(const Pair& pair) {
     std::ostringstream out;
     CHECK(RunRecalibrationCommand(args, out, kHash, kNow, FakeComputation(Fake::outside_sheet)) == 1);
     const auto text = out.str();
-    CHECK(Has(text, "code=raster-outside-sheet") && Has(text, "motion right_mm=") && !Has(text, "seam previous_mm=") && !Has(text, "raster_width_px") && !Has(text, "screen 合成の画像の大きさ"));
+    CHECK(Has(text, "code=band-uncovered") && !Has(text, "code=raster-outside-sheet") && Has(text, "motion right_mm=") && !Has(text, "seam previous_mm=") && !Has(text, "raster_width_px") && !Has(text, "screen 合成の画像の大きさ"));
     CHECK(Snapshot(settings) == before);
 }
 
