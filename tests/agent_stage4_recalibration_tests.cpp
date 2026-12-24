@@ -867,10 +867,14 @@ struct DeskRig {
     std::shared_ptr<RecalibrationMarkState> mark = std::make_shared<RecalibrationMarkState>(RecalibrationMarkState::checked);
     WpdAgentRecalibrationFacts facts = GoodFacts();
     std::unique_ptr<WpdAgentRecalibrationDesk> desk;
-    DeskRig() {
+    DeskRig() : DeskRig(std::function<std::uint64_t()>{}) {}
+    // `seed` gives the starts of flowSerial and outcomeId, for a scene that sets two desks side by side. Without it the desk draws them
+    // itself, so the serials of two desks differ.
+    explicit DeskRig(std::function<std::uint64_t()> seed) {
         WpdAgentRecalibrationBoundaries boundaries;
         auto shared = mark;
         boundaries.read_mark = [shared] { return *shared; };
+        boundaries.seed = std::move(seed);
         desk = std::make_unique<WpdAgentRecalibrationDesk>(std::move(boundaries));
     }
     [[nodiscard]] std::uint32_t Serial() const { return desk->StateOf(facts).flow_serial; }
@@ -1063,7 +1067,10 @@ void TestWarningRowsOfAShotThatDidNotFail() {
     const std::string sentence = made.front().text;
     Check(!sentence.empty() && sentence.find("［撮り直す］") == std::string::npos && sentence.find("［撮影］") == std::string::npos,
         "the warning of a calibration shot names no button of the capture screen");
-    DeskRig plain, warned;
+    // The two desks start at the same serials, so that the serial after the shot can be compared between them.
+    const auto same_start = [] { return std::uint64_t{41}; };
+    DeskRig plain(same_start), warned(same_start);
+    Check(plain.Serial() == warned.Serial(), "the two desks start at the same serial");
     Check(plain.Open() && plain.Shoot(RecalibrationShot::mat) && plain.EndMatShot(), "the mat shot without rows ends");
     Check(warned.Open() && warned.Shoot(RecalibrationShot::mat), "the mat shot that ends with a warning is taken");
     const bool resumed = warned.desk->ShotEnded(FakeShot(WpdAgentCapturePurpose::calibration_mat, warned.facts), warned.facts,
