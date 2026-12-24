@@ -2210,6 +2210,8 @@ if(BUILD_TESTING)
     set_tests_properties(m2_fixed_scale_correction_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_overlap_similarity_tests tests/overlap_similarity_tests.cpp)
     target_link_libraries(a0_overlap_similarity_tests PRIVATE a0_m2_render a0_m2_overlap_estimation)
+    # src/common/include: still_review.hpp reads rig_placement.hpp, which reads the header-only protocol_json.hpp.
+    target_include_directories(a0_overlap_similarity_tests PRIVATE src/common/include)
     add_test(NAME m2_overlap_similarity_contracts COMMAND a0_overlap_similarity_tests)
     set_tests_properties(m2_overlap_similarity_contracts PROPERTIES TIMEOUT 900)
     add_executable(a0_still_pair_tests tests/still_pair_tests.cpp)
