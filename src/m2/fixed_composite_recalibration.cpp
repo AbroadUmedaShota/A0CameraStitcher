@@ -2504,14 +2504,31 @@ Proposal ProposeRecalibrationFromMat(const Inputs& in,const std::array<MatGridRe
     };
     auto whole=at_share(in);
     if(in.alignment_range_share<1.0 || !on_the_ranges(whole))return whole;
+    // A larger share can hold on fewer rows than a smaller one (covers that overlap by less at one end): a candidate whose range decided anew
+    // holds most of the rows that both cameras see is taken at once; otherwise the smaller shares are tried too, and the candidate with the
+    // most rows is the answer. A run that ends on something else than the ranges is kept as the answer of last resort.
+    const auto holds_most_rows=[](const Proposal& p){
+        if(!p.mat || !p.mat->range_anew || !p.mat->range_anew_seen)return true;
+        const auto& region=p.candidate->condition.raster.region_um;
+        return static_cast<double>(region.bottom-region.top)/1000.0>=kNarrowedShareRowsEnough*(p.mat->range_anew_seen->bottom_mm-p.mat->range_anew_seen->top_mm);
+    };
+    std::optional<Proposal> most_rows,other;
     for(const double share:kNarrowedAlignmentShares){
         Inputs held=in;
         held.alignment_range_share=share;
         auto narrowed=at_share(held);
+        if(was_stopped(narrowed))return narrowed;
         if(on_the_ranges(narrowed))continue;
         narrowed.alignment_range_share=share;
-        return narrowed;
+        if(!narrowed.candidate){
+            if(!other)other=std::move(narrowed);
+            continue;
+        }
+        if(holds_most_rows(narrowed))return narrowed;
+        if(!most_rows || narrowed.candidate->condition.raster.height_pixels>most_rows->candidate->condition.raster.height_pixels)most_rows=std::move(narrowed);
     }
+    if(most_rows)return std::move(*most_rows);
+    if(other)return std::move(*other);
     return whole;
 }
 

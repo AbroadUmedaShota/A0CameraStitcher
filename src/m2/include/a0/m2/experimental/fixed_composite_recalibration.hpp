@@ -457,6 +457,8 @@ inline constexpr double kMatGridMethodSpreadUsualDeg=0.3;
 inline constexpr double kMatGridMethodSpreadLimitDeg=1.0;
 // The shares that ProposeRecalibrationFromMat tries, in this order, when the ranges whole leave no candidate for the range or the creation check.
 inline constexpr std::array<double,5> kNarrowedAlignmentShares{0.7,0.5,0.35,0.25,0.15};
+// A candidate of a narrowed share whose range holds at least this part of the rows that both cameras see is taken without trying a smaller share.
+inline constexpr double kNarrowedShareRowsEnough=0.9;
 
 // The lower-level reason of a refusal (see Proposal::refusal_reason), or empty.
 [[nodiscard]] inline std::string RefusalReasonOf(const Proposal& proposal,Refusal refusal){
